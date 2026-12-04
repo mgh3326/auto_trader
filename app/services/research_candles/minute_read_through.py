@@ -331,20 +331,33 @@ async def read_latest_minutes(
     window: tuple[datetime, datetime],
 ) -> LatestMinutes:
     opens, closes = window
-    closed_end = (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0)
-    end = max(opens, min(closes, closed_end))
+    # Include the current minute in the requested horizon, but only consider
+    # bars whose close plus the collector's grace period has elapsed as due.
+    horizon_end = max(
+        opens,
+        min(closes, observed.replace(second=0, microsecond=0) + collector.BAR),
+    )
+    start = max(opens, horizon_end - count * collector.BAR)
+    closed_end = max(
+        opens,
+        min(
+            horizon_end,
+            (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0),
+        ),
+    )
+    pending_minutes = max(0, (horizon_end - closed_end) // collector.BAR)
     result = await _read_range(
         db,
         key,
         day=key.trading_date(observed),
-        start=max(opens, end - count * collector.BAR),
-        end=end,
+        start=start,
+        end=closed_end,
         observed=observed,
         minutes=1,
         latest=True,
     )
     assert result.latest is not None
-    return result.latest
+    return result.latest.model_copy(update={"pending_minutes": pending_minutes})
 
 
 async def read_minute_chart(

@@ -93,6 +93,65 @@ async def test_stored_complete(http_read):
     assert db.commits == 0 and not redis.records
 
 
+async def test_current_minute_is_pending_without_request_or_provider_call(http_read):
+    read, db, redis, candles, _ = http_read
+    db.seed(0)
+    db.seed(1)
+    db.seed(2)
+
+    minutes = (await read()).json()["minute_read"]
+
+    assert (minutes["status"], minutes["state"], minutes["missing_minutes"]) == (
+        "ok",
+        "complete",
+        0,
+    )
+    assert minutes["pending_minutes"] == 1
+    assert minutes["provider_calls"] == 0
+    assert not redis.records
+    candles.inquire_minute_chart.assert_not_awaited()
+
+
+async def test_minute_becomes_due_at_close_plus_ten_seconds(http_read, monkeypatch):
+    read, db, redis, candles, _ = http_read
+    observed = OPEN + 4 * MINUTE + timedelta(seconds=10)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    db.seed(2)
+    candles.inquire_minute_chart.return_value = pd.DataFrame()
+
+    minutes = (await read()).json()["minute_read"]
+
+    assert minutes["status"] == "partial"
+    assert minutes["missing_minutes"] == 1
+    assert minutes["pending_minutes"] == 1
+    assert minutes["request_id"]
+    assert minutes["provider_calls"] == 1
+    assert len(redis.records) == 1
+    candles.inquire_minute_chart.assert_awaited_once()
+
+
+async def test_old_real_gap_still_queues_and_reads_provider(http_read, monkeypatch):
+    read, db, redis, candles, _ = http_read
+    observed = OPEN + 12 * MINUTE + timedelta(seconds=11)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    for offset in range(2, 12):
+        db.seed(offset)
+    candles.inquire_minute_chart.return_value = pd.DataFrame()
+
+    minutes = (await read(minutes=12)).json()["minute_read"]
+
+    assert (minutes["status"], minutes["state"], minutes["missing_minutes"]) == (
+        "partial",
+        "partial",
+        1,
+    )
+    assert minutes["pending_minutes"] == 1
+    assert minutes["request_id"]
+    assert minutes["provider_calls"] == 1
+    assert len(redis.records) == 1
+    candles.inquire_minute_chart.assert_awaited_once()
+
+
 async def test_one_page_fills_only_closed_same_session_bars(http_read):
     read, db, redis, candles, _ = http_read
     db.seed(0)
