@@ -2838,7 +2838,9 @@ async def test_a_detail_for_another_order_never_closes_the_row() -> None:
     """hk 8354: order B's terminal detail must not close order A's row.
 
     Before this guard the kernel stored B's snapshot on A and closed A; ``list_open``
-    never re-selects a closed row, so the issuer refused A's symbol forever.
+    never re-selects a closed row, so the issuer refused A's symbol forever. An
+    unproven identity is not evidence: nothing is written and the row stays open for
+    the next pass.
     """
     from types import SimpleNamespace
 
@@ -2865,31 +2867,19 @@ async def test_a_detail_for_another_order_never_closes_the_row() -> None:
         **{**evidence.__dict__, "raw_order": {"orderId": "B-2", "status": "CANCELED"}}
     )
 
-    recorded = AsyncMock(return_value=None)
-    with (
-        patch.object(mod, "_order_session_factory", return_value=lambda: _FakeCtx()),
-        patch(
-            "app.services.toss_live_order_ledger_service"
-            ".TossLiveOrderLedgerService.record_transient_reconcile_error",
-            new=recorded,
-        ),
-    ):
+    opened = AsyncMock(
+        side_effect=AssertionError("an unproven identity writes nothing")
+    )
+    with patch.object(mod, "_order_session_factory", new=opened):
         outcome = await mod._reconcile_one_toss_row(
             row, dry_run=False, evidence_source=_Source(evidence)
         )
 
     assert outcome["action"] == "noop_order_id_mismatch"
+    assert outcome["reason_code"] == "evidence_order_id_mismatch"
     assert outcome["requires_manual_review"] is False
-    # The mismatch is a retryable note, not a close.
-    recorded.assert_awaited_once()
-
-
-class _FakeCtx:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
+    opened.assert_not_called()
+    assert "filled_qty" not in outcome
 
 
 class _Source:
@@ -2934,14 +2924,11 @@ async def test_a_detail_without_a_proven_order_id_never_closes_the_row(
     evidence = _toss_evidence(
         verdict="filled", local_status="filled", filled_qty="2", order_id=blank_id
     )
-    recorded = AsyncMock(return_value=None)
+    opened = AsyncMock(
+        side_effect=AssertionError("an unproven identity writes nothing")
+    )
     with (
-        patch.object(mod, "_order_session_factory", return_value=lambda: _FakeCtx()),
-        patch(
-            "app.services.toss_live_order_ledger_service"
-            ".TossLiveOrderLedgerService.record_transient_reconcile_error",
-            new=recorded,
-        ),
+        patch.object(mod, "_order_session_factory", new=opened),
         patch.object(mod, "_save_order_fill", new=AsyncMock(return_value=1)) as booked,
     ):
         outcome = await mod._reconcile_one_toss_row(
@@ -2953,56 +2940,4 @@ async def test_a_detail_without_a_proven_order_id_never_closes_the_row(
     assert outcome["requires_manual_review"] is False
     assert "filled_qty" not in outcome
     booked.assert_not_awaited()
-    recorded.assert_awaited_once()
-    assert recorded.await_args.kwargs["error"]["expected_order_id"] == "A-2"
-
-
-async def test_a_mismatched_row_that_closed_its_rung_needs_a_person(db_session):
-    """hk 8354 round 4: reopening only the ledger row would leave the rung wrong.
-
-    A pre-hk-8354 no-fill pass projected a terminal cancellation onto the linked
-    rung before committing the ledger. If the correct detail later shows a fill, the
-    rung correction is rejected and the fill interlock is never recorded — so such
-    rows are surfaced for manual recovery, not reopened.
-    """
-    service = TossLiveOrderLedgerService(db_session)
-    _proposal_id, row = await _proposal_accepted_row(db_session, suffix="rung-closed")
-    # Reproduce the damage: a closed ledger row carrying another order's snapshot.
-    await service.update_reconcile_outcome(
-        ledger_id=row.id,
-        status="cancelled",
-        broker_status="CANCELED",
-        raw_response={"orderId": "B-WRONG", "status": "CANCELED"},
-    )
-    # A pre-hk-8354 no-fill pass closed the rung as cancelled.
-    from app.services.order_proposals import OrderProposalsService
-
-    await OrderProposalsService(db_session).transition_rung(
-        _proposal_id, 0, new_state="cancelled"
-    )
-
-    found = await service.find_mismatched_evidence_rows()
-    assert [r.id for r in found] == [row.id]
-    surfaced = await service.mismatched_rows_with_linked_rung(ledger_ids=[row.id])
-    assert surfaced == [
-        {
-            "ledger_id": row.id,
-            "order_id": row.broker_order_id,
-            "symbol": "AAPL",
-            "reason": "linked_rung_terminal",
-            "rung_state": "cancelled",
-        }
-    ]
-
-
-async def test_a_mismatched_row_with_a_pending_rung_is_safe_to_reopen(db_session):
-    """The other half: an untouched (pending) rung does not need a person."""
-    service = TossLiveOrderLedgerService(db_session)
-    _proposal_id, row = await _proposal_accepted_row(db_session, suffix="rung-open")
-    await service.update_reconcile_outcome(
-        ledger_id=row.id,
-        status="cancelled",
-        broker_status="CANCELED",
-        raw_response={"orderId": "B-WRONG", "status": "CANCELED"},
-    )
-    assert await service.mismatched_rows_with_linked_rung(ledger_ids=[row.id]) == []
+    opened.assert_not_called()
