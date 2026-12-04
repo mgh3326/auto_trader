@@ -96,23 +96,30 @@ _LIVE_KIS_SQL = _KIS.INTENT_V3_WITH_LIVE_KIS_SQL.replace(
 )
 INTENT_V3_WITH_LIVE_SQL = _LIVE_KIS_SQL + " OR (" + _TOSS_LIVE_BRANCH + ")"
 
-#: The live accounts whose children may be proven unsent with the closed list.
+#: The live accounts whose children may be proven unsent with a closed list.
 LIVE_ACCOUNTS = ("kis_live", "toss_live")
-LIVE_NOT_SENT_REASONS = (
+#: Reasons that hold for either live account (both are real-money paths with the
+#: same guards below the gate).
+_SHARED_LIVE_REASONS = (
     "account_mismatch",
     "authorization_expired",
     "broker_rejected",
-    "kis_live_disabled",
     "lower_guard_refused",
     "session_closed",
     "stage_one_cap_exceeded",
     "strategy_not_live",
     "strategy_unavailable",
     "submissions_killed",
-    # hk 8354: the Toss live path's own gate, in the account's own closed list.
-    "toss_live_us_disabled",
     "venue_unavailable",
 )
+#: Each account's own gate reason: it proves nothing about the other account, so
+#: the two lists are separate and neither may borrow the other's.
+_LIVE_ACCOUNT_REASONS = {
+    "kis_live": "kis_live_disabled",
+    "toss_live": "toss_live_us_disabled",
+}
+#: The union, for callers that only ask "is this a live reason at all".
+LIVE_NOT_SENT_REASONS = (*_SHARED_LIVE_REASONS, *_LIVE_ACCOUNT_REASONS.values())
 
 
 def _swap_check(name: str, expression: str) -> tuple[str, str]:
@@ -143,6 +150,18 @@ _KIS_REASON_CLAUSE = (
 )
 
 
+def _live_reasons_sql(account: str) -> str:
+    """The closed reason SQL list one live account's ``not_sent`` child may carry."""
+    return ", ".join(
+        f"'{reason}'"
+        for reason in (
+            *_V3.V3_NOT_SENT_REASONS,
+            *_SHARED_LIVE_REASONS,
+            _LIVE_ACCOUNT_REASONS[account],
+        )
+    )
+
+
 def _live_child_guard(previous: str) -> str:
     """The hk 8219 guard, rebuilt so its live branch uses **this** reason list.
 
@@ -152,18 +171,33 @@ def _live_child_guard(previous: str) -> str:
     clause is regenerated from :data:`LIVE_NOT_SENT_REASONS`, which must still be
     the hk 8219 list plus the Toss gate (asserted here, so the two cannot drift).
     """
-    kis_reasons = _KIS.LIVE_NOT_SENT_REASONS
-    expected = (*kis_reasons[:-1], "toss_live_us_disabled", kis_reasons[-1])
-    if tuple(LIVE_NOT_SENT_REASONS) != expected:
-        raise RuntimeError("LIVE_NOT_SENT_REASONS drifted from the hk 8219 list")
-    live_reasons = ", ".join(
-        f"'{reason}'"
-        for reason in (*_V3.V3_NOT_SENT_REASONS, *LIVE_NOT_SENT_REASONS)
+    # The hk 8219 list must be exactly the shared reasons plus the KIS gate: this
+    # migration only splits that list per account, it does not widen it.
+    kis_expected = (
+        "account_mismatch",
+        "authorization_expired",
+        "broker_rejected",
+        "kis_live_disabled",
+        "lower_guard_refused",
+        "session_closed",
+        "stage_one_cap_exceeded",
+        "strategy_not_live",
+        "strategy_unavailable",
+        "submissions_killed",
+        "venue_unavailable",
     )
+    if tuple(_KIS.LIVE_NOT_SENT_REASONS) != kis_expected:
+        raise RuntimeError("the hk 8219 live reason list changed")
+
+    def _reasons(account: str) -> str:
+        return _live_reasons_sql(account)
+
     old_reasons = ", ".join(f"'{reason}'" for reason in _V3.V3_NOT_SENT_REASONS)
     new_clause = (
-        "((intent_account IN ('kis_live', 'toss_live') "
-        f"AND NEW.refusal_reason NOT IN ({live_reasons})) OR "
+        f"((intent_account = 'kis_live' AND NEW.refusal_reason NOT IN "
+        f"({_reasons('kis_live')})) OR "
+        f"(intent_account = 'toss_live' AND NEW.refusal_reason NOT IN "
+        f"({_reasons('toss_live')})) OR "
         "(intent_account IS DISTINCT FROM 'kis_live' "
         "AND intent_account IS DISTINCT FROM 'toss_live' "
         f"AND NEW.refusal_reason NOT IN ({old_reasons})))"
@@ -199,7 +233,8 @@ def downgrade() -> None:
     op.execute(_KIS.GUARD_DDL[0])
     for statement in (
         *_swap_check(
-            "ck_execution_intents_account_by_version", _KIS.INTENT_ACCOUNT_BY_VERSION_SQL
+            "ck_execution_intents_account_by_version",
+            _KIS.INTENT_ACCOUNT_BY_VERSION_SQL,
         ),
         *_swap_check("ck_execution_intents_v3_shape", _KIS.INTENT_V3_WITH_LIVE_KIS_SQL),
     ):

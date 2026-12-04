@@ -335,13 +335,14 @@ def parse_cents(value: Any) -> int:
         amount = Decimal(value)
     except (InvalidOperation, TypeError, ValueError) as exc:
         raise CashUnknown("cash_value_invalid") from exc
-    scaled = amount * 100
-    if (
-        not amount.is_finite()
-        or amount < 0
-        or not scaled.is_finite()
-        or scaled != scaled.to_integral_value()
-    ):
+    # Finiteness before any arithmetic: ``Decimal("sNaN")`` * 100 raises.
+    if not amount.is_finite() or amount < 0:
+        raise CashUnknown("cash_value_invalid")
+    try:
+        scaled = amount * 100
+    except (InvalidOperation, OverflowError) as exc:
+        raise CashUnknown("cash_value_invalid") from exc
+    if not scaled.is_finite() or scaled != scaled.to_integral_value():
         raise CashUnknown("cash_value_invalid")
     return int(scaled)
 

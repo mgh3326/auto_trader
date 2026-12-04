@@ -107,13 +107,13 @@ async def read_toss_settlement(
 
     ``orders`` maps each order root (the E1 submit key) to the Toss ``orderId`` its
     child recorded. A root is settled only when exactly one ledger row carries that
-    order id, that row is terminal with a readable fill quantity (the booked
-    ``filled_qty``, or the broker's explicit ``execution.filledQuantity`` in a
-    persisted snapshot when the kernel left the booked column NULL — a genuine
-    zero-fill cancel/rejection), and the in-effect execution ledger books exactly
-    that quantity for the order. Everything else — no row, an open status, a missing
-    quantity, a manual-review flag, a disagreement, an unreadable ledger — is not
-    settled.
+    order id, that row is terminal, its persisted broker snapshot carries an explicit
+    **whole-share** cumulative ``execution.filledQuantity`` (a booked column, when
+    present, must agree — the kernel rounds it to eight decimals, so it alone is not
+    evidence), and the in-effect execution ledger books exactly that quantity for
+    the order. Everything else — no row, an open status, a missing or fractional
+    snapshot quantity, a manual-review flag, a disagreement, an unreadable ledger —
+    is not settled.
     """
     wanted = {root: oid for root, oid in orders.items() if oid}
     if not wanted:
@@ -168,19 +168,23 @@ async def _terminal_rows(
             or row.requires_manual_review
         ):
             continue
+        # The broker's own cumulative quantity in the terminal snapshot is the
+        # evidence, always — the booked column is the kernel's rounded delta
+        # (``Numeric(20, 8)``), so a fractional broker total can hide behind a
+        # whole booked one. No snapshot quantity means the row proves nothing.
+        quantity = _explicit_filled_qty(row.raw_response)
+        if quantity is None:
+            continue
         if row.filled_qty is not None:
-            value = Decimal(row.filled_qty)
-            if not value.is_finite() or value != value.to_integral_value() or value < 0:
+            # Both exist: they must agree, or the row is contradictory evidence.
+            booked = Decimal(row.filled_qty)
+            if (
+                not booked.is_finite()
+                or booked != booked.to_integral_value()
+                or booked < 0
+                or int(booked) != quantity
+            ):
                 continue
-            quantity = int(value)
-        else:
-            # A terminal order the reconcile kernel stored without a booked
-            # quantity: its explicit broker quantity is the only evidence, and a
-            # snapshot without one stays unknown.
-            explicit = _explicit_filled_qty(row.raw_response)
-            if explicit is None:
-                continue
-            quantity = explicit
         found.setdefault(str(row.broker_order_id), []).append(
             _Record(symbol=str(row.symbol), side=str(row.side), filled_qty=quantity)
         )

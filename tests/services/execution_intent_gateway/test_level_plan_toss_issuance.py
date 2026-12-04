@@ -642,7 +642,15 @@ def test_usd_cash_is_read_in_whole_cents_and_a_sub_cent_balance_is_unknown() -> 
 
     assert parse_cents(Decimal("1234.56")) == 123456
     assert parse_cents(Decimal("0")) == 0
-    for value in (Decimal("10.005"), Decimal("-1"), Decimal("NaN"), "abc", None):
+    for value in (
+        Decimal("10.005"),
+        Decimal("-1"),
+        Decimal("NaN"),
+        Decimal("sNaN"),
+        Decimal("Infinity"),
+        "abc",
+        None,
+    ):
         with pytest.raises(CashUnknown) as refused:
             parse_cents(value)
         assert refused.value.reason in ("cash_value_invalid",)

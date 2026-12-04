@@ -215,14 +215,27 @@ def test_the_toss_upgrade_swaps_only_checks_and_the_guard():
     assert joined.count("CREATE OR REPLACE FUNCTION") == 1
 
 
-def test_the_emitted_guard_accepts_the_toss_gate_reason():
-    """The installed SQL embeds its own reason list, not only the account test."""
+def _guard_clause(guard: str, account: str) -> str:
+    """The NOT IN list the guard applies to one live account."""
+    marker = f"intent_account = '{account}' AND NEW.refusal_reason NOT IN ("
+    return guard.split(marker, 1)[1].split("))", 1)[0]
+
+
+def test_the_emitted_guard_accepts_each_accounts_own_gate_reason_only():
+    """Each live account has its own list; neither borrows the other's gate."""
     guard = TOSS.GUARD_DDL[0]
-    # The Toss gate reason must be inside the live branch's NOT IN list.
-    live_clause = guard.split("intent_account IN ('kis_live', 'toss_live')", 1)[1]
-    assert "'toss_live_us_disabled'" in live_clause.split(")", 1)[0]
-    # ...and not in the non-live v3 list, which keeps its closed set.
-    other = live_clause.split("intent_account IS DISTINCT FROM 'kis_live'", 1)[1]
+    kis = _guard_clause(guard, "kis_live")
+    toss = _guard_clause(guard, "toss_live")
+    assert "'toss_live_us_disabled'" not in kis
+    assert "'kis_live_disabled'" not in toss
+    assert "'toss_live_us_disabled'" in toss
+    assert "'kis_live_disabled'" in kis
+    # The KIS list is hk 8219's, unchanged: a Toss gate cannot clear a KIS child.
+    assert set(TOSS._live_reasons_sql("kis_live").split(", ")) >= {
+        f"'{reason}'" for reason in MIGRATION.LIVE_NOT_SENT_REASONS
+    }
+    # ...and the non-live v3 list keeps its closed set.
+    other = guard.split("intent_account IS DISTINCT FROM 'kis_live'", 1)[1]
     assert "'toss_live_us_disabled'" not in other.split("))", 1)[0]
 
 
@@ -231,7 +244,8 @@ def test_child_guard_keeps_new_not_sent_reasons_account_scoped():
     # migration (and so the deployed DB) is what the code must agree with.
     guard = TOSS.GUARD_DDL[0]
     assert set(TOSS.LIVE_NOT_SENT_REASONS) == LIVE_NOT_SENT_REASONS
-    assert "intent_account IN ('kis_live', 'toss_live')" in guard
+    assert "intent_account = 'kis_live' AND NEW.refusal_reason NOT IN" in guard
+    assert "intent_account = 'toss_live' AND NEW.refusal_reason NOT IN" in guard
     assert (
         "intent_account IS DISTINCT FROM 'kis_live' "
         "AND intent_account IS DISTINCT FROM 'toss_live'" in guard
