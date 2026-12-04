@@ -172,7 +172,9 @@ class FakeAdapter:
             held,
         )
 
-    async def place_limit(self, *, symbol, side, qty, price, client_order_id, confirm):
+    async def place_limit(
+        self, *, symbol, side, qty, price, client_order_id, confirm, strategy=None
+    ):
         assert confirm is True
         if self.v.fail_next_place is not None:
             exc, self.v.fail_next_place = self.v.fail_next_place, None
@@ -324,7 +326,7 @@ class FakeRecorder:
         return row
 
 
-def batch_payload(*plans, batch_id=3):
+def batch_payload(*plans, batch_id=3, market="binance"):
     """A ``level-plans/v2`` payload carrying ``plans`` (core views)."""
 
     def row(p: core.PlanView) -> dict:
@@ -360,7 +362,7 @@ def batch_payload(*plans, batch_id=3):
         }
 
     return {
-        "market": "binance",
+        "market": market,
         "batch_id": batch_id,
         "rules_version": "level-plan-v1",
         "plans": [row(p) for p in plans],

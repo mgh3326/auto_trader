@@ -14,13 +14,14 @@ from .helpers import NOW, D, leg, plan, quote
 pytestmark = pytest.mark.unit
 
 
-def decide(episode, q=None, *, superseded=False, entries_left=5, now=NOW):
+def decide(episode, q=None, *, superseded=False, entries_left=5, now=NOW, **options):
     return core.decide(
         episode=episode,
         quote=q,
         now=now,
         superseded=superseded,
         entries_left=entries_left,
+        **options,
     )
 
 
@@ -145,13 +146,34 @@ def test_target_for_partial_fill_after_entry_cancelled():
     assert action.qty == D("0.4995")
 
 
-def test_one_target_only():
+def test_a_terminal_target_gets_a_replacement_with_a_fresh_leg():
+    # hk 8411 review: an expired or refused DAY target must not leave the proven
+    # position without a profit exit; the old row is kept and its fills still
+    # count, so the replacement is a new leg (seq 1) for the remaining position.
     episode = core.Episode(
         plan(),
         entry=leg("entry", "filled", filled="2"),
         target=leg("target", "canceled"),
     )
+    (action,) = decide(episode, quote(), replace_day_targets=True).actions
+    assert (action.leg, action.seq, action.side, action.qty) == (
+        "target",
+        1,
+        "sell",
+        D("2"),
+    )
+    assert action.reason == "target_replacement"
     assert decide(episode, quote()).actions == ()
+
+
+def test_a_partially_filled_terminal_target_replaces_only_the_remainder():
+    episode = core.Episode(
+        plan(),
+        entry=leg("entry", "filled", filled="2"),
+        target=leg("target", "canceled", filled="0.5", qty="2"),
+    )
+    (action,) = decide(episode, quote(), replace_day_targets=True).actions
+    assert (action.leg, action.seq, action.qty) == ("target", 1, D("1.5"))
 
 
 def test_working_target_holds():

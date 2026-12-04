@@ -245,6 +245,49 @@ async def read_current_v2(
     batch = (await db.execute(_BATCH, {"market": market})).first()
     if batch is None:
         return None
+    return await _payload_v2(db, batch, state=state, symbol=symbol)
+
+
+#: The mock-account plan set (hk 8051) is stored under the same market as the live
+#: batch, so it is read by its own key rather than by "newest batch of the market".
+_ACCOUNT_BATCH = text(
+    """
+    SELECT id, market, observed_at, cutoff_at, session_date, rules_version,
+           params, watchlist_state, warnings, plan_count
+      FROM public.level_plan_batches
+     WHERE market = :market AND params ->> 'account' = :account
+     ORDER BY observed_at DESC, id DESC
+     LIMIT 1
+    """
+)
+
+
+async def read_account_v2(
+    db: AsyncSession,
+    market: str,
+    account: str,
+    *,
+    state: str | None = None,
+    symbol: str | None = None,
+) -> dict[str, Any] | None:
+    """Newest plan batch built for ``account`` (``params.account``), or ``None``.
+
+    The KIS mock executor reads its plans here: the same market's live batch is
+    never its plan set, and its rows are ``account_type=mock``.
+    """
+    if not account:
+        raise ValueError("account required")
+    batch = (
+        await db.execute(_ACCOUNT_BATCH, {"market": market, "account": account})
+    ).first()
+    if batch is None:
+        return None
+    return await _payload_v2(db, batch, state=state, symbol=symbol)
+
+
+async def _payload_v2(
+    db: AsyncSession, batch, *, state: str | None, symbol: str | None
+) -> dict[str, Any]:
     rows = (
         await db.execute(
             _ROWS_V2, {"batch_id": batch.id, "state": state, "symbol": symbol}

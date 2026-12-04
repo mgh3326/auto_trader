@@ -167,8 +167,14 @@ async def test_buy_preview_uses_the_right_book_and_falls_back(
     read = AsyncMock()
     if market_type == "equity_kr":
         client = AsyncMock(inquire_orderbook_snapshot=read)
-        monkeypatch.setattr(order_validation, "KISClient", lambda: client)
+        built: list[dict] = []
+        monkeypatch.setattr(
+            order_validation,
+            "KISClient",
+            lambda **kwargs: built.append(kwargs) or client,
+        )
     else:
+        built = []
         monkeypatch.setattr(order_validation.market_data_service, "get_orderbook", read)
 
     def set_book(ask=ASK, *, at=now):
@@ -200,6 +206,9 @@ async def test_buy_preview_uses_the_right_book_and_falls_back(
 
     assert "error" not in await preview(ASK)
     read.assert_awaited_once_with(symbol, book_market)
+    if market_type == "equity_kr":
+        # hk 8411: a mock order reads the mock host's book, never the live one.
+        assert built and built[0].get("is_mock") is is_mock
     assert "reference=ask" in (await preview(ASK + 1))["error"]
 
     set_book(BAND_CEILING + 100)

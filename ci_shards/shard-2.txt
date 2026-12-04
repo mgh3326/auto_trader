@@ -339,6 +339,7 @@ tests/services/krx_short_daily/test_migration_and_dag.py
 tests/services/krx_short_daily/test_parse.py
 tests/services/krx_short_daily/test_static_guard.py
 tests/services/krx_short_daily/test_store_db.py
+tests/services/level_plan_mock_executor/test_kis_adapter.py
 tests/services/level_plans/test_readers_registry.py
 tests/services/market_close_digest/test_formatter_flags.py
 tests/services/market_close_digest/test_mutation_and_queries.py
