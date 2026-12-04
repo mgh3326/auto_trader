@@ -27,6 +27,7 @@ SWAP_SH = PI / "swap-singletons.sh"
 HOST_LOCK = PI / "host-lock.sh"
 RUNBOOK = REPO / "docs" / "runbooks" / "pi-shiftgate-deploy.md"
 GATE = REPO / "scripts" / "deploy_ci_gate.py"
+BASH = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").is_file() else "bash"
 
 IMAGE = "ghcr.io/mgh3326/auto_trader"
 DIGEST_HEX = "1" * 64
@@ -554,16 +555,32 @@ fi
 printf 'docker %s\\n' "$*" >> "$FAKE_CALLS"
 """
 
+FAKE_TIMEOUT = """#!/usr/bin/env bash
+[[ "$1" == 300 ]] || exit 91
+shift
+exec "$@"
+"""
+
+FAKE_SSH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_SSH_CALLS"
+head -n 1 "$FAKE_MARKER" > "$FAKE_MARKER_AT_SSH"
+exit "${FAKE_SSH_RC:-0}"
+"""
+
 
 @pytest.fixture
 def deploy_env(tmp_path: Path) -> dict:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     executable(bindir / "docker", FAKE_DOCKER_DEPLOY)
+    executable(bindir / "timeout", FAKE_TIMEOUT)
+    executable(bindir / "ssh", FAKE_SSH)
     run = tmp_path / "run"
     run.mkdir()
     calls = tmp_path / "calls"
     calls.write_text("")
+    ssh_calls = tmp_path / "ssh_calls"
+    ssh_calls.write_text("")
     sg = tmp_path / "sg"
     sg.mkdir()
     gate = tmp_path / "gate.py"
@@ -584,6 +601,9 @@ def deploy_env(tmp_path: Path) -> dict:
         "AT_SWAP_SINGLETONS": str(swapper),
         "AT_SWAP_TREND_PAIR": str(trend),
         "FAKE_CALLS": str(calls),
+        "FAKE_SSH_CALLS": str(ssh_calls),
+        "FAKE_MARKER": str(run / "deployed-digest"),
+        "FAKE_MARKER_AT_SSH": str(tmp_path / "marker-at-ssh"),
         "FAKE_TREND_CALLS": str(trend_calls),
         "FAKE_REAL_SWAP": str(PI / "swap-trend-pair.sh"),
         "FAKE_SG": str(sg),
@@ -592,6 +612,7 @@ def deploy_env(tmp_path: Path) -> dict:
         "env": env,
         "run": run,
         "calls": calls,
+        "ssh_calls": ssh_calls,
         "trend_calls": trend_calls,
         "gate": gate,
         "tmp": tmp_path,
@@ -631,7 +652,7 @@ def set_fleet(
 
 def deploy(env: dict, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(DEPLOY_SH), *args],
+        [BASH, str(DEPLOY_SH), *args],
         env={**env["env"], **extra},
         capture_output=True,
         text=True,
@@ -763,6 +784,72 @@ def test_success_order_and_single_digest_write(deploy_env: dict) -> None:
     assert not (
         deploy_env["run"] / "shiftgate-deploy.lock"
     ).exists()  # 잠금은 끝나면 풀린다
+
+
+def test_desktop_sync_is_disabled_without_a_host(deploy_env: dict) -> None:
+    result = deploy(deploy_env, "main")
+    assert result.returncode == 0, result.stderr
+    assert deploy_env["ssh_calls"].read_text() == ""
+    assert not (deploy_env["run"] / "desktop-sync-status.json").exists()
+
+
+def test_desktop_sync_runs_after_forward_marker_and_records_success(
+    deploy_env: dict,
+) -> None:
+    result = deploy(deploy_env, "main", AT_DESKTOP_SSH_HOST="desktop.example")
+    assert result.returncode == 0, result.stderr
+    assert deploy_env["ssh_calls"].read_text().startswith(
+        f"desktop.example docker pull -q {REF_B} && "
+    )
+    assert (deploy_env["tmp"] / "marker-at-ssh").read_text().strip() == REF_B
+    status = __import__("json").loads(
+        (deploy_env["run"] / "desktop-sync-status.json").read_text()
+    )
+    assert status["digest"] == REF_B and status["status"] == "ok"
+    assert re.fullmatch(r"\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ", status["time"])
+
+
+def test_desktop_sync_failure_does_not_fail_forward_deploy(
+    deploy_env: dict,
+) -> None:
+    result = deploy(
+        deploy_env,
+        "main",
+        AT_DESKTOP_SSH_HOST="desktop.example",
+        FAKE_SSH_RC="23",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "desktop: ssh failed (exit 23)" in result.stderr
+    assert marker(deploy_env) == REF_B
+    status = __import__("json").loads(
+        (deploy_env["run"] / "desktop-sync-status.json").read_text()
+    )
+    assert status["digest"] == REF_B and status["status"] == "failed"
+
+
+def test_completed_rollback_syncs_the_new_marker_to_desktop(deploy_env: dict) -> None:
+    set_fleet(deploy_env, api=(DIGEST_B, DIGEST_A), mcp=(DIGEST_B, DIGEST_A),
+              singletons=REF_B, marker=REF_B, previous_marker=REF_A)
+    result = deploy(deploy_env, "--rollback", AT_DESKTOP_SSH_HOST="desktop.example")
+    assert result.returncode == 0, result.stderr
+    assert marker(deploy_env) == REF_A
+    assert (deploy_env["tmp"] / "marker-at-ssh").read_text().strip() == REF_A
+    status = __import__("json").loads(
+        (deploy_env["run"] / "desktop-sync-status.json").read_text()
+    )
+    assert status["digest"] == REF_A and status["status"] == "ok"
+
+
+def test_failed_pi_install_never_runs_desktop_sync(deploy_env: dict) -> None:
+    result = deploy(
+        deploy_env,
+        "main",
+        AT_DESKTOP_SSH_HOST="desktop.example",
+        FAKE_SG_FAIL="at-api",
+    )
+    assert result.returncode == 1
+    assert deploy_env["ssh_calls"].read_text() == ""
+    assert not (deploy_env["run"] / "desktop-sync-status.json").exists()
 
 
 def test_allow_unverified_reaches_the_gate_only(deploy_env: dict) -> None:
