@@ -19,6 +19,7 @@ Outcomes:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -34,7 +35,7 @@ from app.services.execution_intent_gateway.live_authority import (
     kis_live_enabled,
     kis_live_nxt_enabled,
 )
-from app.services.kis_mock_runner.control import KillMode, read_effective_kill_switch
+from app.services.kis_mock_runner.control import KillMode
 
 if TYPE_CHECKING:
     from app.services.execution_intent_gateway.kis_live_forwarder import (
@@ -111,10 +112,12 @@ def e1_open_entry(
     exited: set[str] = set()
     for signal_id, group in group_order_events(events).items():
         order = group[0].payload
-        if order.get("side") == "sell":
-            exited.add(order.get("entry_signal_id"))
-            continue
         fill = next((event for event in group if event.kind == "filled"), None)
+        if order.get("side") == "sell":
+            # Only a filled sell closes its entry (the journal admission rule).
+            if fill is not None:
+                exited.add(order.get("entry_signal_id"))
+            continue
         if (
             fill is not None
             and claim_origin(order) == E1_ORIGIN
@@ -189,7 +192,7 @@ async def submit_nxt(
     state: dict[str, Any] = {"claimed": False, "refusal": None, "duplicate": False}
 
     async def claim_send() -> None:
-        state["refusal"] = await _edge_refusal(owner, intent)
+        state["refusal"] = await _edge_refusal(owner, intent, edge)
         if state["refusal"] is not None:
             raise PermissionError("E1 NXT authority refused before claim")
         try:
@@ -206,6 +209,9 @@ async def submit_nxt(
             raise
         state["claimed"] = True
 
+    from app.services.execution_intent_gateway.kis_live_forwarder import _EdgeGate
+
+    edge = _EdgeGate(owner, intent, cancel=False)
     result: dict[str, Any] = {}
     try:
         result = await owner.p2_submit(
@@ -218,9 +224,15 @@ async def submit_nxt(
             before_send=claim_send,
             quantity=quantity,
         )
+    except asyncio.CancelledError:
+        if state["claimed"]:
+            await asyncio.shield(_settle_cancelled_claim(owner, journal, signal))
+        raise
     except Exception as exc:  # noqa: BLE001 - classified below
         logger.error("kis live nxt send failed: error_class=%s", type(exc).__name__)
         result = {"error_class": type(exc).__name__}
+    finally:
+        await edge.close()
     if state["duplicate"]:
         return ForwardResult(False, None, {"success": False, "p2_signal_id": signal})
     if not state["claimed"]:
@@ -229,33 +241,59 @@ async def submit_nxt(
     return await _after_claim(owner, journal, signal, result)
 
 
-async def _edge_refusal(owner: KisLiveForwarder, intent: IntentSnapshot) -> str | None:
-    """Every gate re-read at the send edge, just before the claim."""
+async def _edge_refusal(
+    owner: KisLiveForwarder, intent: IntentSnapshot, edge: Any
+) -> str | None:
+    """Every gate re-read at the send edge, just before the claim.
+
+    Like the KRX edge, one transaction holds the registry send lock, the
+    level-plan publisher lock (with the plan version re-read) and the
+    ``kis_live_kr`` kill row FOR SHARE until the HTTP attempt returns: a pause, a
+    newer plan or a freeze committed meanwhile waits for the send (``edge`` is
+    the caller's :class:`_EdgeGate`, which closes the session afterwards).
+    """
+    from sqlalchemy import text
+
     from app.services.execution_intent_gateway.kis_live_forwarder import (
+        _arm_transaction_timeouts,
         _same_ref,
         _wire_account_ref,
+    )
+    from app.services.execution_intent_gateway.level_plan_source import (
+        latest_level_plan_version,
     )
 
     refusal = _gates_on(owner.environment)
     if refusal:
         return refusal
     try:
-        async with owner.session_factory() as session:
-            try:
-                live = await check_live_strategy(
-                    SqlStrategyReader(session), strategy=intent.strategy, market="kr"
-                )
-            finally:
-                await session.rollback()
-        if not live:
+        edge._session_cm = owner.session_factory()
+        edge._session = session = await edge._session_cm.__aenter__()
+        if not await _arm_transaction_timeouts(session):
+            return Refusal.STRATEGY_UNAVAILABLE.value
+        reader = SqlStrategyReader(session, prove_send_lock=True)
+        if not await check_live_strategy(reader, strategy=intent.strategy, market="kr"):
             return Refusal.STRATEGY_NOT_LIVE.value
-        if (
-            await read_effective_kill_switch(owner.kill_switch)
-        ).mode is not KillMode.ACTIVE:
+        if intent.level_plan_id is None or intent.plan_version is None:
+            return Refusal.PLAN_VERSION_STALE.value
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+            {"key": f"level-plan:kr_nxt:{intent.symbol}"},
+        )
+        latest = await latest_level_plan_version(
+            session, market="kr_nxt", symbol=intent.symbol
+        )
+        if latest != intent.plan_version:
+            return Refusal.PLAN_VERSION_STALE.value
+        kill = await owner.kill_switch.read_for_send(session, account="kis_live_kr")
+        if kill.mode is not KillMode.ACTIVE:
             return Refusal.SUBMISSIONS_KILLED.value
+        if not await reader.send_lock_still_owned(intent.strategy):
+            return Refusal.STRATEGY_UNAVAILABLE.value
     except Exception as exc:  # noqa: BLE001 - unreadable authority is not approval
         logger.error("kis live nxt edge failed: error_class=%s", type(exc).__name__)
         return Refusal.STRATEGY_UNAVAILABLE.value
+    # The checks below are synchronous and follow the last database wait.
     actual, _route = _wire_account_ref()
     if not _same_ref(intent.plan_account_ref, actual):
         return Refusal.ACCOUNT_MISMATCH.value
@@ -264,6 +302,32 @@ async def _edge_refusal(owner: KisLiveForwarder, intent: IntentSnapshot) -> str 
     if not owner._clock_in_session(intent):
         return Refusal.SESSION_CLOSED.value
     return _gates_on(owner.environment)
+
+
+async def _settle_cancelled_claim(
+    owner: KisLiveForwarder, journal: Any, signal: str
+) -> None:
+    """A claim whose send was cancelled must not stay pending in the journal.
+
+    Revoking the attempt succeeds only before the wire was crossed; then the
+    claim provably sent nothing and is closed ``rejected``. Otherwise it is
+    ``unresolved`` (recovery hk 8458).
+    """
+    from app.services.brokers.kis.domestic_attempt import current_attempt
+
+    attempt = current_attempt()
+    unsent = attempt is not None and attempt.revoke()
+    try:
+        if unsent:
+            await journal.append(
+                signal, "rejected", owner.clock(), {"reason": "revoked_before_send"}
+            )
+        else:
+            await journal.append(
+                signal, "unresolved", owner.clock(), {"source": "e1_cancelled"}
+            )
+    except Exception as exc:  # noqa: BLE001 - nothing more can be proven here
+        logger.error("p2 cancel settle failed: error_class=%s", type(exc).__name__)
 
 
 async def _after_claim(

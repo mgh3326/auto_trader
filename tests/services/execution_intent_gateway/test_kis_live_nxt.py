@@ -485,3 +485,95 @@ def test_reason_lists_agree_with_the_migration():
     from app.services.kis_live_p2_journal import E1_ORIGIN
 
     assert nxt.P2_GATE == P2_GATE and nxt.E1_ORIGIN == E1_ORIGIN
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_sell_leaves_the_entry_open_for_a_retry(nx):
+    """r4804211804: only a filled sell closes its entry, as in the journal."""
+    entry = _filled_entry("e1-a", origin="e1", strategy="level_plan.v1")
+    sell_claim = {
+        "symbol": "005930",
+        "side": "sell",
+        "price": 71000,
+        "quantity": 14,
+        "entry_signal_id": "e1-a",
+        "entry_price": 70000,
+        "origin": "e1",
+        "strategy": "level_plan.v1",
+    }
+    nx.journal.events = (
+        *entry,
+        PilotEvent("e1-s1", "claim", SEND_TIME, sell_claim),
+        PilotEvent("e1-s1", "rejected", SEND_TIME, {"reason": "x"}),
+    )
+    intent, request = _sell(nx)
+    result = await nx.owner.submit(intent, request)
+    assert result.accepted
+    assert nx.journal.claims[0][1]["entry_signal_id"] == "e1-a"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mutate,reason",
+    [
+        (lambda s: setattr(s.registry, "plan_version", 2), "plan_version_stale"),
+        (
+            lambda s: setattr(s.kill, "mode", KillMode.GLOBAL_FREEZE),
+            "submissions_killed",
+        ),
+        (lambda s: setattr(s.registry, "lock_held", False), "strategy_unavailable"),
+    ],
+)
+async def test_edge_rereads_plan_kill_and_send_lock_before_claim(nx, mutate, reason):
+    """r4804231859: the NXT edge holds the KRX edge's locks and re-reads."""
+    nx.p2.before = lambda: mutate(nx)
+    result = await nx.owner.submit(nx.intent, nx.request)
+    assert result.not_sent_reason == reason
+    assert nx.journal.claims == [] and nx.p2.wire == 0
+    assert nx.registry.open == 0
+
+
+@pytest.mark.asyncio
+async def test_edge_holds_the_kill_row_until_the_send_returns(nx):
+    held = []
+
+    def before():
+        pass
+
+    nx.p2.before = before
+    original = nx.journal.claim
+
+    async def claim(signal_id, now, payload):
+        held.append(nx.kill.row_lock.locked())
+        await original(signal_id, now, payload)
+
+    nx.journal.claim = claim
+    result = await nx.owner.submit(nx.intent, nx.request)
+    assert result.accepted and held == [True]
+    assert not nx.kill.row_lock.locked() and nx.registry.open == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched,kind", [(False, "rejected"), (True, "unresolved")])
+async def test_cancel_after_claim_settles_the_journal(nx, dispatched, kind):
+    """r4804231826: a cancelled send never leaves the claim pending."""
+    import asyncio
+
+    from app.services.brokers.kis.domestic_attempt import (
+        current_attempt,
+        domestic_attempt,
+    )
+
+    async def p2(**kwargs):
+        await kwargs["before_send"]()
+        if dispatched:
+            current_attempt().dispatched()
+        raise asyncio.CancelledError
+
+    nx.owner._p2_submit = p2
+    with domestic_attempt() as attempt:
+        with pytest.raises(asyncio.CancelledError):
+            await nx.owner.submit(nx.intent, nx.request)
+    assert len(nx.journal.claims) == 1
+    assert [k for _, k, _ in nx.journal.appends] == [kind]
+    assert attempt.revoked is (not dispatched)
