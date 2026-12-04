@@ -295,3 +295,33 @@ async def test_refused_plan_still_manages_an_unresolved_claim(live_env):
     assert result["kind"] == "uncertain"
     live_env["lookup"].assert_awaited_once_with("p1-open")
     assert live_env["sent"] == []
+
+
+@pytest.mark.asyncio
+async def test_unreadable_plan_blocks_entry_but_still_manages_claims(live_env):
+    journal = await _journal()
+
+    async def broken(plan_id):
+        raise TimeoutError
+
+    assert await pilot.run_once(
+        journal, account="account", confirm=True, level_plan_id=77, plan_loader=broken
+    ) == {"state": "level_plan_refused", "reason": "plan_unreadable"}
+    await journal.append(
+        "claim",
+        at=NOW,
+        key="p1-open",
+        signal_id="signal",
+        account_ref="account",
+        market="KRW-ETH",
+        side="buy",
+        price="4500000",
+        quantity="0.04",
+    )
+    await journal.append("send_entered", at=NOW, key="p1-open", signal_id="signal")
+    result = await pilot.run_once(
+        journal, account="account", confirm=True, level_plan_id=77, plan_loader=broken
+    )
+    assert result["kind"] == "uncertain"
+    live_env["lookup"].assert_awaited_once_with("p1-open")
+    assert live_env["sent"] == []

@@ -221,6 +221,8 @@ async def run_once(
             pick = await pick_level_plan(level_plan_id, loader=plan_loader)
         except LevelPlanRefused as refused:
             plan_refusal = refused.reason
+        except Exception:  # noqa: BLE001 - an unreadable plan blocks entry only.
+            plan_refusal = "plan_unreadable"
     try:
         async with journal.runner_lock() as lock:
             return await _run_once(
