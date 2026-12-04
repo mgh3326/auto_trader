@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -23,6 +25,13 @@ def test_data_plane_registry_migration_is_insert_only_and_refuses_data_loss():
         r'sa\.Column\(\s*"available_at",\s*sa\.DateTime\(timezone=True\),\s*nullable=True',
         source,
         re.DOTALL,
+    )
+    script = ScriptDirectory.from_config(
+        Config(str(MIGRATION.parents[2] / "alembic.ini"))
+    )
+    assert script.get_heads() == [revision.group(1)]
+    assert script.get_revision(revision.group(1)).down_revision == (
+        "20261204_hk8274_final_fill"
     )
 
     assert '"data_plane_partitions"' in source
