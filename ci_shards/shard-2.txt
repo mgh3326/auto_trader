@@ -185,6 +185,7 @@ tests/scripts/test_session_handover_check.py
 tests/scripts/test_spot_smoke_report.py
 tests/scripts/test_strategy_registry_cli.py
 tests/scripts/test_toss_fill_reconcile_poller.py
+tests/scripts/test_toss_live_auto_reconcile_refresh.py
 tests/scripts/test_upbit_exec_candidates_cli.py
 tests/scripts/test_upbit_funding_buy.py
 tests/services/account_value/test_broker_views.py
