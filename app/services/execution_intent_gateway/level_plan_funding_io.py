@@ -313,12 +313,12 @@ class TossLiveCashReader:
                         type(exc).__name__,
                     )
         if str(power.currency or "").upper() != self.CURRENCY:
-            # A reply for another currency is not this account's USD cash: the
-            # amount would be read in the wrong unit (100,000 KRW as $100,000).
+            # A reply for another currency cannot be read in this account's unit
+            # (100,000 KRW is not $100,000), so the amount is not a value at all.
             logger.warning(
                 "toss_live buying-power currency mismatch: got=%r", power.currency
             )
-            raise CashUnknown("cash_currency_mismatch")
+            raise CashUnknown("cash_value_invalid")
         return CashRead(
             orderable_krw=parse_cents(power.cash_buying_power),
             read_at=self._clock(),

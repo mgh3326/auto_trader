@@ -78,7 +78,7 @@ def upgrade() -> None:
             " AND available_krw IS NOT NULL)"
             " OR (outcome = 'cash_unknown'"
             " AND reason IN ('cash_read_failed', 'cash_field_missing',"
-            " 'cash_value_invalid', 'cash_stale', 'cash_currency_mismatch')"
+            " 'cash_value_invalid', 'cash_stale')"
             " AND intent_id IS NULL AND cash_krw IS NULL AND cash_read_at IS NULL"
             " AND reserved_krw IS NULL AND available_krw IS NULL)",
             name="ck_level_plan_funding_outcome",

@@ -634,7 +634,7 @@ async def test_a_reply_in_another_currency_is_unknown_cash() -> None:
     # A KRW reply must never be read as USD cash.
     with pytest.raises(CashUnknown) as refused:
         await TossLiveCashReader(client=Client("KRW"), clock=lambda: NOW_TOSS).read()
-    assert refused.value.reason == "cash_currency_mismatch"
+    assert refused.value.reason == "cash_value_invalid"
 
 
 def test_usd_cash_is_read_in_whole_cents_and_a_sub_cent_balance_is_unknown() -> None:
