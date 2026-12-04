@@ -1,7 +1,7 @@
 """hk 8469: per-proposal approval channel (telegram | board).
 
 Revision ID: 20261205_hk8469_board_channel
-Revises: 20261204_hk8411_venue_val
+Revises: 20261205_hk8288_kis_live_nxt
 
 Additive: one nullable column on ``review.order_proposals``. NULL reads as
 ``telegram`` so every existing row keeps its behaviour. Downgrade refuses
@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "20261205_hk8469_board_channel"
-down_revision: str | Sequence[str] | None = "20261204_hk8411_venue_val"
+down_revision: str | Sequence[str] | None = "20261205_hk8288_kis_live_nxt"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

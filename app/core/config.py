@@ -1165,9 +1165,7 @@ class Settings(BaseSettings):
     ORDER_APPROVAL_BOARD_ENABLED: bool = False
     ORDER_APPROVAL_BOARD_TOKEN: str = ""
     ORDER_APPROVAL_OPERATOR_EMAILS: str = ""
-    ORDER_PROPOSALS_DEFAULT_APPROVAL_CHANNEL: Literal["telegram", "board"] = (
-        "telegram"
-    )
+    ORDER_PROPOSALS_DEFAULT_APPROVAL_CHANNEL: Literal["telegram", "board"] = "telegram"
 
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
