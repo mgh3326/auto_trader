@@ -298,6 +298,11 @@ def _order_row(
     }
     out: dict[str, Any] = {
         "order_ref": make_ref("manual_order", row.client_order_id),
+        "origin": (
+            "orb"
+            if re.fullmatch(ORB_ORDER_ID_PATTERN, str(row.client_order_id or ""))
+            else "manual"
+        ),
         "venue": venue,
         "symbol": row.execution_symbol,
         "side": row.side,
