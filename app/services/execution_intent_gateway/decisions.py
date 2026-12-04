@@ -331,6 +331,7 @@ def decide(
     kill_mode: KillMode | None,
     forwarder_accounts: frozenset[str],
     allow_live_kis: bool = False,
+    allow_live_toss: bool = False,
 ) -> Decision:
     """Refuse or allow one new child request.
 
@@ -344,7 +345,16 @@ def decide(
         and intent.schema_version == 3
         and intent.level_plan_id is not None
     )
-    if intent.account not in MOCK_ACCOUNTS and not live_kis:
+    # hk 8463: the Toss live US account takes the same live rules (a level plan
+    # v3 intent, no amend, the account's own stage-one bound in whole cents).
+    live_toss = (
+        allow_live_toss
+        and intent.account == "toss_live"
+        and intent.schema_version == 3
+        and intent.level_plan_id is not None
+    )
+    live = live_kis or live_toss
+    if intent.account not in MOCK_ACCOUNTS and not live:
         return Decision(refusal=Refusal.ACCOUNT_NOT_MOCK)
     if intent.account not in forwarder_accounts:
         return Decision(refusal=Refusal.FORWARDER_UNAVAILABLE)
@@ -353,7 +363,7 @@ def decide(
     if isinstance(request, CancelChild):
         return _decide_cancel(request, by_key)
 
-    if live_kis:
+    if live:
         from app.services.execution_intent_gateway.live_limits import (
             within_stage_one_limit,
         )
