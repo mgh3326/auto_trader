@@ -20,6 +20,8 @@ from zoneinfo import ZoneInfo
 from app.schemas.execution_intent import (
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
+    LiveKisLevelPlanIntentV3,
+    TossLiveLevelPlanIntentV3,
     contract_digest,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -254,12 +256,25 @@ class MemoryWriter:
         self, store: MemoryGatewayStore, *, events: list[str] | None = None
     ) -> None:
         self.store = store
-        self.stored: list[LevelPlanIntentV3 | LevelPlanReduceIntentV3] = []
+        self.stored: list[
+            LevelPlanIntentV3
+            | LevelPlanReduceIntentV3
+            | LiveKisLevelPlanIntentV3
+            | TossLiveLevelPlanIntentV3
+        ] = []
         self.digests: dict[UUID, str] = {}
         self.events = events if events is not None else []
 
     async def store_intent(
-        self, intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3, *, now: datetime
+        self,
+        intent: (
+            LevelPlanIntentV3
+            | LevelPlanReduceIntentV3
+            | LiveKisLevelPlanIntentV3
+            | TossLiveLevelPlanIntentV3
+        ),
+        *,
+        now: datetime,
     ) -> None:
         digest = contract_digest(intent)
         known = self.digests.get(intent.intent_id)

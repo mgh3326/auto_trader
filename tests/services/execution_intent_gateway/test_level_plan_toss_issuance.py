@@ -249,9 +249,17 @@ def test_a_toss_row_issues_a_toss_live_us_intent_in_whole_cents() -> None:
         account="toss_live",
     )
     assert isinstance(intent, TossLiveLevelPlanIntentV3)
-    assert (intent.account, intent.venue, intent.symbol) == ("toss_live", "us", TOSS_SYMBOL)
+    assert (intent.account, intent.venue, intent.symbol) == (
+        "toss_live",
+        "us",
+        TOSS_SYMBOL,
+    )
     binding = intent.level_plan
-    assert (binding.market, binding.venue, binding.session) == ("us", "US", "us_regular")
+    assert (binding.market, binding.venue, binding.session) == (
+        "us",
+        "US",
+        "us_regular",
+    )
     assert binding.invalidation_price_krw == 14100
     assert intent.limit_price_krw == 14950
     assert intent.max_quantity == 7
@@ -432,7 +440,9 @@ async def test_an_acknowledged_order_with_an_empty_ledger_is_not_zero() -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_uncertain_order_with_a_settled_order_detail_is_read_as_settled() -> None:
+async def test_an_uncertain_order_with_a_settled_order_detail_is_read_as_settled() -> (
+    None
+):
     harness = Harness()
     harness.prior(state=ChildState.UNCERTAIN, key="lps:prior", order_no="toss-11")
     harness.toss.filled_by_order["toss-11"] = 0  # canceled with no fill
@@ -455,7 +465,9 @@ async def test_an_unreadable_toss_settlement_refuses() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_reservation_read_holds_an_unsettled_toss_order_at_full_notional() -> None:
+async def test_the_reservation_read_holds_an_unsettled_toss_order_at_full_notional() -> (
+    None
+):
     harness = Harness()
     harness.prior(key="lps:prior", order_no="toss-5")
     book = await reserved_for_account(
@@ -590,4 +602,6 @@ def test_a_session_close_caller_overrides_the_toss_calendar() -> None:
 
     given = fake_close
     assert session_close_for("toss_live", DAY, given) == given(DAY)
-    assert session_close_for("toss_live", DAY, us_session_close) == us_session_close(DAY)
+    assert session_close_for("toss_live", DAY, us_session_close) == us_session_close(
+        DAY
+    )

@@ -289,6 +289,8 @@ tests/services/execution_intent_gateway/test_gateway.py
 tests/services/execution_intent_gateway/test_http_route.py
 tests/services/execution_intent_gateway/test_level_plan_live_issuance.py
 tests/services/execution_intent_gateway/test_level_plan_live_route.py
+tests/services/execution_intent_gateway/test_level_plan_toss_issuance.py
+tests/services/execution_intent_gateway/test_level_plan_toss_route.py
 tests/services/execution_intent_gateway/test_live_final_fill_journal_db.py
 tests/services/execution_intent_gateway/test_upbit_invariants.py
 tests/services/execution_ledger/test_fill_event_sanitizer.py

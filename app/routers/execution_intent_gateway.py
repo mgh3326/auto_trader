@@ -63,23 +63,28 @@ from app.services.execution_intent_gateway.level_plan_funding_io import (
     KisMockCashReader,
     SqlAccountLock,
     SqlFundingRecorder,
+    TossLiveCashReader,
 )
 from app.services.execution_intent_gateway.level_plan_issue_http import (
     InvalidIssueRequest,
     IssueBody,
     IssueDeps,
     LiveIssueDeps,
+    TossLiveIssueDeps,
     VersionNotFound,
     confirm_text,
     issue_version,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    TOSS_LIVE_ACCOUNT,
     kis_live_account_ref,
     kis_mock_account_ref,
+    toss_live_account_ref,
 )
 from app.services.execution_intent_gateway.level_plan_source import (
     SqlLevelPlanSource,
     SqlLiveFacts,
+    SqlTossFacts,
 )
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import (
@@ -213,9 +218,11 @@ def get_level_plan_issue_deps(
 ) -> IssueDeps:
     """The issuer's stores, the account's cash and lock, and the gateway's cancel.
 
-    A plan row whose ``account_type`` is ``live`` is issued for ``kis_live`` with the
-    live account's own cash, lock identity and reference and the registry/rule-A
-    facts (hk 8352); every other row takes the ``kis_mock`` path as before.
+    A plan row whose ``account_type`` is ``live`` is issued for the account its
+    market names: ``us`` for ``toss_live`` (hk 8354), otherwise ``kis_live`` (hk
+    8352), each with that account's own cash, lock identity and reference and its
+    own registry/settlement facts; every other row takes the ``kis_mock`` path as
+    before.
     """
     store = SqlAlchemyGatewayStore(AsyncSessionLocal)
 
@@ -244,6 +251,18 @@ def get_level_plan_issue_deps(
             ),
             account_ref=kis_live_account_ref,
             facts=SqlLiveFacts(AsyncSessionLocal),
+        ),
+        # hk 8354: live US regular plans are issued for ``toss_live``, with the Toss
+        # account's own USD cash, lock identity and reference and its own facts.
+        toss=TossLiveIssueDeps(
+            funding=Funding(
+                cash=TossLiveCashReader(),
+                lock=SqlAccountLock(),
+                recorder=SqlFundingRecorder(AsyncSessionLocal),
+                account=TOSS_LIVE_ACCOUNT,
+            ),
+            account_ref=toss_live_account_ref,
+            facts=SqlTossFacts(AsyncSessionLocal),
         ),
     )
 

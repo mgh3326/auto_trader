@@ -674,6 +674,41 @@ hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED
   - **복구 경로와 ledger 합계 (hk 8353, hk 8351)**: 조회 창(`--lookback-days`) 밖의 오래된 의도가 여전히 미정산이면 이 CLI 는 그 주문을 `skipped / outside_lookback_window` 로 나열하고 종료 코드 1 이다(발급기·게이트웨이는 시간 제한 없이 그 주문을 미정산으로 읽으므로 조용히 잊히지 않는다). `--root-key ROOT`(반복 가능)는 창과 무관하게 그 주문 루트만 같은 증명·같은 쓰기로 처리하고, 저널의 live 주문이 아니면 `root_not_found` 로 나열한다. 사실이 이미 있는데 원장이 달라진 주문(`evidence_exists_unsettled`)은 표가 추가 전용이라 여전히 보고만 한다. 규칙 A 의 원장 쪽 합계(`kis_live_final_fill.ledger_filled_qty`)는 주문의 in-effect 행에 ROB-1379 `supersede_provisional` 을 적용한다: 같은 주문을 권위 행(`reconciler`/`manual_import`)이 덮는 websocket 행은 세지 않으므로 websocket+reconciler 로 두 번 기록된 체결도 브로커 누적과 같은 수량이고, 권위 행이 없는 websocket 행은 그대로 더한다. 발급 라운드는 한 계좌만 채운다: `Funding.account`(현금 판독기·잠금이 속한 계좌)와 다른 계좌의 요청은 `account_not_supported`, 한 호출에 사용 가능한 계좌 참조가 둘 이상이면 모두 `account_unassigned` 로 거부한다(live 의도가 다른 계좌의 현금으로 채워질 수 없다).
   - **테스트(hk 8352)**: `tests/services/execution_intent_gateway/test_level_plan_live_route.py`(live 행은 `kis_live` 로 발급, 비-live 전략·읽지 못한 레지스트리·모르는 현금·풀 수 없는 계좌 거부, 본문의 계좌 거부, kis_mock 행 불변, live 의존성 없는 라우트는 이전 동작, 서빙 라우트의 live 배선), `tests/scripts/test_kis_live_final_fill_cli.py`(미리보기는 아무것도 쓰지 않음, 완전한 조회+원장 일치일 때만 기록, 불완전·실패·모호·원장 불일치는 기록 없이 종료 코드 1, 조회 뷰는 조회 메서드만 노출). 저널 읽기 SQL 의 DB 왕복은 CI 이다(`tests/services/execution_intent_gateway/test_live_final_fill_journal_db.py`, hk 8353).
 
+**v3 의도 — level plan 발급 경로의 toss_live (hk 8354, 방향 `decision/2026-12-03/at-live-orders-by-approved-strategy`)**:
+
+레벨 플랜 `us`(정규장) 행의 `account_type=live` 표지(위 시장 데이터 계약의 `mock_only` 절)는 이 발급 경로다.
+계좌는 저장된 행의 시장이 정한다 — `account_type=live` 이고 `market='us'` 면 `toss_live`, 그 밖의 `live`
+행은 `kis_live`(hk 8352), 나머지는 `kis_mock` 그대로다. 본문은 여전히 계좌·가격·수량을 이름 붙일 수 없다.
+🔴 실계좌 브로커 호출은 없다: 이 경로는 의도를 저장할 뿐이고, 브로커에 닿는 유일한 발급기의 행위는 자기
+작업 중 `kis_mock` 주문의 취소다(Toss 주문은 취소하지 않는다).
+
+- **형태**: `TossLiveLevelPlanIntentV3`(`account=toss_live`, `venue=us`, 결속 `market=us`·`venue=US`·
+  `session=us_regular`). 🔴 `*_krw` 필드와 열은 KR 경로와 공유이고 **Toss 행에서는 단위가 USD 센트**다 —
+  계획 가격(미국 달러)에 100 을 곱해 정수 센트로 만들고, 1센트보다 작은 틱(1달러 미만 종목의 소수 틱)은
+  **반올림하지 않고 `price_not_whole_cent` 로 거부**한다. 수량은 정수 주이며 소수는 `quantity_not_whole` 이다.
+  `LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`(5,000,000)·hk 8219 stage-one 상한은 이 단위로 그대로 적용된다.
+- **세션·날짜**: 발급일은 **뉴욕 달력**의 날짜이고, 만료는 계획 만료와 **XNYS 정규장 마감**(조기 폐장 반영) 중
+  이른 값이다(`us_session_close`). KRX 달력은 Toss 발급에 쓰지 않는다(발급기가 기본 KRX 창을 받더라도
+  Toss 계좌는 XNYS 창으로 다시 판정한다).
+- **전략**: 전략 id 는 `level_plan.<rules version>` 이고 레지스트리에서 **시장 `us`** 가 `live` 일 때만
+  발급한다(`strategy_not_live`/`strategy_unavailable`). 저장 시점(`store_intent`)에 한 번 더 읽고, E1 Toss
+  게이트 `EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED` 가 정확히 `true` 가 아니면 아무것도 저장하지 않고
+  `toss_live_us_disabled` 로 답한다(200 `refused`, 503 아님). 매수만이며 감축(reduce) 행은 `side_not_supported` 다.
+- **현금**: Toss `GET /api/v1/buying-power?currency=USD` 의 `cashBuyingPower` 를 **정수 센트**로 읽는다
+  (`TossLiveCashReader`). 30초 신선도·없음·비유한·음수·1센트 미만은 0 이 아니라 unknown 이고,
+  `cash_unknown` 으로 발급하지 않는다. 쥔 금액(이전 의도)·우선순위·엄격한 중단·계좌 잠금은 hk 8027 규칙 그대로다.
+- 🔴 **이전 주문 정산은 Toss 주문 상세만 인정한다**: 같은 (계좌 참조, 종목, venue)의 이전 의도마다
+  `review.toss_live_order_ledger` 의 terminal 주문 상세(`broker_status ∈ FILLED|CANCELED|REJECTED`,
+  `filledQuantity` 판독 가능, `requires_manual_review` 아님, 로컬 상태 종결)가 그 주문 id 하나에 정확히
+  하나이고, `execution_ledger_in_effect` 가 그 주문에 부킹한 수량(ROB-1379 supersede 적용, 정수)과 정확히
+  같을 때만 정산이다. **ACK + 빈 원장은 0 이 아니다** — 아직 체결될 수 있는 주문이고 `prior_intent_unsettled`
+  로 거부한다. 상세를 읽지 못하면 `prior_order_status_unknown`(settlement_unreadable)이다. 정산된 같은 lineage
+  의 매수 체결은 새 수량에서 뺀다(음수·0 이면 `no_remaining_quantity`).
+- **게이트웨이 쪽 판정도 같은 규칙**: `SqlPlanFacts.prior_unsettled` 가 Toss 의도에 대해 위 정산 읽기를 쓰고,
+  `latest_change_seq` 는 `plan_venue='US'` 를 시장 `us` 로 읽어 superseded 판정을 KR 과 같게 한다. 아직
+  **Toss forwarder 는 게이트웨이에 배선되지 않았다**(hk 8243 이 forwarder 만 냈고 `decide` 의 live 허용도
+  KIS 전용) — 게이트가 꺼져 있으므로 저장된 Toss 의도가 전송되는 경로는 없다(후속).
+
 **v3 의도 — level plan 매수의 현금 예약과 예산 우선순위 (hk 8027, 방향 `decision/2026-12-02/sell-target-first` §6)**:
 
 hk 8004 발급기를 매수에 그대로 쓰고 둘만 더한다. 계좌·게이트·상한·`LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`·실계좌 경로는 바뀌지 않았고 주문은 여전히 `kis_mock`/KRX 한 곳이다. 순수 규칙은 `app/services/execution_intent_gateway/level_plan_funding.py`(DB·브로커·시계 없음), 잠금·현금 읽기·기록은 `level_plan_funding_io.py`, 배선은 `level_plan_issuer.issue_level_plan_intents`(요청 여러 개)와 그 한 건짜리 `issue_level_plan_intent`다. 발급기는 이제 `funding`(현금 읽기·계좌 잠금·기록기) 인자가 **필수**다 — 현금 확인 없는 발급 경로가 기본값으로 남지 않게 한다.

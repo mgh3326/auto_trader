@@ -1220,6 +1220,30 @@ def kis_live_account_ref() -> str | None:
         return None
 
 
+def toss_live_account_ref() -> str | None:
+    """The account reference a live Toss intent is issued with (hk 8354).
+
+    ``toss_live_us_forwarder.configured_account_reference`` is the function the
+    forwarder compares an order's account with at the send edge, so an intent
+    issued with this reference is the only kind that forwarder accepts. It is the
+    forwarder's own HMAC (:func:`toss_live_us_forwarder.account_reference`) of the
+    Toss client identity and the pinned account sequence. An account that cannot be
+    resolved is ``None`` (refused as ``account_unassigned``), never a guess.
+    """
+    from app.services.execution_intent_gateway.toss_live_us_forwarder import (
+        configured_account_reference,
+    )
+
+    try:
+        return configured_account_reference()
+    except Exception as exc:  # noqa: BLE001 - an unreadable account is unassigned
+        logger.warning(
+            "toss_live account reference unavailable: error_class=%s",
+            type(exc).__name__,
+        )
+        return None
+
+
 def session_close(market: str, day: date) -> tuple[str, datetime | None]:
     """``("open", close)`` for a regular session, else ``("closed"|"unknown", None)``.
 

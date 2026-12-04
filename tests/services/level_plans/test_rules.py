@@ -410,16 +410,16 @@ def test_us_plans_need_a_live_strategy_and_us_day_does_not() -> None:
     )
 
     def plan(**overrides):
-        request = dict(
-            market="us",
-            symbol="AAPL",
-            bars=bars,
-            cutoff=CUTOFF,
-            observed_at=CUTOFF,
-            expires_at=CUTOFF + timedelta(days=5),
-            watchlist=bound,
-            budget=Decimal("1000"),
-        )
+        request = {
+            "market": "us",
+            "symbol": "AAPL",
+            "bars": bars,
+            "cutoff": CUTOFF,
+            "observed_at": CUTOFF,
+            "expires_at": CUTOFF + timedelta(days=5),
+            "watchlist": bound,
+            "budget": Decimal("1000"),
+        }
         request.update(overrides)
         return rules.build_plan(_request(**request))
 
