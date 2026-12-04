@@ -59,6 +59,7 @@ class LatestMinutes(BaseModel):
     state: Literal["complete", "partial"] | None = None
     bars: list[LatestBar] = Field(default_factory=list)
     missing_minutes: int = 0
+    pending_minutes: int = 0
     remaining_start: datetime | None = None
     remaining_end: datetime | None = None
     request_id: str | None = None
