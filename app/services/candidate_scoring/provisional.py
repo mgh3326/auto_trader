@@ -396,7 +396,7 @@ async def _read_rsi_5m(
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None, int]:
     from app.services.research_candles.rsi_5m import POLICY_VERSION
 
-    await record_collection_reader_hits("kr_rsi_5m")
+    await record_collection_reader_hits("kr_rsi_5m", kind="strategy")
     params = {
         "policy_version": POLICY_VERSION,
         "symbols": sorted(symbols),
@@ -890,7 +890,7 @@ async def _read_intraday(
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None]:
     collection = _MINUTE_COLLECTIONS.get(market)
     if collection is not None:
-        await record_collection_reader_hits(collection)
+        await record_collection_reader_hits(collection, kind="strategy")
     first = await _first_minute_session(db, market, cutoff)
     denominators = (
         await _kr_references(db, cutoff, symbols, bars)

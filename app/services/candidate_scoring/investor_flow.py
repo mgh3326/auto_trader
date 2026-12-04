@@ -110,7 +110,7 @@ async def read_investor_flow(
     dict[str, Observation], dict[str, _Reason], dict[str, bool], int, date | None
 ]:
     await record_collection_reader_hits(
-        "toss_investor_ranking_snapshots", "toss_investor_ranking_rows"
+        "toss_investor_ranking_snapshots", "toss_investor_ranking_rows", kind="strategy"
     )
     start = cutoff.astimezone(_KST).replace(hour=0, minute=0, second=0, microsecond=0)
     rows = (
