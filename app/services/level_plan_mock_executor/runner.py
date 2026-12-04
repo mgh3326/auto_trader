@@ -45,7 +45,10 @@ from app.services.level_plan_mock_executor.journal import (
     strategy_for,
     validate_arm,
 )
-from app.services.level_plan_mock_executor.kis_adapter import KisMockOrderNotFound
+from app.services.level_plan_mock_executor.kis_adapter import (
+    KisMockFinalFillUnproven,
+    KisMockOrderNotFound,
+)
 from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
@@ -485,12 +488,25 @@ class Executor:
                     price=leg.price,
                     client_order_id=leg.client_order_id,
                 )
+            except KisMockFinalFillUnproven:
+                self._note_unproven_kis_fill(episode.plan, leg)
+                continue
             except NOT_FOUND_ERRORS[self.adapter.venue]:
                 if leg.status in {"sending", "uncertain"}:
                     rows = rows or await self._journal_rows()
                     await self._close_absent(leg, rows)
                 continue
             await self._save(leg.client_order_id, leg, evidence)
+
+    def _note_unproven_kis_fill(self, plan: core.PlanView, leg: core.LegView) -> None:
+        error = {
+            "symbol": plan.symbol,
+            "plan_version": plan.version,
+            "client_order_id": leg.client_order_id,
+            "error_class": KisMockFinalFillUnproven.__name__,
+        }
+        if error not in self.report.errors:
+            self.report.errors.append(error)
 
     async def _close_absent(self, leg: core.LegView, rows: list) -> None:
         row = next(r for r in rows if r.client_order_id == leg.client_order_id)
@@ -612,13 +628,17 @@ class Executor:
             if not isinstance(exc, httpx.HTTPStatusError):
                 raise
             # An already-finished order answers an error; the query below decides.
-        evidence = await self.adapter.evidence(
-            symbol=plan.symbol,
-            side=leg.side,
-            qty=leg.qty,
-            price=leg.price,
-            client_order_id=cid,
-        )
+        try:
+            evidence = await self.adapter.evidence(
+                symbol=plan.symbol,
+                side=leg.side,
+                qty=leg.qty,
+                price=leg.price,
+                client_order_id=cid,
+            )
+        except KisMockFinalFillUnproven:
+            self._note_unproven_kis_fill(plan, leg)
+            return False
         await self._save(cid, leg, evidence)
         return True
 

@@ -457,6 +457,50 @@ async def test_stop_reports_missing_target_proof_then_uses_broker_cumulative_fil
     assert venue.cancels == [order["broker_order_id"]]
 
 
+async def test_confirmed_cancel_without_final_entry_proof_keeps_stop_latched():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    order = venue.orders[entry.client_order_id]
+    venue.fill(entry.client_order_id, D("1"))
+    venue.bid = D("65000")
+    venue.cancel_order(entry.client_order_id)
+
+    final_proof = False
+
+    async def read_daily_order(symbol, row):
+        if not final_proof:
+            return []
+        return [daily_order(symbol, row, filled="1", remaining="0", average="70000")]
+
+    manager = executor(venue, recorder, batch)
+    manager.adapter = venue.adapter(read_daily_order=read_daily_order)
+    report = await manager.run()
+
+    assert report["errors"] == [
+        {
+            "symbol": SYMBOL,
+            "plan_version": entry.meta["plan_version"],
+            "client_order_id": entry.client_order_id,
+            "error_class": "KisMockFinalFillUnproven",
+        }
+    ]
+    assert recorder.rows[entry.client_order_id].status == "accepted"
+    assert recorder.rows[entry.client_order_id].meta["stop_cancel"] is True
+    assert venue.cancels == []
+    assert [sent["side"] for sent in venue.sent] == ["buy"]
+    assert order["cancel_confirmed"] is True
+
+    final_proof = True
+    await manager.run()
+    (stop,) = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert stop["client_order_id"].startswith("lpm-s0-")
+    assert stop["qty"] == D("1")
+    assert venue.cancels == []
+
+
 async def test_an_after_hours_book_starts_no_entry():
     venue, recorder = KisVenue(), FakeRecorder()
     venue.book_at = datetime(2026, 12, 4, 15, 40, tzinfo=KST)  # KRX after close

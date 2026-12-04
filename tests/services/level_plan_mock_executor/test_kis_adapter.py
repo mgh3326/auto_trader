@@ -589,26 +589,27 @@ async def test_a_broker_confirmed_cancel_requires_final_fill_evidence():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("overrides", "duplicates", "terminal_fill"),
+    ("overrides", "repeat_overrides", "terminal_fill"),
     [
-        ({}, False, D("1")),
-        ({}, True, None),
-        ({"odno": "12346"}, False, None),
-        ({"ord_dt": "20261204"}, False, None),
-        ({"pdno": "000660"}, False, None),
-        ({"sll_buy_dvsn_cd": "02"}, False, None),
-        ({"ord_qty": "4"}, False, None),
-        ({"ord_unpr": "70100"}, False, None),
-        ({"tot_ccld_qty": "2", "rjct_qty": "1"}, False, D("2")),
-        ({"rmn_qty": "2"}, False, None),
-        ({"rmn_qty": "2", "rjct_qty": "2"}, False, D("1")),
-        ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "2"}, False, D("1")),
-        ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "1"}, False, None),
-        ({"avg_prvs": "NaN"}, False, None),
+        ({}, None, D("1")),
+        ({}, {}, D("1")),
+        ({}, {"tot_ccld_qty": "2"}, None),
+        ({"odno": "12346"}, None, None),
+        ({"ord_dt": "20261204"}, None, None),
+        ({"pdno": "000660"}, None, None),
+        ({"sll_buy_dvsn_cd": "02"}, None, None),
+        ({"ord_qty": "4"}, None, None),
+        ({"ord_unpr": "70100"}, None, None),
+        ({"tot_ccld_qty": "2", "rjct_qty": "1"}, None, D("2")),
+        ({"rmn_qty": "2"}, None, None),
+        ({"rmn_qty": "2", "rjct_qty": "2"}, None, D("1")),
+        ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "2"}, None, D("1")),
+        ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "1"}, None, None),
+        ({"avg_prvs": "NaN"}, None, None),
     ],
 )
 async def test_prior_day_target_closes_only_with_order_bound_final_fill_coverage(
-    overrides, duplicates, terminal_fill
+    overrides, repeat_overrides, terminal_fill
 ):
     venue = KisVenue()
     order_day = NOW.astimezone(KST).date() - timedelta(days=1)
@@ -643,7 +644,9 @@ async def test_prior_day_target_closes_only_with_order_bound_final_fill_coverage
             "0000012345",
             order_day,
         )
-        return [snapshot, snapshot.copy()] if duplicates else [snapshot]
+        if repeat_overrides is None:
+            return [snapshot]
+        return [snapshot, snapshot | repeat_overrides]
 
     adapter = venue.adapter(read_daily_order=read_daily_order)
     request = {

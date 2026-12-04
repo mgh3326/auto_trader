@@ -559,7 +559,8 @@ class KisMockLimitAdapter:
         matched = [
             row for row in rows if str(row.get("odno", "")).lstrip("0") == order_no
         ]
-        if len(matched) != 1:
+        # Complete pagination may repeat the same history row across pages.
+        if not matched or any(row != matched[0] for row in matched[1:]):
             return None
         row = matched[0]
         if (
