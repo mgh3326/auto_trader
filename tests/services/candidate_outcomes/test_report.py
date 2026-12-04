@@ -1,5 +1,7 @@
 """The candidate section assembled from stored rows (fake database, hk 8468)."""
 
+import json
+import sys
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from decimal import Decimal
@@ -10,6 +12,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.services.candidate_outcomes import readers, report
 from app.services.level_plans.outcomes import Cohort
+from scripts import level_plan_outcomes
 from tests.services.candidate_outcomes import _fixtures as fx
 
 NOW = fx.DAY + timedelta(hours=3)
@@ -189,3 +192,44 @@ async def test_a_reduce_plan_whose_target_was_touched_is_unfilled():
 
 class AttributeRow(dict):
     __getattr__ = dict.__getitem__
+
+
+class SnapshotDb(FakeDb):
+    """Adds what the report's own read-only snapshot and cohort read use."""
+
+    def in_transaction(self):
+        return False
+
+    @asynccontextmanager
+    async def begin(self):
+        yield
+
+    async def execute(self, statement, params=None):
+        sql = str(statement)
+        if sql.startswith(("SET TRANSACTION", "SELECT set_config")):
+            return None
+        return await super().execute(statement, params)
+
+    async def scalars(self, statement, params=None):
+        return SimpleNamespace(all=lambda: [])
+
+
+def test_the_cli_prints_every_candidate(monkeypatch, capsys):
+    db = SnapshotDb(answers("buy", plan_row(), [fx.child()]), ledger=[fx.execution(10)])
+
+    @asynccontextmanager
+    async def session():
+        yield db
+
+    monkeypatch.setattr("app.core.db.AsyncSessionLocal", session)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["level_plan_outcomes", "--market", "kr", "--evaluated-at", NOW.isoformat()],
+    )
+    level_plan_outcomes.main()
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["rows"] == [] and printed["candidate_total"] == 1
+    (item,) = printed["candidates"]
+    assert item["outcome"] == "filled"
+    assert item["fill"]["price"] == "10050"
