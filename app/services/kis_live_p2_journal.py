@@ -18,8 +18,13 @@ from app.services.kis_live_p2_costs import (
     daily_loss_limit_reached,
     reserve_fill_cost,
 )
-from app.services.kis_live_p2_evidence import KST
-from app.services.kis_live_p2_limits import P2_PRICE_CAP, p2_order_quantity
+from app.services.kis_live_p2_evidence import KST, session_deadlines
+from app.services.kis_live_p2_limits import (
+    P2_ENDS,
+    P2_PRICE_CAP,
+    P2_SYMBOLS,
+    p2_order_quantity,
+)
 from app.services.kis_live_p2_resolve import (
     ALREADY_RESOLVED,
     ATTESTED_TERMINAL_SOURCE,
@@ -62,6 +67,38 @@ def payload_quantity(payload: dict[str, Any]) -> int:
 def claim_broker(payload: dict[str, Any]) -> str:
     """Broker of a claim; claims written before hk 7435 are KIS claims."""
     return payload.get("broker", "kis")
+
+
+P2_RUNNER_ORIGIN = "p2_runner"
+E1_ORIGIN = "e1"
+ORIGINS = (P2_RUNNER_ORIGIN, E1_ORIGIN)
+
+
+def claim_origin(payload: dict[str, Any]) -> str:
+    """Writer of a claim; claims without the key are P2 runner claims (hk 8457)."""
+    return payload.get("origin", P2_RUNNER_ORIGIN)
+
+
+def check_envelope(now: datetime, payload: dict[str, Any]) -> None:
+    """The P2 envelope every origin's claim must satisfy (hk 8457).
+
+    Fixed symbols, the end date, an NXT matching session and, for a buy, the
+    session's new-order window. Runs before any write.
+    """
+    if claim_origin(payload) not in ORIGINS:
+        raise ValueError("pilot claim names an unknown origin")
+    if payload.get("symbol") not in P2_SYMBOLS:
+        raise PilotJournalBlocked("symbol is outside the fixed P2 list")
+    session = payload.get("session")
+    if session not in ("nxt_pre", "nxt_after"):
+        raise ValueError("pilot claim requires an NXT matching session")
+    local = now.astimezone(KST)
+    if local.date() > P2_ENDS:
+        raise PilotJournalBlocked("P2 period has ended")
+    if payload.get("side") == "buy":
+        deadlines = session_deadlines(session, local)
+        if not deadlines.opens <= local < deadlines.new_order_cutoff:
+            raise PilotJournalBlocked("buy is outside the session new-order window")
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +230,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
                 fill.payload["fill_price"],
                 claim_broker(order),
                 payload_quantity(fill.payload),
+                claim_origin(order),
             )
         else:
             exited.add(order["entry_signal_id"])
@@ -234,6 +272,7 @@ def _check_position_admission(snapshot: PilotSnapshot, payload: dict[str, Any]) 
                 payload.get("entry_price"),
                 claim_broker(payload),
                 quantity,
+                claim_origin(payload),
             )
         ):
             raise PilotJournalBlocked("sell must match the open filled pilot entry")
@@ -350,6 +389,7 @@ class PilotJournal:
                     )
                 if not isinstance(client_order_id, str) or not client_order_id:
                     raise ValueError("Toss claim requires its clientOrderId")
+            check_envelope(now, payload)
             # The binding is per broker: each broker reaches its own account.
             if any(
                 event.kind == "claim"
