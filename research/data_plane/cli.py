@@ -26,6 +26,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from research.data_plane_registry_db import insert_partitions
 from research.us_universe.store import code_commit
 
 from .acknowledgements import (
@@ -70,7 +71,7 @@ from .health import (
     ping_url,
 )
 from .public_http import make_public_fetch
-from .registry import insert_partitions, register_root
+from .registry import register_root
 from .store import partition_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
