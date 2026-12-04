@@ -384,6 +384,40 @@ async def test_tape_view_cuts_the_ranked_list_at_the_limit(
     assert isinstance(payload["computed_at"], str)
 
 
+async def test_tape_targets_projection_matches_fillwire_decoder(
+    monkeypatch: pytest.MonkeyPatch, fresh_caches: None
+) -> None:
+    async def _fake_tape(**kwargs: Any) -> dict[str, Any]:
+        return _tape_payload(
+            [("041510", "level_plans"), ("000100", "held"), ("000900", "scoring")]
+        ) | {
+            "tape": [
+                {"symbol": "041510", "origin": "level_plans", "nxt_eligible": True},
+                {"symbol": "000100", "origin": "held", "nxt_eligible": False},
+                {"symbol": "000900", "origin": "scoring", "nxt_eligible": True},
+            ]
+        }
+
+    monkeypatch.setattr(mi, "build_tape_payload", _fake_tape)
+
+    payload = (
+        await _get(f"{_TARGETS_PATH}?market=kr&view=tape&limit=2", object())
+    ).json()
+
+    # Port of Fillwire's decodeEndpointTargets selection rules: `targets` wins;
+    # otherwise targeted_symbols is filtered by nxt_eligible when present.
+    targets = payload.get("targets")
+    if targets is None:
+        targets = payload.get("targeted_symbols")
+        nxt = set(payload.get("nxt_eligible", []))
+        if nxt:
+            targets = [symbol for symbol in targets if symbol in nxt]
+    assert payload["market"] == "kr"
+    assert payload["targeted_symbols"] == ["041510", "000100"]
+    assert payload["nxt_eligible"] == ["041510"]
+    assert targets == ["041510"]
+
+
 async def test_tape_view_defaults_to_limit_40_and_says_when_nothing_is_cut(
     monkeypatch: pytest.MonkeyPatch, fresh_caches: None
 ) -> None:
