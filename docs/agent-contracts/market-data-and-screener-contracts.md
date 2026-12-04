@@ -2496,6 +2496,80 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
   목표 우선율 분모는 터치한 플랜이다. 평균은 값이 있는 행만 사용한다. 잠정(`pending`과
   `collection_*` 사유) 행은 `counts`에만 들어가고 비율과 평균에는 들어가지 않는다.
 
+### 후보별 결과 분류와 체결 기준 수익 (hk 8468)
+
+운영자 결정 `decision/2026-12-05/at-dots-board-order-flow` 항목 5. 위 `plan-outcomes` 조회와
+`scripts.level_plan_outcomes` 에 **추가 필드만** 더한다(`rows`·`aggregate`·게이트·토큰은 그대로).
+코드는 `app/services/candidate_outcomes/`(레벨 플랜 패키지는 주문·체결 원장에 닿을 수 없어 밖에 둔다)이고
+읽기 전용이다: 플랜 코호트와 같은 `REPEATABLE READ READ ONLY` 스냅샷에서 SELECT 만 하며 주문·점수·보드
+화면을 바꾸지 않는다.
+
+- **응답**: `candidates`, `candidate_total`, `candidate_next_offset`, `candidate_counts`(결과가 null 인
+  후보는 `undetermined`), `candidate_unavailable_reason`(`cohort_too_large`: 회차 300개 또는 후보
+  2,000개 초과 / `scoring_runs_unavailable`), `candidate_sources`(원천별 `ok|unavailable`).
+  `candidate_offset`(기본 0)과 `limit` 이 후보 페이지를 나눈다. CLI 는 후보 전부를 낸다.
+- **후보 단위**: 점수 회차의 `buy`·`sell` 보드 한 행(회차, 보드, 종목, `row_kind`). 회차는 선택된 플랜
+  배치가 가리키는 회차이고, 날짜 필터는 그 날짜의 변경 트리거가 아닌 회차도 넣는다(플랜이 없는 회차도
+  보인다). 그 회차의 live 배치와 `kis_mock` 계정 배치의 플랜을 모두 읽는다. `sell` 행은 감축(`reduce`)
+  플랜, `buy` 행은 감축이 아니고 `scoring_row_kind`(없으면 `new_entry`)가 같은 플랜과 맞는다.
+- **주문 증거는 플랜 id 로만 결속한다**: 같은 (market, symbol, plan_version)을 다시 말한 플랜 행의 id 를
+  포함하되, 후보 플랜의 배치 컷오프 이후에 기록된 주문만 센다. 종목·날짜 추측 매칭은 없다. 같은 버전을
+  다시 말한 여러 후보에는 같은 주문이 함께 보인다(`evidence.ref` 가 같다). 원천: 레벨 플랜 모의 실행기
+  journal 의 진입 leg, E1 intent 의 submit child(`kis_mock`·`kis_live`·`toss_live`)와 각 주문 원장 및
+  `execution_ledger`(`execution_ledger_in_effect()`), Upbit P1 파일럿 저널(`upbit`), KIS P2 NXT
+  저널(`kr_nxt`). KIS 체결 수량은 합산하지 않는 하한(권위 누적 행 또는 가장 큰 단일 websocket 통지)이다.
+  🔴 **봉이 가격에 닿은 것은 체결이 아니다.**
+- **결과(`outcome`, 후보마다 하나)**:
+
+| 값 | 판정 | `reason` |
+|---|---|---|
+| `no_plan` | 이 행으로 만든 플랜이 없거나 watch 플랜 | `no_plan_batch`·`scoring_row_unranked`·`not_selected_for_plan`·`plan_built_from_other_row`·`plan_watch` |
+| `held` | 감축 보드의 보류 행(`long_horizon_hold`) | `hold_decision` |
+| `condition_not_met` | active 플랜, 주문 없음, 수집 연속성이 증명된 구간에서 트리거 미도달(매수 = 지정가, 감축 = 목표 고가·손절 저가; hk 7963/7974 규칙) | `window_open`·`window_expired` |
+| `unfilled` | 송신했으나 체결 증거 없음, 또는 가격은 닿았으나 주문 없음(`touch_label`="touch, not a fill") | `order_working`·`order_closed_unfilled`·`send_unresolved`·`touched_without_order` |
+| `order_refused` | 송신 전 거부 또는 접수 거절 | `refused_before_send`·`rejected_by_venue` |
+| `partially_filled` | 증명된 체결 < 그 경로의 주문 수량(경로의 가장 큰 주문) | `order_working`·`order_closed` |
+| `filled` | 증명된 체결 ≥ 그 수량 | `full_quantity` |
+| null | 저장 증거로 정할 수 없음 — 미체결·미도달로 읽지 않는다 | `collection_coverage_unproven`·`collection_gap`·`no_minute_bars`·`unreconciled_close`·`order_evidence_unavailable`·`fill_quantity_unproven` |
+
+  live 증거가 mock 보다 우선하고, 같은 등급 안에서는 `filled` > `partially_filled` > 미증명 > `unfilled` >
+  `order_refused`(동률은 기본 arm). 결속된 모든 행은 `order_rows` 에 남고 `evidence` 는 판정한 행이다.
+  주문 원천 하나라도 읽지 못하면 증명된 전량 체결 외의 주문 판정은 null(`order_evidence_unavailable`)이다.
+  `final=false` 는 이후 증거가 바꿀 수 있다는 뜻이다. 주문 저널·원장 행은 현재 상태를 읽는다 —
+  `evaluated_at` 은 시각 필터이며 과거의 저널 상태를 재생하지 않는다.
+- **체결(`fill`)**: 수량, 체결 평균가, 계획가(매수 = 매수 지정가, 감축 = 첫 체결 다리의 목표 또는 손절),
+  `fill_vs_plan_bps` = (체결가 − 계획가) / 계획가 × 10000(부호 그대로). 비용은 모든 체결에 브로커가 준
+  수수료·세금이 있으면 `recorded`, 아니면 후보 점수 왕복 bp 의 절반을 체결 금액에 곱한
+  `estimated`(`model_bps`)다.
+- **수익(`horizons`: `15m`·`1h`·`close`)**: 첫 체결 시각부터이며 체결 이후에 시작하는 온전한 1분봉만
+  쓴다. `return_pct` 는 매수 (가격−체결)/체결×100, 매도는 부호 반대. `mae_pct` 는 0 이하의 최대 불리
+  움직임이다. 종가: `kr` 15:30 단일가 봉(15:20–15:30 분은 요구하지 않음), `kr_nxt` 체결 세션의 끝, `us`
+  정규·프리 체결은 정규장 마감(조기 폐장 반영)·애프터 체결은 20:00 ET(조기 폐장일 17:00), `upbit` 다음
+  UTC 자정. 아직 끝나지 않으면 `pending`(`horizon_not_closed`), 분이 빠지거나 증명되지 않으면
+  `unavailable` + 사유(`missing_bars`·`collection_coverage_unproven`·`closing_auction_bar_missing`·
+  `no_trades_in_window`·`window_crosses_session_end`·`fill_outside_session`·`fill_time_unknown`·
+  `fill_price_unknown`·`listing_venue_unproven`·`session_calendar_unknown`·`bars_unavailable`)이며 값은
+  null 이다.
+- **시각 5개는 서로 다른 필드다**: `market_event_at`(점수 행이 사용한 요인 관측 중 가장 늦은
+  `event_at`), `first_received_at`(그 관측의 최초 수신), `decided_at`(E1 intent 생성, 없으면 플랜 배치
+  관측 시각 — `decision_basis`), `order_sent_at`(`order_sent_basis`: child 저널·모의 송신 claim·모의 저널
+  기록·파일럿 송신 진입·파일럿 claim), `filled_at`(`fill_time_basis`: `broker_fill_time`·
+  `broker_order_time`·`observed_at`). null 은 `timestamps.missing` 에 사유가 있다.
+- **못 돌린 경로(`not_run`, 송신한 주문이 없는 후보)**: `reason`·`next_condition`(다음 장에 돌 조건)·
+  `basis`·`detail`. `no_plan` 사유들, `plan_watch`, `hold_decision`, `order_refused`, `session_closed`
+  (컷오프 이후 장이 열린 적 없음), `watchlist_missing`(워치리스트에 없어 모의 전용인 플랜이고 모의
+  경로가 없음), `no_live_path`, `gate_off`, `condition_not_reached`, `no_order_recorded`. 만료한 플랜의
+  다음 조건은 `new_plan_needed` 다. 🔴 `gate_off` 의 `basis=evaluator_environment` 는 **평가한 프로세스의
+  설정**이며 그날 실행기 설정의 이력이 아니다(스위치 이름만 내고 값은 내지 않는다).
+  경로: `kr` live → E1 `kis_live`(전략 레지스트리 `live` 포함), `kr` 모의 → E1 `kis_mock`(모의 계정 매수는
+  모의 실행기도), `kr_nxt` live 고정 종목 → P2, `us` 모의 → Alpaca paper 실행기, `us` live → 없음(Toss
+  forwarder 미배선), `upbit` live KRW-BTC·KRW-ETH 매수 → P1.
+- **읽지 않는 것**: Kiwoom 모의 원장(레벨 플랜 결속 없음), `us_day`·P6(이 조회의 플랜 시장 아님),
+  `level_plan_funding_decisions` 의 현금 부족 결정(주문 원천이 아니다).
+- **테스트**: `tests/services/candidate_outcomes/`(결과별 fixture, 터치≠체결, 손 계산 수익·MAE, pending,
+  결손 분봉, 시각 5개, 못 돌린 사유, 조립·CLI; `test_readers_db.py` 는 CI),
+  `tests/contracts/test_candidate_scoring_v1_contract.py`.
+
 ### KRX 종가 결정 입력 (hk 7624)
 
 - 레벨 플랜(`kr`·`kr_nxt`), KR 후보 점수, KR 세션 재생은 15:31 KST부터 해당 세션의
