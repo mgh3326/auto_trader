@@ -689,9 +689,12 @@ hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED
   `session=us_regular`). 🔴 `*_krw` 필드와 열은 KR 경로와 공유이고 **Toss 행에서는 단위가 USD 센트**다 —
   계획 가격(미국 달러)에 100 을 곱해 정수 센트로 만들고, 1센트보다 작은 틱(1달러 미만 종목의 소수 틱)은
   **반올림하지 않고 `price_not_whole_cent` 로 거부**한다. 수량은 정수 주이며 소수는 `quantity_not_whole` 이다.
-  상한은 공유 `LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`(5,000,000) 하나뿐이고 **이 계좌에서는 그 단위가 센트**
-  라서 의도당 상한이 USD 50,000 이다. hk 8219 stage-one 상한은 KRW 크기이고 이 계좌에 적용되지 않는다 —
-  Toss 전용 상한은 아직 결정되지 않았고, 이 PR 은 그 상한을 새로 만들지 않는다(경계: caps 불변).
+  상한은 두 층이다. ① 공유 `LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`(5,000,000)이고 **이 계좌에서는 그 단위가
+  센트**라서 의도당 상한이 USD 50,000 이다. ② hk 8217 stage-one 주문당 상한을 센트로 적용한다 — 의도 하나가
+  인가할 수 있는 주문은 1,500 USD(150,000 센트)이고, 한 주문은 `floor(1,500 USD / 지정가)` 정수 주이며 지정가가
+  1,500 USD 이하이면 최소 1주다(둘 다 `max_quantity × limit_price_krw ≤ 150,000` 하나에서 나온다). 넘는 계획은
+  `stage_one_cap_exceeded` 로 거부하고 아무것도 저장하지 않는다. 같은 조건을 스키마
+  (`TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS`)와 `ck_execution_intents_v3_shape` 의 Toss 분기가 반복한다.
 - **세션·날짜**: 발급일은 **뉴욕 달력**의 날짜이고, 만료는 계획 만료와 **XNYS 정규장 마감**(조기 폐장 반영) 중
   이른 값이다(`us_session_close`). KRX 달력은 Toss 발급에 쓰지 않는다(발급기가 기본 KRX 창을 받더라도
   Toss 계좌는 XNYS 창으로 다시 판정한다).
@@ -709,6 +712,10 @@ hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED
   같을 때만 정산이다. **ACK + 빈 원장은 0 이 아니다** — 아직 체결될 수 있는 주문이고 `prior_intent_unsettled`
   로 거부한다. 상세를 읽지 못하면 `prior_order_status_unknown`(settlement_unreadable)이다. 정산된 같은 lineage
   의 매수 체결은 새 수량에서 뺀다(음수·0 이면 `no_remaining_quantity`).
+- 🔴 **커널의 신원 가드**: reconcile 커널은 가져온 상세의 `orderId` 가 그 원장 행의 브로커 주문번호와
+  **정확히 같을 때만** 증거를 쓴다. 다르거나 비어 있으면(공백 포함) 종결로 쓰지 않고, rung 을 투영하지
+  않으며, 체결을 부킹하지 않는다 — 아무것도 쓰지 않고 행을 열린 채 두어 다음 패스가 다시 조회한다.
+  저장된 스냅샷의 `orderId` 도 정산 읽기에서 같은 대조를 통과해야 한다.
 - **게이트웨이 쪽 판정도 같은 규칙**: `SqlPlanFacts.prior_unsettled` 가 Toss 의도에 대해 위 정산 읽기를 쓰고,
   `latest_change_seq` 는 `plan_venue='US'` 를 시장 `us` 로 읽어 superseded 판정을 KR 과 같게 한다. 아직
   **Toss forwarder 는 게이트웨이에 배선되지 않았다**(hk 8243 이 forwarder 만 냈고 `decide` 의 live 허용도

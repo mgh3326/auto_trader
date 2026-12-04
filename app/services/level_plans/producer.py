@@ -683,13 +683,14 @@ def _held_params(
 async def _strategy_live(db: AsyncSession, market: str) -> bool:
     """Whether this market's plan strategy is ``live`` in the registry (hk 8354).
 
-    🔴 The registry id must be the **row's** rule version, not the batch's: the
-    store writes ``trigger_rules.RULE_VERSION`` into every buy plan row
-    (``v2.derive_buy``) and the E1 issuer reads ``level_plan.<row.rule_version>``
-    from that row. Marking the batch's ``RULES_VERSION`` live would create live
-    rows the issuer rejects ``strategy_not_live``, and marking only the row's id
-    would leave the batch check mock. Both are the same executable rule, so both
-    ids are asked and the plan is live only when the row's id is among them.
+    🔴 The registry id is the **plan row's** rule version, not the batch's: the
+    store writes ``trigger_rules.RULE_VERSION`` into every buy, reduce and hold
+    plan row (``v2.derive_*``) and the E1 issuer reads exactly
+    ``level_plan.<row.rule_version>`` from that row. The batch's
+    ``vocabulary.RULES_VERSION`` is a different id and is deliberately never
+    asked: promoting only it would mark rows live that the issuer refuses
+    ``strategy_not_live``, while promoting the row's id is what lets issuance
+    follow.
 
     A market the registry cannot name, an absent view or a read failure is
     ``False``: the plans are mock levels, which is the safe direction.

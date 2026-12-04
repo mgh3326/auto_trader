@@ -152,8 +152,9 @@ _V3_LIVE_BASE_SQL = INTENT_V3_SHAPE_SQL.replace(
 #: hk 8354: the Toss US branch. Whole USD cents in the ``*_krw`` columns, a buy with
 #: its invalidation price below the limit, and the inventory range a buy leaves
 #: exactly ``[held, held + quantity]``. The notional/price ceiling is the shared
-#: ``MAX_INTENT_NOTIONAL_KRW`` (5,000,000 — USD 50,000 in this account's cents);
-#: the hk 8219 stage-one caps are KRW magnitudes and do not apply here.
+#: ``MAX_INTENT_NOTIONAL_KRW`` (5,000,000 — USD 50,000 in this account's cents) and,
+#: tighter, the hk 8217 stage-one order bound in cents (1,500 USD = 150,000): an
+#: order is floor(cap / limit) whole shares, one share only at or below the cap.
 _TOSS_LIVE_BRANCH = (
     "account = 'toss_live' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
     "AND level_plan_id IS NOT NULL AND level_plan_side = 'buy' "
@@ -162,6 +163,8 @@ _TOSS_LIVE_BRANCH = (
     "AND invalidation_price_krw IS NOT NULL "
     "AND limit_price_krw IS NOT NULL AND max_notional_krw IS NOT NULL "
     "AND max_notional_krw >= max_quantity * limit_price_krw "
+    "AND max_notional_krw <= 150000 "
+    "AND max_quantity * limit_price_krw <= 150000 "
     "AND min_position_after = position_at_authorization "
     "AND max_position_after = position_at_authorization + max_quantity"
 )
