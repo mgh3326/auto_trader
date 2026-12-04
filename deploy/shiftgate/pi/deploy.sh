@@ -56,7 +56,7 @@ usage: deploy.sh [--allow-unverified REASON] <tag>
          digest 를 직접 받지 않는다: 게이트는 태그만 받아 이미지의 SHA 를 확인한다.
   --allow-unverified REASON  CI 증거만 면제하는 기록되는 우회(이미지 고정은 그대로).
   --rollback  세 컴포넌트(at-api, at-mcp, at-upbit-ws)와 trend 쌍(있을 때)을 deployed-digest 로 수렴시키고, 이미 같으면 deployed-digest.previous 로 되돌린다.
-  환경 변수: AT_DEPLOY_GATE_PYTHON AT_DEPLOY_GATE_SCRIPT AT_FOLLOW_VERIFIED_DIGEST(follow.sh 전용) AT_SHIFTGATE_BIN AT_SHIFTGATE_CONFIG AT_SWAP_SINGLETONS AT_SWAP_TREND_PAIR AT_RUN_DIR AT_IMAGE_PRUNE_ENABLED(0 이면 오래된 이미지 정리를 끈다)
+  환경 변수: AT_DEPLOY_GATE_PYTHON AT_DEPLOY_GATE_SCRIPT AT_FOLLOW_VERIFIED_DIGEST(follow.sh 전용) AT_SHIFTGATE_BIN AT_SHIFTGATE_CONFIG AT_SWAP_SINGLETONS AT_SWAP_TREND_PAIR AT_RUN_DIR AT_IMAGE_PRUNE_ENABLED(0 이면 오래된 이미지 정리를 끈다) AT_DESKTOP_SSH_HOST(설정 시 배포 digest 동기화)
   종료 코드: 2 사용법 · 75 다른 배포가 잠금을 잡거나 롤백이 대기 중(다음 틱에 다시) · 78 게이트/설정 거부 · 그 밖은 실패한 단계의 코드(3 = shiftgate recover 필요)
 USAGE
 }
@@ -283,6 +283,43 @@ write_marker() {
     if ! mv -f "$prev_tmp" "$DEPLOYED_DIGEST_PREVIOUS_FILE"; then rm -f "$tmp" "$prev_tmp"; return 1; fi
   fi
   if ! mv -f "$tmp" "$DEPLOYED_DIGEST_FILE"; then rm -f "$tmp"; return 1; fi
+}
+
+# 데스크톱 타이머는 대체 수단으로 남는다. Pi 마커를 옮긴 뒤에만 전달하며,
+# 이 단계의 실패는 Pi 배포·롤백 결과를 바꾸지 않는다.
+sync_desktop() {
+  local ref="$1" host="${AT_DESKTOP_SSH_HOST:-}" state=ok reason="" rc timestamp tmp remote_command
+  [[ -n "$host" ]] || return 0
+  if [[ "$host" == -* ]]; then
+    state=failed
+    reason="invalid SSH host"
+  else
+    remote_command="docker pull -q '$ref' && tmp=\"\$HOME/at-run/.deployed-digest.\$\$\" && printf '%s\\n' '$ref' >\"\$tmp\" && mv -f \"\$tmp\" \"\$HOME/at-run/deployed-digest\""
+    if timeout 300 ssh "$host" "$remote_command" >/dev/null 2>&1; then
+      :
+    else
+      rc=$?
+      state=failed
+      if [[ "$rc" == 124 ]]; then
+        reason="SSH timed out after 300 seconds"
+      else
+        reason="SSH failed (exit $rc)"
+      fi
+    fi
+  fi
+  if [[ "$state" == failed ]]; then printf 'desktop: %s\n' "$reason" >&2 || true; fi
+  timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+  [[ -n "$timestamp" ]] || timestamp="unknown"
+  tmp="$(umask 077; mktemp "${RUN_DIRECTORY}/.desktop-sync-status.XXXXXX")" || {
+    printf 'desktop: could not create sync status file\n' >&2 || true
+    return 0
+  }
+  if ! printf '{"digest":"%s","status":"%s","time":"%s"}\n' "$ref" "$state" "$timestamp" >"$tmp" \
+    || ! mv -f "$tmp" "${RUN_DIRECTORY}/desktop-sync-status.json"; then
+    rm -f "$tmp" || true
+    printf 'desktop: could not write sync status file\n' >&2 || true
+  fi
+  return 0
 }
 
 # --- 오래된 이미지 정리 (hk 6437: task 934 규칙을 pi 로 이식; 규칙 정본 docs/contracts/task-934-image-prune.md)
@@ -535,6 +572,7 @@ if [[ "$ROLLBACK" == true ]]; then
     trend_step "$pending" rollback
     write_marker "$pending" || fail_stage "write deployed-digest" "$?"
     clear_pending_rollback || fail_stage "clear rollback-pending" "$?"
+    sync_desktop "$pending"
     printf 'rollback OK: %s\n' "$pending"
     exit 0
   fi
@@ -549,6 +587,7 @@ if [[ "$ROLLBACK" == true ]]; then
     trend_step "$previous" rollback
     write_marker "$previous" || fail_stage "write deployed-digest" "$?"
     clear_pending_rollback || fail_stage "clear rollback-pending" "$?"
+    sync_desktop "$previous"
     printf 'rollback OK: %s\n' "$previous"
   else
     # 핵심 컴포넌트가 마커와 다르다(중간에 끊긴 전진 배포 등). 목표를 먼저 기록해야 재시도가 롤백을 한 번 더 하지 않는다.
@@ -580,6 +619,7 @@ fi
 # 2~4. 이미 끝난 컴포넌트는 건너뛰며 이동하고, 전부 확인한 뒤에만 마커를 쓴다.
 converge "$PINNED" forward
 write_marker "$PINNED" || fail_stage "write deployed-digest" "$?"
+sync_desktop "$PINNED"
 printf 'deploy OK: %s\n' "$PINNED"
 # 5. 성공한 전진 배포가 마커를 쓴 뒤에만 오래된 이미지를 정리한다(hk 6437). 정리 실패는 배포 결과를 바꾸지 않는다.
 run_image_prune "$PINNED"
