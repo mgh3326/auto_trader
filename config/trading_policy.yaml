@@ -454,8 +454,14 @@ order_proposals:
   # as unmeasured (Toss documents DAY as cancel-at-regular-close; the post
   # session case is unknown). order.day_expiry_kst is KR-only and is NOT
   # read for Toss US. The measurement card (#908/#1032) fills it in.
+  # #1248 measurement (2026-10-05/06, hk doc research/2026-10-05/908-toss-us-premarket):
+  # Toss accepted a pre-market integer LIMIT DAY and the order lived through
+  # pre, regular and post until 08:50 KST (cancelled ~10 min before the post
+  # close). hk 8463 (2026-12-05, operator: "미국장도 실전투자 ... 애프터 장 등에서"):
+  # pre and post are opened for toss_live place proposals; every card is still
+  # approved by the operator, and the day market stays unselectable.
   approval_window:
-    toss_live_us_sessions: [regular]
+    toss_live_us_sessions: [pre, regular, post]
 
 # Raw-sector -> cluster grouping for the concentration advisory. A member matches a
 # symbol's symbol_sectors label (name_kr / name_en / source_key) when the member

@@ -239,8 +239,14 @@ _SUMMER_INSTANTS = [
 # --- A1: the default key is byte-identical to main ---------------------------
 
 
-def test_shipped_policy_key_defaults_to_regular_only():
-    assert toss_live_us_approval_sessions() == ("regular",)
+def test_shipped_policy_key_opens_pre_and_post():
+    """hk 8463: the shipped key opens Toss US pre/post for place proposals.
+
+    The code default stays regular only
+    (``test_policy_key_schema_is_closed_and_canonical``); the tests below pin
+    that default explicitly with ``_use_key`` instead of reading the YAML.
+    """
+    assert toss_live_us_approval_sessions() == ("pre", "regular", "post")
 
 
 @pytest.mark.asyncio
@@ -252,8 +258,9 @@ def test_shipped_policy_key_defaults_to_regular_only():
 async def test_default_key_decisions_equal_main_for_every_session(
     monkeypatch, now, order_type, action
 ):
-    """A1: the shipped key (no monkeypatch) decides exactly like main."""
+    """A1: the default key (regular only) decides exactly like main."""
     _use_calendar(monkeypatch, _SUMMER)
+    _use_key(monkeypatch, ("regular",))
     group = _group(order_type=order_type, action=action)
 
     new = await evaluate_approval_window(group, now=now)
@@ -274,6 +281,7 @@ async def test_default_key_decisions_equal_main_for_every_session(
 @pytest.mark.asyncio
 async def test_default_key_calendar_unavailable_equals_main(monkeypatch):
     _use_calendar(monkeypatch, None)
+    _use_key(monkeypatch, ("regular",))
     group = _group()
     now = _kst(2026, 9, 30, 17, 0, 0)
     new = await evaluate_approval_window(group, now=now)
@@ -984,6 +992,7 @@ async def test_default_key_loss_cut_exemption_is_unchanged_and_io_free(monkeypat
     # Counted, not raised: the exit session lookup is fail-open and would
     # swallow an exception, hiding the read.
     calendar_calls = _use_calendar(monkeypatch, _SUMMER)
+    _use_key(monkeypatch, ("regular",))
     item = _loss_cut_service("0.5")
     now = _kst(2026, 9, 30, 17, 0, 0)
     with_rungs = await policy.evaluate_approval_window_boundary(
