@@ -542,11 +542,16 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
 있을 때 가장 가까운 검토일이며, 없으면 `null`이다.
 
 **예정 주문·E1 요청 (보드 표시용, 읽기 전용)**: 응답에 추가형 키 세 개가 붙는다.
-`planned_orders`는 `level_plan.<rule_version>` 전략에만 읽으며, watch 사유와 같은 최신 live
+레지스트리 id 와 계획·의도가 싣는 id 가 다르므로 `plan_scope` 가 둘을 잇는다:
+`level_plan.<rule_version>` 은 그 rule version, 레지스트리 픽스처 `level-plan-v1` 과 짝 모의 arm
+`level_plan.v1.full_score`·`level_plan.v1.price_only`(hk 8225)는 `level-plan-v1`·`level-plan-v2-rule-1`
+두 rule version 의 계획을 읽는다. E1 의도는 `level_plan.*` 이면 그 id, 픽스처면
+`level_plan.level-plan-v1`·`level_plan.level-plan-v2-rule-1` 로 찾는다.
+`planned_orders`는 watch 사유와 같은 최신 live
 배치(`live_batch_predicate`, Fillwire stratrun 이 `/level-plans/v2` 로 읽는 배치)에서 그 rule
-version 의 `state='active'` 행을 최대 50개 준다(가격·수량·목표·손절·무효화·만기·venue·session·계좌
-유형). 다른 전략은 읽지 않고 `available=true` 빈 목록이다. `execution_children`는
-`review.execution_intents.strategy` 가 전략 ID인 의도와 그 `execution_child_requests` 를 LEFT JOIN
+version 들의 `state='active'` 행을 최대 50개 준다(가격·수량·목표·손절·무효화·만기·venue·session·계좌
+유형·trigger). 계획과 무관한 전략은 읽지 않고 `available=true` 빈 목록이다. `execution_children`는
+위 E1 id 의 의도와 그 `execution_child_requests` 를 LEFT JOIN
 해 최근 20행을 준다(자식 없는 의도 = 발급만 되고 미송신). `toss_live` 행은 `*_krw` 열이 USD
 센트이므로 `price_unit=usd_cents`, 나머지는 `krw` 다. stratrun shadow 결정은 stdout 에만 쓰이므로
 `stratrun_shadow_decisions` 는 빈 목록이고 `sources.stratrun_shadow_decisions` 가

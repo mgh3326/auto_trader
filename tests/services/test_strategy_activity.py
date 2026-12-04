@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 import pytest
 from alembic.script import ScriptDirectory
 
-from app.services.strategy_activity import strategy_activity
+from app.services.strategy_activity import plan_scope, strategy_activity
 from scripts.export_market_data_schema import ROOT, offline_sql
 
 pytestmark = pytest.mark.unit
@@ -305,11 +305,11 @@ async def test_planned_orders_read_the_strategy_rule_version_in_the_live_batch()
         }
     ]
     planned_sql = next(sql for sql in db.statements if "p.state = 'active'" in sql)
-    assert "p.rule_version = :rule_version" in planned_sql
+    assert "p.rule_version = ANY(CAST(:rule_versions AS text[]))" in planned_sql
     assert "params ->> 'account' IS DISTINCT FROM 'kis_mock'" in planned_sql
     assert db.parameters[db.statements.index(planned_sql)] == {
         "markets": ["kr", "kr_nxt"],
-        "rule_version": "v2",
+        "rule_versions": ["v2"],
     }
 
 
@@ -346,7 +346,10 @@ async def test_execution_children_carry_price_unit_and_shadow_decisions_report_g
         "usd_cents",
     ]
     e1_sql = next(sql for sql in db.statements if "review.execution_intents" in sql)
-    assert "WHERE i.strategy = :strategy_id" in e1_sql
+    assert "WHERE i.strategy = ANY(CAST(:strategies AS text[]))" in e1_sql
+    assert db.parameters[db.statements.index(e1_sql)] == {
+        "strategies": ["level_plan.v1"]
+    }
     assert "LEFT JOIN review.execution_child_requests c" in e1_sql
     assert "LIMIT 20" in e1_sql
     assert activity["stratrun_shadow_decisions"] == []
@@ -372,3 +375,60 @@ async def test_unreadable_execution_journal_is_reported_not_empty():
         "available": False,
         "reason": "RuntimeError",
     }
+
+
+@pytest.mark.parametrize(
+    ("strategy_id", "rule_versions", "e1_strategies"),
+    [
+        # The registry fixture names the level plan rules as a whole; plans and
+        # intents carry level_plan.<rule_version> (runbook strategy-registry.md).
+        (
+            "level-plan-v1",
+            ["level-plan-v1", "level-plan-v2-rule-1"],
+            ["level_plan.level-plan-v1", "level_plan.level-plan-v2-rule-1"],
+        ),
+        (
+            "level_plan.level-plan-v2-rule-1",
+            ["level-plan-v2-rule-1"],
+            ["level_plan.level-plan-v2-rule-1"],
+        ),
+        # Paired mock arms trade the same plans under their own id (hk 8225).
+        (
+            "level_plan.v1.full_score",
+            ["level-plan-v1", "level-plan-v2-rule-1"],
+            ["level_plan.v1.full_score"],
+        ),
+        (
+            "level_plan.v1.price_only",
+            ["level-plan-v1", "level-plan-v2-rule-1"],
+            ["level_plan.v1.price_only"],
+        ),
+        ("trend-breakout", [], ["trend-breakout"]),
+    ],
+)
+def test_plan_scope_maps_registry_ids_to_plan_rule_versions(
+    strategy_id, rule_versions, e1_strategies
+):
+    assert plan_scope(strategy_id) == (rule_versions, e1_strategies)
+
+
+@pytest.mark.asyncio
+async def test_registry_fixture_reads_the_v2_rule_plans_and_intents():
+    db = _ReadDb()
+    await strategy_activity(
+        db,
+        strategy_id="level-plan-v1",
+        stage="backtest_passed",
+        markets=["kr"],
+        history=[],
+    )
+    planned_sql = next(sql for sql in db.statements if "p.state = 'active'" in sql)
+    assert (
+        "level-plan-v2-rule-1"
+        in db.parameters[db.statements.index(planned_sql)]["rule_versions"]
+    )
+    e1_sql = next(sql for sql in db.statements if "review.execution_intents" in sql)
+    assert (
+        "level_plan.level-plan-v2-rule-1"
+        in db.parameters[db.statements.index(e1_sql)]["strategies"]
+    )

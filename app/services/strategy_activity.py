@@ -8,10 +8,15 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.level_plan_mock_executor.constants import ARMS
+from app.services.level_plans.trigger_rules import RULE_VERSION as PLAN_V2_RULE_VERSION
 from app.services.level_plans.vocabulary import (
     MARKETS,
     PLAN_STRATEGY_PREFIX,
     live_batch_predicate,
+)
+from app.services.level_plans.vocabulary import (
+    RULES_VERSION as PLAN_V1_RULE_VERSION,
 )
 
 _MARKET_PLAN_MARKETS = {
@@ -20,6 +25,31 @@ _MARKET_PLAN_MARKETS = {
     "us_day": ("us_day",),
     "upbit": ("upbit",),
 }
+
+
+#: Every rule version a level plan row is stored with.
+_PLAN_RULE_VERSIONS: tuple[str, ...] = (PLAN_V1_RULE_VERSION, PLAN_V2_RULE_VERSION)
+
+
+def plan_scope(strategy_id: str) -> tuple[list[str], list[str]]:
+    """The plan rule versions and E1 strategy ids a registry strategy covers.
+
+    Registry ids do not all equal the id plans and intents carry:
+    ``level_plan.<rule_version>`` is the id plan rows and the E1 issuer use; the
+    registry fixture ``level-plan-v1`` (runbook strategy-registry.md) names the
+    level plan rules as a whole; the paired mock arms
+    ``level_plan.v1.<arm>`` (hk 8225) trade the same plans under their own id.
+    """
+    if strategy_id == PLAN_V1_RULE_VERSION:
+        return list(_PLAN_RULE_VERSIONS), [
+            f"{PLAN_STRATEGY_PREFIX}{version}" for version in _PLAN_RULE_VERSIONS
+        ]
+    if not strategy_id.startswith(PLAN_STRATEGY_PREFIX):
+        return [], [strategy_id]
+    rest = strategy_id.removeprefix(PLAN_STRATEGY_PREFIX)
+    if rest.startswith("v1.") and rest.removeprefix("v1.") in ARMS:
+        return list(_PLAN_RULE_VERSIONS), [strategy_id]
+    return [rest], [strategy_id]
 
 
 def _plain(row: Any) -> dict[str, Any]:
@@ -182,8 +212,9 @@ async def strategy_activity(
     # the same newest live batch that Fillwire stratrun reads from
     # /trading/api/level-plans/v2. Read-only; nothing here triggers or issues.
     rule_version = strategy_id.removeprefix(PLAN_STRATEGY_PREFIX)
+    rule_versions, e1_strategies = plan_scope(strategy_id)
     planned_orders: list[dict[str, Any]] = []
-    if plan_markets and strategy_id.startswith(PLAN_STRATEGY_PREFIX):
+    if plan_markets and rule_versions:
         planned_orders, sources["planned_orders"] = await _source(
             db,
             "planned_orders",
@@ -193,12 +224,13 @@ async def strategy_activity(
                    p.price_lower, p.price_upper, p.buy_limit_price, p.quantity,
                    p.notional, p.sell_target_price, p.stop_price,
                    p.invalidation_price, p.valid_until, p.mock_only,
-                   p.trigger_kind, p.trigger_params, p.price_method, p.created_at
+                   p.trigger_kind, p.trigger_params, p.price_method,
+                   p.rule_version, p.created_at
               FROM public.level_plan_batches b
               JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
              WHERE b.market = ANY(CAST(:markets AS text[]))
                AND {live_batch_predicate("b")} AND p.state = 'active'
-               AND p.rule_version = :rule_version
+               AND p.rule_version = ANY(CAST(:rule_versions AS text[]))
                AND b.id = (SELECT latest.id FROM public.level_plan_batches latest
                             WHERE latest.market = b.market
                               AND {live_batch_predicate("latest")}
@@ -206,7 +238,7 @@ async def strategy_activity(
              ORDER BY p.market, p.symbol, p.plan_version DESC, p.id DESC
              LIMIT 50
             """,
-            {"markets": plan_markets, "rule_version": rule_version},
+            {"markets": plan_markets, "rule_versions": rule_versions},
         )
     else:
         sources["planned_orders"] = {"available": True}
@@ -228,11 +260,11 @@ async def strategy_activity(
                COALESCE(c.created_at, i.created_at) AS created_at
           FROM review.execution_intents i
           LEFT JOIN review.execution_child_requests c ON c.intent_id = i.id
-         WHERE i.strategy = :strategy_id
+         WHERE i.strategy = ANY(CAST(:strategies AS text[]))
          ORDER BY COALESCE(c.created_at, i.created_at) DESC, c.id DESC NULLS LAST
          LIMIT 20
         """,
-        params,
+        {"strategies": e1_strategies},
     )
     for row in execution_children:
         # Toss US intents keep USD cents in the *_krw columns (hk 8354).
