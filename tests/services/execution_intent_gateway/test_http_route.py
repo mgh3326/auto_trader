@@ -112,12 +112,14 @@ def test_a_body_cannot_name_an_account(extra: dict[str, Any]) -> None:
     assert h.broker.calls == []
 
 
-def test_the_served_gateway_holds_only_mock_and_kis_live_forwarders() -> None:
+def test_the_served_gateway_holds_only_mock_and_approved_live_forwarders() -> None:
     gateway = route.get_intent_gateway()
-    assert set(gateway._forwarders) == set(MOCK_ACCOUNTS) | {"kis_live"}
+    # hk 8463: toss_live joins kis_live; both stay behind their default-off switch.
+    assert set(gateway._forwarders) == set(MOCK_ACCOUNTS) | {"kis_live", "toss_live"}
+    assert gateway._toss_live_kill_switch is not None
 
 
-@pytest.mark.parametrize("account", ["upbit_live", "toss_live", "kis_us_live"])
+@pytest.mark.parametrize("account", ["upbit_live", "kis_us_live", "alpaca_paper"])
 def test_the_gateway_cannot_be_built_with_an_unapproved_live_forwarder(
     account: str,
 ) -> None:

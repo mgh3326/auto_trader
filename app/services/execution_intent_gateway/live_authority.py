@@ -11,6 +11,28 @@ KIS_LIVE_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED"
 #: hk 8354: the Toss live US switch. The forwarder (hk 8243) reads the same name,
 #: and so does the store, so an intent is never held while no path can send it.
 TOSS_LIVE_US_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED"
+#: hk 8463: the Toss US extended sessions a live E1 submit may also be sent in, as
+#: a comma list of ``pre`` and ``post``. Unset or empty is the regular session only.
+#: Any other token (``day`` included) makes the whole value invalid, which is also
+#: the regular session only: a typo never opens a session.
+TOSS_LIVE_US_SESSIONS_ENV = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_SESSIONS"
+TOSS_LIVE_US_EXTENDED_SESSIONS: frozenset[str] = frozenset({"pre", "post"})
+#: hk 8288: the NXT switch, required in addition to the KIS live one.
+KIS_LIVE_NXT_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_NXT_ENABLED"
+#: hk 8288: the reasons an NXT child is proven unsent (the claim never happened).
+KIS_LIVE_NXT_NOT_SENT_REASONS = (
+    "kis_live_nxt_disabled",
+    "pilot_killed",
+    "pilot_order_pending",
+    "pilot_daily_order_limit",
+    "pilot_daily_loss_limit",
+    "pilot_global_kill",
+    "pilot_account_binding",
+    "pilot_position_open",
+    "pilot_envelope_refused",
+    "pilot_order_terms_refused",
+    "pilot_sell_entry_mismatch",
+)
 LIVE_NOT_SENT_REASONS = frozenset(
     {
         "account_mismatch",
@@ -25,6 +47,7 @@ LIVE_NOT_SENT_REASONS = frozenset(
         "strategy_unavailable",
         "submissions_killed",
         "venue_unavailable",
+        *KIS_LIVE_NXT_NOT_SENT_REASONS,
     }
 )
 
@@ -34,9 +57,28 @@ def kis_live_enabled(environment: Mapping[str, str]) -> bool:
     return environment.get(KIS_LIVE_ENABLED_ENV) == "true"
 
 
+def kis_live_nxt_enabled(environment: Mapping[str, str]) -> bool:
+    """The NXT switch is off unless its value is exactly ``true`` (hk 8288)."""
+    return environment.get(KIS_LIVE_NXT_ENABLED_ENV) == "true"
+
+
 def toss_live_us_enabled(environment: Mapping[str, str]) -> bool:
     """The Toss live US switch: exactly ``true``, off otherwise (hk 8354)."""
     return environment.get(TOSS_LIVE_US_ENABLED_ENV) == "true"
+
+
+def toss_live_us_extended_sessions(environment: Mapping[str, str]) -> frozenset[str]:
+    """The Toss US extended sessions opened for live E1 sends (hk 8463).
+
+    Empty unless :data:`TOSS_LIVE_US_SESSIONS_ENV` lists only ``pre``/``post``.
+    """
+    raw = environment.get(TOSS_LIVE_US_SESSIONS_ENV)
+    if not raw:
+        return frozenset()
+    tokens = [token.strip() for token in raw.split(",")]
+    if any(token not in TOSS_LIVE_US_EXTENDED_SESSIONS for token in tokens):
+        return frozenset()
+    return frozenset(tokens)
 
 
 async def arm_transaction_timeouts(
@@ -153,7 +195,11 @@ class SqlStrategyReader:
         return StrategyStage(strategy_id=row[0], stage=row[1], markets=row[2])
 
     async def send_lock_still_owned(
-        self, strategy: str, *, plan_symbol: str | None = None
+        self,
+        strategy: str,
+        *,
+        plan_symbol: str | None = None,
+        plan_market: str = "kr",
     ) -> bool:
         """Check the original backend still holds the send's advisory locks."""
         if self._lock_pid is None:
@@ -172,7 +218,7 @@ class SqlStrategyReader:
                 "AND CAST(l.objid AS bigint) = "
                 "(w.plan_value & CAST(4294967295 AS bigint)))"
             )
-            params["plan_key"] = f"level-plan:kr:{plan_symbol}"
+            params["plan_key"] = f"level-plan:{plan_market}:{plan_symbol}"
         row = (
             await self._session.execute(
                 text(

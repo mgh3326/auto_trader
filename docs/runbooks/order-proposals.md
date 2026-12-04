@@ -138,7 +138,8 @@ See the full design in
   `equity_us` proposal may use. The default `[regular]` is the previous
   hardcoded regular-only window, with identical decisions and policy stamps.
   Adding `pre` and/or `post` (the operator's flip, by policy PR) opens them
-  only for LIMIT `place` proposals; MARKET, replace and cancel stay
+  only for LIMIT `place` proposals (shipped `[pre, regular, post]` since
+  hk 8463, 2026-12-05; the code default stays `[regular]`); MARKET, replace and cancel stay
   regular-only. Outside regular a rung with a `notional` (amount-based,
   Toss `orderAmount`), a fractional or non-positive quantity, or no limit
   price is refused as `DEFER_SESSION_CLOSED` with detail

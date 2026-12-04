@@ -71,7 +71,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol
 from uuid import UUID, uuid4, uuid5
@@ -1129,8 +1129,37 @@ def session_close_for(
     CLI) keeps it for every account, so the parameter stays the single seam.
     """
     if account == TOSS_LIVE_ACCOUNT and given is krx_session_close:
-        return us_session_close(day)
+        return toss_live_session_close(day)
     return given(day)
+
+
+#: hk 8463: how long after the XNYS regular close a ``post``-enabled Toss intent may
+#: still be sent: the XNYS after-hours end (16:00 -> 20:00 ET). The forwarder sends
+#: only inside the Toss calendar's own after-market window, so this is an outer bound.
+US_POST_SESSION_SPAN: Final = timedelta(hours=4)
+
+
+def toss_live_session_close(
+    day: date, environment: Mapping[str, str] | None = None
+) -> tuple[str, datetime | None]:
+    """The close bounding a live Toss US intent issued on ``day`` (hk 8354, 8463).
+
+    The XNYS regular close, or, when the operator listed ``post`` in
+    ``EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_SESSIONS``, that close plus
+    :data:`US_POST_SESSION_SPAN`. ``pre`` needs nothing here: a pre-market issue is
+    already before the regular close of the same ET day.
+    """
+    import os
+
+    from app.services.execution_intent_gateway.live_authority import (
+        toss_live_us_extended_sessions,
+    )
+
+    status, close = us_session_close(day)
+    env = os.environ if environment is None else environment
+    if close is not None and "post" in toss_live_us_extended_sessions(env):
+        return status, close + US_POST_SESSION_SPAN
+    return status, close
 
 
 class EvidenceReader(Protocol):

@@ -243,7 +243,18 @@ def test_child_guard_keeps_new_not_sent_reasons_account_scoped():
     # hk 8354 widens the guard's closed list to the Toss live gate; the newest
     # migration (and so the deployed DB) is what the code must agree with.
     guard = TOSS.GUARD_DDL[0]
-    assert set(TOSS.LIVE_NOT_SENT_REASONS) == LIVE_NOT_SENT_REASONS
+    # hk 8288 adds the KIS live NXT reasons on top; code agrees with that head.
+    nxt_spec = importlib.util.spec_from_file_location(
+        "hk8288_for_test", VERSIONS / "20261205_hk8288_kis_live_nxt.py"
+    )
+    assert nxt_spec is not None and nxt_spec.loader is not None
+    nxt = importlib.util.module_from_spec(nxt_spec)
+    nxt_spec.loader.exec_module(nxt)
+    assert set(nxt.LIVE_NOT_SENT_REASONS) == LIVE_NOT_SENT_REASONS
+    kis = _guard_clause(nxt.GUARD_DDL[0], "kis_live")
+    toss = _guard_clause(nxt.GUARD_DDL[0], "toss_live")
+    assert all(f"'{r}'" in kis for r in nxt.NXT_NOT_SENT_REASONS)
+    assert not any(f"'{r}'" in toss for r in nxt.NXT_NOT_SENT_REASONS)
     assert "intent_account = 'kis_live' AND NEW.refusal_reason NOT IN" in guard
     assert "intent_account = 'toss_live' AND NEW.refusal_reason NOT IN" in guard
     assert (

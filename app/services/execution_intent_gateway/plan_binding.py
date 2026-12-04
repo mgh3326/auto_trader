@@ -363,7 +363,8 @@ class SqlPlanGuard:
         self, session: AsyncSession, intent: IntentSnapshot, action: str
     ) -> Refusal | None:
         refusal = await decide_under_lock(session, self._facts, intent, action)
-        if refusal is not None or action == "cancel" or intent.account != "kis_live":
+        live_market = {"kis_live": "kr", "toss_live": "us"}.get(intent.account)
+        if refusal is not None or action == "cancel" or live_market is None:
             return refusal
         if intent.level_plan_id is None:
             return Refusal.STRATEGY_UNAVAILABLE
@@ -374,7 +375,9 @@ class SqlPlanGuard:
 
         try:
             live = await check_live_strategy(
-                SqlStrategyReader(session), strategy=intent.strategy, market="kr"
+                SqlStrategyReader(session),
+                strategy=intent.strategy,
+                market=live_market,
             )
         except Exception as exc:  # noqa: BLE001 - unreadable authority fails closed
             logger.error("strategy check failed: error_class=%s", type(exc).__name__)
@@ -386,7 +389,7 @@ class SqlPlanGuard:
         self, intent: IntentSnapshot, action: str
     ) -> AsyncIterator[Refusal | None]:
         async with self._session_factory() as session:
-            if intent.account == "kis_live" and action == "submit":
+            if intent.account in ("kis_live", "toss_live") and action == "submit":
                 from app.services.execution_intent_gateway.live_authority import (
                     arm_transaction_timeouts,
                 )

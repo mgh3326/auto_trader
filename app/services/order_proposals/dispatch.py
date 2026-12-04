@@ -1254,6 +1254,29 @@ async def dispatch_proposal(
                     )
                 )
                 limits = None
+        if (
+            limits is not None
+            and group.account_mode == "toss_live"
+            and group.market == "equity_us"
+            and (
+                window.evidence is None
+                or window.evidence.current_session not in ("regular", "exempt")
+            )
+        ):
+            # hk 8464: the Toss US pre/post sessions are opened for operator
+            # approval cards only. The auto lane submits before its veto card
+            # and its veto/compensation cancel ignores the window, so outside
+            # the regular session every rung is a manual card: no revalidation,
+            # no broker call. (A protective exit's ``exempt`` evidence is left
+            # to the classifier, which never auto-approves an exit intent.)
+            fallback_decisions.extend(
+                _manual_fallback_decisions(
+                    rungs=initial_rungs,
+                    reason="toss_us_extended_session_manual_only",
+                    policy_version=limits.policy_version,
+                )
+            )
+            limits = None
         if limits is not None and auto_veto_thesis_summary(group) is None:
             # This is deliberately outside the revalidation callback.  The
             # production callback consults the same gate, but this second

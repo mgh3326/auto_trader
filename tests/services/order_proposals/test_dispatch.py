@@ -1924,6 +1924,74 @@ async def test_dispatch_records_eligibility_error_without_raw_exception_detail(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["pre", "post"])
+async def test_toss_us_extended_session_is_a_manual_card_never_auto_submitted(
+    monkeypatch, db_session, session
+):
+    """hk 8464: pre/post opens operator cards only, never the auto lane."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ORDER_PROPOSALS_AUTO_APPROVE", True)
+    monkeypatch.setattr(settings, "ORDER_PROPOSALS_TOSS_LIVE_VETO_ENABLED", True)
+    monkeypatch.setattr(
+        settings, "ORDER_PROPOSALS_TELEGRAM_CHAT_ALLOWLIST_STR", CHAT_ID
+    )
+    group = await _seed_proposal(
+        db_session,
+        market="equity_us",
+        account_mode="toss_live",
+        broker_account_id=f"toss-ext-{uuid.uuid4()}",
+    )
+    now = datetime(2026, 12, 4, 22, 0, tzinfo=UTC)
+    group.valid_until = now + timedelta(days=2)
+    await db_session.commit()
+
+    async def no_freeze(self, group, *, now):
+        return None
+
+    monkeypatch.setattr(
+        OrderProposalsService, "active_toss_auto_submission_freeze", no_freeze
+    )
+
+    async def evaluator(group, *, now):
+        async def resolver(group, *, now):
+            return SubmissionSessionEvidence(
+                known=True,
+                source="test",
+                current_session=session,
+                allowed_sessions=("pre", "regular", "post"),
+                allowed_now=True,
+                allowed_until=now + timedelta(hours=1),
+            )
+
+        return await evaluate_approval_window(group, now=now, session_resolver=resolver)
+
+    async def must_not_revalidate(**_kwargs):
+        raise AssertionError("an extended-session Toss US rung must not auto-submit")
+
+    notifier = _FakeNotifier()
+    await dispatch_proposal(
+        group.proposal_id,
+        notifier=notifier,
+        now=now,
+        service_factory=_session_factory(db_session),
+        revalidate_fn=must_not_revalidate,
+        window_evaluator=evaluator,
+        now_fn=lambda: now,
+    )
+
+    refreshed, rungs = await OrderProposalsService(db_session).get_proposal(
+        group.proposal_id
+    )
+    evidence = refreshed.source_asof["auto_approve_rejections"][-1]["rungs"][0]
+    assert evidence["reason_code"] == "toss_us_extended_session_manual_only"
+    assert [rung.state for rung in rungs] == ["pending_approval"]
+    # The ordinary operator approval card goes out instead.
+    assert notifier.sent_messages
+    assert "주문 제안 승인" in notifier.sent_messages[0][0]
+
+
+@pytest.mark.asyncio
 async def test_dispatch_records_toss_freeze_without_entering_revalidation(
     monkeypatch, db_session
 ):
