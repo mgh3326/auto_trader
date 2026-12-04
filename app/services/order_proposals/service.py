@@ -480,6 +480,10 @@ def proposal_approval_block_reason(group: OrderProposal) -> str | None:
     return None
 
 
+#: hk 8469 — where a proposal's human approval card is published.
+APPROVAL_CHANNELS: frozenset[str] = frozenset({"telegram", "board"})
+
+
 def _proposal_callback_block_reason(group: OrderProposal, *, nonce: str) -> str | None:
     """Apply snapshot-independent callback blocks in stable precedence order."""
     block_reason = proposal_approval_block_reason(group)
@@ -886,9 +890,15 @@ class OrderProposalsService:
         exit_handoff_id: int | None = None,
         mandate_plan_id: int | None = None,
         tranche_index: int | None = None,
+        approval_channel: str | None = None,
     ) -> OrderProposal:
         if not rungs:
             raise ValueError("at least one rung required")
+        resolved_channel = (
+            approval_channel or settings.ORDER_PROPOSALS_DEFAULT_APPROVAL_CHANNEL
+        )
+        if resolved_channel not in APPROVAL_CHANNELS:
+            raise OrderProposalError("approval_channel_invalid")
         if exit_handoff_id is not None and (
             isinstance(exit_handoff_id, bool) or not isinstance(exit_handoff_id, int)
         ):
@@ -1167,6 +1177,8 @@ class OrderProposalsService:
             decision_id=decision_id,
             mandate_plan_id=mandate_plan_id,
             mandate_tranche_index=tranche_index,
+            # hk 8469: telegram stays NULL so its rows are unchanged.
+            approval_channel="board" if resolved_channel == "board" else None,
             lifecycle_state="proposed",
             correlation_id=correlation_id,
             valid_until=valid_until,
@@ -3036,8 +3048,14 @@ class OrderProposalsService:
         *,
         attempt_id: uuid.UUID,
         now: datetime,
+        approval_window_policy_stamp: str | None = None,
+        approval_window_day_expiry: DayExpiryExpectation | None = None,
     ) -> OrderProposalApprovalDispatchAttempt:
-        """Publish a server-local web binding inside the caller transaction."""
+        """Publish a server-local web binding inside the caller transaction.
+
+        hk 8469: a board card passes its window stamp so the approve core
+        rechecks against it, exactly as a Telegram card records it.
+        """
         self._require_timezone_aware(now)
         group = await self._repo.get_group_by_proposal_id(proposal_id, for_update=True)
         if group is None:
@@ -3091,6 +3109,24 @@ class OrderProposalsService:
             approval_dispatch_failure_code=None,
             approval_dispatch_published_at=now,
         )
+        if approval_window_policy_stamp is not None:
+            await self._repo.update_group(
+                group,
+                source_asof={
+                    **(group.source_asof or {}),
+                    "approval_sent_at": now.isoformat(),
+                    "approval_window_policy_stamp": approval_window_policy_stamp,
+                    **(
+                        {
+                            "approval_window_day_expiry": (
+                                approval_window_day_expiry.to_dict()
+                            )
+                        }
+                        if approval_window_day_expiry is not None
+                        else {}
+                    ),
+                },
+            )
         return attempt
 
     async def current_callback_envelope(

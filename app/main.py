@@ -69,6 +69,7 @@ from app.routers import (
     news_issues,
     news_radar,
     news_relevance,
+    order_approvals_board,
     order_estimation,
     order_previews,
     portfolio_actions,
@@ -284,6 +285,7 @@ def create_app() -> FastAPI:
     # LEVEL_PLANS_ENABLED is exactly true.
     app.include_router(level_plans.router)
     app.include_router(strategy_registry.router)
+    app.include_router(order_approvals_board.router)
     app.include_router(tradingview_alerts.router)
     app.include_router(benzinga_pro_ingest.router)
     app.include_router(market_calendar.router)

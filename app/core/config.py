@@ -1158,6 +1158,17 @@ class Settings(BaseSettings):
     STRATEGY_APPROVAL_TOKEN: str = ""
     STRATEGY_APPROVAL_OPERATOR_EMAILS: str = ""
 
+    # hk 8469 — board approval channel for order proposals. Default off; the
+    # router gate refuses before any database access. The token must differ
+    # from every other ``*_TOKEN`` setting. ``board`` proposals publish their
+    # approval binding without a Telegram message.
+    ORDER_APPROVAL_BOARD_ENABLED: bool = False
+    ORDER_APPROVAL_BOARD_TOKEN: str = ""
+    ORDER_APPROVAL_OPERATOR_EMAILS: str = ""
+    ORDER_PROPOSALS_DEFAULT_APPROVAL_CHANNEL: Literal["telegram", "board"] = (
+        "telegram"
+    )
+
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
     TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
@@ -1182,6 +1193,7 @@ class Settings(BaseSettings):
         "COLLECTION_STATUS_ENABLED",
         "STRATEGY_REGISTRY_READ_ENABLED",
         "STRATEGY_APPROVAL_ENABLED",
+        "ORDER_APPROVAL_BOARD_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         "LEVEL_PLANS_ENABLED",

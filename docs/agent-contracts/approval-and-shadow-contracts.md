@@ -203,6 +203,17 @@ trader.robinco.dev `/trader` 페이지의 승인/기각/손절 2클릭 버튼은
 nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 `INVEST_LOSS_CUT_APPROVAL_ENABLED` 기본 false 유지. 런북: `docs/runbooks/trader-page.md`.
 
+### 보드 승인 채널 (hk 8469)
+
+결정 `decision/2026-12-05/at-board-order-approval` 1항. 주문 제안을 Telegram 없이 board.robinco.dev 에서 승인하는 채널이다. 🔴 새 제출 경로가 아니다 — 모든 POST 는 `handle_web_approval`(Telegram 콜백·/invest 웹 승인과 같은 코어: 게시 바인딩, 단일 사용 nonce, commit lease, approval hash, 새 preview, 가드)을 부른다. 게이트·상한·손실매도 가드·자동승인 규칙은 바뀌지 않는다.
+
+- **채널 선택**: `review.order_proposals.approval_channel`(`telegram`|`board`, 마이그레이션 `20261205_hk8469_board_channel`, 추가형). `create_proposal(approval_channel=)` 이 정하고, 없으면 `ORDER_PROPOSALS_DEFAULT_APPROVAL_CHANNEL`(기본 `telegram`)이다. `telegram` 은 NULL 로 저장되어 기존 행과 같다. downgrade 는 `board` 행이 있으면 거부한다.
+- **게시**: `send_proposal_for_approval` 은 `board` 제안에 nonce·card kind(`manual`)·membership digest·valid_until 바인딩을 server-local `web` dispatch 채널로 게시하고 Telegram 메시지를 보내지 않는다(Telegram allowlist 불필요). 승인창 policy stamp 는 Telegram 카드와 같이 `source_asof` 에 남는다. `telegram` 채널의 호출 순서와 결과는 바뀌지 않는다(골든 테스트). 손절 두 번째 단계(`loss_cut_confirmation`)는 기존 웹 경로 그대로 `web` 채널에 게시된다.
+- **라우트** `/trading/api/order-approvals/`: `GET pending`(`inbox_block_reason` 이 허용하는 행, 채널 무관), `GET {id}`, `POST {id}/approve|deny|loss-cut-confirm`. 응답 행에 `nonce`(미사용일 때만)·`approval_hash`(= `approval_dispatch_membership_digest`)·`approval_channel` 이 붙는다.
+- 🔴 **게이트(모두 DB 접근 전, `AuthMiddleware`)**: `ORDER_APPROVAL_BOARD_ENABLED` 정확히 `"true"`(아니면 404) → `ORDER_APPROVAL_BOARD_TOKEN` 미설정·다른 `*_TOKEN` 설정과 같은 값·`ORDER_APPROVAL_OPERATOR_EMAILS` 에 유효한 이메일 없음이면 403 → `X-Order-Approval-Token` 불일치 401 → `X-Operator-Email` 이 정확히 한 개이고 목록에 있어야 한다(아니면 403). 세션 쿠키는 대체가 아니다.
+- **POST 본문**: GET 에서 읽은 `nonce`·`approval_hash`(손절 두 번째 단계는 첫 클릭 응답의 `confirmation_token` 도). 사용된 nonce 는 `nonce_used`, 바뀐 바인딩은 `binding_stale`, 바인딩 없음은 `binding_missing`(409), 없는 제안은 `proposal_not_found`(404) — 코어를 부르기 전에 거부한다. 승인 기록의 주체는 `board:<email>` 이다(`approved_by_channel` 은 `web`).
+- **범위 밖**: 계획에서 제안 만들기, 보드 UI, 게이트 켜기. 자동승인 veto 알림·재확인(`reconfirm`) 카드는 기존 Telegram 경로 그대로다.
+
 ### 자동승인 가격 폴백 (#1067)
 
 `toss_live` preview 의 `current_price` 가 없거나 null/blank 일 때만 자동승인

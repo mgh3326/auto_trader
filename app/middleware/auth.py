@@ -72,6 +72,7 @@ class AuthMiddleware:
     LEVEL_PLANS_PATH_PREFIX: ClassVar[str] = "/trading/api/level-plans"
     STRATEGY_REGISTRY_READ_PATH: ClassVar[str] = "/trading/api/strategy-registry/config"
     STRATEGY_LIST_PATH: ClassVar[str] = "/trading/api/strategy-registry/strategies"
+    ORDER_APPROVAL_BOARD_PATH_PREFIX: ClassVar[str] = "/trading/api/order-approvals"
     TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
     TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
     TELEGRAM_CALLBACK_PATH_PREFIX: ClassVar[str] = "/trading/api/telegram/"
@@ -262,6 +263,47 @@ class AuthMiddleware:
             )
         return None
 
+    @staticmethod
+    def _refuse_order_approval_board(request: Request) -> JSONResponse | None:
+        """hk 8469 board approval gate: before any database access."""
+        if settings.ORDER_APPROVAL_BOARD_ENABLED is not True:
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        expected = settings.ORDER_APPROVAL_BOARD_TOKEN
+        allowed = {
+            email.strip()
+            for email in settings.ORDER_APPROVAL_OPERATOR_EMAILS.split(",")
+            if re.fullmatch(r"[^\s@]+@[^\s@]+", email.strip())
+        }
+        # The board token must differ from every other configured token so no
+        # other credential can approve an order.
+        other_tokens = {
+            value
+            for name in type(settings).model_fields
+            if name.upper().endswith("TOKEN")
+            and name != "ORDER_APPROVAL_BOARD_TOKEN"
+            and isinstance(value := getattr(settings, name, None), str)
+            and value
+        }
+        if not expected.strip() or expected in other_tokens or not allowed:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Order approval board not configured"},
+            )
+        supplied = request.headers.get("X-Order-Approval-Token", "")
+        if not hmac.compare_digest(
+            supplied.encode("utf-8", "surrogateescape"),
+            expected.encode("utf-8", "surrogateescape"),
+        ):
+            return JSONResponse(
+                status_code=401, content={"detail": "Invalid order approval token"}
+            )
+        emails = request.headers.getlist("X-Operator-Email")
+        if len(emails) != 1 or emails[0] not in allowed:
+            return JSONResponse(
+                status_code=403, content={"detail": "Operator not allowed"}
+            )
+        return None
+
     async def _maybe_authenticate(
         self, request: Request, scope: Scope, is_api_request: bool
     ) -> JSONResponse | RedirectResponse | None:
@@ -275,6 +317,8 @@ class AuthMiddleware:
         route_path = get_route_path(scope)
         # These routes use machine auth even when a deployment's root path
         # overlaps a public or deprecated web prefix.
+        if route_path.startswith(self.ORDER_APPROVAL_BOARD_PATH_PREFIX):
+            return self._refuse_order_approval_board(request)
         if route_path.rstrip("/") == "/trading/api/collection-status":
             if (
                 settings.COLLECTION_STATUS_ENABLED is not True
