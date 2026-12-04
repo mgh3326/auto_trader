@@ -24,7 +24,9 @@ def test_migration_chains_from_current_head_and_is_the_only_head() -> None:
     assert directory.get_heads() == [REVISION]
 
 
-def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(monkeypatch) -> None:
+def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(
+    monkeypatch,
+) -> None:
     migration = _migration()
     upgrade = offline_sql(migration)
     with monkeypatch.context() as patch:
@@ -45,9 +47,9 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(monkey
     assert "ALTER DEFAULT PRIVILEGES" not in upgrade
     assert "ON ALL TABLES" not in upgrade
 
-    expected_grants = {
-        f"USAGE ON SCHEMA {schema}" for schema in SCHEMAS
-    } | {f"SELECT ON TABLE {table}" for table in migration.TABLES}
+    expected_grants = {f"USAGE ON SCHEMA {schema}" for schema in SCHEMAS} | {
+        f"SELECT ON TABLE {table}" for table in migration.TABLES
+    }
     grant_clauses = set(
         re.findall(
             rf"^\s*GRANT\s+(.+?)\s+TO\s+{ROLE}\s*;",
@@ -66,7 +68,9 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(monkey
         re.IGNORECASE,
     )
     assert not forbidden.search(upgrade)
-    assert forbidden.search("GRANT ALL ON ALL TABLES IN SCHEMA public TO at_research_reader;")
+    assert forbidden.search(
+        "GRANT ALL ON ALL TABLES IN SCHEMA public TO at_research_reader;"
+    )
     assert forbidden.search(
         "GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO at_research_reader;"
     )
@@ -77,9 +81,9 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(monkey
             re.MULTILINE | re.DOTALL,
         )
     )
-    expected_revokes = {
-        f"SELECT ON TABLE {table}" for table in migration.TABLES
-    } | {f"USAGE ON SCHEMA {schema}" for schema in SCHEMAS}
+    expected_revokes = {f"SELECT ON TABLE {table}" for table in migration.TABLES} | {
+        f"USAGE ON SCHEMA {schema}" for schema in SCHEMAS
+    }
     assert revoke_clauses == expected_revokes
     assert f"DROP ROLE {ROLE};" in downgrade_flat
 

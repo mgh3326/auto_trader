@@ -119,9 +119,11 @@ REVIEW_TABLES = (
     "candidate_scoring_holdings",
     "candidate_scoring_runs",
 )
-TABLES = tuple(f"research.{table}" for table in RESEARCH_TABLES) + tuple(
-    f"public.{table}" for table in PUBLIC_TABLES
-) + tuple(f"review.{table}" for table in REVIEW_TABLES)
+TABLES = (
+    tuple(f"research.{table}" for table in RESEARCH_TABLES)
+    + tuple(f"public.{table}" for table in PUBLIC_TABLES)
+    + tuple(f"review.{table}" for table in REVIEW_TABLES)
+)
 
 
 def _table_grants(*, grant: bool) -> str:
