@@ -119,6 +119,7 @@ tests/routers/test_invest_watches_router.py
 tests/routers/test_investment_snapshots_router.py
 tests/routers/test_level_plans.py
 tests/routers/test_news_relevance_auth.py
+tests/routers/test_order_approvals_board.py
 tests/routers/test_research_pipeline_router.py
 tests/routers/test_strategy_approval.py
 tests/routers/test_telegram_callback_durable_route.py

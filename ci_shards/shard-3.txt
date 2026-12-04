@@ -383,6 +383,7 @@ tests/services/order_proposals/callback_inbox/test_runtime_surface.py
 tests/services/order_proposals/test_approval_window_toss_us_extended.py
 tests/services/order_proposals/test_auto_approve_parking_allowlist.py
 tests/services/order_proposals/test_auto_digest.py
+tests/services/order_proposals/test_board_approval_channel.py
 tests/services/order_proposals/test_broker_gateway.py
 tests/services/order_proposals/test_cash_funding_service.py
 tests/services/order_proposals/test_defensive_ttl.py
