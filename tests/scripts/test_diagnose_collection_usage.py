@@ -325,10 +325,7 @@ async def test_toss_counters_follow_receipt_source_queries(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_upbit_intraday_reader_counts_crypto_minute_collection(monkeypatch):
-    calls: list[tuple[str, ...]] = []
-
-    async def capture(*names: str):
-        calls.append(names)
+    marker = AsyncMock()
 
     async def first_session(*_args):
         return None
@@ -339,7 +336,7 @@ async def test_upbit_intraday_reader_counts_crypto_minute_collection(monkeypatch
     async def no_trades(*_args, **_kwargs):
         return set()
 
-    monkeypatch.setattr(provisional, "record_collection_reader_hits", capture)
+    monkeypatch.setattr(provisional, "record_collection_reader_hits", marker)
     monkeypatch.setattr(provisional, "_first_minute_session", first_session)
     monkeypatch.setattr(provisional, "minute_prices", minute_prices)
     monkeypatch.setattr(provisional, "_trade_bars_today", no_trades)
@@ -352,7 +349,7 @@ async def test_upbit_intraday_reader_counts_crypto_minute_collection(monkeypatch
         {},
     )
 
-    assert calls == [("crypto_candles_1m",)]
+    marker.assert_awaited_once_with("crypto_candles_1m", kind="strategy")
 
 
 @pytest.mark.asyncio

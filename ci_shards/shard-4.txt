@@ -83,6 +83,7 @@ tests/research/us_universe/test_us_universe_committed.py
 tests/research/us_universe/test_us_universe_rebuild.py
 tests/research_contracts/test_strategy_ownership_manifest.py
 tests/routers/test_candidate_discovery.py
+tests/routers/test_collection_status.py
 tests/routers/test_execution_ledger_ingest_auth.py
 tests/routers/test_execution_ledger_ingest_fillwire.py
 tests/routers/test_invest_retrospectives_router.py

@@ -29,6 +29,7 @@ from app.services.candidate_scoring.ranking import (
     Candidate,
     Observation,
 )
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.daily_candles.settlement import KR_DAILY_SETTLEMENT
 from app.services.invest_momentum_events.us_sources import (
     ASSET_LEVERAGED_ETF,
@@ -598,6 +599,10 @@ async def symbols_at(
         .mappings()
         .all()
     )
+    if holdings and market in ("kr", "us", "upbit"):
+        await record_collection_reader_hits(
+            f"candidate_scoring_holdings:{market}", kind="strategy"
+        )
     coverage = _active_holdings(holdings, market, boards, add_ons)
     if market in ("kr", "us"):
         buy.update(
@@ -677,6 +682,8 @@ async def daily_bars(
     }
     statement = text(sql).bindparams(bindparam("symbols", expanding=True))
     rows = (await db.execute(statement, params)).mappings().all()
+    if rows:
+        await record_collection_reader_hits(f"{market}_candles_1d", kind="strategy")
     logs = {}
     if any(row["ingested_at"] >= known_at for row in rows):
         logs = await _bar_revisions(db, market, params)
@@ -763,6 +770,8 @@ async def _kr_inputs(
             )
         )
     ).all()
+    if flows:
+        await record_collection_reader_hits("investor_flow_snapshots", kind="strategy")
     for row in flows:
         event = equity_close("kr", row.snapshot_date)
         if row.foreign_net is not None and event is not None and event < cutoff:
@@ -829,6 +838,7 @@ async def _upbit_exclusions(
             )
         )
     ).all()
+    await record_collection_reader_hits("upbit_symbol_universe", kind="strategy")
     exclusions = {}
     for row in rows:
         observed = row.market_event_observed_at
