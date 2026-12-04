@@ -1049,6 +1049,8 @@ async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
     )
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
+    # Four cohort statements (hk 7963) plus nine candidate reads for this fixture.
+    assert len(db.statements) == 13
     assert not db.active
     body = response.json()
     validate(OUTCOMES, 200, body)
