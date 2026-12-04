@@ -209,6 +209,7 @@ collectors:
     outputs: "execution_ledger 및 대사 감사"
     tables:
       - {"name": "review.execution_ledger", "timestamp": "created_at"}
+      - {"name": "review.execution_ledger_reconcile_runs", "timestamp": null}
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/reconcile_execution_ledger.py:1"}
       - {"kind": "mcp", "evidence_path": "internal/mcp/retro.go:330"}
@@ -244,7 +245,9 @@ collectors:
     fresh_for_minutes: 2880
     verdict: KEEP
     outputs: "주문 제안·상태 및 승인 이벤트"
-    tables: []
+    tables:
+      - {"name": "review.order_proposals", "timestamp": "created_at"}
+      - {"name": "review.order_proposal_approval_events", "timestamp": "created_at"}
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/order_proposal_night_sweep.py:1"}
   - job: at-batch2-upbit-symbol-universe.yaml
@@ -365,6 +368,8 @@ collectors:
       - {"name": "review.candidate_scoring_runs", "timestamp": null}
       - {"name": "review.candidate_scoring_holdings", "timestamp": "created_at"}
       - {"name": "review.candidate_scoring_holdings_publications", "timestamp": null}
+      - {"name": "public.level_plan_batches", "timestamp": "created_at"}
+      - {"name": "public.level_plans", "timestamp": "created_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/events.go:19"}
       - {"kind": "board", "evidence_path": "internal/board/symbol_search.go:40"}
@@ -382,6 +387,8 @@ collectors:
       - {"name": "review.candidate_scoring_runs", "timestamp": null}
       - {"name": "review.candidate_scoring_holdings", "timestamp": "created_at"}
       - {"name": "review.candidate_scoring_holdings_publications", "timestamp": null}
+      - {"name": "public.level_plan_batches", "timestamp": "created_at"}
+      - {"name": "public.level_plans", "timestamp": "created_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/events.go:19"}
       - {"kind": "board", "evidence_path": "internal/board/symbol_search.go:40"}
@@ -399,6 +406,8 @@ collectors:
       - {"name": "review.candidate_scoring_runs", "timestamp": null}
       - {"name": "review.candidate_scoring_holdings", "timestamp": "created_at"}
       - {"name": "review.candidate_scoring_holdings_publications", "timestamp": null}
+      - {"name": "public.level_plan_batches", "timestamp": "created_at"}
+      - {"name": "public.level_plans", "timestamp": "created_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/events.go:19"}
       - {"kind": "board", "evidence_path": "internal/board/symbol_search.go:40"}
@@ -619,7 +628,9 @@ collectors:
     fresh_for_minutes: 240
     verdict: KEEP
     outputs: "public.level_plan_batches, level_plans"
-    tables: []
+    tables:
+      - {"name": "public.level_plan_batches", "timestamp": "created_at"}
+      - {"name": "public.level_plans", "timestamp": "created_at"}
     consumers:
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plans.go:23"}
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plan_at.go:86"}
