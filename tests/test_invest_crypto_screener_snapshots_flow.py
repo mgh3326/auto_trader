@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 _FLOW_PATH = (
     Path(__file__).resolve().parents[1]
@@ -50,6 +51,12 @@ def test_flow_is_not_registered_via_deployment_yaml() -> None:
         if yf.is_relative_to(project_root / "deploy" / "dagu"):
             continue
         content = yf.read_text()
+        if yf == project_root / "config" / "collection_registry.yaml":
+            # This inventory names the writer, but must remain data-only.
+            registry = yaml.safe_load(content)
+            assert isinstance(registry, dict) and registry.keys() == {"collectors"}
+            assert isinstance(registry["collectors"], list)
+            continue
         if "invest_crypto_screener_snapshots" in content:
             pytest.fail(
                 f"Found Prefect deployment YAML referencing the crypto snapshot flow at {yf}. "

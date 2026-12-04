@@ -23,6 +23,15 @@ HEADER = "X-Collection-Status-Token"
 NOW = datetime(2026, 12, 4, 1, tzinfo=UTC)
 
 
+def test_collection_status_token_is_filtered_from_public_access_log():
+    config = Path("Caddyfile").read_text()
+    access_log = config.split("# Access logs for this site", 1)[1]
+    assert re.search(
+        rf"format filter \{{\s+wrap json\s+request>headers>{HEADER} delete\s+\}}",
+        access_log,
+    )
+
+
 def test_collection_registry_matches_inventory():
     doc = Path("docs/research/collection-usage-inventory-2026-12-04.md")
     expected = {}
