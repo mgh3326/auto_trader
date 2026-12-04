@@ -46,6 +46,7 @@ response:
     reason: not_applicable
   data:
   - order_ref: manual_order-3f9c1a7e02b4d86e5a10
+    origin: manual
     venue: alpaca_paper_crypto
     symbol: BTC/USD
     side: buy
@@ -71,6 +72,7 @@ response:
     paired_order_ref: null
     gross_price_pnl: null
   - order_ref: manual_order-8b2e5d10c7f3a96b4e21
+    origin: manual
     venue: alpaca_paper_crypto
     symbol: BTC/USD
     side: sell

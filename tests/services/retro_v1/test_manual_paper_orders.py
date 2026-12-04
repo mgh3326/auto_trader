@@ -86,6 +86,7 @@ async def test_two_order_example_shows_both_rows_unpaired_with_fee_unverified():
     sell = row_of(response, SELL_COID)
     for row in (buy, sell):
         assert row["mode"] == "mock"
+        assert row["origin"] == "manual"
         assert row["basis"] == "recorded"
         assert row["lifecycle_state"] == "filled"
         assert row["venue"] == "alpaca_paper_crypto"
@@ -107,6 +108,21 @@ async def test_two_order_example_shows_both_rows_unpaired_with_fee_unverified():
     assert sell["requested_quantity"] == "0.123456789"
     assert sell["filled_quantity"] == "0.123456789"
     assert sell["average_fill_price"] == "64100.00000001"
+
+
+@pytest.mark.asyncio
+async def test_orb_order_row_reports_orb_origin():
+    orb = order(
+        103,
+        "orbp-20261128-QQQ-entry",
+        side="buy",
+        account_mode="alpaca_paper",
+        symbol="QQQ",
+        instrument_type="equity_us",
+    )
+    response = await read_manual_paper_orders(FakeSession({ROUTE: [orb]}))
+    validate(response, "ManualPaperOrdersResponse")
+    assert response["data"][0]["origin"] == "orb"
 
 
 @pytest.mark.asyncio
