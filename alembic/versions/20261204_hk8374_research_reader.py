@@ -260,6 +260,17 @@ def _acl(*, grant: bool) -> None:
             ) THEN
                 RAISE EXCEPTION 'Another role already holds {LOGIN_ROLE} privileges';
             END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_auth_members membership
+                JOIN pg_catalog.pg_roles login ON login.oid = membership.member
+                JOIN pg_catalog.pg_roles reader ON reader.oid = membership.roleid
+                WHERE login.rolname = '{LOGIN_ROLE}'
+                  AND reader.rolname <> '{ROLE}'
+                  AND (membership.inherit_option OR membership.set_option)
+            ) THEN
+                RAISE EXCEPTION '{LOGIN_ROLE} must not inherit or SET another role';
+            END IF;
             IF NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{LOGIN_ROLE}'
             ) THEN

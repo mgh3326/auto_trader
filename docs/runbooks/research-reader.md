@@ -7,8 +7,9 @@
 
 마이그레이션은 ACL 적용 전에 `research_reader_login` 이외의 LOGIN 역할이 이미 그룹 권한을
 상속하거나 `SET ROLE` 할 수 있으면 실패한다. `research_reader_login` 역할 자체를 상속하거나
-`SET ROLE` 할 수 있는 다른 역할이 있어도 실패한다. 관리자는 ACL 적용과 검증을 마친 뒤
-전용 로그인에만 그룹 멤버십을 부여한다.
+`SET ROLE` 할 수 있는 다른 역할이 있어도 실패한다. 로그인은 `at_research_reader` 외의 역할을
+상속하거나 `SET ROLE` 할 수 없어야 한다. 관리자는 ACL 적용과 검증을 마친 뒤 전용 로그인에만
+그룹 멤버십을 부여한다.
 
 ## 역할 및 권한 준비 (DB 관리자)
 
