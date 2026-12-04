@@ -1,14 +1,17 @@
 """hk 8211 level-plan mock executor CLI (manual, no scheduler registration).
 
 One invocation is one pass (``--once``): read the latest level-plan batch of the
-venue (``binance_spot_demo`` -> ``binance``, ``alpaca_paper`` -> ``us``),
-reconcile the mock journal with the venue, and act on each plan. ``--dry-run``
+venue (``binance_spot_demo`` -> ``binance``, ``alpaca_paper`` -> ``us``,
+``kis_mock`` -> the ``kr`` batch of the mock account), reconcile the mock journal
+with the venue, and act on each plan. ``--dry-run``
 (default) reads plans, journal and quotes and prints decisions; it writes
 nothing and sends nothing. ``--confirm`` additionally needs
 ``LEVEL_PLAN_MOCK_EXECUTOR_ENABLED="true"`` and the venue's existing gates
 (Binance spot demo, or ``MOCK_STRATEGY_US_ENABLED`` plus
 ``ALPACA_PAPER_AUTOMATED_SUBMIT_ENABLED`` with the exact paper URL and expected
-account suffixes). Every gate refuses before any DB or network access.
+account suffixes, or the KIS mock config). Every gate refuses before any DB or
+network access. The KIS mock venue only trades the KRX regular session: passes
+are skipped outside it (``--loop`` keeps running for the next session).
 """
 
 from __future__ import annotations
@@ -41,13 +44,20 @@ from app.services.level_plan_mock_executor.constants import (
     PRICE_ONLY,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
+    VENUE_KIS_MOCK,
     assert_limits_locked,
     require_executor_enabled,
+)
+from app.services.level_plan_mock_executor.kis_adapter import (
+    KST,
+    build_kis_mock_adapter,
+    krx_session,
 )
 from app.services.level_plan_mock_executor.runner import (
     Executor,
     RunAborted,
     read_binance_plans,
+    read_kis_mock_plans,
     read_us_plans,
     run_paired,
 )
@@ -71,6 +81,11 @@ async def run(
             confirm=confirm, read_only=not confirm
         )
         read_plans = read_us_plans
+    elif venue == VENUE_KIS_MOCK:
+        adapter = await build_kis_mock_adapter(
+            confirm=confirm, read_only=not confirm
+        )
+        read_plans = read_kis_mock_plans
     elif venue == VENUE_BINANCE_SPOT_DEMO:
         if arm == PRICE_ONLY:
             raise ValueError(ARMS_NOT_APPLICABLE)
@@ -107,6 +122,22 @@ def _alpaca_is_open(now: datetime | None = None) -> bool:
     return ALPACA_START <= current < ALPACA_END
 
 
+def _krx_is_open(now: datetime | None = None) -> bool:
+    """KRX regular session only; the venue never trades outside it."""
+    try:
+        return krx_session(now or datetime.now(KST)) is not None
+    except ValueError:
+        return False
+
+
+def _venue_is_open(venue: str) -> bool:
+    if venue == VENUE_ALPACA_PAPER:
+        return _alpaca_is_open()
+    if venue == VENUE_KIS_MOCK:
+        return _krx_is_open()
+    return True
+
+
 async def _wait_for_next_boundary(stop: asyncio.Event, interval: int) -> bool:
     """Wait for the next wall-clock interval boundary, or a stop signal."""
     delay = interval - (time.time() % interval)
@@ -132,7 +163,7 @@ async def run_loop(
         if os.environ.get(GATE_ENV) != "true":
             return 0
         iteration += 1
-        if venue != VENUE_ALPACA_PAPER or _alpaca_is_open():
+        if _venue_is_open(venue):
             try:
                 report = await run(confirm=confirm, venue=venue, arm=arm)
                 print(json.dumps(report, indent=2, sort_keys=True))

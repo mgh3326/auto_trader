@@ -1,0 +1,683 @@
+"""KIS official-mock (paper) KRX regular-session venue adapter (hk 8411).
+
+Third implementation of ``VenueAdapter`` behind the unchanged decision core.
+This venue executes the KR plan set of the KIS mock account:
+
+* **session** — KRX regular only (09:00-15:30 KST on an XKRX session day, the
+  calendar's own bounds). Pre-market, NXT and the after-market are never quoted
+  and never start an entry or a stop; expiry and supersede cancels still run
+  because they need no quote. The book read is ``inquire_orderbook`` on the mock
+  host with ``FID_COND_MRKT_DIV_CODE='J'`` (KRX) — never SOR/NXT — and its
+  broker timestamp is the quote's observed time, so an old book looks old.
+* **orders** — whole-share DAY limit orders, sent only through the existing
+  kis_mock order service (``order_execution._place_order_impl(is_mock=True)``).
+  That service commits the hard-rule-7 attribution signal row before the broker
+  POST and reserves the send intent; ``strategy`` is
+  ``level_plan.<rule_version>[.<arm>]`` (the journal's own strategy id), never a
+  placeholder.
+* **evidence** — a leg's fills are read from the mock order ledger row of its
+  correlation id (the client order id) and the *in-effect* ``execution_ledger``
+  rows of that order number on its KST trading day. The place response is never
+  fill evidence. No ledger row means "not proven" (``KisMockOrderNotFound``):
+  the leg stays ``sending``/``uncertain`` and is never resent.
+* **cancels** — the existing kis_mock cancel service, addressed by the ledger's
+  own broker order number.
+
+The KIS client, the order service and the database reads are imported inside
+functions: importing this module (and therefore the executor) must not load the
+broker or MCP stack. The static boundary test pins that.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from app.mcp_server.tick_size import get_tick_size_kr
+from app.services.level_plan_mock_executor.adapter import VenueRules
+from app.services.level_plan_mock_executor.constants import (
+    LOCKED_LIMITS,
+    VENUE_KIS_MOCK,
+)
+from app.services.level_plan_mock_executor.journal import leg_of_client_order_id
+from app.services.level_plans import trigger_rules
+from app.services.market_events.session_calendar import regular_session_bounds
+from app.services.mock_strategy.crypto_brokers import FillEvidence, PreDispatchRefusal
+from app.services.mock_strategy.crypto_orders import MarketRules, positive
+
+KST = ZoneInfo("Asia/Seoul")
+VENUE_LABEL = "KRX"
+SESSION_REGULAR = "krx_regular"
+#: The mock host serves the KRX orderbook under this market division code. SOR
+#: ("UN") and NXT ("NX") are deliberately not read here: this venue is KRX only.
+KRX_MARKET_CODE = "J"
+#: A quote authorizes a buy only while its exchange timestamp is this fresh (the
+#: plan's own ``max_quote_age_seconds`` is the same 5 s).
+QUOTE_MAX_AGE = timedelta(seconds=5)
+#: How long the quote that authorized a send stays valid (covers the preflight).
+AUTHORIZATION_MAX_AGE = timedelta(seconds=10)
+#: The broker stamps the book to the second; a stamp ahead of our clock stops.
+BOOK_CLOCK_SKEW = timedelta(seconds=2)
+#: ``free_balance`` sentinel: the account's KRW orderable cash.
+CASH_KRW = "cash:KRW"
+
+#: Ledger ``status``/``lifecycle_state`` values that close a leg for this venue.
+TERMINAL_LIFECYCLES = frozenset({"reconciled", "cancelled", "expired"})
+#: Closed place-path error codes that are raised before any broker send (the
+#: attribution and reservation gates run first in ``_place_order_impl``).
+PRE_SEND_REFUSALS = frozenset(
+    {
+        "attribution_required",
+        "placeholder_strategy",
+        "signal_record_unavailable",
+        "send_intent_unavailable",
+    }
+)
+
+
+class KisMockOrderNotFound(LookupError):
+    """The mock ledger has no row for this client order id (no proven order)."""
+
+
+class KisMockEvidencePending(RuntimeError):
+    """The place call returned without a provable outcome; never resent."""
+
+
+class KisMockQuoteRefused(ValueError):
+    """The KRX book cannot be a quote right now (session, staleness, shape)."""
+
+
+@dataclass(frozen=True, slots=True)
+class KisBook:
+    best_bid: Decimal | None
+    best_ask: Decimal | None
+    book_at: datetime | None
+    problem: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MockOrderRow:
+    """The one mock order ledger row of a leg, as evidence."""
+
+    broker_order_id: str
+    status: str
+    lifecycle_state: str
+    side: str
+    quantity: Decimal
+    price: Decimal
+    trade_day: date
+
+
+def _decimal(value: object) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _blank(value: object) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _levels(output: dict[str, Any], prefix: str) -> tuple[list[tuple[Decimal, Decimal]], bool]:
+    """Resting levels and whether any occupied level is malformed.
+
+    The same rule as the mandate quote reader: an unoccupied level (blank or
+    zero price *and* quantity) is skipped, any other level must carry a positive
+    price and a non-negative quantity, and a bad level fails the whole book
+    closed — skipping it would promote a deeper level to "best".
+    """
+    levels: list[tuple[Decimal, Decimal]] = []
+    for index in range(1, 11):
+        raw_price = output.get(f"{prefix}p{index}")
+        raw_quantity = output.get(f"{prefix}p_rsqn{index}")
+        if raw_quantity is None:
+            raw_quantity = output.get(f"{prefix}p{index}_rsqn")
+        price = _decimal(raw_price)
+        quantity = _decimal(raw_quantity)
+        price_empty = _blank(raw_price) or price == 0
+        quantity_empty = _blank(raw_quantity) or quantity == 0
+        if price_empty and quantity_empty:
+            continue
+        if price is None or price <= 0:
+            return levels, True
+        if quantity is None or quantity < 0:
+            return levels, True
+        if quantity == 0:
+            continue
+        levels.append((price, quantity))
+    return levels, False
+
+
+def book_time(
+    time_text: object, date_text: object, received_at: datetime
+) -> datetime | None:
+    """The broker's own book time as an aware KST datetime, or ``None``.
+
+    Without a broker date the date is the response's KST date, or the day before
+    when that would put the stamp ahead of the response. A stamp more than
+    ``BOOK_CLOCK_SKEW`` ahead of the response, or one that does not parse, is
+    unverifiable and has no book time.
+    """
+    if _blank(time_text) or received_at.utcoffset() is None:
+        return None
+    try:
+        stamp = datetime.strptime(str(time_text).strip(), "%H%M%S").time()
+        day: date | None = (
+            datetime.strptime(str(date_text).strip(), "%Y%m%d").date()
+            if not _blank(date_text)
+            else None
+        )
+    except ValueError:
+        return None
+    received_kst = received_at.astimezone(KST)
+    candidate = datetime.combine(day or received_kst.date(), stamp, tzinfo=KST)
+    if day is None and candidate > received_kst + BOOK_CLOCK_SKEW:
+        candidate -= timedelta(days=1)
+    return None if candidate > received_kst + BOOK_CLOCK_SKEW else candidate
+
+
+def parse_kis_book(output1: dict[str, Any], received_at: datetime) -> KisBook:
+    """Best bid/ask and the broker book time of one KRX orderbook reply."""
+    observed = book_time(output1.get("aspr_acpt_hour"), output1.get("stck_bsop_date"), received_at)
+    asks, ask_bad = _levels(output1, "ask")
+    bids, bid_bad = _levels(output1, "bid")
+    if ask_bad or bid_bad:
+        return KisBook(None, None, observed, "invalid_level")
+    best_ask = min((price for price, _ in asks), default=None)
+    best_bid = max((price for price, _ in bids), default=None)
+    if best_ask is None:
+        return KisBook(best_bid, None, observed, "best_ask_missing")
+    if best_bid is None:
+        return KisBook(None, best_ask, observed, "best_bid_missing")
+    if best_bid >= best_ask:
+        return KisBook(best_bid, best_ask, observed, "crossed_book")
+    if observed is None:
+        return KisBook(best_bid, best_ask, None, "no_book_time")
+    return KisBook(best_bid, best_ask, observed, None)
+
+
+def krx_session(at: datetime) -> str | None:
+    """``krx_regular`` inside the XKRX regular session, else ``None``."""
+    if at.utcoffset() is None:
+        raise ValueError("timezone-aware time required")
+    local = at.astimezone(KST)
+    bounds = regular_session_bounds("kr", local.date())
+    if bounds is None:
+        return None
+    open_utc, close_utc = bounds
+    return SESSION_REGULAR if open_utc <= at.astimezone(UTC) < close_utc else None
+
+
+def kr_tick(price: Decimal, security_type: str | None) -> Decimal:
+    """KRX tick at ``price`` (unknown classification keeps the stock table)."""
+    return Decimal(get_tick_size_kr(float(price), security_type))
+
+
+class KrxVenueRules(VenueRules):
+    """KRX rules: one-share step, price-dependent tick from the KRX table."""
+
+    def __init__(self, security_type: str | None):
+        super().__init__(
+            MarketRules(
+                step=Decimal(1),
+                min_qty=Decimal(1),
+                min_notional=Decimal(0),
+            ),
+            Decimal(1),
+        )
+        self.security_type = security_type
+
+    def price_down(self, price: Decimal) -> Decimal:
+        return _snap_kr(price, self.security_type, ROUND_FLOOR)
+
+    def price_up(self, price: Decimal) -> Decimal:
+        return _snap_kr(price, self.security_type, ROUND_CEILING)
+
+
+def _snap_kr(price: Decimal, security_type: str | None, rounding: str) -> Decimal:
+    price = positive(price)
+    tick = kr_tick(price, security_type)
+    return positive((price / tick).to_integral_value(rounding=rounding) * tick)
+
+
+def build_reason(leg: str) -> str:
+    return f"level_plan_mock:{leg}"
+
+
+class KisMockLimitAdapter:
+    """KRX DAY limit orders over the gated KIS mock order service."""
+
+    venue = VENUE_KIS_MOCK
+    quote_session = SESSION_REGULAR
+    quote_venue = VENUE_LABEL
+    #: The journal id carries the mock account reference, so another mock
+    #: account can never derive, claim or resume this account's rows.
+    bind_account_to_client_id = True
+    #: Raised only before the POST boundary; the runner records it as a proven
+    #: no-order outcome, never as an ambiguous send.
+    pre_dispatch_refusal_types = (PreDispatchRefusal,)
+    #: Per-order entry cap in KRW (see ``constants.LOCKED_LIMITS``).
+    max_entry_notional = LOCKED_LIMITS["max_order_notional_krw"]
+
+    def __init__(
+        self,
+        *,
+        account_ref: str,
+        read_book: Callable[[str], Awaitable[dict[str, Any]]],
+        read_security_type: Callable[[str], Awaitable[str | None]],
+        place: Callable[..., Awaitable[dict[str, Any]]],
+        cancel: Callable[..., Awaitable[dict[str, Any]]],
+        read_order: Callable[[str], Awaitable[MockOrderRow | None]],
+        read_filled: Callable[[MockOrderRow], Awaitable[tuple[Decimal, Decimal | None]]],
+        gates: Callable[[], None],
+        clock: Callable[[], datetime] | None = None,
+        aclose: Callable[[], Awaitable[None]] | None = None,
+    ):
+        self.account_ref = account_ref
+        self._read_book = read_book
+        self._read_security_type = read_security_type
+        self._place = place
+        self._cancel = cancel
+        self._read_order = read_order
+        self._read_filled = read_filled
+        self._gates = gates
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._aclose = aclose
+        #: symbol -> fetched_at of the last quote that authorized a send.
+        self._authorized: dict[str, datetime] = {}
+
+    # ----- reads --------------------------------------------------------
+    async def rules(self, symbol: str) -> VenueRules:
+        return KrxVenueRules(await self._read_security_type(symbol))
+
+    async def quote(self, symbol: str) -> trigger_rules.Quote:
+        # A failed or unusable read must never leave an earlier authorization.
+        self._authorized.pop(symbol, None)
+        output = await self._read_book(symbol)
+        received = self._clock()
+        book = parse_kis_book(output, received)
+        if book.problem is not None:
+            raise KisMockQuoteRefused(book.problem)
+        assert book.book_at is not None
+        if krx_session(book.book_at) != SESSION_REGULAR:
+            raise KisMockQuoteRefused("krx_session_closed")
+        age = received - book.book_at
+        if timedelta(0) <= age <= QUOTE_MAX_AGE:
+            self._authorized[symbol] = received
+        return trigger_rules.Quote(
+            session=SESSION_REGULAR,
+            venue=VENUE_LABEL,
+            observed_at=book.book_at,
+            best_bid=book.best_bid,
+            best_ask=book.best_ask,
+            bid_depth=None,
+        )
+
+    async def free_balance(self, asset: str) -> Decimal:
+        raise ValueError("only the order service reads KRW buying power")
+
+    def _authorization_problem(self, symbol: str, *, check_age: bool) -> str | None:
+        read = self._authorized.get(symbol)
+        if read is None:
+            return "no_authorizing_quote"
+        now = self._clock()
+        if krx_session(now) != SESSION_REGULAR:
+            return "session_changed_since_quote"
+        if check_age and not timedelta(0) <= now - read <= AUTHORIZATION_MAX_AGE:
+            return "quote_authorization_expired"
+        return None
+
+    async def send_preflight(
+        self, symbol: str, side: str, qty: Decimal, price: Decimal, client_order_id: str
+    ) -> str | None:
+        """Typed no-POST refusal reason; ``None`` when the order may be sent."""
+        try:
+            self._gates()
+        except PreDispatchRefusal:
+            return "kis_mock_gates_off"
+        if krx_session(self._clock()) != SESSION_REGULAR:
+            return "krx_session_closed"
+        if side == "buy":
+            # last: the reads above may take seconds, so judge the authorization
+            # after them.
+            return self._authorization_problem(symbol, check_age=True)
+        return None
+
+    # ----- orders -------------------------------------------------------
+    async def place_limit(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        qty: Decimal,
+        price: Decimal,
+        client_order_id: str,
+        confirm: bool,
+        strategy: str | None = None,
+    ) -> FillEvidence:
+        self._gates()
+        if confirm is not True:
+            raise PreDispatchRefusal("confirm=True required")
+        if qty != qty.to_integral_value():
+            raise PreDispatchRefusal("whole shares required")
+        if not strategy or not strategy.startswith("level_plan."):
+            raise PreDispatchRefusal("attribution strategy required")
+        if krx_session(self._clock()) != SESSION_REGULAR:
+            raise PreDispatchRefusal("krx_session_closed")
+        if side == "buy":
+            problem = self._authorization_problem(symbol, check_age=False)
+            if problem is not None:
+                raise PreDispatchRefusal(problem)
+        leg = leg_of_client_order_id(client_order_id)
+        result = await self._place(
+            symbol=symbol,
+            side=side,
+            qty=qty,
+            price=price,
+            client_order_id=client_order_id,
+            strategy=strategy,
+            reason=build_reason(leg),
+            pre_send_hook=self._pre_send_hook,
+        )
+        if not isinstance(result, dict):
+            raise KisMockEvidencePending("place returned no result")
+        if result.get("success") is False:
+            code = str(result.get("error_code") or "")
+            if code in PRE_SEND_REFUSALS:
+                raise PreDispatchRefusal(code)
+            # A refused-looking answer is not proof that no order exists (a
+            # broker failure after the POST is reported the same way).
+            raise KisMockEvidencePending(code or "place_failed")
+        return await self.evidence(
+            symbol=symbol,
+            side=side,
+            qty=qty,
+            price=price,
+            client_order_id=client_order_id,
+        )
+
+    async def _pre_send_hook(self) -> None:
+        """Runs immediately before every broker POST attempt of the service."""
+        self._gates()
+        if krx_session(self._clock()) != SESSION_REGULAR:
+            raise PreDispatchRefusal("krx_session_closed")
+
+    async def evidence(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        qty: Decimal,
+        price: Decimal,
+        client_order_id: str,
+    ) -> FillEvidence:
+        row = await self._read_order(client_order_id)
+        if row is None:
+            raise KisMockOrderNotFound(client_order_id)
+        if row.side != side or row.quantity != qty or row.price != price:
+            raise ValueError("broker order identity mismatch")
+        filled, average = await self._read_filled(row)
+        if not filled.is_finite() or filled < 0 or filled > qty:
+            raise ValueError("invalid broker fill quantity")
+        if row.status == "rejected":
+            status, terminal = "REJECTED", True
+        elif row.lifecycle_state in TERMINAL_LIFECYCLES:
+            terminal = True
+            if filled == qty:
+                status = "FILLED"
+            elif row.lifecycle_state == "expired":
+                status = "EXPIRED"
+            else:
+                status = "CANCELED"
+        else:
+            terminal = False
+            status = "PARTIALLY_FILLED" if filled > 0 else "ACCEPTED"
+        if status == "FILLED" and filled != qty:
+            raise ValueError("incomplete filled response")
+        return FillEvidence(
+            row.broker_order_id,
+            status,
+            filled,
+            average if filled else None,
+            terminal,
+            held_qty=filled,
+        )
+
+    async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:
+        self._gates()
+        if confirm is not True:
+            raise PreDispatchRefusal("confirm=True required")
+        row = await self._read_order(client_order_id)
+        if row is None:
+            raise KisMockOrderNotFound(client_order_id)
+        await self._cancel(
+            order_no=row.broker_order_id,
+            symbol=symbol,
+        )
+
+    async def confirm_absence(
+        self, order: Any, *, window_start: datetime, other_order_ids: frozenset[str]
+    ) -> bool:
+        """Never proven from the journal: a missing ledger row is not "no order"."""
+        return False
+
+    async def aclose(self) -> None:
+        if self._aclose is not None:
+            await self._aclose()
+
+
+# ---------------------------------------------------------------------------
+# Production seams (imported here so module import stays light)
+# ---------------------------------------------------------------------------
+
+
+def require_kis_mock_enabled() -> None:
+    """The existing KIS mock config gate, fail-closed before any DB or network."""
+    from app.core.config import validate_kis_mock_config
+
+    if validate_kis_mock_config():
+        raise PreDispatchRefusal("kis_mock_gates_off")
+
+
+async def place_via_mock_service(
+    *,
+    symbol: str,
+    side: str,
+    qty: Decimal,
+    price: Decimal,
+    client_order_id: str,
+    strategy: str,
+    reason: str,
+    pre_send_hook: Callable[[], Awaitable[None]],
+) -> dict[str, Any]:
+    """The one send path: the existing kis_mock place service (hard-rule 7)."""
+    from app.mcp_server.tooling.order_execution import _place_order_impl
+
+    return await _place_order_impl(
+        symbol=symbol,
+        side=side,  # type: ignore[arg-type]
+        market="kr",
+        order_type="limit",
+        quantity=float(qty),
+        price=float(price),
+        dry_run=False,
+        is_mock=True,
+        reason=reason,
+        strategy=strategy,
+        correlation_id=client_order_id,
+        rung=client_order_id,
+        client_order_id=client_order_id,
+        pre_send_hook=pre_send_hook,
+    )
+
+
+async def cancel_via_mock_service(*, order_no: str, symbol: str) -> dict[str, Any]:
+    from app.mcp_server.tooling.orders_modify_cancel import cancel_order_impl
+
+    return await cancel_order_impl(
+        order_id=order_no, symbol=symbol, market="kr", is_mock=True
+    )
+
+
+async def read_mock_order(client_order_id: str) -> MockOrderRow | None:
+    """The mock order ledger row of this leg (newest row for the correlation id)."""
+    from sqlalchemy import select
+
+    from app.core.db import AsyncSessionLocal
+    from app.models.review import KISMockOrderLedger
+
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                select(KISMockOrderLedger)
+                .where(
+                    KISMockOrderLedger.account_mode == "kis_mock",
+                    KISMockOrderLedger.correlation_id == client_order_id,
+                )
+                .order_by(KISMockOrderLedger.id.desc())
+                .limit(1)
+            )
+        ).scalars().first()
+    if row is None or not row.order_no:
+        return None
+    return MockOrderRow(
+        broker_order_id=str(row.order_no),
+        status=str(row.status),
+        lifecycle_state=str(row.lifecycle_state),
+        side=str(row.side),
+        quantity=Decimal(str(row.quantity)),
+        price=Decimal(str(row.price)),
+        trade_day=row.trade_date.astimezone(KST).date(),
+    )
+
+
+async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None]:
+    """In-effect recorded fill quantity and average price of the order."""
+    from sqlalchemy import func, select
+
+    from app.core.db import AsyncSessionLocal
+    from app.models.execution_ledger import (
+        ExecutionLedger,
+        execution_ledger_in_effect,
+    )
+
+    day_start = datetime.combine(order.trade_day, time.min, tzinfo=KST)
+    order_key = order.broker_order_id.strip().lstrip("0") or "0"
+    async with AsyncSessionLocal() as db:
+        quantity, notional = (
+            await db.execute(
+                select(
+                    func.coalesce(func.sum(ExecutionLedger.filled_qty), 0),
+                    func.coalesce(
+                        func.sum(ExecutionLedger.filled_qty * ExecutionLedger.filled_price),
+                        0,
+                    ),
+                ).where(
+                    ExecutionLedger.broker == "kis",
+                    ExecutionLedger.account_mode == "mock",
+                    ExecutionLedger.instrument_type == "equity_kr",
+                    ExecutionLedger.currency == "KRW",
+                    ExecutionLedger.filled_at >= day_start,
+                    ExecutionLedger.filled_at < day_start + timedelta(days=1),
+                    func.ltrim(ExecutionLedger.broker_order_id, "0") == order_key,
+                    execution_ledger_in_effect(),
+                )
+            )
+        ).one()
+    filled = Decimal(str(quantity or 0))
+    if filled <= 0:
+        return Decimal(0), None
+    return filled, Decimal(str(notional)) / filled
+
+
+class _KisMockReads:
+    """Lazy mock-host KIS client for the book and the security classification."""
+
+    def __init__(self) -> None:
+        self._client: Any = None
+
+    def _connected(self):
+        if self._client is None:
+            from app.services.brokers.kis.client import KISClient
+
+            self._client = KISClient(is_mock=True)
+        return self._client
+
+    async def book(self, symbol: str) -> dict[str, Any]:
+        return await self._connected().inquire_orderbook(symbol, KRX_MARKET_CODE)
+
+    async def security_type(self, symbol: str) -> str | None:
+        from app.services.kr_symbol_universe_service import get_kr_security_type
+
+        return await get_kr_security_type(symbol)
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.close()
+            self._client = None
+
+
+def mock_account_ref() -> str:
+    """Journal account reference of the configured KIS mock account."""
+    from app.core.config import settings
+    from app.services.mandate.account_ref import derive_account_ref
+
+    identifier = getattr(settings, "kis_mock_account_no", None)
+    reference = derive_account_ref(
+        "kis_mock", str(identifier or ""), secret=settings.SECRET_KEY
+    )
+    if reference is None:
+        raise ValueError("kis mock account cannot be identified")
+    return reference
+
+
+async def build_kis_mock_adapter(*, confirm: bool, read_only: bool) -> KisMockLimitAdapter:
+    """Gated adapter: the KIS mock config gate refuses before any network access.
+
+    The gate is required for a dry run too, like the other two venues.
+    """
+    del read_only  # the same read-only client serves both modes
+    require_kis_mock_enabled()
+    reads = _KisMockReads()
+
+    def gates() -> None:
+        require_kis_mock_enabled()
+        if not confirm:
+            raise PreDispatchRefusal("confirm=True required")
+
+    return KisMockLimitAdapter(
+        account_ref=mock_account_ref(),
+        read_book=reads.book,
+        read_security_type=reads.security_type,
+        place=place_via_mock_service,
+        cancel=cancel_via_mock_service,
+        read_order=read_mock_order,
+        read_filled=read_mock_filled,
+        gates=gates,
+        aclose=reads.aclose,
+    )
+
+
+__all__ = [
+    "KisBook",
+    "KisMockEvidencePending",
+    "KisMockLimitAdapter",
+    "KisMockOrderNotFound",
+    "KisMockQuoteRefused",
+    "KrxVenueRules",
+    "MockOrderRow",
+    "build_kis_mock_adapter",
+    "build_reason",
+    "book_time",
+    "kr_tick",
+    "krx_session",
+    "parse_kis_book",
+]

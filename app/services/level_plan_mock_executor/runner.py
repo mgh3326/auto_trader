@@ -26,19 +26,24 @@ from app.services.level_plan_mock_executor.constants import (
     ARMS,
     FULL_SCORE,
     LOCKED_LIMITS,
+    PLAN_ACCOUNT_KIS_MOCK,
     PLAN_MARKET_BINANCE,
+    PLAN_MARKET_KR,
     PLAN_MARKET_US,
     PRICE_ONLY,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
+    VENUE_KIS_MOCK,
     assert_limits_locked,
     require_executor_enabled,
 )
+from app.services.level_plan_mock_executor.kis_adapter import KisMockOrderNotFound
 from app.services.level_plan_mock_executor.journal import (
     build_episodes,
     client_order_id,
     is_executor_leg,
     leg_intent,
+    strategy_for,
     validate_arm,
 )
 from app.services.level_plan_mock_executor.ranking import price_only_ranks
@@ -57,6 +62,7 @@ PlanReader = Callable[[], Awaitable["dict | None"]]
 NOT_FOUND_ERRORS: dict[str, tuple[type[Exception], ...]] = {
     VENUE_BINANCE_SPOT_DEMO: (BinanceDemoOrderNotFound,),
     VENUE_ALPACA_PAPER: (AlpacaPaperOrderNotFound,),
+    VENUE_KIS_MOCK: (KisMockOrderNotFound,),
 }
 
 
@@ -153,6 +159,15 @@ async def read_us_plans() -> dict | None:
     return await _read_plans(PLAN_MARKET_US)
 
 
+async def read_kis_mock_plans() -> dict | None:
+    """Latest ``kr`` plan batch built for the KIS mock account (read-only)."""
+    from app.core.db import AsyncSessionLocal
+    from app.services.level_plans.service import read_account_v2
+
+    async with AsyncSessionLocal() as session:
+        return await read_account_v2(session, PLAN_MARKET_KR, PLAN_ACCOUNT_KIS_MOCK)
+
+
 def _leg_status(evidence: Any) -> str:
     if evidence.terminal:
         if evidence.filled_qty:
@@ -202,6 +217,11 @@ class Executor:
         self._clock = clock or (lambda: datetime.now(UTC))
         self.report = RunReport(mode="dry_run" if dry_run else "confirm")
         self._rules: dict[str, VenueRules] = {}
+        #: Per-order entry cap in the plan's quote currency (A KRW venue states
+        #: its own cap; every other venue keeps the locked USDT figure).
+        self._notional_cap = getattr(
+            adapter, "max_entry_notional", LOCKED_LIMITS["max_order_notional_usdt"]
+        )
 
     # ----- plumbing -----------------------------------------------------
     def _now(self) -> datetime:
@@ -416,6 +436,7 @@ class Executor:
                     and core.order_style(origin.market, origin.symbol, origin.version)
                     == "marketable"
                 ),
+                notional_cap=self._notional_cap,
             )
             if not decision.actions:
                 self._note(episode.plan, "-", "hold", reason=decision.reason)
@@ -481,8 +502,12 @@ class Executor:
         ):
             if self.adapter.venue == VENUE_ALPACA_PAPER:
                 close = self.recorder.confirm_alpaca_absence
-            else:
+            elif self.adapter.venue == VENUE_BINANCE_SPOT_DEMO:
                 close = self.recorder.confirm_binance_spot_absence
+            else:
+                # The KIS mock venue never proves absence from the journal
+                # (``confirm_absence`` is always False), so the leg stays.
+                return
             await close(row.client_order_id, account_ref=row.account_ref)
 
     async def _save(self, cid: str, leg: core.LegView, evidence: Any) -> None:
@@ -597,10 +622,7 @@ class Executor:
         else:
             price = rules.price_down(action.price)
         qty = rules.market.floor(action.qty, price)
-        if (
-            action.leg == "entry"
-            and qty * price > LOCKED_LIMITS["max_order_notional_usdt"]
-        ):
+        if action.leg == "entry" and qty * price > self._notional_cap:
             raise ValueError("entry notional above locked cap")
         return price, qty
 
@@ -704,6 +726,7 @@ class Executor:
                 price=price,
                 client_order_id=cid,
                 confirm=self.confirm,
+                strategy=strategy_for(self.adapter.venue, plan, self.arm),
             )
             leg = core.LegView(
                 action.leg, action.seq, cid, "sending", action.side, qty, price

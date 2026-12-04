@@ -15,6 +15,8 @@ VENUES = (
     "alpaca_paper_crypto",
     "binance_spot_demo",
     "binance_futures_demo",
+    # hk 8411: the KR level-plan mock executor's KIS official-mock account.
+    "kis_mock",
 )
 OPEN_STATUSES = (
     "planned",

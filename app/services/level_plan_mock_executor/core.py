@@ -332,6 +332,7 @@ def _entry_gate(
     now: datetime,
     superseded: bool,
     marketable: bool,
+    notional_cap: Decimal | None = None,
 ) -> tuple[Decimal | None, str]:
     """(limit price, reason). A ``None`` price means the entry must not start."""
     blocked = entry_precheck(plan, now, superseded)
@@ -369,7 +370,11 @@ def _entry_gate(
         return None, "invalidated"
     if quote.best_bid is not None and quote.best_bid <= plan.stop_price:
         return None, "bid_at_or_below_stop"
-    if price * plan.quantity > LOCKED_LIMITS["max_order_notional_usdt"]:
+    if price * plan.quantity > (
+        LOCKED_LIMITS["max_order_notional_usdt"]
+        if notional_cap is None
+        else notional_cap
+    ):
         return None, "notional_cap"
     return price, reason
 
@@ -382,6 +387,7 @@ def decide(
     superseded: bool,
     entries_left: int,
     marketable: bool = False,
+    notional_cap: Decimal | None = None,
 ) -> Decision:
     """The next actions of one episode; empty means hold (reason says why)."""
     plan = episode.plan
@@ -394,7 +400,9 @@ def decide(
     if entry is None:
         if entries_left <= 0:
             return _hold("entry_budget_exhausted")
-        price, reason = _entry_gate(plan, quote, now, superseded, marketable)
+        price, reason = _entry_gate(
+            plan, quote, now, superseded, marketable, notional_cap
+        )
         if price is None:
             return _hold(reason)
         assert plan.quantity is not None
@@ -414,7 +422,9 @@ def decide(
     actions: list[Action] = []
     # A never-sent leg keeps its journaled size. Only marketable entries reprice.
     if entry.status == "planned":
-        price, reason = _entry_gate(plan, quote, now, superseded, marketable)
+        price, reason = _entry_gate(
+            plan, quote, now, superseded, marketable, notional_cap
+        )
         if price is None:
             return _hold(
                 reason

@@ -172,7 +172,9 @@ class FakeAdapter:
             held,
         )
 
-    async def place_limit(self, *, symbol, side, qty, price, client_order_id, confirm):
+    async def place_limit(
+        self, *, symbol, side, qty, price, client_order_id, confirm, strategy=None
+    ):
         assert confirm is True
         if self.v.fail_next_place is not None:
             exc, self.v.fail_next_place = self.v.fail_next_place, None
