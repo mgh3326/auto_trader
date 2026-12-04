@@ -14,13 +14,14 @@ from .helpers import NOW, D, leg, plan, quote
 pytestmark = pytest.mark.unit
 
 
-def decide(episode, q=None, *, superseded=False, entries_left=5, now=NOW):
+def decide(episode, q=None, *, superseded=False, entries_left=5, now=NOW, **options):
     return core.decide(
         episode=episode,
         quote=q,
         now=now,
         superseded=superseded,
         entries_left=entries_left,
+        **options,
     )
 
 
@@ -154,7 +155,7 @@ def test_a_terminal_target_gets_a_replacement_with_a_fresh_leg():
         entry=leg("entry", "filled", filled="2"),
         target=leg("target", "canceled"),
     )
-    (action,) = decide(episode, quote()).actions
+    (action,) = decide(episode, quote(), replace_day_targets=True).actions
     assert (action.leg, action.seq, action.side, action.qty) == (
         "target",
         1,
@@ -162,7 +163,7 @@ def test_a_terminal_target_gets_a_replacement_with_a_fresh_leg():
         D("2"),
     )
     assert action.reason == "target_replacement"
-    assert decide(episode, quote()).reason == "target"
+    assert decide(episode, quote()).actions == ()
 
 
 def test_a_partially_filled_terminal_target_replaces_only_the_remainder():
@@ -171,7 +172,7 @@ def test_a_partially_filled_terminal_target_replaces_only_the_remainder():
         entry=leg("entry", "filled", filled="2"),
         target=leg("target", "canceled", filled="0.5", qty="2"),
     )
-    (action,) = decide(episode, quote()).actions
+    (action,) = decide(episode, quote(), replace_day_targets=True).actions
     assert (action.leg, action.seq, action.qty) == ("target", 1, D("1.5"))
 
 
@@ -402,6 +403,4 @@ def test_a_target_cancelled_without_a_stop_trigger_does_not_latch_the_stop():
         entry=leg("entry", "filled", filled="2"),
         target=leg("target", "canceled", side="sell"),
     )
-    actions = decide(episode, quote(bid="101", ask="101.5")).actions
-    assert [action.leg for action in actions] == ["target"]
-    assert not any(action.leg == "stop" for action in actions)
+    assert decide(episode, quote(bid="101", ask="101.5")).actions == ()

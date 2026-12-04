@@ -289,6 +289,89 @@ async def test_a_full_fill_opens_the_target_while_the_ledger_still_says_accepted
     assert venue.sent[1]["price"] == D("75000")
 
 
+async def test_a_prior_day_target_is_replaced_only_after_final_fills_are_booked():
+    venue, recorder = KisVenue(), FakeRecorder()
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    target = next(row for row in rows(recorder) if row.meta["leg"] == "target")
+    friday = NOW.astimezone(KST).date()
+    order = venue.orders[target.client_order_id]
+    order.update(trade_day=friday, lifecycle="stale")
+    venue.now = NOW + timedelta(days=3)
+
+    async def read_daily_order(symbol, row):
+        assert (symbol, row.broker_order_id, row.trade_day) == (
+            SYMBOL,
+            order["broker_order_id"],
+            friday,
+        )
+        return [
+            {
+                "odno": row.broker_order_id,
+                "ord_dt": friday.strftime("%Y%m%d"),
+                "pdno": SYMBOL,
+                "sll_buy_dvsn_cd": "01",
+                "ord_qty": "3",
+                "ord_unpr": "75000",
+                "tot_ccld_qty": "1",
+                "rmn_qty": "0",
+                "rjct_qty": "2",
+                "cncl_yn": "N",
+            }
+        ]
+
+    monday = executor(venue, recorder, batch, now=venue.now)
+    monday.adapter = venue.adapter(read_daily_order=read_daily_order)
+    await monday.run()
+    assert [sent["qty"] for sent in venue.sent if sent["side"] == "sell"] == [D("3")]
+
+    order["filled"] = D("1")
+    await monday.run()
+    sells = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert [sent["qty"] for sent in sells] == [D("3"), D("2")]
+    assert sells[1]["client_order_id"].startswith("lpm-t1-")
+
+
+async def test_stop_waits_for_final_fill_coverage_after_target_cancel():
+    venue, recorder = KisVenue(), FakeRecorder()
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    target = next(row for row in rows(recorder) if row.meta["leg"] == "target")
+    order = venue.orders[target.client_order_id]
+    venue.bid = D("65000")
+
+    async def read_daily_order(symbol, row):
+        assert order["cancel_confirmed"]
+        return [
+            {
+                "odno": row.broker_order_id,
+                "ord_dt": row.trade_day.strftime("%Y%m%d"),
+                "pdno": symbol,
+                "sll_buy_dvsn_cd": "01",
+                "ord_qty": "3",
+                "ord_unpr": "75000",
+                "tot_ccld_qty": "1",
+                "rmn_qty": "0",
+                "rjct_qty": "0",
+                "cncl_yn": "Y",
+                "cncl_cfrm_qty": "2",
+            }
+        ]
+
+    manager = executor(venue, recorder, batch)
+    manager.adapter = venue.adapter(read_daily_order=read_daily_order)
+    await manager.run()
+    assert [sent["qty"] for sent in venue.sent if sent["side"] == "sell"] == [D("3")]
+    assert venue.cancels == [order["broker_order_id"]]
+
+    order["filled"] = D("1")
+    await manager.run()
+    sells = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert [sent["qty"] for sent in sells] == [D("3"), D("2")]
+    assert sells[1]["client_order_id"].startswith("lpm-s0-")
+    assert venue.cancels == [order["broker_order_id"]]
+
+
 async def test_an_after_hours_book_starts_no_entry():
     venue, recorder = KisVenue(), FakeRecorder()
     venue.book_at = datetime(2026, 12, 4, 15, 40, tzinfo=KST)  # KRX after close
@@ -311,7 +394,7 @@ async def test_a_prior_day_output2_date_is_not_re_dated_to_today():
     assert report["decisions"][0]["reason"] == "quote_stale"
 
 
-async def test_a_manage_only_pass_cancels_without_placing():
+async def test_a_manage_only_pass_cancels_without_placing(monkeypatch):
     venue, recorder = KisVenue(), FakeRecorder()
     venue.auto_fill = False
     batch = kr_batch(kr_plan(expiry=NOW + timedelta(minutes=1)))
@@ -321,6 +404,11 @@ async def test_a_manage_only_pass_cancels_without_placing():
 
     manager = executor(venue, recorder, batch, now=NOW + timedelta(minutes=2))
     manager.manage_only = True
+
+    async def unexpected_quote(_symbol):
+        pytest.fail("manage-only pass must not request a quote")
+
+    monkeypatch.setattr(manager.adapter, "quote", unexpected_quote)
     await manager.run()
 
     assert venue.cancels == [venue.orders[entry.client_order_id]["broker_order_id"]]
@@ -388,3 +476,47 @@ def test_the_strategy_label_is_shared_between_journal_and_attribution():
         ("price_only", "level_plan.level-plan-v2-rule-1.price_only"),
     ):
         assert strategy_for(VENUE_KIS_MOCK, kr_plan(), arm) == expected
+
+
+@pytest.mark.parametrize("status", [200, 500])
+async def test_a_retry_hook_requires_proven_no_order_before_checking_freshness(
+    monkeypatch, status
+):
+    from app.mcp_server.tooling import order_execution
+    from app.services.brokers.kis.pre_send import PreSendFreshnessError
+    from app.services.level_plan_mock_executor.kis_adapter import place_via_mock_service
+
+    hook_calls = 0
+
+    async def freshness():
+        nonlocal hook_calls
+        hook_calls += 1
+        if hook_calls > 1:
+            raise PreSendFreshnessError(("quote_authorization_expired",))
+
+    async def fake_place(*, pre_send_hook, send_outcome, **kwargs):
+        await pre_send_hook()
+        send_outcome.mark_dispatched()
+        send_outcome.mark_http_response(status)
+        send_outcome.mark_provider_rejected()
+        await pre_send_hook()
+        pytest.fail("stale quote authorized another POST")
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", fake_place)
+    expected = (
+        order_execution.OrderSendOutcomeUnknown
+        if status == 500
+        else PreSendFreshnessError
+    )
+    with pytest.raises(expected):
+        await place_via_mock_service(
+            symbol=SYMBOL,
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            strategy="level_plan.level-plan-v2-rule-1",
+            reason="level_plan_mock:entry",
+            pre_send_hook=freshness,
+        )
+    assert hook_calls == (1 if status == 500 else 2)

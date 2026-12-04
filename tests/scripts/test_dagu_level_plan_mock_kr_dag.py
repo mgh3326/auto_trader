@@ -31,8 +31,8 @@ def test_dag_copy_starts_once_on_weekdays_and_loops_until_the_plan_expiry() -> N
     assert '"$(cat /root/at-run/deployed-digest)"' in command
     assert "--env-file /root/at-secrets/.env.api" in command
     assert "--rm --init" in command
-    # 08:55 + 15h04m = 23:59 KST (the default plan valid_until)
-    assert step["timeout_sec"] == 54240
+    # 08:55 + 15h10m = 00:05 KST, six minutes past the default expiry
+    assert step["timeout_sec"] == 54600
 
 
 def test_the_command_matches_the_real_cli() -> None:

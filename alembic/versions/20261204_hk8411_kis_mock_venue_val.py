@@ -8,6 +8,7 @@ journal is not scanned under ``ACCESS EXCLUSIVE`` there; this revision validates
 it in its own transaction.
 """
 
+# expand-contract: contract-step 8411
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -21,10 +22,12 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # expand-contract: contract-step 8411
-    op.execute(
-        "ALTER TABLE review.mock_strategy_orders VALIDATE CONSTRAINT paper_demo_venue"
-    )
+    # Commit the preceding transactional DDL and revision stamp before scanning.
+    # PostgreSQL runs this idempotent VALIDATE in its own statement transaction.
+    with op.get_context().autocommit_block():
+        op.execute(
+            "ALTER TABLE review.mock_strategy_orders VALIDATE CONSTRAINT paper_demo_venue"
+        )
 
 
 def downgrade() -> None:

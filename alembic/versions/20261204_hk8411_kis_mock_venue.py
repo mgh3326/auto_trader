@@ -24,6 +24,7 @@ Downgrade refuses while any row uses the new venue (the older CHECK would reject
 it, and the row is the only record of that order).
 """
 
+# expand-contract: contract-step 8411
 from __future__ import annotations
 
 from collections.abc import Sequence

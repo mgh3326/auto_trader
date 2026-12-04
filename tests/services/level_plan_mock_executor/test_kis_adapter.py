@@ -103,7 +103,7 @@ class KisVenue:
         cid = kwargs["client_order_id"]
         self.counter += 1
         order = {
-            "broker_order_id": f"O{self.counter:04d}",
+            "broker_order_id": f"{self.counter:010d}",
             "side": kwargs["side"],
             "qty": kwargs["qty"],
             "price": kwargs["price"],
@@ -154,7 +154,7 @@ class KisVenue:
             side=order["side"],
             quantity=order["qty"],
             price=order["price"],
-            trade_day=self.now.astimezone(KST).date(),
+            trade_day=order.get("trade_day", self.now.astimezone(KST).date()),
             broker_cancel_confirmed=order.get("cancel_confirmed", False),
         )
 
@@ -165,7 +165,9 @@ class KisVenue:
                 return filled, (row.price if filled else None)
         return D("0"), None
 
-    def adapter(self, *, gates=None, confirm=True) -> KisMockLimitAdapter:
+    def adapter(
+        self, *, gates=None, confirm=True, read_daily_order=None
+    ) -> KisMockLimitAdapter:
         return KisMockLimitAdapter(
             account_ref="acct-test",
             read_book=self.read_book,
@@ -174,6 +176,7 @@ class KisVenue:
             cancel=self.cancel,
             read_order=self.read_order,
             read_filled=self.read_filled,
+            read_daily_order=read_daily_order,
             gates=gates or (lambda: None),
             clock=self.clock,
         )
@@ -553,6 +556,78 @@ async def test_a_broker_confirmed_cancel_is_terminal():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overrides", "duplicates", "ended"),
+    [
+        ({}, False, True),
+        ({}, True, True),
+        ({"odno": "12346"}, False, False),
+        ({"ord_dt": "20261204"}, False, False),
+        ({"pdno": "000660"}, False, False),
+        ({"sll_buy_dvsn_cd": "02"}, False, False),
+        ({"ord_qty": "4"}, False, False),
+        ({"ord_unpr": "70100"}, False, False),
+        ({"tot_ccld_qty": "2", "rjct_qty": "1"}, False, False),
+        ({"rmn_qty": "2"}, False, False),
+        ({"rjct_qty": "0"}, False, False),
+        ({"rjct_qty": None}, False, False),
+        ({"cncl_yn": "Y", "rjct_qty": "0", "cncl_cfrm_qty": "2"}, False, True),
+        ({"cncl_yn": "Y", "rjct_qty": "0", "cncl_cfrm_qty": "1"}, False, False),
+    ],
+)
+async def test_prior_day_target_closes_only_with_order_bound_final_fill_coverage(
+    overrides, duplicates, ended
+):
+    venue = KisVenue()
+    order_day = NOW.astimezone(KST).date() - timedelta(days=1)
+    client_id = "lpm-t0-0123456789abcdef012345"
+    venue.orders[client_id] = {
+        "broker_order_id": "0000012345",
+        "side": "sell",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "stale",
+        "filled": D("1"),
+        "trade_day": order_day,
+    }
+    snapshot = {
+        "odno": "12345",
+        "ord_dt": "20261203",
+        "pdno": "005930",
+        "sll_buy_dvsn_cd": "01",
+        "ord_qty": "3",
+        "ord_unpr": "70000",
+        "tot_ccld_qty": "1",
+        "rmn_qty": "0",
+        "rjct_qty": "2",
+        "cncl_yn": "N",
+    } | overrides
+
+    async def read_daily_order(symbol, order):
+        assert (symbol, order.broker_order_id, order.trade_day) == (
+            "005930",
+            "0000012345",
+            order_day,
+        )
+        return [snapshot, snapshot.copy()] if duplicates else [snapshot]
+
+    adapter = venue.adapter(read_daily_order=read_daily_order)
+    evidence = await adapter.evidence(
+        symbol="005930",
+        side="sell",
+        qty=D("3"),
+        price=D("70000"),
+        client_order_id=client_id,
+    )
+    assert (evidence.status, evidence.terminal, evidence.filled_qty) == (
+        "CANCELED" if ended else "PARTIALLY_FILLED",
+        ended,
+        D("1"),
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_rejected_row_without_an_order_number_is_terminal_zero_fill():
     venue = KisVenue()
     venue.orders["cid"] = {
@@ -605,10 +680,13 @@ def test_duplicate_fill_rows_are_never_summed():
 async def test_the_post_hook_refuses_a_buy_whose_quote_authorization_aged():
     venue = KisVenue()
     adapter = venue.adapter()
+    venue.book_at = NOW - timedelta(seconds=4)
     await adapter.quote("005930")
-    venue.advance_on_place = timedelta(seconds=30)
+    venue.advance_on_place = timedelta(seconds=2)
 
-    with pytest.raises(PreDispatchRefusal, match="quote_authorization_expired"):
+    from app.services.brokers.kis.pre_send import PreSendFreshnessError
+
+    with pytest.raises(PreSendFreshnessError, match="quote_authorization_expired"):
         await adapter.place_limit(
             symbol="005930",
             side="buy",
@@ -646,3 +724,48 @@ async def test_the_gate_refuses_a_missing_mock_config(monkeypatch):
     monkeypatch.setattr(settings, "kis_mock_enabled", False)
     with pytest.raises(PreDispatchRefusal, match="kis_mock_gates_off"):
         await build_kis_mock_adapter(confirm=False, read_only=True)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_websocket_rows_keep_the_order_working_through_evidence(
+    monkeypatch,
+):
+    from contextlib import asynccontextmanager
+
+    from app.core import db
+    from app.services.level_plan_mock_executor.kis_adapter import read_mock_filled
+
+    class FillSession:
+        async def execute(self, statement):
+            assert "sum(" not in str(statement).lower()
+            return [(D("1"), D("70000"), "websocket")] * 2
+
+    @asynccontextmanager
+    async def fill_session():
+        yield FillSession()
+
+    async def read_order(_client_id):
+        return MockOrderRow(
+            broker_order_id="000123",
+            status="accepted",
+            lifecycle_state="accepted",
+            side="buy",
+            quantity=D("2"),
+            price=D("70000"),
+            trade_day=KisVenue().now.astimezone(KST).date(),
+        )
+
+    monkeypatch.setattr(db, "AsyncSessionLocal", fill_session)
+    adapter = KisVenue().adapter()
+    adapter._read_order = read_order
+    adapter._read_filled = read_mock_filled
+    result = await adapter.evidence(
+        symbol="005930",
+        side="buy",
+        qty=D("2"),
+        price=D("70000"),
+        client_order_id="lpm-e0-0123456789abcdef012345",
+    )
+    assert result.status == "PARTIALLY_FILLED"
+    assert result.filled_qty == D("1")
+    assert result.terminal is False

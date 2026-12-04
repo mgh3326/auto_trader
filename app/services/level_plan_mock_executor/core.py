@@ -400,6 +400,8 @@ def decide(
     entries_left: int,
     marketable: bool = False,
     notional_cap: Decimal | None = None,
+    replace_day_targets: bool = False,
+    manage_only: bool = False,
 ) -> Decision:
     """The next actions of one episode; empty means hold (reason says why)."""
     plan = episode.plan
@@ -410,6 +412,14 @@ def decide(
     for leg in episode.legs:
         if leg.status in UNRESOLVED:
             return _hold(f"leg_unresolved:{leg.leg}")
+
+    if manage_only:
+        if entry is not None and entry.working:
+            if superseded:
+                return Decision((Cancel("entry", 0, "superseded"),), "manage")
+            if plan.expiry is not None and now >= plan.expiry:
+                return Decision((Cancel("entry", 0, "expired"),), "manage")
+        return _hold("manage_only")
 
     if entry is None:
         if entries_left <= 0:
@@ -477,7 +487,9 @@ def decide(
     if actions:
         return Decision(tuple(actions), "manage")
 
-    replaceable = target is None or (not target.working and target.status in TERMINAL)
+    replaceable = target is None or (
+        replace_day_targets and not target.working and target.status in TERMINAL
+    )
     if (
         replaceable
         and not entry.working

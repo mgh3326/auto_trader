@@ -1,6 +1,6 @@
 # Level-plan mock executor, KIS official-mock KRX regular session (hk 8411).
 # This file is a Dagu copy; the repository does not register it. One container
-# starts 08:55 KST on weekdays and loops every minute until 23:59 KST (step
+# starts 08:55 KST on weekdays and loops every minute until 00:05 KST (step
 # timeout). Only the KRX regular session (09:00-15:30 KST on an XKRX session
 # day) can start entries and stops; every other pass is manage-only (journal
 # reconciliation and expiry/supersede cancels), so a plan whose valid_until is
@@ -24,7 +24,7 @@ worker_selector:
 steps:
   - name: execute
     command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue kis_mock --loop --interval 60 --confirm
-    timeout_sec: 54240
+    timeout_sec: 54600
 handler_on:
   success:
     command: 'logger -t at-dagu-level-plan-mock-kr "dag=at-level-plan-mock-kr status=success"'

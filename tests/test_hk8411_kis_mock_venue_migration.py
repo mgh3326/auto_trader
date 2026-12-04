@@ -61,6 +61,7 @@ def test_the_check_is_added_not_valid_and_validated_apart() -> None:
     source = EXPAND.read_text()
     assert "NOT VALID" in source
     validate = VALIDATE.read_text()
+    assert "with op.get_context().autocommit_block():" in validate
     assert "VALIDATE CONSTRAINT paper_demo_venue" in validate
 
 
@@ -73,5 +74,5 @@ def test_downgrade_refuses_while_kis_mock_rows_exist() -> None:
 
 @pytest.mark.unit
 def test_every_contract_operation_carries_the_marker() -> None:
-    assert EXPAND.read_text().count("# expand-contract: contract-step 8411") == 3
+    assert EXPAND.read_text().count("# expand-contract: contract-step 8411") == 4
     assert VALIDATE.read_text().count("# expand-contract: contract-step 8411") == 1

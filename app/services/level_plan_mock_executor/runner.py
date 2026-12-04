@@ -421,7 +421,7 @@ class Executor:
                 await self._reconcile(episode)
                 episode = (await self._episodes()).get(key) or core.Episode(origin)
             quote = None
-            if (
+            if not self.manage_only and (
                 episode.entry is not None
                 or core.entry_precheck(episode.plan, self._now(), superseded) is None
             ):
@@ -442,6 +442,8 @@ class Executor:
                     == "marketable"
                 ),
                 notional_cap=self._notional_cap,
+                replace_day_targets=self.adapter.venue == VENUE_KIS_MOCK,
+                manage_only=self.manage_only,
             )
             if not decision.actions:
                 self._note(episode.plan, "-", "hold", reason=decision.reason)

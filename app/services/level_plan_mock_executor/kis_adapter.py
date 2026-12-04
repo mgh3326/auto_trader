@@ -59,8 +59,6 @@ KRX_MARKET_CODE = "J"
 #: A quote authorizes a buy only while its exchange timestamp is this fresh (the
 #: plan's own ``max_quote_age_seconds`` is the same 5 s).
 QUOTE_MAX_AGE = timedelta(seconds=5)
-#: How long the quote that authorized a send stays valid (covers the preflight).
-AUTHORIZATION_MAX_AGE = timedelta(seconds=10)
 #: The broker stamps the book to the second; a stamp ahead of our clock stops.
 BOOK_CLOCK_SKEW = timedelta(seconds=2)
 #: ``free_balance`` sentinel: the account's KRW orderable cash.
@@ -261,7 +259,7 @@ def fill_lower_bound(
 ) -> tuple[Decimal, Decimal | None]:
     """Duplicate-safe filled quantity of one order, from ``(qty, price, source)``.
 
-    The same rule as ``execution_intent_gateway.query.fill_floor_by_order_day``:
+    The same quantity rule as the E1 order-day fill floor:
     fillwire and the in-app monitor derive different ``fill_seq`` values for one
     execution (ROB-1379), so summing websocket rows can count a fill twice. A
     figure used to size a sell must never be too high, so this takes the largest
@@ -273,13 +271,16 @@ def fill_lower_bound(
     largest: tuple[Decimal, Decimal] | None = None
     for quantity, price, source in rows:
         candidate = (quantity, price)
-        target = "largest" if source == "websocket" else "booked"
-        if target == "largest":
+        if source == "websocket":
             if largest is None or quantity > largest[0]:
                 largest = candidate
         elif booked is None or quantity > booked[0]:
             booked = candidate
-    chosen = booked or largest
+    chosen = max(
+        (candidate for candidate in (booked, largest) if candidate is not None),
+        key=lambda candidate: candidate[0],
+        default=None,
+    )
     if chosen is None or chosen[0] <= 0:
         return Decimal(0), None
     return chosen[0], chosen[1]
@@ -319,6 +320,8 @@ class KisMockLimitAdapter:
         gates: Callable[[], None],
         clock: Callable[[], datetime] | None = None,
         aclose: Callable[[], Awaitable[None]] | None = None,
+        read_daily_order: Callable[[str, MockOrderRow], Awaitable[list[dict[str, Any]]]]
+        | None = None,
     ):
         self.account_ref = account_ref
         self._read_book = read_book
@@ -330,7 +333,8 @@ class KisMockLimitAdapter:
         self._gates = gates
         self._clock = clock or (lambda: datetime.now(UTC))
         self._aclose = aclose
-        #: symbol -> fetched_at of the last quote that authorized a send.
+        self._read_daily_order = read_daily_order
+        #: symbol -> broker timestamp of the last quote that authorized a send.
         self._authorized: dict[str, datetime] = {}
 
     # ----- reads --------------------------------------------------------
@@ -355,7 +359,7 @@ class KisMockLimitAdapter:
             raise KisMockQuoteRefused("krx_session_closed")
         age = received - book.book_at
         if timedelta(0) <= age <= QUOTE_MAX_AGE:
-            self._authorized[symbol] = received
+            self._authorized[symbol] = book.book_at
         return trigger_rules.Quote(
             session=SESSION_REGULAR,
             venue=VENUE_LABEL,
@@ -368,14 +372,14 @@ class KisMockLimitAdapter:
     async def free_balance(self, asset: str) -> Decimal:
         raise ValueError("only the order service reads KRW buying power")
 
-    def _authorization_problem(self, symbol: str, *, check_age: bool) -> str | None:
-        read = self._authorized.get(symbol)
-        if read is None:
+    def _authorization_problem(self, symbol: str) -> str | None:
+        observed = self._authorized.get(symbol)
+        if observed is None:
             return "no_authorizing_quote"
         now = self._clock()
         if krx_session(now) != SESSION_REGULAR:
             return "session_changed_since_quote"
-        if check_age and not timedelta(0) <= now - read <= AUTHORIZATION_MAX_AGE:
+        if not timedelta(0) <= now - observed <= QUOTE_MAX_AGE:
             return "quote_authorization_expired"
         return None
 
@@ -392,7 +396,7 @@ class KisMockLimitAdapter:
         if side == "buy":
             # last: the reads above may take seconds, so judge the authorization
             # after them.
-            return self._authorization_problem(symbol, check_age=True)
+            return self._authorization_problem(symbol)
         return None
 
     # ----- orders -------------------------------------------------------
@@ -417,7 +421,7 @@ class KisMockLimitAdapter:
         if krx_session(self._clock()) != SESSION_REGULAR:
             raise PreDispatchRefusal("krx_session_closed")
         if side == "buy":
-            problem = self._authorization_problem(symbol, check_age=False)
+            problem = self._authorization_problem(symbol)
             if problem is not None:
                 raise PreDispatchRefusal(problem)
         leg = leg_of_client_order_id(client_order_id)
@@ -461,13 +465,18 @@ class KisMockLimitAdapter:
 
     async def _pre_send_hook(self, symbol: str, side: str) -> None:
         """Runs immediately before every broker POST attempt of the service."""
-        self._gates()
+        from app.services.brokers.kis.pre_send import PreSendFreshnessError
+
+        try:
+            self._gates()
+        except PreDispatchRefusal as exc:
+            raise PreSendFreshnessError(("kis_mock_gates_off",)) from exc
         if krx_session(self._clock()) != SESSION_REGULAR:
-            raise PreDispatchRefusal("krx_session_closed")
+            raise PreSendFreshnessError(("krx_session_closed",))
         if side == "buy":
-            problem = self._authorization_problem(symbol, check_age=True)
+            problem = self._authorization_problem(symbol)
             if problem is not None:
-                raise PreDispatchRefusal(problem)
+                raise PreSendFreshnessError((problem,))
 
     async def evidence(
         self,
@@ -486,6 +495,10 @@ class KisMockLimitAdapter:
         filled, average = await self._read_filled(row)
         if not filled.is_finite() or filled < 0 or filled > qty:
             raise ValueError("invalid broker fill quantity")
+        prior_day = row.trade_day < self._clock().astimezone(KST).date()
+        locally_closed = row.lifecycle_state == "reconciled" or (
+            row.lifecycle_state == "cancelled" and row.broker_cancel_confirmed
+        )
         if row.status == "rejected":
             # A provider-declared rejection is terminal with no fill, with or
             # without an order number (`_record_kis_mock_order` persists both).
@@ -495,11 +508,17 @@ class KisMockLimitAdapter:
             # mock reconciler's own full-fill row (`fill`/`fill_detected`) is
             # excluded from its open-order scans and may never read `reconciled`.
             status, terminal = "FILLED", True
-        elif row.lifecycle_state == "reconciled":
-            status, terminal = "CANCELED", True
-        elif row.lifecycle_state == "cancelled" and row.broker_cancel_confirmed:
-            # A soft cancel (broker_confirmed=False) may still rest at the
-            # broker: keep reconciling instead of freezing a zero fill.
+        elif (
+            (prior_day or locally_closed)
+            and side == "sell"
+            and leg_of_client_order_id(client_order_id) == "target"
+        ):
+            status, terminal = (
+                ("CANCELED", True)
+                if await self._target_ended(symbol, row, filled, prior_day=prior_day)
+                else ("PARTIALLY_FILLED" if filled else "ACCEPTED", False)
+            )
+        elif locally_closed:
             status, terminal = "CANCELED", True
         else:
             terminal = False
@@ -515,6 +534,50 @@ class KisMockLimitAdapter:
             held_qty=filled,
         )
 
+    async def _target_ended(
+        self, symbol: str, order: MockOrderRow, filled: Decimal, *, prior_day: bool
+    ) -> bool:
+        """Require an exact final order snapshot agreeing with the ledger fill."""
+        order_no = order.broker_order_id.lstrip("0")
+        if (
+            self._read_daily_order is None
+            or not order_no.isascii()
+            or not order_no.isdecimal()
+        ):
+            return False
+        self._gates()
+        rows = await self._read_daily_order(symbol, order)
+        day = order.trade_day.strftime("%Y%m%d")
+        matched = [
+            row for row in rows if str(row.get("odno", "")).lstrip("0") == order_no
+        ]
+        if not matched or any(row != matched[0] for row in matched[1:]):
+            return False
+        row = matched[0]
+        if (
+            row.get("ord_dt") != day
+            or row.get("pdno") != symbol
+            or row.get("sll_buy_dvsn_cd") != "01"
+            or _decimal(row.get("ord_qty")) != order.quantity
+            or _decimal(row.get("ord_unpr")) != order.price
+            or _decimal(row.get("tot_ccld_qty")) != filled
+            or _decimal(row.get("rmn_qty")) != 0
+        ):
+            return False
+        unfilled = order.quantity - filled
+        canceled = _decimal(row.get("cncl_cfrm_qty"))
+        rejected = _decimal(row.get("rjct_qty"))
+        return (
+            row.get("cncl_yn") == "Y"
+            and canceled == unfilled
+            and (rejected == 0 or _blank(row.get("rjct_qty")))
+        ) or (
+            prior_day
+            and row.get("cncl_yn") == "N"
+            and rejected == unfilled
+            and (canceled == 0 or _blank(row.get("cncl_cfrm_qty")))
+        )
+
     async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:
         self._gates()
         if confirm is not True:
@@ -522,6 +585,8 @@ class KisMockLimitAdapter:
         row = await self._read_order(client_order_id)
         if row is None:
             raise KisMockOrderNotFound(client_order_id)
+        if row.lifecycle_state == "cancelled" and row.broker_cancel_confirmed:
+            return  # Final fill coverage can lag a broker-confirmed cancellation.
         await self._cancel(
             order_no=row.broker_order_id,
             symbol=symbol,
@@ -563,13 +628,27 @@ async def place_via_mock_service(
     pre_send_hook: Callable[[], Awaitable[None]],
 ) -> dict[str, Any]:
     """The one send path: the existing kis_mock place service (hard-rule 7)."""
-    from app.mcp_server.tooling.order_execution import _place_order_impl
-    from app.services.brokers.kis.send_outcome import OrderSendOutcomeTracker
+    from app.mcp_server.tooling.order_execution import (
+        OrderSendOutcomeUnknown,
+        _place_order_impl,
+    )
+    from app.services.brokers.kis.send_outcome import (
+        OrderSendDisposition,
+        OrderSendOutcomeTracker,
+    )
 
     # The tracker starts ``not_created`` and is only moved at the HTTP boundary:
     # a validation refusal or a non-5xx provider rejection therefore proves that
     # no order was created, while a POST (or 5xx) stays ambiguous.
     outcome = OrderSendOutcomeTracker()
+
+    async def before_post() -> None:
+        # A token-refresh retry can re-enter the hook after an ambiguous POST.
+        # Keep its claim and preserve uncertainty before any freshness refusal.
+        if outcome.disposition is not OrderSendDisposition.NOT_CREATED:
+            raise OrderSendOutcomeUnknown(RuntimeError("prior KIS POST not cleared"))
+        await pre_send_hook()
+
     result = await _place_order_impl(
         symbol=symbol,
         side=side,  # type: ignore[arg-type]
@@ -584,7 +663,7 @@ async def place_via_mock_service(
         correlation_id=client_order_id,
         rung=client_order_id,
         client_order_id=client_order_id,
-        pre_send_hook=pre_send_hook,
+        pre_send_hook=before_post,
         send_outcome=outcome,
     )
     if isinstance(result, dict):
@@ -645,7 +724,7 @@ async def read_mock_order(client_order_id: str) -> MockOrderRow | None:
 
 
 async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None]:
-    """In-effect recorded fill quantity and average price of the order."""
+    """Return the duplicate-safe fill floor and its recorded price."""
     from sqlalchemy import func, select
 
     from app.core.db import AsyncSessionLocal
@@ -654,35 +733,30 @@ async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None
         execution_ledger_in_effect,
     )
 
+    if not order.broker_order_id:
+        return Decimal(0), None
     day_start = datetime.combine(order.trade_day, time.min, tzinfo=KST)
     order_key = order.broker_order_id.strip().lstrip("0") or "0"
     async with AsyncSessionLocal() as db:
-        quantity, notional = (
-            await db.execute(
-                select(
-                    func.coalesce(func.sum(ExecutionLedger.filled_qty), 0),
-                    func.coalesce(
-                        func.sum(
-                            ExecutionLedger.filled_qty * ExecutionLedger.filled_price
-                        ),
-                        0,
-                    ),
-                ).where(
-                    ExecutionLedger.broker == "kis",
-                    ExecutionLedger.account_mode == "mock",
-                    ExecutionLedger.instrument_type == "equity_kr",
-                    ExecutionLedger.currency == "KRW",
-                    ExecutionLedger.filled_at >= day_start,
-                    ExecutionLedger.filled_at < day_start + timedelta(days=1),
-                    func.ltrim(ExecutionLedger.broker_order_id, "0") == order_key,
-                    execution_ledger_in_effect(),
-                )
+        fills = await db.execute(
+            select(
+                ExecutionLedger.filled_qty,
+                ExecutionLedger.filled_price,
+                ExecutionLedger.source,
             )
-        ).one()
-    filled = Decimal(str(quantity or 0))
-    if filled <= 0:
-        return Decimal(0), None
-    return filled, Decimal(str(notional)) / filled
+            .where(
+                ExecutionLedger.broker == "kis",
+                ExecutionLedger.account_mode == "mock",
+                ExecutionLedger.instrument_type == "equity_kr",
+                ExecutionLedger.currency == "KRW",
+                ExecutionLedger.filled_at >= day_start,
+                ExecutionLedger.filled_at < day_start + timedelta(days=1),
+                func.ltrim(ExecutionLedger.broker_order_id, "0") == order_key,
+                execution_ledger_in_effect(),
+            )
+            .order_by(ExecutionLedger.fill_seq)
+        )
+        return fill_lower_bound((qty, price, source) for qty, price, source in fills)
 
 
 class _KisMockReads:
@@ -701,6 +775,20 @@ class _KisMockReads:
     async def book(self, symbol: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
         return await self._connected().inquire_orderbook_snapshot(
             symbol, KRX_MARKET_CODE
+        )
+
+    async def daily_order(
+        self, symbol: str, order: MockOrderRow
+    ) -> list[dict[str, Any]]:
+        day = order.trade_day.strftime("%Y%m%d")
+        return await self._connected().inquire_daily_order_domestic(
+            start_date=day,
+            end_date=day,
+            stock_code=symbol,
+            side="01",
+            order_number=order.broker_order_id,
+            is_mock=True,
+            require_complete=True,
         )
 
     async def security_type(self, symbol: str) -> str | None:
@@ -752,6 +840,7 @@ async def build_kis_mock_adapter(
         cancel=cancel_via_mock_service,
         read_order=read_mock_order,
         read_filled=read_mock_filled,
+        read_daily_order=reads.daily_order,
         gates=gates,
         aclose=reads.aclose,
     )
