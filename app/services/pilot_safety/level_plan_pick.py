@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
@@ -56,6 +57,9 @@ class LevelPlanPick:
     plan_version: int
     batch_id: int
     scoring_run_id: str | None
+    #: hk 8442: the plan's buy limit, for a pilot that adds the plan's own
+    #: ``ask_at_or_below`` entry check. P2/P6 do not read it.
+    buy_limit_price: Decimal | None = None
 
     def claim_tag(self) -> dict[str, Any]:
         """Provenance keys merged into a buy claim payload; sells carry none."""
@@ -87,6 +91,7 @@ PLAN_ROW_SQL = text(
     )
     SELECT p.id, p.market, p.symbol, p.plan_version, p.state, p.side,
            p.mock_only, p.account_type, p.valid_until, p.batch_id,
+           p.buy_limit_price,
            COALESCE(CAST(p.scoring_run_id AS text), p.inputs->>'scoring_run_id')
                AS scoring_run_id,
            b.observed_at
@@ -146,7 +151,19 @@ def check_plan(
         plan_version=int(row["plan_version"]),
         batch_id=int(row["batch_id"]),
         scoring_run_id=row["scoring_run_id"],
+        buy_limit_price=_limit(row.get("buy_limit_price")),
     )
+
+
+def _limit(value: object) -> Decimal | None:
+    """The stored buy limit as a finite positive Decimal, else ``None``."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value))
+    except ArithmeticError:
+        return None
+    return number if number.is_finite() and number > 0 else None
 
 
 async def select_level_plan(

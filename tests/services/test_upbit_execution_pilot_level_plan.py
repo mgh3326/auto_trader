@@ -1,0 +1,236 @@
+"""hk 8442: Upbit P1 ``--level-plan-id`` — plan picks the market, waits for its trigger."""
+
+from datetime import timedelta
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.services import upbit_execution_pilot as pilot
+from scripts import upbit_execution_pilot as cli
+from tests.services.test_upbit_execution_pilot import NOW, FakeJournal
+
+
+def _plan(**overrides):
+    row = {
+        "id": 77,
+        "market": "upbit",
+        "symbol": "KRW-ETH",
+        "plan_version": 2,
+        "state": "active",
+        "side": "buy",
+        "mock_only": False,
+        "account_type": "live",
+        "valid_until": NOW + timedelta(days=1),
+        "batch_id": 5,
+        "buy_limit_price": Decimal("4500000"),
+        "scoring_run_id": "11111111-1111-4111-8111-111111111111",
+        "observed_at": NOW,
+    }
+    row.update(overrides)
+    return row
+
+
+def _loader(row):
+    async def load(plan_id):
+        return row
+
+    return load
+
+
+@pytest.fixture
+def live_env(monkeypatch):
+    from app.mcp_server.tooling import order_execution
+    from app.services import upbit_orderbook
+    from app.services.brokers.upbit import client, orders
+    from app.services.strategy_sleeves import account_binding
+
+    monkeypatch.setenv(pilot.ENABLE, "true")
+    monkeypatch.setattr(pilot, "now", lambda: NOW)
+    monkeypatch.setattr(
+        account_binding, "configured_upbit_account_ref", lambda: "account"
+    )
+    monkeypatch.setattr(
+        client, "fetch_my_coins", AsyncMock(return_value=[{"currency": "KRW"}])
+    )
+    book = {
+        "market": "KRW-ETH",
+        "timestamp": int(NOW.timestamp() * 1000),
+        "orderbook_units": [{"bid_price": 4499000, "ask_price": 4500000}],
+    }
+    fetch_book = AsyncMock(return_value=book)
+    monkeypatch.setattr(upbit_orderbook, "fetch_orderbook", fetch_book)
+    monkeypatch.setattr(orders, "fetch_pending_orders", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        orders, "fetch_order_by_identifier", AsyncMock(side_effect=TimeoutError)
+    )
+    sent = []
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        await kwargs["pre_send_hook"]()
+        sent.append(kwargs)
+        raise TimeoutError
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    return {"book": book, "fetch_book": fetch_book, "sent": sent}
+
+
+async def _journal():
+    journal = FakeJournal()
+    await journal.enroll("account", at=NOW)
+    return journal
+
+
+@pytest.mark.asyncio
+async def test_plan_picks_the_market_and_tags_the_buy_claim(live_env):
+    journal = await _journal()
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan()),
+    )
+    assert result["kind"] == "uncertain"
+    live_env["fetch_book"].assert_awaited_with("KRW-ETH")
+    claim = next(row for row in await journal.events() if row["kind"] == "claim")
+    assert claim["market"] == "KRW-ETH" and claim["side"] == "buy"
+    assert Decimal(str(claim["price"])) <= Decimal("4500000")
+    assert claim["level_plan_id"] == 77
+    assert claim["level_plan_version"] == 2
+    assert claim["level_plan_batch_id"] == 5
+    assert claim["level_plan_buy_limit_price"] == "4500000"
+    assert len(live_env["sent"]) == 1
+    assert live_env["sent"][0]["symbol"] == "KRW-ETH"
+
+
+@pytest.mark.asyncio
+async def test_ask_above_the_plan_limit_writes_and_sends_nothing(live_env):
+    live_env["book"]["orderbook_units"][0]["ask_price"] = 4501000
+    journal = await _journal()
+    before = list(await journal.events())
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan()),
+    )
+    assert result["state"] == "above_plan_buy_limit"
+    assert result["ask"] == "4501000"
+    assert result["level_plan"]["level_plan_id"] == 77
+    assert await journal.events() == before
+    assert live_env["sent"] == []
+
+
+@pytest.mark.asyncio
+async def test_unknown_plan_limit_sends_nothing(live_env):
+    journal = await _journal()
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(buy_limit_price=None)),
+    )
+    assert result["state"] == "plan_buy_limit_unknown"
+    assert live_env["sent"] == []
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        (None, "plan_not_found"),
+        (_plan(market="binance"), "plan_market_mismatch"),
+        (_plan(symbol="KRW-XRP"), "symbol_outside_pilot_set"),
+        (_plan(mock_only=True, account_type="mock"), "plan_not_live"),
+        (_plan(side="reduce"), "plan_not_buy"),
+        (_plan(valid_until=NOW - timedelta(seconds=1)), "plan_expired"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_refused_plan_writes_and_sends_nothing(live_env, row, reason):
+    journal = await _journal()
+    before = list(await journal.events())
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(row),
+    )
+    assert result == {"state": "level_plan_refused", "reason": reason}
+    assert await journal.events() == before
+    live_env["fetch_book"].assert_not_awaited()
+    assert live_env["sent"] == []
+
+
+@pytest.mark.asyncio
+async def test_dry_run_never_reads_the_plan(monkeypatch):
+    monkeypatch.delenv(pilot.ENABLE, raising=False)
+    loader = AsyncMock()
+    assert await pilot.run_once(
+        FakeJournal(),
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=loader,
+    ) == {"state": "dry_run"}
+    loader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_plan_buy_is_never_reposted(live_env):
+    """An ambiguous plan buy stays reserved; a later plan never re-sends it."""
+    journal = await _journal()
+    await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan()),
+    )
+    # The ambiguous buy stays reserved and is never re-posted under any plan.
+    again = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(symbol="KRW-BTC")),
+    )
+    assert again["kind"] == "uncertain"
+    assert len(live_env["sent"]) == 1
+
+
+def test_cli_plan_id_only_for_run_once():
+    assert cli.parse_args(["run-once", "--level-plan-id", "9"]).level_plan_id == 9
+    assert cli.parse_args(["run-once"]).level_plan_id is None
+    with pytest.raises(SystemExit):
+        cli.parse_args(["status", "--level-plan-id", "9"])
+
+
+def test_cli_dry_run_reports_the_pick(monkeypatch, capsys):
+    import json
+
+    from app.services.pilot_safety.level_plan_pick import check_plan
+
+    monkeypatch.delenv(pilot.ENABLE, raising=False)
+
+    async def pick(plan_id):
+        return check_plan(
+            _plan(),
+            market="upbit",
+            pilot_symbols=pilot.MARKETS,
+            now=NOW,
+            requested_id=plan_id,
+        )
+
+    monkeypatch.setattr(cli, "pick_level_plan", pick)
+    assert cli.main(["run-once", "--level-plan-id", "77"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["state"] == "dry_run"
+    assert out["market"] == "KRW-ETH"
+    assert out["buy_limit_price"] == "4500000"
+    assert out["level_plan"]["level_plan_id"] == 77

@@ -14,6 +14,13 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 
 from app.core.upbit_tick import is_on_upbit_krw_tick, upbit_krw_tick
+from app.services.pilot_safety.level_plan_pick import (
+    LevelPlanPick,
+    LevelPlanRefused,
+    PlanLoader,
+    load_newest_live_plan,
+    select_level_plan,
+)
 from app.services.upbit_execution_pilot_journal import (
     Journal,
     PilotBusy,
@@ -31,6 +38,8 @@ END = date(2026, 12, 31)
 ENABLE = "UPBIT_EXECUTION_PILOT_ENABLED"
 HOLD = timedelta(minutes=15)
 REST = timedelta(seconds=60)
+#: hk 8442: the level plan market whose live plans may pick the P1 entry market.
+PLAN_MARKET = "upbit"
 
 
 def assert_limits() -> None:
@@ -173,18 +182,60 @@ def pnl_by_kst_day(
     return dict(totals), dict(fee_uncertainty)
 
 
-async def run_once(journal: Journal, *, account: str, confirm: bool) -> dict:
+async def pick_level_plan(
+    level_plan_id: object, *, loader: PlanLoader = load_newest_live_plan
+) -> LevelPlanPick:
+    """hk 8442: read one live ``upbit`` level plan for the P1 entry (read only).
+
+    The plan picks the market (KRW-BTC or KRW-ETH only) and tags the buy claim;
+    the entry also waits for the plan's own trigger (touch ask at or below the
+    plan buy limit). Pricing arms, caps, gates and the journal are P1's own.
+    """
+    return await select_level_plan(
+        level_plan_id,
+        market=PLAN_MARKET,
+        pilot_symbols=MARKETS,
+        now=now(),
+        loader=loader,
+    )
+
+
+async def run_once(
+    journal: Journal,
+    *,
+    account: str,
+    confirm: bool,
+    level_plan_id: int | None = None,
+    plan_loader: PlanLoader = load_newest_live_plan,
+) -> dict:
     assert_limits()
     if os.environ.get(ENABLE) != "true" or confirm is not True:
         return {"state": "dry_run"}
+    pick = None
+    if level_plan_id is not None:
+        # Checked before the lock and any journal write: a refused plan id
+        # writes nothing.
+        try:
+            pick = await pick_level_plan(level_plan_id, loader=plan_loader)
+        except LevelPlanRefused as refused:
+            return {"state": "level_plan_refused", "reason": refused.reason}
     try:
         async with journal.runner_lock() as lock:
-            return await _run_once(journal, lock, account=account, confirm=confirm)
+            return await _run_once(
+                journal, lock, account=account, confirm=confirm, pick=pick
+            )
     except PilotBusy:
         return {"state": "pilot_busy"}
 
 
-async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> dict:
+async def _run_once(
+    journal: Journal,
+    lock,
+    *,
+    account: str,
+    confirm: bool,
+    pick: LevelPlanPick | None = None,
+) -> dict:
     from app.mcp_server.tooling.crypto_prevalidated_wire import PrevalidatedCryptoWire
     from app.mcp_server.tooling.order_execution import _place_order_impl
     from app.mcp_server.tooling.orders_modify_cancel import cancel_order_impl
@@ -434,8 +485,11 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
     market = (
         open_buy["market"]
         if open_buy
+        else pick.symbol
+        if pick is not None
         else MARKETS[(round_index // len(ARMS)) % len(MARKETS)]
     )
+    plan_entry = pick is not None and not open_buy
     arm = open_buy["arm"] if open_buy else ARMS[round_index % len(ARMS)]
     signal = open_buy["signal_id"] if open_buy else uuid4().hex
     if (
@@ -484,6 +538,21 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
     receipt = now()
     if abs(receipt.timestamp() - int(book["timestamp"]) / 1000) > 5:
         return {"state": "stale_book"}
+    if plan_entry:
+        # hk 8442: the plan's own buy trigger (ask at or below the buy limit). Every
+        # arm prices at or below the touch ask, so the order is then at or below
+        # the plan limit too. Not met: nothing is written, the next run looks again.
+        limit = pick.buy_limit_price
+        ask = decimal(book["orderbook_units"][0]["ask_price"])
+        if limit is None:
+            return {"state": "plan_buy_limit_unknown", **pick.report()}
+        if ask > limit:
+            return {
+                "state": "above_plan_buy_limit",
+                "ask": str(ask),
+                "buy_limit_price": str(limit),
+                **pick.report(),
+            }
     price = price_for(arm, side, book)
     if price is None:
         return await record(
@@ -575,6 +644,14 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
             reason=lower_refusal(preview, "approval_preview_refused"),
         )
     await fence(submit=True)
+    plan_fields: dict[str, Any] = (
+        {
+            **pick.claim_tag(),
+            "level_plan_buy_limit_price": str(pick.buy_limit_price),
+        }
+        if plan_entry
+        else {}
+    )
     await record(
         "claim",
         key=key,
@@ -587,6 +664,7 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
         quantity=quantity,
         book=book,
         receipt_at=receipt.isoformat(),
+        **plan_fields,
     )
     entered_at: datetime | None = None
     refusal = "lower_order_guard"
@@ -654,7 +732,7 @@ async def _run_once(journal: Journal, lock, *, account: str, confirm: bool) -> d
         )
 
     await asyncio.sleep(max(0.0, (entered_at + REST - now()).total_seconds()))
-    return await _run_once(journal, lock, account=account, confirm=confirm)
+    return await _run_once(journal, lock, account=account, confirm=confirm, pick=pick)
 
 
 async def settle_handoff(

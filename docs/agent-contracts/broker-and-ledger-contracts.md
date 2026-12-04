@@ -2153,6 +2153,16 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   주문당 200,000 KRW, KST 하루 40건·실현손실 100,000 KRW, 총 노출
   2,000,000 KRW, 종료일 2026-12-31 KST는 코드 상수다(운영자 결정
   `decision/2026-12-03/at-live-pilot-caps-stage1`로 stage 1 상향). 한 라운드씩 진행한다.
+- hk 8442 레벨 플랜 진입: `run-once --level-plan-id <id>`는 `pilot_safety.level_plan_pick`
+  으로 `upbit` 라이브 배치의 최신 플랜을 읽어(SELECT 하나) 새 매수의 마켓을 정한다.
+  마켓은 KRW-BTC·KRW-ETH만, 활성·매수·라이브(`mock_only=false`)·미만료여야 하며 아니면
+  잠금·저널 쓰기 전에 `level_plan_refused`와 닫힌 사유를 돌려준다. 새 진입은 최우선
+  매도호가가 플랜 `buy_limit_price` 이하일 때만 보낸다(플랜 자체의 `ask_at_or_below`
+  트리거; 모든 가격 방식이 매도호가 이하라 주문가도 플랜 지정가 이하). 조건이 맞지 않으면
+  아무것도 쓰지 않고 `above_plan_buy_limit` 또는 `plan_buy_limit_unknown`을 돌려준다.
+  매수 claim에 플랜 id·버전·배치·채점 실행·매수 지정가를 남긴다. 열린 매수의 청산,
+  가격 방식, 상한, 게이트, 저널, 재송신 금지, 손실매도 가드는 바뀌지 않는다. dry-run은
+  플랜만 읽어 고른 마켓과 지정가를 보여 준다.
 - `public.upbit_execution_pilot_events`는 호스트와 컨테이너 수명에 독립적인
   AT PostgreSQL 저널이다. 서비스 한 곳이 쓴다. 등록·실행은 DB advisory lock으로
   직렬화하며 송신·취소 진입 이벤트는 요청 전에 별도 트랜잭션으로 커밋한다.
