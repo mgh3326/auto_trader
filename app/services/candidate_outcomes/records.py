@@ -265,6 +265,9 @@ def mock_record(row: Mapping[str, Any], execs: Executions | None) -> OrderRecord
     fee = decimal_or_none(meta.get("fee_amount"))
     if meta.get("fee_currency") not in (None, "USD"):
         fee = None
+    # The send claim stores its own time on comparison entries; other legs only
+    # keep when the journal row was recorded, just before the claim.
+    claimed_at = parse_instant(meta.get("entry_claimed_at"))
     return OrderRecord(
         **common,
         sent=True,
@@ -277,8 +280,8 @@ def mock_record(row: Mapping[str, Any], execs: Executions | None) -> OrderRecord
         fill_at=fill_at if fill_known else None,
         fill_time_basis=basis if fill_known and fill_at is not None else None,
         fee=fee if fill_known else None,
-        sent_at=recorded_at,
-        sent_basis="mock_journal_recorded",
+        sent_at=claimed_at or recorded_at,
+        sent_basis="mock_send_claimed" if claimed_at else "mock_journal_recorded",
     )
 
 

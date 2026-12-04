@@ -21,6 +21,7 @@ from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers import candidate_scoring
 from app.routers.candidate_scoring import PATH, router
+from app.services.candidate_outcomes import readers as outcome_readers
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts/candidate-scoring/v1"
 RUN_ID = UUID("11111111-1111-4111-8111-111111111111")
@@ -149,6 +150,11 @@ class StoredScoringDB:
         self.outcome_plan_ids = [812]
         # hk 7974: the newest batch; a newer one lands after the first page.
         self.outcome_batch_id = 41
+        # hk 8468: scoring runs behind the cohort and their order evidence.
+        self.candidate_runs = []
+        self.candidate_plans = []
+        self.mock_legs = []
+        self.fill_bars = []
         self.older_batches = {}
         self.read_batch = None
         self.outcome_params = []
@@ -178,6 +184,37 @@ class StoredScoringDB:
             yield
         finally:
             self.active = False
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        assert self.active
+        yield
+
+    def _candidate_answer(self, statement):
+        answers = {
+            outcome_readers._BATCH_RUNS: [{"run_id": str(RUN_ID)}],
+            outcome_readers._RUNS: self.candidate_runs,
+            outcome_readers._PLANS: self.candidate_plans,
+            outcome_readers._PLAN_RUNS: [{"run_id": str(RUN_ID)}],
+            outcome_readers._SIBLINGS: [
+                {
+                    "id": plan["plan_id"],
+                    "symbol": plan["symbol"],
+                    "plan_version": plan["plan_version"],
+                }
+                for plan in self.candidate_plans
+            ],
+            outcome_readers._MOCK_LEGS: self.mock_legs,
+            outcome_readers._INTENT_CHILDREN: [],
+            outcome_readers._LIVE_STRATEGIES: [],
+            outcome_readers._KR_FILL_BARS: self.fill_bars,
+        }
+        for known, rows in answers.items():
+            if statement is known:
+                return SimpleNamespace(
+                    mappings=lambda rows=rows: SimpleNamespace(all=lambda: rows)
+                )
+        return None
 
     async def scalar(self, statement):
         assert self.active
@@ -273,6 +310,9 @@ class StoredScoringDB:
                 raise self.checkout_error
             return None
         assert sql.startswith("SELECT ")
+        answer = self._candidate_answer(statement)
+        if answer is not None:
+            return answer
         if sql.startswith("SELECT set_config"):
             assert params == {"ms": "8000"}
             return None
@@ -895,10 +935,103 @@ async def test_binance_rows_carry_no_derived_plan(scoring_http):
     assert not any("FROM public.level_plans" in sql for sql in db.statements)
 
 
+def _filled_candidate(db):
+    """One filled, one unplanned and one sell candidate behind plan 812."""
+    day = datetime(2026, 12, 1, 1, tzinfo=UTC)
+    factor = {
+        "usage": "used",
+        "observation": {
+            "value": "1",
+            "source": "synthetic",
+            "event_at": "2026-11-30T06:30:00+00:00",
+            "first_observed_at": "2026-11-30T11:00:00+00:00",
+        },
+    }
+    db.candidate_runs = [
+        {
+            "id": RUN_ID,
+            "session": "pre_regular",
+            "cutoff_at": day - timedelta(hours=1),
+            "payload": {
+                "buy": [
+                    {"symbol": "123456", "rank": 1, "factors": {"momentum": factor}},
+                    {"symbol": "654321", "rank": 2, "factors": {}},
+                ],
+                "sell": [{"symbol": "123456", "rank": None, "factors": {}}],
+            },
+        }
+    ]
+    db.candidate_plans = [
+        {
+            "plan_id": 812,
+            "batch_id": 41,
+            "plan_version": 1,
+            "symbol": "123456",
+            "state": "active",
+            "side": "buy",
+            "account_type": "mock",
+            "account": None,
+            "reason_code": None,
+            "mock_only": True,
+            "valid_until": day + timedelta(hours=5),
+            "buy_limit_price": Decimal(100),
+            "sell_target_price": Decimal(110),
+            "stop_price": Decimal(90),
+            "quantity": Decimal(10),
+            "rule_version": "synthetic-rule",
+            "rationale_codes": [],
+            "scoring_row_kind": None,
+            "scoring_run_id": str(RUN_ID),
+            "batch_observed_at": day + timedelta(seconds=30),
+            "batch_cutoff_at": day,
+        }
+    ]
+    db.mock_legs = [
+        {
+            "id": 71,
+            "strategy_id": "level_plan.synthetic-rule",
+            "venue": "kis_mock",
+            "symbol": "123456",
+            "side": "buy",
+            "qty": Decimal(10),
+            "status": "filled",
+            "opened_at": None,
+            "entry_price": Decimal("100.5"),
+            "broker_order_id": None,
+            "meta": {
+                "executor": "level_plan_mock",
+                "leg": "entry",
+                "plan_id": "812",
+                "filled_qty": "10",
+                "recorded_at": "2026-12-01T01:05:00+00:00",
+                "fill_observed_at": "2026-12-01T01:05:30+00:00",
+            },
+        }
+    ]
+    bars = []
+    for minute in range(6, 66):
+        start = day + timedelta(minutes=minute)
+        close = Decimal("101.505") if minute < 40 else Decimal("102.51")
+        low = {10: Decimal("99.495"), 40: Decimal("98.49")}.get(
+            minute, Decimal("100.5")
+        )
+        bars.append(
+            {
+                "start": start,
+                "received_at": start + timedelta(minutes=1),
+                "low": low,
+                "high": max(close, Decimal("102.51")),
+                "close": close,
+                "volume": Decimal(1),
+            }
+        )
+    db.fill_bars = bars
+
+
 @pytest.mark.asyncio
 async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
     client, db = scoring_http
-    read = candidate_scoring.read_outcomes
+    read = candidate_scoring.read_candidate_report
 
     async def read_at_fixture_time(*args, **kwargs):
         kwargs["evaluated_at"] = kwargs["evaluated_at"] or datetime(
@@ -906,17 +1039,62 @@ async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
         )
         return await read(*args, **kwargs)
 
-    monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
+    monkeypatch.setattr(
+        candidate_scoring, "read_candidate_report", read_at_fixture_time
+    )
+    _filled_candidate(db)
     response = await client.get(
         f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01",
         headers=TOKEN,
     )
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
-    assert len(db.statements) == 4
     assert not db.active
     body = response.json()
     validate(OUTCOMES, 200, body)
+    assert body["candidate_counts"] == {"filled": 1, "no_plan": 2}
+    filled, unplanned, sell = body["candidates"]
+    assert (filled["outcome"], filled["reason"]) == ("filled", "full_quantity")
+    assert filled["evidence"]["ref"] == "mock_strategy_orders:71"
+    # 100.5 against the 100 buy limit; half of the 25 bp KR round trip.
+    assert filled["fill"]["fill_vs_plan_bps"] == "50.0000"
+    assert filled["fill"]["cost"] == {
+        "amount": "1.2562",
+        "currency": "KRW",
+        "basis": "estimated",
+        "model_bps": "12.5",
+    }
+    assert [
+        (h["horizon"], h["status"], h["return_pct"], h["mae_pct"], h["reason"])
+        for h in filled["horizons"]
+    ] == [
+        ("15m", "closed", "1.000000", "-1.000000", None),
+        ("1h", "closed", "2.000000", "-2.000000", None),
+        ("close", "pending", None, None, "horizon_not_closed"),
+    ]
+    stamps = filled["timestamps"]
+    assert [
+        stamps[name]
+        for name in (
+            "market_event_at",
+            "first_received_at",
+            "decided_at",
+            "order_sent_at",
+            "filled_at",
+        )
+    ] == [
+        "2026-11-30T06:30:00Z",
+        "2026-11-30T11:00:00Z",
+        "2026-12-01T01:00:30Z",
+        "2026-12-01T01:05:00Z",
+        "2026-12-01T01:05:30Z",
+    ]
+    assert (unplanned["outcome"], unplanned["reason"]) == (
+        "no_plan",
+        "not_selected_for_plan",
+    )
+    assert (sell["outcome"], sell["reason"]) == ("no_plan", "plan_built_from_other_row")
+    assert sell["not_run"]["next_condition"] == "symbol_selected_into_plan"
     example = yaml.safe_load((CONTRACT / "examples/plan_outcomes.yaml").read_text())
     validate(OUTCOMES, 200, example)
     assert body == example
@@ -950,7 +1128,7 @@ async def test_plan_outcomes_page_rows_but_keep_the_cohort_aggregate(
     scoring_http, monkeypatch
 ):
     client, db = scoring_http
-    read = candidate_scoring.read_outcomes
+    read = candidate_scoring.read_candidate_report
 
     async def read_at_fixture_time(*args, **kwargs):
         kwargs["evaluated_at"] = kwargs["evaluated_at"] or datetime(
@@ -958,7 +1136,9 @@ async def test_plan_outcomes_page_rows_but_keep_the_cohort_aggregate(
         )
         return await read(*args, **kwargs)
 
-    monkeypatch.setattr(candidate_scoring, "read_outcomes", read_at_fixture_time)
+    monkeypatch.setattr(
+        candidate_scoring, "read_candidate_report", read_at_fixture_time
+    )
     db.outcome_plan_ids = [812, 813]
     response = await client.get(f"/mount{OUTCOMES}?market=kr&limit=1", headers=TOKEN)
     assert response.status_code == 200

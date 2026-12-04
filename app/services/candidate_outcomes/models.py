@@ -204,6 +204,7 @@ class Timestamps(BaseModel):
     order_sent_basis: (
         Literal[
             "child_journal",
+            "mock_send_claimed",
             "mock_journal_recorded",
             "pilot_send_entered",
             "pilot_claim",

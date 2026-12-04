@@ -8,7 +8,10 @@ paths:
       tags:
       - candidate-scoring
       summary: Evaluate stored level plans using closed one-minute bars
-      description: Defaults to the newest batch. At most 300 plans may match the selected filters.
+      description: The response also carries candidates, one closed outcome per buy or sell
+        scoring row of the runs behind the cohort, with the stored row it came from. A price
+        touch is never a fill. A null outcome means the stored evidence cannot decide.
+        Defaults to the newest batch. At most 300 plans may match the selected filters.
         The aggregate covers the selected cohort, and limit and offset page the rows.
         To read a later page from the same cohort, send the first response's evaluated_at
         back with the next offset, together with its batch_id when it has one. The cutoff is
@@ -76,6 +79,15 @@ paths:
       - name: offset
         in: query
         required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          default: 0
+      - name: candidate_offset
+        in: query
+        required: false
+        description: Offset of the candidate page; limit pages candidates too
         schema:
           type: integer
           minimum: 0
@@ -594,6 +606,51 @@ components:
             $ref: '#/components/schemas/OutcomeGroup'
           title: Aggregate
           type: array
+        candidates:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CandidateOutcome'
+            type: array
+          - type: 'null'
+          default: null
+          title: Candidates
+        candidate_total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Candidate Total
+        candidate_next_offset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Candidate Next Offset
+        candidate_counts:
+          anyOf:
+          - additionalProperties:
+              type: integer
+            type: object
+          - type: 'null'
+          default: null
+          title: Candidate Counts
+        candidate_unavailable_reason:
+          anyOf:
+          - enum:
+            - cohort_too_large
+            - scoring_runs_unavailable
+            type: string
+          - type: 'null'
+          default: null
+          title: Candidate Unavailable Reason
+        candidate_sources:
+          additionalProperties:
+            enum:
+            - ok
+            - unavailable
+            type: string
+          title: Candidate Sources
+          type: object
       required:
       - evaluated_at
       - batch_id
@@ -601,7 +658,590 @@ components:
       - total
       - next_offset
       - aggregate
+      - candidates
+      - candidate_total
+      - candidate_next_offset
+      - candidate_counts
+      - candidate_unavailable_reason
+      - candidate_sources
       title: OutcomeReport
+      type: object
+    CandidateOutcome:
+      properties:
+        scoring_run_id:
+          format: uuid
+          title: Scoring Run Id
+          type: string
+        board:
+          enum:
+          - buy
+          - sell
+          title: Board
+          type: string
+        symbol:
+          title: Symbol
+          type: string
+        row_kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Row Kind
+        rank:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Rank
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        session_date:
+          format: date
+          title: Session Date
+          type: string
+        run_session:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Session
+        run_cutoff_at:
+          format: date-time
+          title: Run Cutoff At
+          type: string
+        outcome:
+          anyOf:
+          - enum:
+            - no_plan
+            - condition_not_met
+            - order_refused
+            - unfilled
+            - partially_filled
+            - filled
+            - held
+            type: string
+          - type: 'null'
+          title: Outcome
+        final:
+          title: Final
+          type: boolean
+        reason:
+          enum:
+          - no_plan_batch
+          - scoring_row_unranked
+          - not_selected_for_plan
+          - plan_built_from_other_row
+          - plan_watch
+          - hold_decision
+          - window_open
+          - window_expired
+          - touched_without_order
+          - order_working
+          - order_closed_unfilled
+          - send_unresolved
+          - order_closed
+          - full_quantity
+          - refused_before_send
+          - rejected_by_venue
+          - collection_coverage_unproven
+          - collection_gap
+          - no_minute_bars
+          - unreconciled_close
+          - order_evidence_unavailable
+          - fill_quantity_unproven
+          title: Reason
+          type: string
+        evidence:
+          $ref: '#/components/schemas/Evidence'
+        order_rows:
+          items:
+            $ref: '#/components/schemas/Evidence'
+          title: Order Rows
+          type: array
+        plan:
+          anyOf:
+          - $ref: '#/components/schemas/PlanRef'
+          - type: 'null'
+          default: null
+        touched_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Touched At
+        touch_label:
+          anyOf:
+          - const: touch, not a fill
+            type: string
+          - type: 'null'
+          default: null
+          title: Touch Label
+        fill:
+          anyOf:
+          - $ref: '#/components/schemas/Fill'
+          - type: 'null'
+          default: null
+        horizons:
+          items:
+            $ref: '#/components/schemas/Horizon'
+          title: Horizons
+          type: array
+        timestamps:
+          $ref: '#/components/schemas/Timestamps'
+        not_run:
+          anyOf:
+          - $ref: '#/components/schemas/PathBlock'
+          - type: 'null'
+          default: null
+      required:
+      - scoring_run_id
+      - board
+      - symbol
+      - row_kind
+      - rank
+      - market
+      - session_date
+      - run_session
+      - run_cutoff_at
+      - outcome
+      - final
+      - reason
+      - evidence
+      - timestamps
+      title: CandidateOutcome
+      type: object
+    Evidence:
+      description: The stored row something came from; refs are internal row ids only.
+      properties:
+        source:
+          enum:
+          - scoring_run
+          - level_plan
+          - mock_strategy_orders
+          - execution_child_request
+          - upbit_pilot_event
+          - kis_nxt_pilot_event
+          title: Source
+          type: string
+        ref:
+          title: Ref
+          type: string
+        account_class:
+          anyOf:
+          - enum:
+            - live
+            - mock
+            type: string
+          - type: 'null'
+          default: null
+          title: Account Class
+        path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Path
+        state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: State
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Reason
+        plan_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Plan Id
+      required:
+      - source
+      - ref
+      title: Evidence
+      type: object
+    Fill:
+      properties:
+        side:
+          enum:
+          - buy
+          - sell
+          title: Side
+          type: string
+        quantity:
+          pattern: ^-?[0-9]+(\.[0-9]+)?$
+          title: Quantity
+          type: string
+        order_quantity:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Order Quantity
+        price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Price
+        plan_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Plan Price
+        plan_price_kind:
+          anyOf:
+          - enum:
+            - buy_limit
+            - sell_target
+            - sell_stop
+            type: string
+          - type: 'null'
+          title: Plan Price Kind
+        fill_vs_plan_bps:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Fill Vs Plan Bps
+        cost:
+          anyOf:
+          - $ref: '#/components/schemas/FillCost'
+          - type: 'null'
+      required:
+      - side
+      - quantity
+      - order_quantity
+      - price
+      - plan_price
+      - plan_price_kind
+      - fill_vs_plan_bps
+      - cost
+      title: Fill
+      type: object
+    FillCost:
+      description: '``recorded`` is what the broker reported; ``estimated`` is a model.'
+      properties:
+        amount:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Amount
+        currency:
+          title: Currency
+          type: string
+        basis:
+          enum:
+          - recorded
+          - estimated
+          title: Basis
+          type: string
+        model_bps:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Model Bps
+      required:
+      - amount
+      - currency
+      - basis
+      title: FillCost
+      type: object
+    Horizon:
+      description: 'Return and adverse excursion from the fill time to the end of a horizon.
+
+
+        For a buy, a positive return means the price rose; for a sell, that it fell.
+
+        ``mae_pct`` is never positive.'
+      properties:
+        horizon:
+          enum:
+          - 15m
+          - 1h
+          - close
+          title: Horizon
+          type: string
+        status:
+          enum:
+          - closed
+          - pending
+          - unavailable
+          title: Status
+          type: string
+        ends_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Ends At
+        price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Price
+        return_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Return Pct
+        mae_pct:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          default: null
+          title: Mae Pct
+        reason:
+          anyOf:
+          - enum:
+            - horizon_not_closed
+            - fill_time_unknown
+            - fill_price_unknown
+            - fill_outside_session
+            - session_calendar_unknown
+            - window_crosses_session_end
+            - listing_venue_unproven
+            - missing_bars
+            - collection_coverage_unproven
+            - closing_auction_bar_missing
+            - no_trades_in_window
+            - bars_unavailable
+            type: string
+          - type: 'null'
+          default: null
+          title: Reason
+      required:
+      - horizon
+      - status
+      title: Horizon
+      type: object
+    PathBlock:
+      description: Why the order path did not run, and what would let it run next session.
+      properties:
+        reason:
+          enum:
+          - no_plan_batch
+          - scoring_row_unranked
+          - not_selected_for_plan
+          - plan_built_from_other_row
+          - plan_watch
+          - hold_decision
+          - session_closed
+          - no_live_path
+          - watchlist_missing
+          - gate_off
+          - condition_not_reached
+          - no_order_recorded
+          - order_refused
+          title: Reason
+          type: string
+        next_condition:
+          enum:
+          - level_plan_batch_built
+          - scoring_row_ranked
+          - symbol_selected_into_plan
+          - plan_row_becomes_active
+          - position_exit_decision
+          - session_opens
+          - live_order_path_exists
+          - symbol_added_to_watchlist
+          - gates_enabled
+          - price_reaches_trigger
+          - order_path_runs_in_session
+          - refusal_cleared
+          - new_plan_needed
+          title: Next Condition
+          type: string
+        basis:
+          enum:
+          - stored_evidence
+          - session_calendar
+          - plan_row
+          - evaluator_environment
+          title: Basis
+          type: string
+        detail:
+          items:
+            type: string
+          title: Detail
+          type: array
+      required:
+      - reason
+      - next_condition
+      - basis
+      title: PathBlock
+      type: object
+    PlanRef:
+      properties:
+        plan_id:
+          title: Plan Id
+          type: integer
+        batch_id:
+          title: Batch Id
+          type: integer
+        plan_version:
+          title: Plan Version
+          type: integer
+        state:
+          title: State
+          type: string
+        side:
+          title: Side
+          type: string
+        account_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Account Type
+        account:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Account
+        reason_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Code
+        valid_until:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Valid Until
+        buy_limit_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Buy Limit Price
+        sell_target_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Sell Target Price
+        stop_price:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Stop Price
+        quantity:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Quantity
+      required:
+      - plan_id
+      - batch_id
+      - plan_version
+      - state
+      - side
+      - account_type
+      - account
+      - reason_code
+      - valid_until
+      - buy_limit_price
+      - sell_target_price
+      - stop_price
+      - quantity
+      title: PlanRef
+      type: object
+    Timestamps:
+      description: Five separate instants; ``missing`` names why a null one is null.
+      properties:
+        market_event_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Market Event At
+        first_received_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: First Received At
+        decided_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Decided At
+        decision_basis:
+          anyOf:
+          - enum:
+            - execution_intent
+            - level_plan_batch
+            type: string
+          - type: 'null'
+          default: null
+          title: Decision Basis
+        order_sent_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Order Sent At
+        order_sent_basis:
+          anyOf:
+          - enum:
+            - child_journal
+            - mock_send_claimed
+            - mock_journal_recorded
+            - pilot_send_entered
+            - pilot_claim
+            type: string
+          - type: 'null'
+          default: null
+          title: Order Sent Basis
+        filled_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Filled At
+        fill_time_basis:
+          anyOf:
+          - enum:
+            - broker_fill_time
+            - broker_order_time
+            - observed_at
+            type: string
+          - type: 'null'
+          default: null
+          title: Fill Time Basis
+        missing:
+          additionalProperties:
+            type: string
+          title: Missing
+          type: object
+      title: Timestamps
       type: object
     BoardCounts:
       properties:
