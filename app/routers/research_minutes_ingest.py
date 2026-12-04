@@ -346,14 +346,22 @@ def _tape_slice(payload: dict[str, Any], limit: int) -> dict[str, Any]:
     """The first ``limit`` tape rows of the cached ranking (hk 8438)."""
     tape = list(payload["tape"])
     head = tape[:limit]
-    return {
+    sliced_symbols = [row["symbol"] for row in head]
+    result = {
         **payload,
         "tape": head,
-        "symbols": [row["symbol"] for row in head],
+        "symbols": sliced_symbols,
+        "targeted_symbols": sliced_symbols,
         "limit": limit,
         "returned": len(head),
         "truncated": len(tape) > limit,
     }
+    result["market"] = payload["market"]
+    if result["market"] == "kr":
+        result["nxt_eligible"] = [
+            row["symbol"] for row in head if row["nxt_eligible"] is True
+        ]
+    return result
 
 
 def _holdings_reader() -> collector.KisMinuteReader:
