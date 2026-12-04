@@ -388,6 +388,23 @@ async def test_nothing_is_sent_after_the_close():
 
 
 @pytest.mark.asyncio
+async def test_a_session_is_not_closed_before_its_last_bar_can_be_read():
+    env = Env(now=at(20, 59), ask="99.9", bid="99.8")
+    env.fake.bars["SPY"] = [bar(at(20, 55), "101.4")]
+    await env.run()
+
+    # a pass on the closing boundary: the 20:55 bar has not settled yet
+    await env.at(at(21, 0, 1))
+    assert env.watch(A)["not_fired"] is None and env.watch(B)["not_fired"] is None
+
+    await env.at(at(21, 1, 1))
+
+    assert env.watch(B)["not_fired"] == "no_retest"  # not "no_close_above"
+    assert env.watch(A)["not_fired"] == "no_cross"
+    assert env.sent() == []
+
+
+@pytest.mark.asyncio
 async def test_reads_that_cross_the_close_send_nothing():
     env = Env(now=at(20, 58), ask="99.9", bid="99.8")
     await env.run()

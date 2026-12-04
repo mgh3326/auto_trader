@@ -228,7 +228,6 @@ class EntryStyleBook(Executor):
         quote = await self._quote(origin.symbol)
         now = self._now()
         if now >= close:  # the reads crossed the close: nothing may be sent
-            entry_ab.close_watch(self.arm, watch, now)
             await save()
             return self._hold(origin, "session_closed")
         done = []

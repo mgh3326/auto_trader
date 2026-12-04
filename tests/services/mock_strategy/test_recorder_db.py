@@ -257,3 +257,22 @@ async def test_fee_meta_moves_on_a_closed_row_and_is_never_rewritten(
         await recorder.record_net_pnl(
             coid, account_ref="other", net_pnl="1", reason=None
         )
+
+
+async def test_entry_signal_state_moves_only_a_planned_rows_meta(db_session, recorder):
+    coid = f"r8466-db-{uuid4().hex}"
+    order = replace(intent(client_order_id=coid, meta={"leg": "entry"}), side="buy")
+    await recorder.record(order)
+    state = {"watches": {"2026-12-03": {"signals": []}}}
+
+    with pytest.raises(NoResultFound):
+        await recorder.record_entry_signal_state(coid, account_ref="other", state=state)
+    await recorder.record_entry_signal_state(coid, account_ref="fixture", state=state)
+
+    row = await recorder.get(coid)
+    assert row.status == "planned" and row.meta == {"leg": "entry", "entry_ab": state}
+    assert row.notional == order.notional
+    assert await recorder.claim(coid)
+    with pytest.raises(ValueError, match="planned"):
+        await recorder.record_entry_signal_state(coid, account_ref="fixture", state={})
+    assert (await recorder.get(coid)).meta["entry_ab"] == state

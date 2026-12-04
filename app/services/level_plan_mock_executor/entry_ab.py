@@ -375,8 +375,11 @@ def not_fired_reason(style: str, watch: Watch) -> str:
 
 
 def close_watch(style: str, watch: Watch, now: datetime) -> bool:
-    """Record the closed not-fired reason once the session is over."""
-    if watch.not_fired is not None or watch.signals or now < watch.close:
+    """Record the closed not-fired reason once the session is over.
+
+    Not before the last bar has settled: B's reason depends on its close.
+    """
+    if watch.not_fired is not None or watch.signals or now < watch.close + BAR_SETTLE:
         return False
     watch.not_fired = not_fired_reason(style, watch)
     return True
