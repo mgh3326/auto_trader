@@ -696,3 +696,66 @@ async def test_abort_write_that_committed_before_its_error_is_not_repeated(
     )
     assert len(terminals) == 1
     assert result["state"] == pilot.ABORTED_AFTER_MARKER
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_read_back_still_finishes_the_retry(
+    live_env, monkeypatch
+):
+    import asyncio
+
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        await kwargs["pre_send_hook"]()
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original_append, original_events = journal.append, journal.events
+    failures = [1]
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    armed = [False]
+
+    async def append(kind, *, at, **fields):
+        if kind == "terminal" and failures:
+            failures.pop()
+            armed[0] = True
+            raise ConnectionError  # failed before commit
+        event = await original_append(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        return event
+
+    async def events():
+        if armed[0]:
+            armed[0] = False
+            reading.set()
+            await release.wait()
+        return await original_events()
+
+    journal.append, journal.events = append, events
+    run = asyncio.ensure_future(
+        pilot.run_once(
+            journal,
+            account="account",
+            confirm=True,
+            level_plan_id=77,
+            plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+        )
+    )
+    await reading.wait()
+    run.cancel()
+    await asyncio.sleep(0)
+    assert not run.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    last = (await original_events())[-1]
+    assert (last["kind"], last["state"]) == ("terminal", pilot.ABORTED_AFTER_MARKER)

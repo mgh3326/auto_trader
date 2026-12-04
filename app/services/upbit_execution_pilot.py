@@ -746,46 +746,41 @@ async def _run_once(
     async def settle_abort_terminal() -> dict | None:
         """Write the no-send terminal and let it settle even under cancellation.
 
-        The write is shielded; a cancellation that arrives meanwhile waits for it
-        to finish (under the runner lock) and is then re-raised. One ordinary
-        failure is retried at once; a second leaves the leg reserved (never sent,
-        never resent) and is logged.
+        The whole bounded sequence (append, read-back, one retry) runs as one
+        shielded task; a cancellation that arrives meanwhile waits for all of it
+        to finish (under the runner lock) and is then re-raised. If both writes
+        fail the leg stays reserved (never sent, never resent) and is logged.
         """
-        cancelled = False
-        event: dict | None = None
-        for attempt in range(2):
-            write = asyncio.ensure_future(record_aborted_after_marker())
-            while not write.done():
+
+        async def sequence() -> dict | None:
+            for attempt in range(2):
                 try:
-                    await asyncio.shield(write)
-                except asyncio.CancelledError:
-                    cancelled = True
-                except Exception:  # noqa: BLE001 - read from the task below.
+                    return await record_aborted_after_marker()
+                except Exception:  # noqa: BLE001 - read back, then retry once.
+                    logger.warning(
+                        "upbit_p1_abort_terminal_failed key=%s attempt=%d",
+                        key,
+                        attempt + 1,
+                    )
+                # Idempotent: a write that committed before its error is reused.
+                try:
+                    for row in await journal.events():
+                        if row.get("kind") == "terminal" and row.get("key") == key:
+                            return row
+                except Exception:  # noqa: BLE001 - an unreadable journal is retried.
                     pass
-            if not write.cancelled() and write.exception() is None:
-                event = write.result()
-                break
-            logger.warning(
-                "upbit_p1_abort_terminal_failed key=%s attempt=%d", key, attempt + 1
-            )
-            # Idempotent: a write that committed before its error is not repeated.
+            return None
+
+        task = asyncio.ensure_future(sequence())
+        cancelled = False
+        while not task.done():
             try:
-                existing = next(
-                    (
-                        row
-                        for row in await journal.events()
-                        if row.get("kind") == "terminal" and row.get("key") == key
-                    ),
-                    None,
-                )
-            except Exception:  # noqa: BLE001 - an unreadable journal is retried.
-                existing = None
-            if existing is not None:
-                event = existing
-                break
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
         if cancelled:
             raise asyncio.CancelledError
-        return event
+        return None if task.cancelled() else task.result()
 
     async def record_aborted_after_marker() -> dict:
         return await record(
