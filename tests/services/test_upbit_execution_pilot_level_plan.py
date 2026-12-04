@@ -394,6 +394,7 @@ async def test_plan_expiring_while_the_send_marker_commits_never_sends(
     current = [NOW]
     monkeypatch.setattr(pilot, "now", lambda: current[0])
     transport = []
+    seen = []
 
     async def place(**kwargs):
         if kwargs["dry_run"]:
@@ -401,6 +402,8 @@ async def test_plan_expiring_while_the_send_marker_commits_never_sends(
         try:
             await kwargs["pre_send_hook"]()
         except Exception:
+            # The terminal is already durable when the hook refuses.
+            seen.append((await journal.events())[-1]["kind"])
             return {"success": False, "error": "pre_send_refused"}
         transport.append(kwargs)
         return {"broker_status": "accepted"}
@@ -431,6 +434,54 @@ async def test_plan_expiring_while_the_send_marker_commits_never_sends(
     )
     kinds = [row["kind"] for row in await journal.events()]
     assert kinds[-3:] == ["claim", "send_entered", "terminal"]
+    assert seen == ["terminal"]
+
+
+@pytest.mark.asyncio
+async def test_abort_terminal_survives_cancellation_in_order_cleanup(
+    live_env, monkeypatch
+):
+    import asyncio
+
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+    transport = []
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        try:
+            await kwargs["pre_send_hook"]()
+        except Exception:
+            # The runner is cancelled during the order layer's cleanup.
+            raise asyncio.CancelledError from None
+        transport.append(kwargs)
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original = journal.append
+
+    async def append(kind, *, at, **fields):
+        event = await original(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        return event
+
+    journal.append = append
+    with pytest.raises(asyncio.CancelledError):
+        await pilot.run_once(
+            journal,
+            account="account",
+            confirm=True,
+            level_plan_id=77,
+            plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+        )
+    assert transport == []
+    last = (await journal.events())[-1]
+    assert (last["kind"], last["state"]) == ("terminal", pilot.ABORTED_AFTER_MARKER)
 
 
 class _FakeSession:

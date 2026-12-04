@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -27,6 +28,7 @@ from app.services.upbit_execution_pilot_journal import (
     cancel_allowed,
 )
 
+logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
 MARKETS = ("KRW-BTC", "KRW-ETH")
 ARMS = ("taker_now", "join_touch", "inside_tick")
@@ -711,9 +713,10 @@ async def _run_once(
     # hk 8442: set when the plan expired while the send marker was committing.
     # The hook then raises before returning, so the transport never starts (B29).
     aborted_after_marker = False
+    aborted_event: dict | None = None
 
     async def submit_fence() -> None:
-        nonlocal entered_at, refusal, aborted_after_marker
+        nonlocal entered_at, refusal, aborted_after_marker, aborted_event
         try:
             await verify_inventory(quantity, price)
         except ValueError as exc:
@@ -734,6 +737,12 @@ async def _run_once(
         await record("send_entered", key=key, signal_id=signal)
         if plan_entry and plan_expired(pick):
             aborted_after_marker = True
+            # Persist the no-send terminal here, at the transport fence, before
+            # unwinding into the order layer's own cleanup awaits.
+            try:
+                aborted_event = await record_aborted_after_marker()
+            except Exception:  # noqa: BLE001 - retried below; the hook still refuses.
+                logger.warning("upbit_p1_abort_terminal_deferred key=%s", key)
             raise PreSendFreshnessError(("pilot_plan_expired",))
         entered_at = now()
 
@@ -752,7 +761,7 @@ async def _run_once(
             **args, dry_run=False, approval_hash=approval, pre_send_hook=submit_fence
         )
         if aborted_after_marker:
-            return await record_aborted_after_marker()
+            return aborted_event or await record_aborted_after_marker()
         if entered_at is None:
             return await record(
                 "terminal",
@@ -781,7 +790,7 @@ async def _run_once(
         )
     except Exception as exc:  # noqa: BLE001 - The committed claim prevents retry.
         if aborted_after_marker:
-            return await record_aborted_after_marker()
+            return aborted_event or await record_aborted_after_marker()
         if entered_at is None:
             return await record(
                 "terminal",
