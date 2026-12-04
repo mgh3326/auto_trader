@@ -225,6 +225,10 @@ def test_batch_noop_mutant_would_swallow_a_mixed_batch() -> None:
 
 #: (path, function) -> DB test proof that runs the "filter dropped" mutant.
 IN_EFFECT_READERS: dict[tuple[str, str], str] = {
+    ("app/services/candidate_outcomes/readers.py", "read_ledger_fills"): (
+        "test_quarantine_readers_db::"
+        "test_candidate_outcome_fills_drop_the_quarantined_phantom"
+    ),
     ("app/services/kis_live_p2_adapter.py", "recorded_fill_details"): (
         "test_quarantine_readers_db::test_p2_fill_details_exclude_quarantined_execution"
     ),
