@@ -192,6 +192,26 @@ def _schema_grants(*, grant: bool) -> str:
     return "\n".join(statements)
 
 
+def _effective_login_holders(*, exclude_reader_login: bool) -> str:
+    reader_login_filter = (
+        f"AND login.rolname <> '{LOGIN_ROLE}'" if exclude_reader_login else ""
+    )
+    return f"""
+        EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_roles login
+            JOIN pg_catalog.pg_roles reader ON reader.rolname = '{ROLE}'
+            WHERE login.rolcanlogin
+              AND NOT login.rolsuper
+              {reader_login_filter}
+              AND (
+                  pg_catalog.pg_has_role(login.oid, reader.oid, 'USAGE')
+                  OR pg_catalog.pg_has_role(login.oid, reader.oid, 'SET')
+              )
+        )
+    """
+
+
 def _acl(*, grant: bool) -> None:
     if grant:
         role_bootstrap = f"""
@@ -228,6 +248,18 @@ def _acl(*, grant: bool) -> None:
             ) THEN
                 RAISE EXCEPTION '{ROLE} must not inherit another role';
             END IF;
+            IF {_effective_login_holders(exclude_reader_login=True)} THEN
+                RAISE EXCEPTION 'Unexpected login role already holds {ROLE} privileges';
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_auth_members membership
+                JOIN pg_catalog.pg_roles login ON login.oid = membership.roleid
+                WHERE login.rolname = '{LOGIN_ROLE}'
+                  AND (membership.inherit_option OR membership.set_option)
+            ) THEN
+                RAISE EXCEPTION 'Another role already holds {LOGIN_ROLE} privileges';
+            END IF;
             IF NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{LOGIN_ROLE}'
             ) THEN
@@ -251,14 +283,8 @@ def _acl(*, grant: bool) -> None:
             IF EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}'
             ) THEN
-                IF EXISTS (
-                    SELECT 1
-                    FROM pg_catalog.pg_roles member
-                    JOIN pg_catalog.pg_roles reader ON reader.rolname = '{ROLE}'
-                    WHERE member.rolcanlogin
-                      AND pg_catalog.pg_has_role(member.oid, reader.oid, 'MEMBER')
-                ) THEN
-                    RAISE EXCEPTION 'Cannot downgrade {ROLE}: a login role inherits it';
+                IF {_effective_login_holders(exclude_reader_login=False)} THEN
+                    RAISE EXCEPTION 'Cannot downgrade {ROLE}: a login role holds reader privileges';
                 END IF;
 
                 {_table_grants(grant=False)}

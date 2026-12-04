@@ -5,6 +5,11 @@
 `public`, `research`, `review` 스키마의 테이블을 SELECT 할 수 있다. 데이터베이스
 자격 증명은 레포 밖의 비밀 저장소에 둔다.
 
+마이그레이션은 ACL 적용 전에 `research_reader_login` 이외의 LOGIN 역할이 이미 그룹 권한을
+상속하거나 `SET ROLE` 할 수 있으면 실패한다. `research_reader_login` 역할 자체를 상속하거나
+`SET ROLE` 할 수 있는 다른 역할이 있어도 실패한다. 관리자는 ACL 적용과 검증을 마친 뒤
+전용 로그인에만 그룹 멤버십을 부여한다.
+
 ## 역할 및 권한 준비 (DB 관리자)
 
 마이그레이션 `20261204_hk8374_rr`은 `at_research_reader`가 없을 때 실행 주체가
@@ -152,8 +157,9 @@ relation을 추가로 grant하지 않는다. 로그인 멤버십을 주기 전�
 
 ## 다운그레이드
 
-마이그레이션 다운그레이드는 어떤 LOGIN 역할이든 `at_research_reader`를 직접 또는
-간접 상속하면 실패한다. 관리자가 먼저 멤버십을 회수한 뒤 다운그레이드해야 한다.
+마이그레이션 다운그레이드는 superuser가 아닌 LOGIN 역할이 `at_research_reader` 권한을
+직접 또는 간접 상속하거나 `SET ROLE` 할 수 있으면 실패한다. PostgreSQL superuser는 이 검사에서
+제외된다. 관리자는 해당 LOGIN 역할의 그룹 접근을 회수한 뒤 다운그레이드해야 한다.
 다운그레이드는 allowlist 테이블 SELECT와 스키마 USAGE를 회수한다. 실행 주체가 PostgreSQL에서
 그룹 역할을 삭제할 권한(superuser 또는 `CREATEROLE`와 해당 역할의 `ADMIN OPTION`)이
 있으면 함께 삭제한다. 그렇지 않으면 경고와 함께 ACL까지만 회수되므로, 관리자가

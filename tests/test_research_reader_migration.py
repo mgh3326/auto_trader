@@ -32,6 +32,7 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(
     with monkeypatch.context() as patch:
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
+    upgrade_flat = re.sub(r"\s+", " ", upgrade)
     downgrade_flat = re.sub(r"\s+", " ", downgrade)
 
     assert f"CREATE ROLE {ROLE} NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB" in upgrade
@@ -41,6 +42,14 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(
     assert "Research reader grants skipped: research_reader_login is absent" in upgrade
     assert "RETURN;" in upgrade
     assert "at_research_reader must not inherit another role" in upgrade
+    assert "login.rolname <> 'research_reader_login'" in upgrade_flat
+    assert "pg_catalog.pg_has_role(login.oid, reader.oid, 'USAGE')" in upgrade_flat
+    assert "pg_catalog.pg_has_role(login.oid, reader.oid, 'SET')" in upgrade_flat
+    assert "membership.inherit_option OR membership.set_option" in upgrade_flat
+    assert "Another role already holds research_reader_login privileges" in upgrade
+    assert upgrade_flat.index(
+        "Unexpected login role already holds"
+    ) < upgrade_flat.index("GRANT USAGE ON SCHEMA")
     assert "SELECT WITH GRANT OPTION" in upgrade
     assert "owner.rolname = 'nhplug_security_owner'" in upgrade
     assert "no grant option" in upgrade
@@ -93,8 +102,11 @@ def test_downgrade_refuses_while_a_login_is_a_member() -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
-    assert "pg_catalog.pg_has_role(member.oid, reader.oid, 'MEMBER')" in downgrade
-    assert f"Cannot downgrade {ROLE}: a login role inherits it" in downgrade
+    assert "pg_catalog.pg_has_role(login.oid, reader.oid, 'USAGE')" in downgrade
+    assert "pg_catalog.pg_has_role(login.oid, reader.oid, 'SET')" in downgrade
+    assert "NOT login.rolsuper" in downgrade
+    assert "'MEMBER'" not in downgrade
+    assert f"Cannot downgrade {ROLE}: a login role holds reader privileges" in downgrade
     assert f"DROP ROLE {ROLE};" in downgrade
     assert f"DBA must drop {ROLE}" in downgrade
 

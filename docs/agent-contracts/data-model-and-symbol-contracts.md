@@ -22,6 +22,10 @@
 명시적 `RESEARCH_TABLES`, `PUBLIC_TABLES`, `REVIEW_TABLES` allowlist에 있는 테이블에만
 SELECT를 받는다. 테이블은 migration owner가 SELECT grant option을 가질 때만 grant되고,
 `nhplug_security_owner` 소유 테이블은 제외된다. 미래 테이블 기본 권한은 설정하지 않는다.
+ACL 적용 시 `research_reader_login` 외의 비-superuser LOGIN이 그룹을 상속하거나 `SET ROLE` 할
+수 있으면 migration은 실패한다. 다른 역할이 `research_reader_login` 권한을 상속하거나
+`SET ROLE` 할 수 있을 때도 실패한다. 다운그레이드는 superuser가 아닌 LOGIN이 그룹 권한을
+상속하거나 `SET ROLE` 할 수 있는 경우에만 거부한다.
 `users`, `telegram_callback_*`, 주문·원장·승인·mandate 관계를 허용하지 않는다. 쓰기,
 시퀀스, 함수 EXECUTE 권한도 부여하지 않는다.
 
