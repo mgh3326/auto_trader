@@ -204,6 +204,81 @@ def test_unused_budget_carries_to_the_next_tier() -> None:
     assert selection.cuts == [{"symbol": 5, "tier": "b", "reason": "budget_cut"}]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("market", "expected_markets", "plans", "expected_symbols"),
+    [
+        (
+            "kr",
+            ("kr", "kr_nxt"),
+            {
+                "kr": [
+                    {"symbol": "005930", "state": "active", "side": "buy"},
+                    {"symbol": "000001", "state": "watch", "side": "buy"},
+                ],
+                "kr_nxt": [{"symbol": "041510", "state": "active", "side": "reduce"}],
+            },
+            ["005930", "041510"],
+        ),
+        (
+            "us",
+            ("us", "us_day"),
+            {
+                "us": [{"symbol": "BRK.B", "state": "active", "side": "buy"}],
+                "us_day": [{"symbol": "NVDA", "state": "active", "side": "reduce"}],
+            },
+            ["BRK.B", "NVDA"],
+        ),
+    ],
+)
+async def test_active_level_plans_are_an_isolated_tier_after_on_demand(
+    monkeypatch, market, expected_markets, plans, expected_symbols
+) -> None:
+    from app.services.level_plans import service as level_plan_service
+
+    calls = []
+
+    async def read_current_v2(session, plan_market, *, state=None):
+        calls.append((plan_market, state))
+        # The read service returns only the latest batch. A symbol present only
+        # in an older batch is therefore absent from this payload.
+        return {"plans": plans.get(plan_market, [])}
+
+    class _Requests:
+        async def pending(self, market, now):
+            return []
+
+    monkeypatch.setattr(level_plan_service, "read_current_v2", read_current_v2)
+    targets = await _targets(
+        session=_Session(),
+        kis=_Kis(),
+        market=market,
+        fixed="",
+        request_store=_Requests(),
+        on_demand_budget=0,
+        level_plans_budget=1,
+    )
+
+    assert calls == [(plan_market, "active") for plan_market in expected_markets]
+    assert _tier(targets, "level_plans").budget == 1
+    assert _tier(targets, "level_plans").selected == 1
+    assert _tier(targets, "level_plans").cut == 1
+    assert _tier(targets, "candidate_scoring").allowance == 60
+    assert targets.cuts == [
+        {
+            "symbol": expected_symbols[1],
+            "tier": "level_plans",
+            "reason": "budget_cut",
+        }
+    ]
+    assert targets.symbols == [expected_symbols[0]]
+    assert [tier.tier for tier in targets.tiers[:3]] == [
+        "fixed",
+        "on_demand",
+        "level_plans",
+    ]
+
+
 def test_exempt_tier_is_never_cut_but_consumes_the_run_cap() -> None:
     selection = sc.select_tiered(
         [

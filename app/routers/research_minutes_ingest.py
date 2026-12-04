@@ -366,6 +366,7 @@ async def _compute_targets(market: Literal["kr", "us"]) -> dict[str, Any]:
             scoring_top_n=settings.SESSION_MINUTES_SCORING_TOP_N,
             scoring_budget=settings.SESSION_MINUTES_BUDGET_SCORING,
             on_demand_budget=settings.SESSION_MINUTES_BUDGET_ON_DEMAND,
+            level_plans_budget=settings.SESSION_MINUTES_BUDGET_LEVEL_PLANS,
             request_store=minute_requests.RequestStore(redis),
         )
 
