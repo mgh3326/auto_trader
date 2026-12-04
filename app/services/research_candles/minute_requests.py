@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from sqlalchemy import text
@@ -139,6 +140,7 @@ async def supported(db: AsyncSession, key: RequestKey) -> bool:
 
 class RequestStatus(BaseModel):
     key: RequestKey
+    request_id: str | None = None
     state: Literal["queued", "collecting", "filled", "unsupported", "expired"]
     first_bar_time: datetime | None = None
     last_bar_time: datetime | None = None
@@ -150,8 +152,30 @@ class RequestRecord(RequestStatus):
     lease_until: datetime | None = None
     last_attempt_at: datetime | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def keep_legacy_records_readable(cls, value: object) -> object:
+        if isinstance(value, dict) and "request_id" not in value and "key" in value:
+            value = dict(value)
+            key = RequestKey.model_validate(value["key"])
+            value["request_id"] = key.storage_key
+        elif (
+            isinstance(value, dict)
+            and value.get("request_id") is None
+            and "key" in value
+        ):
+            value = dict(value)
+            value["request_id"] = RequestKey.model_validate(value["key"]).storage_key
+        return value
+
     def status(self) -> RequestStatus:
         return RequestStatus(**self.model_dump())
+
+
+@dataclass(frozen=True, slots=True)
+class RequestSubmission:
+    status: RequestStatus
+    created: bool
 
 
 def redis_client() -> Redis:
@@ -180,15 +204,18 @@ class RequestStore:
         *,
         eligible: bool,
         newest_missing: datetime | None = None,
-    ) -> RequestStatus:
+    ) -> RequestSubmission:
         record = RequestRecord(
-            key=key, requested_at=now, state="queued" if eligible else "unsupported"
+            key=key,
+            request_id=uuid4().hex,
+            requested_at=now,
+            state="queued" if eligible else "unsupported",
         )
         while True:
             if await self.redis.set(
                 key.storage_key, record.model_dump_json(), nx=True, ex=TTL_SECONDS
             ):
-                return record.status()
+                return RequestSubmission(record.status(), created=True)
             raw = await self.redis.get(key.storage_key)
             if raw is None:
                 continue
@@ -201,9 +228,9 @@ class RequestStore:
                 and newest_missing > existing.last_bar_time
             ):
                 if await self._replace(existing, record):
-                    return record.status()
+                    return RequestSubmission(record.status(), created=True)
                 continue
-            return existing.status()
+            return RequestSubmission(existing.status(), created=False)
 
     async def pending(self, market: Market, now: datetime) -> list[RequestRecord]:
         pending: dict[str, RequestRecord] = {}
@@ -238,7 +265,8 @@ class RequestStore:
         async with self.redis.pipeline(transaction=True) as pipe:
             try:
                 await pipe.watch(name)
-                if await pipe.get(name) != before.model_dump_json():
+                raw = await pipe.get(name)
+                if raw is None or RequestRecord.model_validate_json(raw) != before:
                     return False
                 pipe.multi()
                 pipe.set(name, after.model_dump_json(), xx=True, keepttl=True)
