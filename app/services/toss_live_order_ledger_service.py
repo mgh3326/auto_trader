@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -91,6 +92,10 @@ class TossLedgerIdempotencyConflict(Exception):
             f"broker_order_id {existing_broker_order_id!r}; refusing to overwrite "
             f"with {new_broker_order_id!r}."
         )
+
+
+#: The statuses a reconcile pass still selects (mirrors ``list_open``).
+_OPEN_LEDGER_STATUSES = ("accepted", "pending", "partial")
 
 
 class TossLiveOrderLedgerService:
@@ -544,6 +549,89 @@ class TossLiveOrderLedgerService:
             return
         row.last_reconcile_error = error
         await self._db.commit()
+
+    async def find_mismatched_evidence_rows(
+        self, *, limit: int = 100
+    ) -> list[TossLiveOrderLedger]:
+        """Rows whose stored broker snapshot names a different order (hk 8354).
+
+        Before hk 8354 the reconcile kernel could close a row with a mismatched
+        detail (order B's terminal state under order A), and no later pass
+        reopens it because ``list_open`` only takes open statuses. This read finds
+        those rows so an operator-directed refresh can clear them; it never
+        writes.
+        """
+        stmt = (
+            select(TossLiveOrderLedger)
+            .where(
+                TossLiveOrderLedger.broker_order_id.is_not(None),
+                TossLiveOrderLedger.raw_response.is_not(None),
+                # A row still open is refetched by the next pass anyway; only a
+                # closed row needs the lever.
+                TossLiveOrderLedger.status.not_in(_OPEN_LEDGER_STATUSES),
+            )
+            .order_by(TossLiveOrderLedger.id.asc())
+            .limit(limit)
+        )
+        rows = list((await self._db.execute(stmt)).scalars().all())
+        mismatched = []
+        for row in rows:
+            raw = row.raw_response
+            if not isinstance(raw, dict):
+                continue
+            fetched = raw.get("orderId")
+            if fetched is None or isinstance(fetched, bool):
+                continue
+            if str(fetched).strip() != str(row.broker_order_id).strip():
+                mismatched.append(row)
+        for row in mismatched:
+            self._db.expunge(row)
+        return mismatched
+
+    async def reopen_mismatched_evidence_rows(
+        self, *, ledger_ids: Sequence[int]
+    ) -> int:
+        """Put mismatched rows back to ``accepted`` so the next pass refetches.
+
+        Only a row still carrying a mismatched snapshot, no booked fill and a
+        terminal status qualifies; anything else is left alone. The next
+        reconcile pass fetches the correct detail for the same order id.
+        """
+        wanted = [int(i) for i in ledger_ids]
+        if not wanted:
+            return 0
+        rows = list(
+            (
+                await self._db.execute(
+                    select(TossLiveOrderLedger).where(
+                        TossLiveOrderLedger.id.in_(wanted)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        reopened = 0
+        for row in rows:
+            raw = row.raw_response
+            if not isinstance(raw, dict):
+                continue
+            fetched = raw.get("orderId")
+            if fetched is None or isinstance(fetched, bool):
+                continue
+            if str(fetched).strip() == str(row.broker_order_id).strip():
+                continue
+            if (row.filled_qty or 0) != 0 or row.trade_id is not None:
+                continue
+            if row.status in {"accepted", "pending", "partial"}:
+                continue
+            row.status = "accepted"
+            row.requires_manual_review = False
+            row.last_reconcile_error = {"type": "evidence_order_id_mismatch_reopened"}
+            reopened += 1
+        if reopened:
+            await self._db.commit()
+        return reopened
 
     async def reopen_anomalies_for_reconcile(
         self,

@@ -2580,3 +2580,69 @@ def test_toss_fill_time_basis_tracks_timestamp_source(raw, expected):
 
     _, basis = _parse_toss_fill_time(raw)
     assert basis == expected
+
+
+async def test_a_detail_for_another_order_never_closes_the_row() -> None:
+    """hk 8354: order B's terminal detail must not close order A's row.
+
+    Before this guard the kernel stored B's snapshot on A and closed A; ``list_open``
+    never re-selects a closed row, so the issuer refused A's symbol forever.
+    """
+    from types import SimpleNamespace
+
+    from app.mcp_server.tooling import toss_live_ledger as mod
+
+    row = SimpleNamespace(
+        id=9001,
+        broker_order_id="A-1",
+        client_order_id="c-1",
+        market="us",
+        symbol="AAPL",
+        operation_kind="place",
+        status="accepted",
+        requires_manual_review=False,
+        filled_qty=None,
+        trade_id=None,
+        currency="USD",
+        trade_date=None,
+        original_order_id=None,
+        raw_response=None,
+    )
+    evidence = _toss_evidence(verdict="none", local_status="cancelled", filled_qty="0")
+    evidence = type(evidence)(
+        **{**evidence.__dict__, "raw_order": {"orderId": "B-2", "status": "CANCELED"}}
+    )
+
+    recorded = AsyncMock(return_value=None)
+    with (
+        patch.object(mod, "_order_session_factory", return_value=lambda: _FakeCtx()),
+        patch(
+            "app.services.toss_live_order_ledger_service"
+            ".TossLiveOrderLedgerService.record_transient_reconcile_error",
+            new=recorded,
+        ),
+    ):
+        outcome = await mod._reconcile_one_toss_row(
+            row, dry_run=False, evidence_source=_Source(evidence)
+        )
+
+    assert outcome["action"] == "noop_order_id_mismatch"
+    assert outcome["requires_manual_review"] is False
+    # The mismatch is a retryable note, not a close.
+    recorded.assert_awaited_once()
+
+
+class _FakeCtx:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _Source:
+    def __init__(self, evidence):
+        self._evidence = evidence
+
+    async def evidence_for(self, row):
+        return self._evidence

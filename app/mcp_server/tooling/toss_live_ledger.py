@@ -438,6 +438,21 @@ _TOSS_TERMINAL_LEDGER_STATUSES = frozenset({"expired"})
 _TOSS_OPEN_LEDGER_STATUSES = frozenset({"accepted", "pending", "partial"})
 
 
+def _evidence_order_id(evidence: Any) -> str:
+    """The order id the broker detail names, or ``""`` when it names none.
+
+    Read from the snapshot the adapter carries (``raw_order["orderId"]``), which is
+    also what gets stored on the row — one source, not a second field.
+    """
+    raw = getattr(evidence, "raw_order", None)
+    if not isinstance(raw, dict):
+        return ""
+    value = raw.get("orderId")
+    if value is None or isinstance(value, bool):
+        return ""
+    return str(value).strip()
+
+
 async def _recorded_positive_toss_fill_qty(row: TossLiveOrderLedger) -> Decimal:
     """Recorded fill evidence for the boundary: ledger row + execution_ledger.
 
@@ -490,6 +505,35 @@ async def _reconcile_one_toss_row(
         evidence = await evidence_source.evidence_for(row)
     else:
         evidence = await TossEvidenceAdapter(client=fallback_client).fetch_evidence(row)
+    # hk 8354: the detail must be the order this row is about. The adapter
+    # classifies the fetched DTO without comparing its ``orderId`` to the
+    # requested one, so a mismatched detail (order B under order A's row) would
+    # otherwise close A as B's terminal state and no later pass could reopen it
+    # (``list_open`` only selects open statuses). A mismatch is a transient,
+    # retryable failure: record it and leave the row open.
+    fetched_order_id = _evidence_order_id(evidence)
+    expected_order_id = str(row.broker_order_id or "").strip()
+    # Only a detail that *names a different* order is a mismatch: an id the
+    # broker did not send cannot be judged here (the settlement read refuses it
+    # separately because identity is not proven).
+    if fetched_order_id and fetched_order_id != expected_order_id:
+        base["verdict"] = "anomaly"
+        base["local_status"] = row.status
+        base["action"] = "noop_order_id_mismatch"
+        base["reason_code"] = "evidence_order_id_mismatch"
+        base["reason"] = "broker detail names a different order"
+        base["requires_manual_review"] = False
+        if not dry_run:
+            async with _order_session_factory()() as db:
+                await TossLiveOrderLedgerService(db).record_transient_reconcile_error(
+                    ledger_id=row.id,
+                    error={
+                        "type": "evidence_order_id_mismatch",
+                        "expected_order_id": expected_order_id,
+                        "fetched_order_id": fetched_order_id,
+                    },
+                )
+        return base
     base["verdict"] = evidence.verdict
     base["broker_status"] = evidence.broker_status
     base["local_status"] = evidence.local_status

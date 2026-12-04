@@ -14,7 +14,9 @@ import asyncio
 import json
 
 from app.core.config import settings
+from app.core.db import AsyncSessionLocal
 from app.mcp_server.tooling.toss_live_ledger import toss_reconcile_orders_impl
+from app.services.toss_live_order_ledger_service import TossLiveOrderLedgerService
 
 
 def _failure_conditions(result: dict) -> list[str]:
@@ -60,12 +62,74 @@ async def _run(*, apply: bool, terminal_only: bool) -> int:
     return 0
 
 
+async def _refresh_mismatched_evidence(*, apply: bool) -> int:
+    """hk 8354: reopen rows a pre-hk-8354 pass closed with another order's detail.
+
+    Before hk 8354 the reconcile kernel could store order B's terminal snapshot on
+    order A's row; ``list_open`` never re-selects a closed row, so the issuer kept
+    refusing A's symbol forever. This finds those rows (a stored snapshot whose
+    ``orderId`` differs from the row's broker order id, no booked fill) and, with
+    ``--apply``, returns them to ``accepted`` so the next reconcile pass refetches
+    the correct detail. The preview never writes.
+    """
+    async with AsyncSessionLocal() as db:
+        service = TossLiveOrderLedgerService(db)
+        rows = await service.find_mismatched_evidence_rows()
+        found = [
+            {
+                "ledger_id": row.id,
+                "order_id": row.broker_order_id,
+                "symbol": row.symbol,
+                "status": row.status,
+            }
+            for row in rows
+        ]
+        reopened = 0
+        if apply and rows:
+            reopened = await service.reopen_mismatched_evidence_rows(
+                ledger_ids=[row["ledger_id"] for row in found]
+            )
+    print(
+        json.dumps(
+            {
+                "preview": not apply,
+                "mismatched": found,
+                "reopened": reopened,
+                "next": "run the reconcile again so the refetch lands",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    if found and not apply:
+        print("WARNING: rows need --apply to be reopened")
+        return 3
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Toss live order reconciliation")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--apply", action="store_true")
     group.add_argument("--apply-terminal-only", action="store_true")
+    group.add_argument(
+        "--refresh-mismatched-evidence",
+        action="store_true",
+        help="hk 8354: reopen rows closed with another order's detail (preview unless --apply)",
+    )
     args = parser.parse_args()
+    if args.refresh_mismatched_evidence:
+        if args.apply and not (
+            settings.TOSS_LIVE_AUTO_RECONCILE_ENABLED
+            and settings.TOSS_LIVE_AUTO_RECONCILE_SAFETY_REVIEW_PASSED
+        ):
+            print(
+                "--refresh-mismatched-evidence --apply requires "
+                "TOSS_LIVE_AUTO_RECONCILE_ENABLED and "
+                "TOSS_LIVE_AUTO_RECONCILE_SAFETY_REVIEW_PASSED"
+            )
+            return 2
+        return asyncio.run(_refresh_mismatched_evidence(apply=args.apply))
     if (
         args.apply_terminal_only
         and settings.TOSS_TERMINAL_AUTO_RECONCILE_ENABLED is not True

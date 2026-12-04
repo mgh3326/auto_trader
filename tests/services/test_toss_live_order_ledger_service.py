@@ -427,3 +427,29 @@ async def test_record_send_replay_keeps_original_approval_hash(db_session):
 
     assert replay.id == first.id
     assert replay.approval_hash == "p6a-original00000000"
+
+
+async def test_a_mismatched_snapshot_row_is_found_and_reopened(db_session):
+    """hk 8354: a row closed with another order's detail can be repaired."""
+    service = TossLiveOrderLedgerService(db_session)
+    await service.record_send(
+        **_place_kwargs(
+            client_order_id="cid-mismatch",
+            broker_order_id="A-9",
+            status="cancelled",
+            raw_response={"orderId": "B-9", "status": "CANCELED"},
+        )
+    )
+
+    found = await service.find_mismatched_evidence_rows()
+    assert [r.broker_order_id for r in found] == ["A-9"]
+
+    assert await service.reopen_mismatched_evidence_rows(ledger_ids=[found[0].id]) == 1
+    row = await db_session.scalar(
+        select(TossLiveOrderLedger).where(
+            TossLiveOrderLedger.client_order_id == "cid-mismatch"
+        )
+    )
+    assert row is not None and row.status == "accepted"
+    assert row.raw_response["orderId"] == "B-9"  # kept: the mismatch is the evidence
+    assert await service.find_mismatched_evidence_rows() == []
