@@ -27,6 +27,7 @@ from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import previous_trading_session
 from app.services.research_candles import minute_requests as requests
 from app.services.research_candles import session_minutes_collector as collector
+from app.services.research_candles.session_coverage import RUN_CADENCE
 from app.services.research_candles.session_segment import NXT_AFTER_OPEN_KST
 from app.services.us_symbol_universe_service import get_us_exchange_by_symbol
 
@@ -42,10 +43,9 @@ _SESSIONS = {
 _STATES = {
     "queued": "accepted",
     "collecting": "running",
+    "filled": "complete",
     "unsupported": "failed",
     "expired": "failed",
-    # hk 8113 can reach the session start despite sparse provider bars.
-    "filled": "failed",
 }
 
 
@@ -175,6 +175,7 @@ async def _read_range(
     observed: datetime,
     minutes: int,
     latest: bool = False,
+    expected_end: datetime | None = None,
 ) -> MinuteRead:
     wire_key = MinuteReadKey(
         market=key.market, symbol=key.symbol, venue=key.venue, session=key.session
@@ -182,7 +183,7 @@ async def _read_range(
     rows = await _rows(db, key, start, end, latest=latest)
     expected = {
         start + offset * collector.BAR
-        for offset in range((end - start) // collector.BAR)
+        for offset in range((min(end, expected_end or end) - start) // collector.BAR)
     }
     missing = expected.difference(row["time_utc"] for row in rows)
     current_day = day == key.trading_date(observed)
@@ -190,10 +191,36 @@ async def _read_range(
     provider_calls = 0
     provider_error = None
     request_state = None
+    request_id = None
+    request_created = False
     if eligible:
         await db.rollback()  # Release the read transaction before network calls.
     if (
+        current_day
+        and settings.RESEARCH_MINUTES_INGEST_ENABLED
+        and settings.SESSION_MINUTES_BUDGET_ON_DEMAND > 0
+    ):
+        try:
+            async with requests.redis_client() as redis:
+                store = requests.RequestStore(redis)
+                existing = await store.get(key)
+                if existing.state in {"queued", "collecting"}:
+                    queued = requests.RequestSubmission(existing, created=False)
+                elif eligible:
+                    queued = await store.submit(
+                        key, observed, eligible=True, newest_missing=max(missing)
+                    )
+                else:
+                    queued = requests.RequestSubmission(existing, created=False)
+            if queued.status.state != "expired":
+                request_state = queued.status.state
+                request_id = queued.status.request_id
+                request_created = queued.created
+        except RedisError:
+            pass  # Preserve the provider read when the queue is unavailable.
+    if (
         eligible
+        and not (request_state in {"queued", "collecting"} and not request_created)
         and (max(missing) - min(missing)) // collector.BAR < 200
         and not await kis_p2_active.pilot_active()
     ):
@@ -225,9 +252,13 @@ async def _read_range(
             and start <= bar.time_utc < end
         ]
         if bars:
-            batch_id = collector.new_batch_id(key.market, received)
-            if not current_day:
-                batch_id = f"backfill-{batch_id}"
+            stamp = received.strftime("%Y%m%dT%H%M%SZ")
+            if request_id:
+                batch_id = f"ondemand-{request_id}-{stamp}"
+            elif not current_day:
+                batch_id = f"backfill-readthrough-{key.market}-{stamp}"
+            else:
+                batch_id = f"readthrough-{key.market}-{stamp}"
             await collector.SqlMinuteWriter(db, key.market).insert(
                 bars,
                 batch_id=batch_id,
@@ -243,29 +274,14 @@ async def _read_range(
         missing_minutes=len(missing),
         providers=providers,
     )
-    if (
-        current_day
-        and eligible
-        and missing
-        and settings.RESEARCH_MINUTES_INGEST_ENABLED
-        and settings.SESSION_MINUTES_BUDGET_ON_DEMAND > 0
-    ):
-        try:
-            async with requests.redis_client() as redis:
-                queued = await requests.RequestStore(redis).submit(
-                    key, observed, eligible=True, newest_missing=max(missing)
-                )
-        except RedisError:
-            pass  # Preserve the partial stored range even when queueing fails.
-        else:
-            request_state = queued.state
-            status = MinuteReadStatus(
-                state=_STATES[queued.state],
-                key=wire_key,
-                request_id=key.storage_key,
-                missing_minutes=len(missing),
-                providers=providers,
-            )
+    if request_state is not None:
+        status = MinuteReadStatus(
+            state=_STATES[request_state],
+            key=wire_key,
+            request_id=request_id,
+            missing_minutes=len(missing),
+            providers=providers,
+        )
     if latest:
         return MinuteRead(
             pd.DataFrame(),
@@ -300,7 +316,7 @@ async def _read_range(
                 missing_minutes=len(missing),
                 remaining_start=min(missing) if missing else None,
                 remaining_end=max(missing) + collector.BAR if missing else None,
-                request_id=status.request_id,
+                request_id=request_id or status.request_id,
                 request_state=request_state,
                 provider_calls=provider_calls,
             ),
@@ -317,20 +333,48 @@ async def read_latest_minutes(
     window: tuple[datetime, datetime],
 ) -> LatestMinutes:
     opens, closes = window
-    closed_end = (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0)
-    end = max(opens, min(closes, closed_end))
+    # Include current and collector-lag minutes in the read horizon. Only gaps
+    # inside the latest completed collector coverage are due for read-through.
+    horizon_end = max(
+        opens,
+        min(closes, observed.replace(second=0, microsecond=0) + collector.BAR),
+    )
+    latest_complete_end = max(
+        opens,
+        min(
+            horizon_end,
+            (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0),
+        ),
+    )
+    cadence_minutes = int(RUN_CADENCE.total_seconds() // 60)
+    run_start = observed
+    run_start = run_start.replace(
+        minute=run_start.minute - run_start.minute % cadence_minutes,
+        second=0,
+        microsecond=0,
+    )
+    collector_expected_end = max(
+        opens,
+        min(
+            latest_complete_end,
+            (run_start - collector.CLOSE_GRACE).replace(second=0, microsecond=0),
+        ),
+    )
+    start = max(opens, latest_complete_end - count * collector.BAR)
+    pending_minutes = max(0, (horizon_end - collector_expected_end) // collector.BAR)
     result = await _read_range(
         db,
         key,
         day=key.trading_date(observed),
-        start=max(opens, end - count * collector.BAR),
-        end=end,
+        start=start,
+        end=horizon_end,
         observed=observed,
         minutes=1,
         latest=True,
+        expected_end=collector_expected_end,
     )
     assert result.latest is not None
-    return result.latest
+    return result.latest.model_copy(update={"pending_minutes": pending_minutes})
 
 
 async def read_minute_chart(

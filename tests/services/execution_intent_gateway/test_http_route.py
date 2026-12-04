@@ -112,16 +112,19 @@ def test_a_body_cannot_name_an_account(extra: dict[str, Any]) -> None:
     assert h.broker.calls == []
 
 
-def test_the_served_gateway_holds_only_mock_forwarders() -> None:
+def test_the_served_gateway_holds_only_mock_and_kis_live_forwarders() -> None:
     gateway = route.get_intent_gateway()
-    assert set(gateway._forwarders) == {"kis_mock"} == set(MOCK_ACCOUNTS)
+    assert set(gateway._forwarders) == set(MOCK_ACCOUNTS) | {"kis_live"}
 
 
-def test_the_gateway_cannot_be_built_with_a_live_forwarder() -> None:
+@pytest.mark.parametrize("account", ["upbit_live", "toss_live", "kis_us_live"])
+def test_the_gateway_cannot_be_built_with_an_unapproved_live_forwarder(
+    account: str,
+) -> None:
     with pytest.raises(ValueError):
         IntentGateway(
             store=MemoryGatewayStore(),
-            forwarders={"kis_live": FakeBroker()},
+            forwarders={account: FakeBroker()},
             kill_switch=FakeKillSwitch(),
             environment=ENABLED,
         )
@@ -231,22 +234,29 @@ def test_the_server_refuses_a_non_loopback_host(
     def must_not_run(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("a non-loopback bind must not start")
 
-    monkeypatch.setattr(uvicorn, "run", must_not_run)
+    monkeypatch.setattr(uvicorn.Server, "run", must_not_run)
     assert main(["--host", host]) == 2
 
 
 def test_the_server_serves_the_factory_from_the_repository_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Run as a script, sys.path holds scripts/, so the app needs ``app_dir``."""
+    """Run as a script, sys.path holds scripts/, so add the repository root."""
+    import sys
+
     import uvicorn
 
     captured: dict[str, Any] = {}
 
-    def run(target: str, **kwargs: Any) -> None:
-        captured.update(kwargs, target=target)
+    def run(server: uvicorn.Server) -> None:
+        captured.update(
+            target=server.config.app,
+            factory=server.config.factory,
+            host=server.config.host,
+            app_dir=sys.path[0],
+        )
 
-    monkeypatch.setattr(uvicorn, "run", run)
+    monkeypatch.setattr(uvicorn.Server, "run", run)
     assert main([]) == 0
     assert captured["target"] == "app.execution_intent_gateway_server:create_app"
     assert captured["factory"] is True

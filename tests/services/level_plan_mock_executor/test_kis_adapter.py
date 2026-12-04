@@ -1,0 +1,925 @@
+"""KIS mock KRX venue: book, session, gates and evidence (hk 8411)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app.services.level_plan_mock_executor import constants
+from app.services.level_plan_mock_executor.kis_adapter import (
+    KisMockEvidencePending,
+    KisMockFinalFillUnproven,
+    KisMockLimitAdapter,
+    KisMockOrderNotFound,
+    KisMockQuoteRefused,
+    MockOrderRow,
+    book_time,
+    build_kis_mock_adapter,
+    kr_tick,
+    krx_session,
+    parse_kis_book,
+)
+from app.services.mock_strategy.us_broker import PreDispatchRefusal
+
+pytestmark = pytest.mark.unit
+
+KST = ZoneInfo("Asia/Seoul")
+D = Decimal
+#: 2026-12-04 is a Friday; 02:00 UTC is 11:00 KST, inside the KRX session.
+NOW = datetime(2026, 12, 4, 2, 0, tzinfo=UTC)
+
+
+def book_payload(
+    *,
+    bid="69900",
+    ask="69950",
+    at: datetime | None = None,
+    bid_qty="120",
+    ask_qty="80",
+) -> dict:
+    stamp = (at or NOW).astimezone(KST)
+    return {
+        "aspr_acpt_hour": stamp.strftime("%H%M%S"),
+        "stck_bsop_date": stamp.strftime("%Y%m%d"),
+        "askp1": ask,
+        "askp_rsqn1": ask_qty,
+        "bidp1": bid,
+        "bidp_rsqn1": bid_qty,
+    }
+
+
+class KisVenue:
+    """A fake KRX book and mock ledger behind the adapter's seams."""
+
+    def __init__(self, *, bid="69900", ask="69950", clock=lambda: NOW):
+        self.bid, self.ask = D(bid), D(ask)
+        self.now = clock()
+        #: Extra output2 block (the broker date can live there).
+        self.output2: dict | None = None
+        self.book_at: datetime | None = None  # None -> one second before the clock
+        self.book_error: Exception | None = None
+        self.security_type = "STOCK"
+        self.orders: dict[str, dict] = {}
+        self.sent: list[dict] = []
+        self.cancels: list[str] = []
+        self.place_result: dict | None = None
+        #: (side or None, response) refused in order before the broker.
+        self.refuse_next_place: list[tuple[str | None, dict]] = []
+        self.place_error: Exception | None = None
+        self.auto_fill = True
+        #: Simulates slow validation before the POST: move the clock first.
+        self.advance_on_place: timedelta | None = None
+        self.counter = 0
+
+    def clock(self) -> datetime:
+        return self.now
+
+    async def read_book(self, symbol: str) -> tuple[dict, dict | None]:
+        if self.book_error is not None:
+            raise self.book_error
+        at = self.book_at or (self.clock() - timedelta(seconds=1))
+        return book_payload(bid=str(self.bid), ask=str(self.ask), at=at), self.output2
+
+    async def read_security_type(self, symbol: str) -> str | None:
+        return self.security_type
+
+    async def place(self, **kwargs) -> dict:
+        self.sent.append(dict(kwargs))
+        if self.advance_on_place is not None:
+            self.now += self.advance_on_place
+        hook = kwargs.get("pre_send_hook")
+        if hook is not None:
+            await hook()  # the service fires it immediately before its POST
+        if self.place_error is not None:
+            raise self.place_error
+        if self.refuse_next_place and (
+            self.refuse_next_place[0][0] in (None, kwargs["side"])
+        ):
+            return self.refuse_next_place.pop(0)[1]
+        if self.place_result is not None:
+            return self.place_result
+        cid = kwargs["client_order_id"]
+        self.counter += 1
+        order = {
+            "broker_order_id": f"{self.counter:010d}",
+            "side": kwargs["side"],
+            "qty": kwargs["qty"],
+            "price": kwargs["price"],
+            "status": "accepted",
+            "lifecycle": "accepted",
+            "filled": D("0"),
+            "cancel_confirmed": False,
+        }
+        self.orders[cid] = order
+        if self.auto_fill and (
+            (kwargs["side"] == "buy" and self.ask <= kwargs["price"])
+            or (kwargs["side"] == "sell" and self.bid >= kwargs["price"])
+        ):
+            self.fill(cid)
+        return {"success": True, "order_no": order["broker_order_id"]}
+
+    def fill(
+        self, cid: str, qty: Decimal | None = None, *, settle: bool = True
+    ) -> None:
+        order = self.orders[cid]
+        order["filled"] = order["qty"] if qty is None else qty
+        if order["filled"] == order["qty"]:
+            order["status"] = "accepted"
+            order["lifecycle"] = "reconciled" if settle else "accepted"
+        else:
+            order["status"], order["lifecycle"] = "accepted", "fill"
+
+    def cancel_order(self, cid: str) -> None:
+        order = self.orders[cid]
+        order["status"], order["lifecycle"] = "accepted", "cancelled"
+        order["cancel_confirmed"] = True
+
+    async def cancel(self, *, order_no: str, symbol: str) -> dict:
+        self.cancels.append(order_no)
+        for cid, order in self.orders.items():
+            if order["broker_order_id"] == order_no:
+                self.cancel_order(cid)
+        return {"success": True}
+
+    async def read_order(self, cid: str) -> MockOrderRow | None:
+        order = self.orders.get(cid)
+        if order is None:
+            return None
+        return MockOrderRow(
+            broker_order_id=order["broker_order_id"],
+            status=order["status"],
+            lifecycle_state=order["lifecycle"],
+            side=order["side"],
+            quantity=order["qty"],
+            price=order["price"],
+            trade_day=order.get("trade_day", self.now.astimezone(KST).date()),
+            broker_cancel_confirmed=order.get("cancel_confirmed", False),
+        )
+
+    async def read_filled(self, row: MockOrderRow) -> tuple[Decimal, Decimal | None]:
+        for order in self.orders.values():
+            if order["broker_order_id"] == row.broker_order_id:
+                filled = order["filled"]
+                return filled, (row.price if filled else None)
+        return D("0"), None
+
+    async def read_daily_order(self, symbol: str, row: MockOrderRow) -> list[dict]:
+        for order in self.orders.values():
+            if order["broker_order_id"] == row.broker_order_id and order.get(
+                "cancel_confirmed"
+            ):
+                return [
+                    {
+                        "odno": row.broker_order_id,
+                        "ord_dt": row.trade_day.strftime("%Y%m%d"),
+                        "pdno": symbol,
+                        "sll_buy_dvsn_cd": "02" if row.side == "buy" else "01",
+                        "ord_qty": str(row.quantity),
+                        "ord_unpr": str(row.price),
+                        "tot_ccld_qty": str(order["filled"]),
+                        "avg_prvs": str(row.price),
+                        "rmn_qty": "0",
+                    }
+                ]
+        return []
+
+    def adapter(
+        self, *, gates=None, confirm=True, read_daily_order=None
+    ) -> KisMockLimitAdapter:
+        return KisMockLimitAdapter(
+            account_ref="acct-test",
+            read_book=self.read_book,
+            read_security_type=self.read_security_type,
+            place=self.place,
+            cancel=self.cancel,
+            read_order=self.read_order,
+            read_filled=self.read_filled,
+            read_daily_order=read_daily_order or self.read_daily_order,
+            gates=gates or (lambda: None),
+            clock=self.clock,
+        )
+
+
+# ----- book and session -------------------------------------------------------
+
+
+def test_book_reads_both_sides_with_the_broker_timestamp():
+    book = parse_kis_book(book_payload(at=NOW - timedelta(seconds=2)), NOW)
+    assert book.problem is None
+    assert (book.best_bid, book.best_ask) == (D("69900"), D("69950"))
+    assert book.book_at == NOW - timedelta(seconds=2)
+
+
+def test_book_without_a_stamp_is_unusable():
+    payload = book_payload()
+    payload.pop("aspr_acpt_hour")
+    payload.pop("stck_bsop_date")
+    assert parse_kis_book(payload, NOW).problem == "no_book_time"
+
+
+def test_a_stamp_ahead_of_the_response_is_not_a_book_time():
+    payload = book_payload(at=NOW + timedelta(seconds=10))
+    assert book_time(payload["aspr_acpt_hour"], payload["stck_bsop_date"], NOW) is None
+
+
+def test_a_stamp_without_a_date_before_midnight_belongs_to_the_previous_day():
+    # 00:00:10 KST response, book stamped 23:59:55 -> previous KST day
+    received = datetime(2026, 12, 4, 0, 0, 10, tzinfo=KST)
+    resolved = book_time("235955", None, received)
+    assert resolved == datetime(2026, 12, 3, 23, 59, 55, tzinfo=KST)
+
+
+@pytest.mark.parametrize(
+    ("payload_edit", "problem"),
+    [
+        ({"bidp1": "70000"}, "crossed_book"),
+        ({"askp1": "0", "askp_rsqn1": "0"}, "best_ask_missing"),
+        ({"bidp1": "0", "bidp_rsqn1": "0"}, "best_bid_missing"),
+        ({"askp2": "not-a-price", "askp_rsqn2": "5"}, "invalid_level"),
+    ],
+)
+def test_a_broken_book_is_refused(payload_edit, problem):
+    payload = {**book_payload(), **payload_edit}
+    assert parse_kis_book(payload, NOW).problem == problem
+
+
+def test_the_session_is_the_xkrx_regular_session_only():
+    assert krx_session(datetime(2026, 12, 4, 9, 0, tzinfo=KST)) == "krx_regular"
+    assert krx_session(datetime(2026, 12, 4, 15, 29, 59, tzinfo=KST)) == "krx_regular"
+    assert krx_session(datetime(2026, 12, 4, 15, 30, tzinfo=KST)) is None
+    assert krx_session(datetime(2026, 12, 4, 8, 59, tzinfo=KST)) is None
+    assert krx_session(datetime(2026, 12, 5, 11, 0, tzinfo=KST)) is None  # Saturday
+    assert krx_session(datetime(2026, 12, 4, 16, 30, tzinfo=KST)) is None  # KRX after
+
+
+def test_ticks_come_from_the_krx_table():
+    assert kr_tick(D("70000"), "STOCK") == D("100")
+    assert kr_tick(D("4500"), "STOCK") == D("5")
+
+
+# ----- adapter ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_quote_outside_the_session_and_a_stale_quote_refuse():
+    venue = KisVenue(clock=lambda: datetime(2026, 12, 4, 16, 0, tzinfo=KST))
+    adapter = venue.adapter()
+    with pytest.raises(KisMockQuoteRefused, match="krx_session_closed"):
+        await adapter.quote("005930")
+
+    venue = KisVenue()
+    venue.book_at = NOW - timedelta(seconds=30)
+    adapter = venue.adapter()
+    quote = await adapter.quote("005930")
+    assert quote.session == "krx_regular"
+    assert quote.venue == "KRX"
+    # A stale book still reads, but it never authorizes a send.
+    assert await adapter.send_preflight("005930", "buy", D("3"), D("70000"), "cid") == (
+        "no_authorizing_quote"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_krx_quote_authorizes_a_buy():
+    venue = KisVenue()
+    adapter = venue.adapter()
+    quote = await adapter.quote("005930")
+    assert quote.observed_at == NOW - timedelta(seconds=1)
+    assert (
+        await adapter.send_preflight("005930", "buy", D("3"), D("70000"), "cid") is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_place_requires_confirm_gates_and_an_attribution_strategy():
+    venue = KisVenue()
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+    with pytest.raises(PreDispatchRefusal, match="confirm"):
+        await adapter.place_limit(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            confirm=False,
+            strategy="level_plan.level-plan-v2-rule-1",
+        )
+    with pytest.raises(PreDispatchRefusal, match="attribution"):
+        await adapter.place_limit(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            confirm=True,
+            strategy=None,
+        )
+    assert venue.sent == []
+
+    def gates():
+        raise PreDispatchRefusal("kis_mock_gates_off")
+
+    gated = venue.adapter(gates=gates)
+    with pytest.raises(PreDispatchRefusal, match="kis_mock_gates_off"):
+        await gated.place_limit(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            confirm=True,
+            strategy="level_plan.level-plan-v2-rule-1",
+        )
+    assert venue.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_proven_pre_send_refusal_never_becomes_an_order():
+    venue = KisVenue()
+    venue.place_result = {"success": False, "error_code": "attribution_required"}
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+    with pytest.raises(PreDispatchRefusal, match="attribution_required"):
+        await adapter.place_limit(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            confirm=True,
+            strategy="level_plan.level-plan-v2-rule-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_place_whose_outcome_is_unknown_stays_pending():
+    venue = KisVenue()
+    venue.place_result = {"success": False, "error": "broker error"}
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+    with pytest.raises(KisMockEvidencePending):
+        await adapter.place_limit(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            confirm=True,
+            strategy="level_plan.level-plan-v2-rule-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_evidence_comes_from_the_ledger_not_the_place_response():
+    venue = KisVenue()
+    adapter = venue.adapter()
+    venue.orders["cid"] = {
+        "broker_order_id": "O0001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "accepted",
+        "filled": D("2"),
+    }
+    evidence = await adapter.evidence(
+        symbol="005930", side="buy", qty=D("3"), price=D("70000"), client_order_id="cid"
+    )
+    assert (evidence.filled_qty, evidence.status, evidence.terminal) == (
+        D("2"),
+        "PARTIALLY_FILLED",
+        False,
+    )
+
+    venue.orders["cid"]["filled"] = D("3")
+    venue.orders["cid"]["lifecycle"] = "reconciled"
+    evidence = await adapter.evidence(
+        symbol="005930", side="buy", qty=D("3"), price=D("70000"), client_order_id="cid"
+    )
+    assert (evidence.status, evidence.terminal) == ("FILLED", True)
+
+    venue.orders["cid"].update(status="rejected", lifecycle="failed", filled=D("0"))
+    evidence = await adapter.evidence(
+        symbol="005930", side="buy", qty=D("3"), price=D("70000"), client_order_id="cid"
+    )
+    assert (evidence.status, evidence.filled_qty, evidence.terminal) == (
+        "REJECTED",
+        D("0"),
+        True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_missing_ledger_row_proves_nothing():
+    adapter = KisVenue().adapter()
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="cid",
+        )
+
+
+@pytest.mark.asyncio
+async def test_evidence_identity_mismatch_is_an_error():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "O0001",
+        "side": "sell",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "accepted",
+        "filled": D("0"),
+    }
+    with pytest.raises(ValueError, match="identity"):
+        await venue.adapter().evidence(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="cid",
+        )
+
+
+@pytest.mark.asyncio
+async def test_cancel_addresses_the_ledgers_own_order_number():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "O0007",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "accepted",
+        "filled": D("0"),
+    }
+    await venue.adapter().cancel(symbol="005930", client_order_id="cid", confirm=True)
+    assert venue.cancels == ["O0007"]
+
+
+@pytest.mark.asyncio
+async def test_journal_absence_is_never_proven():
+    adapter = KisVenue().adapter()
+    proven = await adapter.confirm_absence(
+        None, window_start=NOW, other_order_ids=frozenset()
+    )
+    assert proven is False
+
+
+@pytest.mark.asyncio
+async def test_the_book_reader_asks_for_the_krx_market_only():
+    from app.services.level_plan_mock_executor.kis_adapter import (
+        KRX_MARKET_CODE,
+        _KisMockReads,
+    )
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        async def inquire_orderbook_snapshot(self, symbol, market):
+            self.calls.append((symbol, market))
+            return book_payload(), None
+
+    reads = _KisMockReads()
+    reads._client = Client()
+    assert await reads.book("005930") == (book_payload(), None)
+
+    assert KRX_MARKET_CODE == "J"
+    assert reads._client.calls == [("005930", "J")]
+
+
+def test_the_krw_cap_is_the_kis_mock_shells_locked_single_order_cap():
+    from app.services.kis_mock_runner.envelope import HardEnvelope
+
+    assert (
+        constants.LOCKED_LIMITS["max_order_notional_krw"]
+        == HardEnvelope().max_single_notional_krw
+    )
+
+
+@pytest.mark.asyncio
+async def test_complete_fill_coverage_is_terminal_even_while_the_ledger_is_accepted():
+    """The mock reconciler can leave a full fill at ``fill`` and stop scanning it."""
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "O0001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "fill",
+        "filled": D("3"),
+        "cancel_confirmed": False,
+    }
+    evidence = await venue.adapter().evidence(
+        symbol="005930", side="buy", qty=D("3"), price=D("70000"), client_order_id="cid"
+    )
+    assert (evidence.status, evidence.filled_qty, evidence.terminal) == (
+        "FILLED",
+        D("3"),
+        True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_soft_cancel_or_an_inferred_expiry_is_not_terminal():
+    venue = KisVenue()
+    for lifecycle in ("cancelled", "expired"):
+        venue.orders["cid"] = {
+            "broker_order_id": "O0001",
+            "side": "buy",
+            "qty": D("3"),
+            "price": D("70000"),
+            "status": "accepted",
+            "lifecycle": lifecycle,
+            "filled": D("0"),
+            "cancel_confirmed": False,
+        }
+        evidence = await venue.adapter().evidence(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="cid",
+        )
+        assert (evidence.status, evidence.terminal) == ("ACCEPTED", False)
+
+
+@pytest.mark.asyncio
+async def test_a_broker_confirmed_cancel_requires_final_fill_evidence():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "0000000001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "cancelled",
+        "filled": D("1"),
+        "cancel_confirmed": True,
+    }
+
+    async def empty_history(*_):
+        return []
+
+    request = {
+        "symbol": "005930",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "client_order_id": "cid",
+    }
+    with pytest.raises(KisMockFinalFillUnproven, match="missing final"):
+        await venue.adapter(read_daily_order=empty_history).evidence(**request)
+    evidence = await venue.adapter().evidence(**request)
+    assert (evidence.status, evidence.filled_qty, evidence.terminal) == (
+        "CANCELED",
+        D("1"),
+        True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overrides", "repeat_overrides", "terminal_fill"),
+    [
+        ({}, None, D("1")),
+        ({}, {}, D("1")),
+        ({}, {"tot_ccld_qty": "2"}, None),
+        ({"odno": "12346"}, None, None),
+        ({"ord_dt": "20261204"}, None, None),
+        ({"pdno": "000660"}, None, None),
+        ({"sll_buy_dvsn_cd": "02"}, None, None),
+        ({"ord_qty": "4"}, None, None),
+        ({"ord_unpr": "70100"}, None, None),
+        ({"tot_ccld_qty": "2", "rjct_qty": "1"}, None, D("2")),
+        ({"rmn_qty": "2"}, None, None),
+        ({"rmn_qty": "2", "rjct_qty": "2"}, None, D("1")),
+        ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "2"}, None, D("1")),
+        ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "1"}, None, None),
+        ({"avg_prvs": "NaN"}, None, None),
+    ],
+)
+async def test_prior_day_target_closes_only_with_order_bound_final_fill_coverage(
+    overrides, repeat_overrides, terminal_fill
+):
+    venue = KisVenue()
+    order_day = NOW.astimezone(KST).date() - timedelta(days=1)
+    client_id = "lpm-t0-0123456789abcdef012345"
+    venue.orders[client_id] = {
+        "broker_order_id": "0000012345",
+        "side": "sell",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "stale",
+        "filled": D("1"),
+        "trade_day": order_day,
+    }
+    snapshot = {
+        "odno": "12345",
+        "ord_dt": "20261203",
+        "pdno": "005930",
+        "sll_buy_dvsn_cd": "01",
+        "ord_qty": "3",
+        "ord_unpr": "70000",
+        "tot_ccld_qty": "1",
+        "avg_prvs": "70050",
+        "rmn_qty": "0",
+        "rjct_qty": "0",
+        "cncl_yn": "N",
+    } | overrides
+
+    async def read_daily_order(symbol, order):
+        assert (symbol, order.broker_order_id, order.trade_day) == (
+            "005930",
+            "0000012345",
+            order_day,
+        )
+        if repeat_overrides is None:
+            return [snapshot]
+        return [snapshot, snapshot | repeat_overrides]
+
+    adapter = venue.adapter(read_daily_order=read_daily_order)
+    request = {
+        "symbol": "005930",
+        "side": "sell",
+        "qty": D("3"),
+        "price": D("70000"),
+        "client_order_id": client_id,
+    }
+    if terminal_fill is None:
+        with pytest.raises(KisMockFinalFillUnproven, match="missing final"):
+            await adapter.evidence(**request)
+        return
+    evidence = await adapter.evidence(**request)
+    assert (
+        evidence.status,
+        evidence.terminal,
+        evidence.filled_qty,
+        evidence.price,
+    ) == (
+        "CANCELED",
+        True,
+        terminal_fill,
+        D("70050"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_row_without_an_order_number_is_terminal_zero_fill():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "rejected",
+        "lifecycle": "failed",
+        "filled": D("0"),
+        "cancel_confirmed": False,
+    }
+    evidence = await venue.adapter().evidence(
+        symbol="005930", side="buy", qty=D("3"), price=D("70000"), client_order_id="cid"
+    )
+    assert (evidence.status, evidence.filled_qty, evidence.terminal) == (
+        "REJECTED",
+        D("0"),
+        True,
+    )
+
+
+def test_duplicate_fill_rows_are_never_summed():
+    from app.services.execution_intent_gateway.query import fill_floor_by_order_day
+    from app.services.level_plan_mock_executor.kis_adapter import fill_lower_bound
+
+    filled_at = datetime(2026, 12, 4, 2, 0, tzinfo=UTC)
+    rows = [
+        (D("1"), D("70000"), "websocket"),
+        (D("1"), D("70100"), "websocket"),
+    ]
+    assert fill_lower_bound(rows) == (D("1"), D("70000"))
+    with_authority = [*rows, (D("2"), D("70050"), "reconciler")]
+    assert fill_lower_bound(with_authority) == (D("2"), D("70050"))
+    assert fill_lower_bound([]) == (D(0), None)
+
+    # the same rule as the E1 duplicate-safe lower bound (hk 8004): one order,
+    # three rows for the same execution pairs
+    day = filled_at.astimezone(KST).strftime("%Y%m%d")
+    e1_rows = [
+        ("12345", quantity, source, filled_at)
+        for quantity, _price, source in with_authority
+    ]
+    order_days = {("12345", day)}
+    assert fill_floor_by_order_day(e1_rows, order_days) == {("12345", day): 2}
+    assert fill_lower_bound(rows)[0] == D("1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", [None, "stale", "ask_above_limit"])
+async def test_the_post_hook_refreshes_after_the_initial_book_ages(
+    problem, monkeypatch
+):
+    from app.services.brokers.kis.pre_send import PreSendFreshnessError
+
+    venue = KisVenue()
+    adapter = venue.adapter()
+    venue.book_at = NOW - timedelta(seconds=4)
+    await adapter.quote("005930")
+    refreshes = 0
+
+    async def refresh(symbol):
+        nonlocal refreshes
+        refreshes += 1
+        if problem != "stale":
+            venue.book_at = None
+        if problem == "ask_above_limit":
+            venue.ask = D("70010")
+        return await venue.read_book(symbol)
+
+    real_place = venue.place
+
+    async def place(**kwargs):
+        venue.now += timedelta(seconds=2)
+        await kwargs["pre_send_hook"]()
+        venue.now += timedelta(seconds=1)
+        # The VTS gate can rerun the hook after the read consumes a permit.
+        return await real_place(**kwargs)
+
+    monkeypatch.setattr(adapter, "_read_book", refresh)
+    monkeypatch.setattr(adapter, "_place", place)
+    order = {
+        "symbol": "005930",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "client_order_id": "lpm-e0-0123456789abcdef012345",
+        "confirm": True,
+        "strategy": "level_plan.level-plan-v2-rule-1",
+    }
+    if problem is None:
+        assert (await adapter.place_limit(**order)).filled_qty == D("3")
+    else:
+        with pytest.raises(PreSendFreshnessError):
+            await adapter.place_limit(**order)
+        assert not venue.orders
+    assert refreshes == 1
+
+
+@pytest.mark.asyncio
+async def test_a_not_created_place_failure_is_a_pre_send_refusal():
+    venue = KisVenue()
+    venue.place_result = {"success": False, "_send_disposition": "not_created"}
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+
+    with pytest.raises(PreDispatchRefusal, match="place_not_created"):
+        await adapter.place_limit(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            confirm=True,
+            strategy="level_plan.level-plan-v2-rule-1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_gate_refuses_a_missing_mock_config(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "kis_mock_enabled", False)
+    with pytest.raises(PreDispatchRefusal, match="kis_mock_gates_off"):
+        await build_kis_mock_adapter(confirm=False, read_only=True)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_websocket_rows_keep_the_order_working_through_evidence(
+    monkeypatch,
+):
+    from contextlib import asynccontextmanager
+
+    from app.core import db
+    from app.services.level_plan_mock_executor.kis_adapter import read_mock_filled
+
+    class FillSession:
+        async def execute(self, statement):
+            assert "sum(" not in str(statement).lower()
+            return [(D("1"), D("70000"), "websocket")] * 2
+
+    @asynccontextmanager
+    async def fill_session():
+        yield FillSession()
+
+    async def read_order(_client_id):
+        return MockOrderRow(
+            broker_order_id="000123",
+            status="accepted",
+            lifecycle_state="accepted",
+            side="buy",
+            quantity=D("2"),
+            price=D("70000"),
+            trade_day=KisVenue().now.astimezone(KST).date(),
+        )
+
+    monkeypatch.setattr(db, "AsyncSessionLocal", fill_session)
+    adapter = KisVenue().adapter()
+    adapter._read_order = read_order
+    adapter._read_filled = read_mock_filled
+    result = await adapter.evidence(
+        symbol="005930",
+        side="buy",
+        qty=D("2"),
+        price=D("70000"),
+        client_order_id="lpm-e0-0123456789abcdef012345",
+    )
+    assert result.status == "PARTIALLY_FILLED"
+    assert result.filled_qty == D("1")
+    assert result.terminal is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reported", ["1", "2", "3"])
+async def test_daily_cumulative_fill_checks_the_floor_and_proves_multi_execution(
+    reported,
+):
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "0000000001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "fill",
+        "filled": D("2"),
+    }
+
+    async def daily_order(symbol, order):
+        return [
+            {
+                "odno": "1",
+                "ord_dt": order.trade_day.strftime("%Y%m%d"),
+                "pdno": symbol,
+                "sll_buy_dvsn_cd": "02",
+                "ord_qty": "3",
+                "ord_unpr": "70000",
+                "tot_ccld_qty": reported,
+                "avg_prvs": "69900",
+                "rmn_qty": str(3 - int(reported)),
+            }
+        ]
+
+    adapter = venue.adapter(read_daily_order=daily_order)
+    request = {
+        "symbol": "005930",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "client_order_id": "cid",
+    }
+    if reported == "1":
+        with pytest.raises(KisMockFinalFillUnproven, match="below ledger floor"):
+            await adapter.evidence(**request)
+        return
+    evidence = await adapter.evidence(**request)
+    assert evidence.price == D("69900")
+    assert (evidence.filled_qty, evidence.terminal, evidence.status) == (
+        D(reported),
+        reported == "3",
+        "FILLED" if reported == "3" else "PARTIALLY_FILLED",
+    )
+
+
+@pytest.mark.asyncio
+async def test_prior_day_full_ledger_quantity_still_requires_a_daily_terminal_row():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "0000000001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "reconciled",
+        "filled": D("3"),
+        "trade_day": NOW.astimezone(KST).date() - timedelta(days=1),
+    }
+
+    with pytest.raises(KisMockFinalFillUnproven, match="missing final"):
+        await venue.adapter().evidence(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="cid",
+        )
+    await venue.adapter().cancel(symbol="005930", client_order_id="cid", confirm=True)
+    assert venue.cancels == []

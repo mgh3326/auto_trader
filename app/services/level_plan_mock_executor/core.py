@@ -10,8 +10,10 @@ Rules (hk 8211 brief):
 * **entry** — a fresh best ask at or below the plan trigger and above the
   invalidation price starts one limit buy at the plan order price, never above
   the plan upper bound; one entry per plan version.
-* **target** — only after the entry has a proven fill: one limit sell at the
-  plan target for the proven position.
+* **target** — only after the entry has a proven fill: a limit sell at the plan
+  target for the proven position. A terminal target (filled, expired or refused)
+  never blocks a replacement: the remaining proven position gets a new target
+  leg, and every earlier target's fills stay in the position.
 * **stop** — a fresh best bid at or below the stop price cancels the working
   entry and target, then one limit sell for the remaining proven position at
   ``min(bid, stop)``. A stop leg latches the episode: no new entry or target.
@@ -197,11 +199,21 @@ class Episode:
     entry: LegView | None = None
     target: LegView | None = None
     stops: tuple[LegView, ...] = ()
+    #: Every target row of the episode, oldest first (``target`` is the newest).
+    #: An expired or never-sent target is kept, not replaced in place: its fills
+    #: stay in the position and a replacement target gets its own leg index.
+    targets: tuple[LegView, ...] = ()
+
+    @property
+    def sell_targets(self) -> tuple[LegView, ...]:
+        return self.targets or (() if self.target is None else (self.target,))
 
     @property
     def legs(self) -> tuple[LegView, ...]:
         return tuple(
-            leg for leg in (self.entry, self.target, *self.stops) if leg is not None
+            leg
+            for leg in (self.entry, *self.sell_targets, *self.stops)
+            if leg is not None
         )
 
     @property
@@ -210,7 +222,7 @@ class Episode:
         if self.entry is None:
             return _ZERO
         sold = sum(
-            (leg.filled_qty for leg in (self.target, *self.stops) if leg is not None),
+            (leg.filled_qty for leg in (*self.sell_targets, *self.stops)),
             _ZERO,
         )
         return max(_ZERO, self.entry.received - sold)
@@ -332,6 +344,7 @@ def _entry_gate(
     now: datetime,
     superseded: bool,
     marketable: bool,
+    notional_cap: Decimal | None = None,
 ) -> tuple[Decimal | None, str]:
     """(limit price, reason). A ``None`` price means the entry must not start."""
     blocked = entry_precheck(plan, now, superseded)
@@ -369,7 +382,11 @@ def _entry_gate(
         return None, "invalidated"
     if quote.best_bid is not None and quote.best_bid <= plan.stop_price:
         return None, "bid_at_or_below_stop"
-    if price * plan.quantity > LOCKED_LIMITS["max_order_notional_usdt"]:
+    if price * plan.quantity > (
+        LOCKED_LIMITS["max_order_notional_usdt"]
+        if notional_cap is None
+        else notional_cap
+    ):
         return None, "notional_cap"
     return price, reason
 
@@ -382,19 +399,34 @@ def decide(
     superseded: bool,
     entries_left: int,
     marketable: bool = False,
+    notional_cap: Decimal | None = None,
+    replace_day_targets: bool = False,
+    manage_only: bool = False,
 ) -> Decision:
     """The next actions of one episode; empty means hold (reason says why)."""
     plan = episode.plan
-    entry, target, stops = episode.entry, episode.target, episode.stops
+    entry, stops = episode.entry, episode.stops
+    targets = episode.sell_targets
+    target = targets[-1] if targets else None
 
     for leg in episode.legs:
         if leg.status in UNRESOLVED:
             return _hold(f"leg_unresolved:{leg.leg}")
 
+    if manage_only:
+        if entry is not None and entry.working:
+            if superseded:
+                return Decision((Cancel("entry", 0, "superseded"),), "manage")
+            if plan.expiry is not None and now >= plan.expiry:
+                return Decision((Cancel("entry", 0, "expired"),), "manage")
+        return _hold("manage_only")
+
     if entry is None:
         if entries_left <= 0:
             return _hold("entry_budget_exhausted")
-        price, reason = _entry_gate(plan, quote, now, superseded, marketable)
+        price, reason = _entry_gate(
+            plan, quote, now, superseded, marketable, notional_cap
+        )
         if price is None:
             return _hold(reason)
         assert plan.quantity is not None
@@ -414,7 +446,9 @@ def decide(
     actions: list[Action] = []
     # A never-sent leg keeps its journaled size. Only marketable entries reprice.
     if entry.status == "planned":
-        price, reason = _entry_gate(plan, quote, now, superseded, marketable)
+        price, reason = _entry_gate(
+            plan, quote, now, superseded, marketable, notional_cap
+        )
         if price is None:
             return _hold(
                 reason
@@ -441,13 +475,23 @@ def decide(
             actions.append(Cancel("entry", 0, "expired"))
     if target is not None and target.status == "planned":
         actions.append(
-            Place("target", 0, "sell", target.price, target.qty, "target_resume")
+            Place(
+                "target",
+                target.seq,
+                "sell",
+                target.price,
+                target.qty,
+                "target_resume",
+            )
         )
     if actions:
         return Decision(tuple(actions), "manage")
 
+    replaceable = target is None or (
+        replace_day_targets and not target.working and target.status in TERMINAL
+    )
     if (
-        target is None
+        replaceable
         and not entry.working
         and entry.status in TERMINAL
         and entry.filled_qty > 0
@@ -458,11 +502,11 @@ def decide(
             (
                 Place(
                     "target",
-                    0,
+                    len(targets),
                     "sell",
                     plan.target_price,
                     episode.position,
-                    "target_after_fill",
+                    "target_after_fill" if target is None else "target_replacement",
                 ),
             ),
             "target",
@@ -475,18 +519,19 @@ def decide(
 
 
 def _decide_stop(episode: Episode, bid: Decimal | None, stop_hit: bool) -> Decision:
-    """Latched stop path: cancel working entry/target, then sell the position."""
+    """Latched stop path: cancel working entry/targets, then sell the position."""
     plan = episode.plan
-    entry, target, stops = episode.entry, episode.target, episode.stops
+    entry, stops = episode.entry, episode.stops
     assert entry is not None and plan.stop_price is not None
 
     cancels: list[Action] = []
     if entry.working:
         cancels.append(Cancel("entry", 0, "stop"))
-    if target is not None and target.working:
-        cancels.append(Cancel("target", 0, "stop"))
-    if target is not None and target.status == "planned":
-        cancels.append(Retire("target", 0, "stop"))
+    for target in episode.sell_targets:
+        if target.working:
+            cancels.append(Cancel("target", target.seq, "stop"))
+        elif target.status == "planned":
+            cancels.append(Retire("target", target.seq, "stop"))
     if cancels:
         return Decision(tuple(cancels), "stop_cancel")
 

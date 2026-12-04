@@ -1,12 +1,13 @@
-"""Terminal KIS ledger candidates for proposal projection repair."""
+"""KIS live ledger reconciliation and proposal projection repair."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, literal, or_, select
+from sqlalchemy import and_, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import now_kst
 from app.models.order_proposals import OrderProposal, OrderProposalRung
 from app.models.review import KISLiveOrderLedger
 
@@ -31,10 +32,54 @@ _TERMINAL_SCAN_ROW_CAP_FACTOR = 10
 
 
 class KISLiveOrderLedgerService:
-    """Read-only KIS terminal candidate lookup, symmetric with Toss repair."""
+    """Reconcile outcomes and look up terminal projection candidates."""
 
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
+
+    async def lock_reconcile_row(self, ledger_id: int) -> KISLiveOrderLedger | None:
+        return await self._db.get(KISLiveOrderLedger, ledger_id, with_for_update=True)
+
+    async def update_reconcile_outcome(
+        self, ledger_id: int, values: dict[str, Any]
+    ) -> None:
+        await self._db.execute(
+            update(KISLiveOrderLedger)
+            .where(KISLiveOrderLedger.id == ledger_id)
+            .values(**values)
+        )
+
+    async def record_cancel_ack(self, order_no: str, symbol: str) -> bool:
+        """Stamp an ACK on an open row while leaving reconcile in charge."""
+        stmt = (
+            select(KISLiveOrderLedger)
+            .where(
+                KISLiveOrderLedger.order_no == order_no,
+                KISLiveOrderLedger.symbol == symbol,
+                KISLiveOrderLedger.status.in_(("accepted", "pending", "partial")),
+            )
+            .with_for_update()
+        )
+        row = (await self._db.execute(stmt)).scalar_one_or_none()
+        return row is not None and self._stamp_reconcile_detail(
+            row, "cancel_requested_at"
+        )
+
+    def record_unmatched_sell(self, row: KISLiveOrderLedger) -> None:
+        """Stamp the first miss on the locked row without a schema change."""
+        self._stamp_reconcile_detail(row, "unmatched_sell_since")
+
+    @staticmethod
+    def _stamp_reconcile_detail(row: KISLiveOrderLedger, key: str) -> bool:
+        response = row.raw_response or {}
+        detail = response.get("last_reconcile_detail") or {}
+        if key in detail:
+            return False
+        row.raw_response = {
+            **response,
+            "last_reconcile_detail": {**detail, key: now_kst().isoformat()},
+        }
+        return True
 
     async def _terminal_candidate_page(
         self,

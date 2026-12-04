@@ -17,6 +17,9 @@
   itself rather than ``KISClient.inquire_domestic_cash_balance``'s summary, whose
   ``stck_cash_ord_psbl_amt`` falls back to ``0.0`` when the field is blank: a blank
   figure must stay unknown here.
+* :class:`KisMockReduceQuantityReader` — the completed mock balance less open
+  ledger sells, in-flight E1 sells and protected shares. Missing evidence refuses
+  issuance.
 * :class:`SqlFundingRecorder` — appends the decisions to
   ``review.level_plan_funding_decisions``. The record is evidence, not authority:
   a missing table or a failed insert is logged and the round carries on, because
@@ -35,11 +38,18 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import KST, now_kst
+from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.models.review import KISMockOrderLedger
+from app.services.execution_intent_gateway.kis_mock_forwarder import (
+    order_correlation_id,
+)
 from app.services.execution_intent_gateway.level_plan_funding import (
     AccountLockBusy,
     AccountLockLost,
@@ -49,6 +59,9 @@ from app.services.execution_intent_gateway.level_plan_funding import (
     HeldLock,
     parse_orderable_cash,
 )
+from app.services.execution_intent_gateway.level_plan_issuer import LevelPlanRefused
+from app.services.execution_intent_gateway.plan_binding import ledger_row_settled
+from app.services.kis_mock_level_plan_holdings import read_confirmed_mock_quantities
 from app.services.order_proposals.callback_inbox.locks import PostgresJobAdvisoryLock
 
 logger = logging.getLogger(__name__)
@@ -226,6 +239,289 @@ class KisMockCashReader:
             raise CashUnknown("cash_read_failed") from exc
         raw = summary.get("raw") if isinstance(summary, dict) else None
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
+
+
+def _whole_shares(raw: object) -> int:
+    value = Decimal(str(raw))
+    if not value.is_finite() or value < 0 or value != value.to_integral_value():
+        raise ValueError("invalid KIS mock share quantity")
+    return int(value)
+
+
+class KisMockReduceQuantityReader:
+    """Read the configured mock account's holding and outstanding sell reservations."""
+
+    def __init__(
+        self,
+        session_factory: Callable[[], AsyncSession],
+        *,
+        clock: Callable[[], datetime] = now_kst,
+    ) -> None:
+        self._session_factory = session_factory
+        self._clock = clock
+
+    async def __call__(
+        self, symbol: str, position: int | None, sellable: int | None
+    ) -> tuple[int, int]:
+        now = self._clock()
+        before = await self._reservations(symbol, now) if sellable is None else {}
+
+        if position is None:
+            try:
+                holdings = await read_confirmed_mock_quantities()
+                position = _whole_shares(holdings.get(symbol, 0))
+            except Exception as exc:  # noqa: BLE001 - unknown holdings refuse issuance
+                raise LevelPlanRefused("position_unproven") from exc
+        if sellable is not None:
+            return position, sellable
+
+        try:
+            protected = _whole_shares(await self.protected_quantity(symbol, position))
+        except Exception as exc:  # noqa: BLE001 - unknown protection refuses issuance
+            raise LevelPlanRefused("sellable_unproven") from exc
+        if protected > position:
+            raise LevelPlanRefused("protected_exceeds_position")
+
+        # Compare reservation identities and quantities across the balance read.
+        # Equal totals alone could hide a new claim replacing a filled order.
+        if before != await self._reservations(symbol, now):
+            raise LevelPlanRefused("sellable_unproven")
+        return position, max(0, position - sum(before.values()) - protected)
+
+    async def _reservations(
+        self, symbol: str, now: datetime
+    ) -> dict[tuple[str, int | str], int]:
+        try:
+            return await self._read_reservations(symbol, now)
+        except Exception as exc:  # noqa: BLE001 - unknown reservations refuse issuance
+            raise LevelPlanRefused("sellable_unproven") from exc
+
+    async def _read_reservations(
+        self, symbol: str, now: datetime
+    ) -> dict[tuple[str, int | str], int]:
+        child = ExecutionChildRequest
+        intent = ExecutionIntent
+        ledger = KISMockOrderLedger
+        today = now.astimezone(KST).date()
+        async with self._session_factory() as session:
+            # Read claims first so a transition to the ledger remains covered.
+            claims = (
+                await session.scalars(
+                    select(child)
+                    .join(intent, child.intent_id == intent.id)
+                    .where(
+                        intent.account == "kis_mock",
+                        intent.side == "sell",
+                        intent.symbol == symbol,
+                        child.action.in_(("submit", "amend")),
+                        child.state.in_(("sending", "uncertain", "accepted")),
+                    )
+                )
+            ).all()
+            orders = (
+                await session.scalars(
+                    select(ledger).where(
+                        ledger.symbol == symbol,
+                        ledger.side == "sell",
+                        ledger.instrument_type == "equity_kr",
+                        ledger.lifecycle_state.not_in(
+                            ("planned", "previewed", "failed")
+                        ),
+                    )
+                )
+            ).all()
+
+        reservations: dict[tuple[str, int | str], int] = {}
+        linked_orders: dict[str, set[str]] = {}
+        for order in orders:
+            if order.trade_date.astimezone(KST).date() < today:
+                continue  # A KR mock DAY order cannot carry into a later KST date.
+            reservations["ledger", order.id] = self._order_remaining(order)
+            if order.correlation_id and order.order_no:
+                linked_orders.setdefault(order.correlation_id, set()).add(
+                    order.order_no
+                )
+
+        for claim in claims:
+            # An unresolved send may still reach the broker. An acknowledged or
+            # uncertain DAY order from an earlier date can no longer be working.
+            if (
+                claim.state != "sending"
+                and (claim.finished_at or claim.created_at).astimezone(KST).date()
+                < today
+            ):
+                continue
+            if (
+                claim.action == "amend"
+                and claim.state == "uncertain"
+                and claim.broker_order_id is None
+                and (claim.result or {}).get("error_code")
+                == "kis_mock_modify_unavailable"
+            ):
+                continue
+            linked = linked_orders.get(order_correlation_id(claim.idempotency_key))
+            covered = linked and (
+                claim.broker_order_id is None or claim.broker_order_id in linked
+            )
+            reservations["claim", claim.idempotency_key] = (
+                0 if covered else _whole_shares(claim.quantity)
+            )
+        return reservations
+
+    @staticmethod
+    def _order_remaining(order: KISMockOrderLedger) -> int:
+        detail = order.last_reconcile_detail
+        if detail is None:
+            detail = {}
+        if not isinstance(detail, dict):
+            raise ValueError("invalid KIS mock order evidence")
+        if ledger_row_settled(order.lifecycle_state, detail) or (
+            order.lifecycle_state == "fill"
+            and detail.get("reason_code") == "fill_detected"
+        ):
+            return 0
+        quantity = _whole_shares(order.quantity)
+        raw_filled = detail.get("attributed_fill_qty")
+        if raw_filled is None and order.lifecycle_state != "fill":
+            # Null is an unobserved fill; the whole possibly-open order is reserved.
+            return quantity
+        filled = _whole_shares(raw_filled)
+        if filled > quantity:
+            raise ValueError("KIS mock fill exceeds order quantity")
+        return quantity - filled
+
+    async def protected_quantity(self, symbol: str, position: int) -> Decimal:
+        from app.services.protected_quantity_service import headroom_for_observation
+
+        # The mock policy returns zero without reading any live declaration.
+        headroom = await headroom_for_observation(
+            account_scope="kis_mock",
+            market="kr",
+            symbol=symbol,
+            broker_sellable=position,
+            broker_held=position,
+            sellable_observed=True,
+            is_mock=True,
+        )
+        return headroom.protected_quantity
+
+
+class KisLiveCashReader:
+    """hk 8274: the live KIS account's orderable cash, by the hk 8027 rules.
+
+    The raw balance row is parsed by :func:`parse_orderable_cash` (the first present
+    field decides; malformed is unknown, never 0). Any failed read is unknown.
+    """
+
+    def __init__(
+        self,
+        *,
+        client: Any | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._client = client
+        self._clock = clock
+
+    async def read(self) -> CashRead:
+        try:
+            client = self._client
+            if client is None:
+                from app.services.brokers.kis.client import KISClient
+
+                client = KISClient(is_mock=False)
+            summary = await client.inquire_domestic_cash_balance(is_mock=False)
+        except Exception as exc:  # noqa: BLE001 - any failed read is "unknown"
+            logger.warning(
+                "kis_live orderable cash read failed: error_class=%s",
+                type(exc).__name__,
+            )
+            raise CashUnknown("cash_read_failed") from exc
+        raw = summary.get("raw") if isinstance(summary, dict) else None
+        return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
+
+
+class TossLiveCashReader:
+    """hk 8354: the Toss live US account's orderable cash, in whole USD cents.
+
+    The Toss ``GET /api/v1/buying-power?currency=USD`` answer is the broker's own
+    ``cashBuyingPower``. The read is the account's unit: whole cents, the unit the
+    Toss intent's ``*_krw`` fields carry, so no rounding happens at either end. A
+    missing field, a non-finite or negative value, or a sub-cent amount is unknown,
+    never 0 (:class:`CashUnknown`).
+    """
+
+    CURRENCY: Final = "USD"
+
+    def __init__(
+        self,
+        *,
+        client: Any | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._client = client
+        self._clock = clock
+
+    async def read(self) -> CashRead:
+        owns_client = False
+        client = self._client
+        try:
+            if client is None:
+                from app.services.brokers.toss.client import TossReadClient
+
+                client = TossReadClient.from_settings()
+                owns_client = True
+            power = await client.buying_power(currency=self.CURRENCY)
+        except Exception as exc:  # noqa: BLE001 - any failed read is "unknown"
+            logger.warning(
+                "toss_live orderable USD cash read failed: error_class=%s",
+                type(exc).__name__,
+            )
+            raise CashUnknown("cash_read_failed") from exc
+        finally:
+            # A client this reader built carries its own connection pool: close it
+            # so repeated issuance retains no sockets. An injected client is the
+            # caller's to close.
+            if owns_client:
+                try:
+                    await client.aclose()  # type: ignore[union-attr]
+                except Exception as exc:  # noqa: BLE001 - closing is best effort
+                    logger.debug(
+                        "toss_live cash client close failed: error_class=%s",
+                        type(exc).__name__,
+                    )
+        if str(power.currency or "").upper() != self.CURRENCY:
+            # A reply for another currency cannot be read in this account's unit
+            # (100,000 KRW is not $100,000), so the amount is not a value at all.
+            logger.warning(
+                "toss_live buying-power currency mismatch: got=%r", power.currency
+            )
+            raise CashUnknown("cash_value_invalid")
+        return CashRead(
+            orderable_krw=parse_cents(power.cash_buying_power),
+            read_at=self._clock(),
+        )
+
+
+def parse_cents(value: Any) -> int:
+    """``value`` as whole USD cents; anything that is not one is unknown.
+
+    A sub-cent balance cannot be spent as a whole-cent order, but it is also not a
+    value this reader may round: it is refused as ``cash_value_invalid``.
+    """
+    try:
+        amount = Decimal(value)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise CashUnknown("cash_value_invalid") from exc
+    # Finiteness before any arithmetic: ``Decimal("sNaN")`` * 100 raises.
+    if not amount.is_finite() or amount < 0:
+        raise CashUnknown("cash_value_invalid")
+    try:
+        scaled = amount * 100
+    except (InvalidOperation, OverflowError) as exc:
+        raise CashUnknown("cash_value_invalid") from exc
+    if not scaled.is_finite() or scaled != scaled.to_integral_value():
+        raise CashUnknown("cash_value_invalid")
+    return int(scaled)
 
 
 def _params(entry: FundingEntry) -> dict[str, Any]:

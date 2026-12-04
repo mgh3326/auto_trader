@@ -93,10 +93,88 @@ async def test_stored_complete(http_read):
     assert db.commits == 0 and not redis.records
 
 
+async def test_current_minute_is_pending_without_request_or_provider_call(
+    http_read, monkeypatch
+):
+    read, db, redis, candles, _ = http_read
+    observed = OPEN + 14 * MINUTE + timedelta(seconds=11)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    monkeypatch.setattr(minute_read_through, "RUN_CADENCE", timedelta(minutes=5))
+    for offset in range(11, 14):
+        db.seed(offset)
+
+    minutes = (await read()).json()["minute_read"]
+
+    assert (minutes["status"], minutes["state"], minutes["missing_minutes"]) == (
+        "ok",
+        "complete",
+        0,
+    )
+    assert minutes["pending_minutes"] == 6
+    assert len(minutes["bars"]) == 3
+    assert minutes["provider_calls"] == 0
+    assert not redis.records
+    candles.inquire_minute_chart.assert_not_awaited()
+
+
+async def test_minute_becomes_due_at_close_plus_ten_seconds(http_read, monkeypatch):
+    read, db, redis, candles, _ = http_read
+    observed = OPEN + 4 * MINUTE + timedelta(seconds=10)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    monkeypatch.setattr(minute_read_through, "RUN_CADENCE", timedelta(minutes=1))
+    db.seed(1)
+    db.seed(2)
+    candles.inquire_minute_chart.return_value = pd.DataFrame()
+
+    minutes = (await read()).json()["minute_read"]
+
+    assert minutes["status"] == "ok"
+    assert minutes["missing_minutes"] == 0
+    assert minutes["pending_minutes"] == 2
+    assert not minutes["request_id"]
+    assert minutes["provider_calls"] == 0
+    assert not redis.records
+    candles.inquire_minute_chart.assert_not_awaited()
+
+    observed = OPEN + 5 * MINUTE + timedelta(seconds=10)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    candles.inquire_minute_chart.return_value = pd.DataFrame()
+    minutes = (await read()).json()["minute_read"]
+    assert minutes["status"] == "partial"
+    assert minutes["missing_minutes"] == 1
+    assert minutes["request_id"]
+    assert minutes["provider_calls"] == 1
+    assert len(redis.records) == 1
+    candles.inquire_minute_chart.assert_awaited_once()
+
+
+async def test_old_real_gap_still_queues_and_reads_provider(http_read, monkeypatch):
+    read, db, redis, candles, _ = http_read
+    observed = OPEN + 12 * MINUTE + timedelta(seconds=11)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    monkeypatch.setattr(minute_read_through, "RUN_CADENCE", timedelta(minutes=5))
+    for offset in range(1, 12):
+        db.seed(offset)
+    candles.inquire_minute_chart.return_value = pd.DataFrame()
+
+    minutes = (await read(minutes=12)).json()["minute_read"]
+
+    assert (minutes["status"], minutes["state"], minutes["missing_minutes"]) == (
+        "partial",
+        "partial",
+        1,
+    )
+    assert minutes["pending_minutes"] == 4
+    assert minutes["request_id"]
+    assert minutes["provider_calls"] == 1
+    assert len(redis.records) == 1
+    candles.inquire_minute_chart.assert_awaited_once()
+
+
 async def test_one_page_fills_only_closed_same_session_bars(http_read):
     read, db, redis, candles, _ = http_read
     db.seed(0)
-    candles.inquire_minute_chart.return_value = frame_for(-1, 1, 2, 3)
+    candles.inquire_minute_chart.return_value = frame_for(0, 1, 2)
     body = (await read()).json()
     minutes = body["minute_read"]
     assert (minutes["state"], minutes["provider_calls"], body["provider_calls"]) == (
@@ -106,7 +184,53 @@ async def test_one_page_fills_only_closed_same_session_bars(http_read):
     )
     assert [bar["close"] for bar in minutes["bars"]] == ["10", "20", "20"]
     assert len(db.rows) == 3
-    assert db.commits == 1 and not redis.records
+    assert db.commits == 1
+    request_id = minutes["request_id"]
+    assert request_id and list(redis.records) == [
+        "research:minute-request:v1:kr:005930:KRX:KRX_REGULAR"
+    ]
+    inserted = [row for row in db.rows.values() if "batch_id" in row]
+    assert len(inserted) == 2
+    assert all(
+        row["batch_id"].startswith(f"ondemand-{request_id}-") for row in inserted
+    )
+
+
+async def test_010120_empty_cache_page_still_queues_session_backfill(http_read):
+    read, db, redis, candles, _ = http_read
+    candles.inquire_minute_chart.return_value = frame_for(0, 1, 2)
+
+    body = (await read(symbol="010120")).json()
+    minutes = body["minute_read"]
+
+    assert minutes["state"] == "complete"
+    assert minutes["request_state"] == "queued"
+    assert minutes["request_id"]
+    assert len(db.rows) == 3
+    assert list(redis.records) == [
+        "research:minute-request:v1:kr:010120:KRX:KRX_REGULAR"
+    ]
+    batch_ids = {row["batch_id"] for row in db.rows.values()}
+    assert len(batch_ids) == 1
+    assert next(iter(batch_ids)).startswith(f"ondemand-{minutes['request_id']}-")
+    assert candles.inquire_minute_chart.await_count == 1
+
+
+async def test_duplicate_latest_open_reuses_request_without_another_minute_call(
+    http_read,
+):
+    read, _, redis, candles, _ = http_read
+    candles.inquire_minute_chart.return_value = frame_for(0, 1, 2)
+
+    first = (await read(symbol="010120")).json()["minute_read"]
+    second = (await read(symbol="010120")).json()["minute_read"]
+
+    assert first["request_id"] == second["request_id"]
+    assert second["request_state"] == "queued"
+    assert candles.inquire_minute_chart.await_count == 1
+    assert list(redis.records) == [
+        "research:minute-request:v1:kr:010120:KRX:KRX_REGULAR"
+    ]
 
 
 async def test_partial_keeps_bars_and_returns_the_existing_request(http_read):
@@ -122,7 +246,9 @@ async def test_partial_keeps_bars_and_returns_the_existing_request(http_read):
     assert minutes["missing_minutes"] == 1
     assert minutes["remaining_start"] == "2026-12-02T00:01:00Z"
     assert minutes["remaining_end"] == "2026-12-02T00:02:00Z"
-    assert list(redis.records) == [minutes["request_id"]]
+    assert list(redis.records) == [
+        "research:minute-request:v1:kr:005930:KRX:KRX_REGULAR"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -146,7 +272,7 @@ async def test_closed_or_unsupported_never_reads(
 
 
 async def test_provider_errors_are_class_only_and_preserve_stored_bars(http_read):
-    read, db, _, candles, quote = http_read
+    read, db, redis, candles, quote = http_read
     db.seed(0)
     candles.inquire_minute_chart.side_effect = TimeoutError("provider secret")
     quote.inquire_minute_chart.side_effect = ConnectionError("quote secret")
@@ -157,6 +283,10 @@ async def test_provider_errors_are_class_only_and_preserve_stored_bars(http_read
     assert body["quote"]["error_class"] == "ConnectionError"
     assert body["minute_read"]["error_class"] == "TimeoutError"
     assert len(body["minute_read"]["bars"]) == 1
+    assert body["minute_read"]["request_state"] == "queued"
+    assert body["minute_read"]["request_id"]
+    assert len(redis.records) == 1
+    assert '"state":"queued"' in next(iter(redis.records.values()))
     assert body["provider_calls"] == 2
 
 
@@ -248,10 +378,13 @@ async def test_csat_regular_session_uses_adjusted_bounds(http_read, monkeypatch)
     candles.inquire_minute_chart.return_value = frame
     quote.inquire_minute_chart.return_value = frame
     after = (await read(minutes=1)).json()
+    assert after["minute_read"]["request_id"] is None
+    assert after["minute_read"]["pending_minutes"] == 2
     assert after["quote"]["status"] == "ok"
     assert after["minute_read"]["status"] == "ok"
-    assert after["minute_read"]["bars"][0]["market_time"] == "2026-11-19T07:09:00Z"
-    assert next(iter(db.rows.values()))["session_segment"] == "KRX_REGULAR"
+    assert after["minute_read"]["bars"] == []
+    candles.inquire_minute_chart.assert_not_awaited()
+    assert not db.rows and not redis.records
     still_regular = (await read(minutes=1, session="KRX_AFTER")).json()
     assert still_regular["minute_read"]["status"] == "session_closed"
     assert still_regular["provider_calls"] == 0

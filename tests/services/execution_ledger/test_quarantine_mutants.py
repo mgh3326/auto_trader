@@ -319,7 +319,7 @@ IN_EFFECT_READERS: dict[tuple[str, str], str] = {
     ),
     (
         "app/services/execution_ledger/recorded_fills.py",
-        "recorded_fill_qty_for_order",
+        "recorded_fill_rows_for_order",
     ): (
         "test_quarantine_readers_db::READERS[recorded_fills.recorded_fill_qty_for_order]"
     ),
@@ -340,6 +340,14 @@ EXEMPT_READERS: dict[tuple[str, str], str] = {
         "reads only account_mode='mock' rows, which the quarantine tool refuses "
         "(not_live), so no phantom can seed the filter-dropped mutant; the filter "
         "is still ANDed"
+    ),
+    (
+        "app/services/level_plan_mock_executor/kis_adapter.py",
+        "read_mock_filled",
+    ): (
+        "reads only broker='kis', account_mode='mock' rows, which the quarantine "
+        "tool refuses (not_live), so no phantom can seed the filter-dropped "
+        "mutant; the filter is still ANDed"
     ),
     ("app/services/execution_ledger/repository.py", "rows_by_ids"): (
         "the quarantine tool's exact-id read must see a quarantined row to "
@@ -388,6 +396,14 @@ EXEMPT_READERS: dict[tuple[str, str], str] = {
     ): (
         "#1250 refusal evidence: any kis/mock row of the symbol after accept, "
         "quarantined included, refuses the Q-46 close (the safe direction)"
+    ),
+    (
+        "app/services/execution_intent_gateway/toss_live_final_fill.py",
+        "_booked_qty",
+    ): (
+        "reads broker='toss' rows only, and the quarantine CHECK confines a "
+        "quarantined row to source='websocket', broker='kis'; the filter is kept "
+        "for a future Toss quarantine but no Toss row can be quarantined today"
     ),
     ("app/services/protected_position_auto_follow.py", "_follow_ledger_row"): (
         "acts only on source=reconciler rows; a quarantined row is websocket by "

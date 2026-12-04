@@ -35,6 +35,7 @@ READ_ENDPOINTS = frozenset(
                 "/fapi/v1/openAlgoOrders",
                 "/fapi/v3/positionRisk",
                 "/fapi/v1/income",
+                "/fapi/v1/userTrades",
                 "/fapi/v1/klines",
                 "/fapi/v1/ticker/bookTicker",
                 "/fapi/v1/exchangeInfo",

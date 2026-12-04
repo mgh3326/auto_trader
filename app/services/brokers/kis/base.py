@@ -25,6 +25,7 @@ from app.services.brokers.kis.circuit_breaker import (
     get_kis_circuit_breaker,
     is_kis_connect_failure,
 )
+from app.services.brokers.kis.domestic_attempt import LiveSendDeadlineExceeded
 from app.services.brokers.kis.pre_send import PreSendFreshnessError, PreSendHook
 from app.services.brokers.kis.send_outcome import OrderSendOutcomeTracker
 from app.services.brokers.kis.vts_distributed_gate import (
@@ -48,6 +49,8 @@ from app.services.redis_token_manager import redis_token_manager
 _KIS_MOCK_REST_HOSTS: frozenset[str] = frozenset(
     {"openapivts.koreainvestment.com:29443"}
 )
+_E1_EDGE_CLEANUP_TIMEOUT_SECONDS = 2.0
+_E1_EDGE_CLEANUP_GRACE_SECONDS = 0.1
 
 
 def _is_closed_loop_runtime_error(exc: RuntimeError) -> bool:
@@ -741,7 +744,11 @@ class BaseKISClient:
                 send_outcome=send_outcome,
                 _phase=phase,
             )
-        except (PreSendFreshnessError, DistributedGateUnavailable):
+        except (
+            PreSendFreshnessError,
+            DistributedGateUnavailable,
+            LiveSendDeadlineExceeded,
+        ):
             # Phase-aware: if a response was already seen on an earlier retry,
             # KIS reachability is proven -> reachable (CLOSED). If an earlier
             # retry started HTTP without a response, its outcome remains unknown
@@ -838,39 +845,105 @@ class BaseKISClient:
 
             try:
                 client = await self._ensure_client(timeout=timeout)
-                # ROB-892: distributed admit gate for KIS mock (VTS). ``vts_scope``
-                # is None for any non-mock host, so live dispatch (and unit tests
-                # using non-mock hosts) contact Redis zero times. For mock the
-                # gate runs the pre_send_hook immediately before its atomic claim
-                # (freshness), rerunning it on contention; after admission
-                # mark_dispatched + HTTP run with no further unbounded wait. A
-                # Redis failure/deadline raises DistributedGateUnavailable before
-                # any HTTP -> mutation HTTP=0 (no fallback).
-                if vts_scope is not None:
-                    await self._await_vts_gate(
-                        vts_scope,
-                        freshness_hook=pre_send_hook,
-                        call_class=api_name,
-                    )
-                elif pre_send_hook is not None:
-                    await pre_send_hook()
-                if send_outcome is not None:
-                    send_outcome.mark_dispatched()
-                # Cancellation-phase high-water mark: once any HTTP attempt has
-                # started for this dispatch, it stays True across retries.
-                if _phase is not None:
-                    _phase["http_started"] = True
-                response = await self._execute_http_request(
-                    client,
-                    method,
-                    url,
-                    headers=headers,
-                    params=params,
-                    json_body=json_body,
-                    timeout=timeout,
+                attempt_evidence = None
+                if method.upper() == "POST" and api_name in {
+                    "order_korea_stock",
+                    "cancel_korea_order",
+                }:
+                    from .domestic_attempt import current_attempt
+
+                    attempt_evidence = current_attempt()
+                timeout_seconds = (
+                    attempt_evidence.authority_timeout_seconds
+                    if attempt_evidence is not None
+                    else None
                 )
-                if _phase is not None:
-                    _phase["response_seen"] = True
+                deadline = (
+                    asyncio.get_running_loop().time() + timeout_seconds
+                    if timeout_seconds is not None
+                    else None
+                )
+                if (
+                    attempt_evidence is not None
+                    and attempt_evidence.plan_deadline is not None
+                ):
+                    deadline = (
+                        min(deadline, attempt_evidence.plan_deadline)
+                        if deadline is not None
+                        else attempt_evidence.plan_deadline
+                    )
+                timeout_context = asyncio.timeout_at(deadline)
+                try:
+                    try:
+                        async with timeout_context:
+                            # The E1 deadline starts before the hook takes any
+                            # authority locks and covers the whole HTTP body.
+                            if vts_scope is not None:
+                                await self._await_vts_gate(
+                                    vts_scope,
+                                    freshness_hook=pre_send_hook,
+                                    call_class=api_name,
+                                )
+                            elif pre_send_hook is not None:
+                                await pre_send_hook()
+                            if deadline is not None and (
+                                asyncio.get_running_loop().time() >= deadline
+                            ):
+                                raise LiveSendDeadlineExceeded(
+                                    "KIS live send authority expired"
+                                )
+                            if attempt_evidence is not None:
+                                attempt_evidence.dispatched()
+                            if send_outcome is not None:
+                                send_outcome.mark_dispatched()
+                            if _phase is not None:
+                                _phase["http_started"] = True
+                            response = await self._execute_http_request(
+                                client,
+                                method,
+                                url,
+                                headers=headers,
+                                params=params,
+                                json_body=json_body,
+                                timeout=timeout,
+                            )
+                            if attempt_evidence is not None:
+                                attempt_evidence.retain_response(response)
+                            if _phase is not None:
+                                _phase["response_seen"] = True
+                    except TimeoutError as exc:
+                        if timeout_context.expired():
+                            raise LiveSendDeadlineExceeded(
+                                "KIS live send authority expired"
+                            ) from exc
+                        raise
+                finally:
+                    if attempt_evidence is not None:
+                        if attempt_evidence.ack_commit_required:
+                            from app.services.brokers.kis.live_tasks import (
+                                settle_within,
+                            )
+
+                            try:
+                                await settle_within(
+                                    attempt_evidence.http_finished(),
+                                    seconds=_E1_EDGE_CLEANUP_TIMEOUT_SECONDS,
+                                    grace=_E1_EDGE_CLEANUP_GRACE_SECONDS,
+                                )
+                            except Exception as exc:  # noqa: BLE001 - retain the ACK
+                                logging.error(
+                                    "kis live edge cleanup unproven: error_class=%s",
+                                    type(exc).__name__,
+                                )
+                        else:
+                            await attempt_evidence.http_finished()
+                if attempt_evidence is not None:
+                    attempt_evidence.capture_acknowledgment()
+                    if (
+                        attempt_evidence.ack_commit_required
+                        and attempt_evidence.acknowledgment is not None
+                    ):
+                        await attempt_evidence.ack_committed.wait()
                 status_code = _safe_status_code(response)
                 if send_outcome is not None:
                     send_outcome.mark_http_response(status_code)
@@ -889,6 +962,8 @@ class BaseKISClient:
                         pass
 
                 if status_code == 429:
+                    if attempt >= max_retries:
+                        break
                     retry_after = _safe_parse_retry_after(
                         response.headers.get("Retry-After")
                     )

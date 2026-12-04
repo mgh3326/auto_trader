@@ -19,9 +19,13 @@ KEY = requests.RequestKey(
 async def test_request_coalesces_without_renewing_ttl():
     async with FakeAsyncRedis(decode_responses=True) as redis:
         store = requests.RequestStore(redis)
-        assert (await store.submit(KEY, NOW, eligible=True)).state == "queued"
+        first = await store.submit(KEY, NOW, eligible=True)
+        assert first.status.state == "queued" and first.created
+        request_id = first.status.request_id
         await redis.expire(KEY.storage_key, 10)
-        assert (await store.submit(KEY, NOW, eligible=True)).state == "queued"
+        duplicate = await store.submit(KEY, NOW, eligible=True)
+        assert duplicate.status.state == "queued" and not duplicate.created
+        assert duplicate.status.request_id == request_id
         assert 0 < await redis.ttl(KEY.storage_key) <= 10
 
         [record] = await store.pending("kr", NOW)
@@ -35,7 +39,7 @@ async def test_request_coalesces_without_renewing_ttl():
         await store.finish(claimed, first=NOW, last=NOW)
         assert (await store.get(KEY)).state == "expired"
         assert await store.pending("kr", NOW) == []
-        assert (await store.submit(KEY, NOW, eligible=True)).state == "queued"
+        assert (await store.submit(KEY, NOW, eligible=True)).status.state == "queued"
 
 
 async def test_unsupported_venue_session_is_never_pending():
@@ -47,7 +51,9 @@ async def test_unsupported_venue_session_is_never_pending():
         )
         assert not await requests.supported(db, key)
         db.scalar.assert_not_awaited()
-        assert (await store.submit(key, NOW, eligible=False)).state == "unsupported"
+        assert (
+            await store.submit(key, NOW, eligible=False)
+        ).status.state == "unsupported"
         assert (await store.get(key)).state == "unsupported"
         assert await store.pending("kr", NOW) == []
 
@@ -107,10 +113,44 @@ async def test_collector_pages_and_writes_only_the_requested_venue_and_session(
         assert {bar.venue for bar in bars} == {"NTX"}
         assert {bar.session_segment for bar in bars} == {"NXT_OVERLAP"}
         assert writer.insert.await_args.kwargs["retrieved_at"] == NOW
+        assert writer.insert.await_args.kwargs["batch_id"].startswith(
+            f"ondemand-{pending[0].request_id}-"
+        )
         status = await store.get(KEY)
         assert status.state == "filled"
         assert status.first_bar_time == datetime(2026, 12, 2, 0, tzinfo=UTC)
         assert status.last_bar_time == datetime(2026, 12, 2, 1, 59, tzinfo=UTC)
+
+
+async def test_provider_failure_returns_request_to_next_collector_run(monkeypatch):
+    async with FakeAsyncRedis(decode_responses=True) as redis:
+        store = requests.RequestStore(redis)
+        submitted = await store.submit(KEY, NOW, eligible=True)
+        [record] = await store.pending("kr", NOW)
+        kis = AsyncMock()
+        kis.inquire_minute_chart.side_effect = TimeoutError
+        monkeypatch.setattr(
+            "app.services.kis_p2_active.pilot_active", AsyncMock(return_value=False)
+        )
+
+        report = await collector.collect(
+            market="kr",
+            symbols=[KEY.symbol],
+            kis=kis,
+            writer=AsyncMock(),
+            nxt_eligible=[KEY.symbol],
+            requests=[record],
+            request_store=store,
+            on_demand_only={KEY.symbol},
+            clock=lambda: NOW,
+        )
+
+        [retry] = await store.pending("kr", NOW)
+        status = await store.get(KEY)
+        assert report["errors"] == 1
+        assert status.state == retry.state == "queued"
+        assert status.request_id == submitted.status.request_id
+        assert retry.last_attempt_at == NOW
 
 
 async def test_filled_request_requeues_only_for_newer_missing_minutes():
@@ -125,10 +165,30 @@ async def test_filled_request_requeues_only_for_newer_missing_minutes():
         later = NOW + timedelta(minutes=45)
         assert (
             await store.submit(KEY, later, eligible=True, newest_missing=NOW)
-        ).state == "filled"
+        ).status.state == "filled"
         assert (
             await store.submit(KEY, later, eligible=True, newest_missing=later)
-        ).state == "queued"
+        ).status.state == "queued"
         [requeued] = await store.pending("kr", later)
         assert requeued.key.storage_key == KEY.storage_key
         assert 0 < await redis.ttl(KEY.storage_key) <= 30
+
+
+async def test_collection_status_counts_only_committed_request_transitions(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "COLLECTION_STATUS_ENABLED", True)
+    observed = AsyncMock()
+    monkeypatch.setattr(requests, "record_minute_request_event", observed)
+    async with FakeAsyncRedis(decode_responses=True) as redis:
+        store = requests.RequestStore(redis)
+        await store.submit(KEY, NOW, eligible=True)
+        await store.submit(KEY, NOW, eligible=True)
+        [record] = await store.pending("kr", NOW)
+        claimed = await store.claim(record, NOW)
+        assert claimed is not None
+        await store.finish(claimed, first=NOW, last=NOW)
+        await store.finish(claimed, first=NOW, last=NOW)
+        assert (await store.get(KEY)).state == "filled"
+
+    assert [entry.args[3] for entry in observed.await_args_list] == ["count", "filled"]

@@ -8,9 +8,10 @@ mock 금지).
 """
 
 import datetime
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -24,6 +25,9 @@ _CREATED_0609 = datetime.datetime(2026, 6, 9, 15, 31, 25, tzinfo=KST)
 def _ledger_row(created_at=_CREATED_0609):
     return SimpleNamespace(
         id=19,
+        status="accepted",
+        filled_qty=None,
+        journal_id=None,
         order_no="0029287200",
         symbol="047810",
         side="buy",
@@ -42,6 +46,25 @@ def _ledger_row(created_at=_CREATED_0609):
         exit_reason=None,
         reason=None,
     )
+
+
+@pytest.fixture(autouse=True)
+def fake_order_session(monkeypatch):
+    db = AsyncMock()
+    db.get.return_value = _ledger_row()
+
+    @asynccontextmanager
+    async def savepoint():
+        yield AsyncMock()
+
+    db.begin_nested = Mock(side_effect=savepoint)
+
+    @asynccontextmanager
+    async def session():
+        yield db
+
+    monkeypatch.setattr(mod, "_order_session_factory", lambda: session)
+    return db
 
 
 def _broker_row(**overrides):
@@ -254,6 +277,7 @@ async def test_cancel_confirm_row_marks_cancelled_via_orgn_odno():
             odno="0029999999",
             orgn_odno="0029287200",
             sll_buy_dvsn_cd_name="매수취소",
+            cncl_cfrm_qty="2",
             rmn_qty="0",
         ),
     ]
@@ -319,7 +343,8 @@ async def test_scope_expiry_writes_and_converges(scope):
             _ledger_row(), dry_run=False, scope=scope
         )
     assert out["action"] == "marked_expired"
-    update.assert_awaited_once_with(ledger_id=19, status="expired")
+    assert update.await_args.kwargs["ledger_id"] == 19
+    assert update.await_args.kwargs["status"] == "expired"
     converge.assert_awaited_once()
 
 
@@ -328,9 +353,10 @@ async def test_scope_expiry_writes_and_converges(scope):
     "booked,action",
     [(Decimal("0"), "booked_filled"), (Decimal("2"), "noop_already_booked")],
 )
-async def test_full_scope_preserves_fill_booking(booked, action):
+async def test_full_scope_preserves_fill_booking(booked, action, fake_order_session):
     row = _ledger_row()
     row.filled_qty = booked
+    fake_order_session.get.return_value = row
     fill = _broker_row(tot_ccld_qty="2", rmn_qty="0", avg_prvs="126000")
     with (
         patch.object(mod, "_fetch_live_daily_rows", AsyncMock(return_value=[fill])),

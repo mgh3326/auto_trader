@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.kr_session_replay.reader import decision_closes
 from app.services.level_plans.rules import (
     Bar,
@@ -73,9 +74,9 @@ async def watchlist_bounds(
     """Watchlist rows for the plan market, or ``None`` when the view is absent.
 
     ``kr_nxt`` shares the ``kr`` rows; other markets read their own rows. A
-    market the registry does not name (``us``) yields an empty mapping, so
-    every covered US regular candidate is ``mock_only`` until the registry
-    names that market (documented in the contract).
+    market the registry does not name yields an empty mapping, so its covered
+    candidates stay ``mock_only`` (hk 8354: a listed ``us`` symbol is only
+    live-eligible when its plan strategy is also ``live`` in the registry).
     """
     present = (await db.execute(_WATCHLIST_PRESENT)).scalar_one()
     if not present:
@@ -108,6 +109,41 @@ async def watchlist_bounds(
         )
         for row in rows
     }
+
+
+#: The plan strategies of ``market`` that sit at stage ``live`` in the registry.
+#: hk 7454 may not be applied yet, and a missing view reads as "no live
+#: strategy" (mock) through the read's own failure, never as a guess.
+_LIVE_STRATEGIES = text(
+    """
+    SELECT strategy_id
+      FROM public.strategy_registry_current
+     WHERE stage = 'live' AND CAST(:market AS text) = ANY (markets)
+    """
+)
+
+
+async def live_strategy_ids(db: AsyncSession, market: str) -> frozenset[str]:
+    """The strategy ids the registry shows ``live`` for ``market`` (hk 8354).
+
+    Empty when the view is absent or the read fails: a plan is then a mock level,
+    which is the safe direction. The mapping markets are the registry's own
+    (``kr``, ``us``, ...), not the plan markets; a ``kr_nxt`` plan asks for ``kr``.
+
+    🔴 The read runs inside a **SAVEPOINT**: an absent view or a denied SELECT is a
+    SQL error and PostgreSQL then aborts the whole transaction, so the caller's next
+    statement (``build_all`` reuses one session across markets) would fail. Rolling
+    the savepoint back leaves the caller's transaction usable.
+    """
+    try:
+        async with db.begin_nested():
+            live = await _rows(db, _LIVE_STRATEGIES, {"market": market})
+    except Exception as exc:  # noqa: BLE001 - an unreadable registry plans mock
+        logger.warning(
+            "level plan live strategies unreadable: error_class=%s", type(exc).__name__
+        )
+        return frozenset()
+    return frozenset(str(row.strategy_id) for row in live)
 
 
 _DAILY_PLAN_ROWS = text(
@@ -151,6 +187,8 @@ async def daily_plan_bounds(
         _DAILY_PLAN_ROWS,
         {"session_date": session_date, "symbols": list(symbols)},
     )
+    if rows:
+        await record_collection_reader_hits("daily_plan_heads", kind="strategy")
     effective: dict[tuple[str, str, str | None], object] = {}
     for row in rows:  # newest seq first; the first row per key wins
         effective.setdefault(_row_key(row), row)
@@ -271,6 +309,7 @@ async def halted_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[str]:
     if not (await db.execute(_FLAGS_PRESENT)).scalar_one():
         return set()
     rows = await _rows(db, _HALTED, {"symbols": list(symbols)})
+    await record_collection_reader_hits("kr_symbol_trading_flags", kind="strategy")
     return {row.symbol for row in rows}
 
 
@@ -334,6 +373,7 @@ async def nxt_eligible_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[
     if not symbols:
         return set()
     rows = await _rows(db, _NXT_ELIGIBLE, {"symbols": list(symbols)})
+    await record_collection_reader_hits("kr_symbol_universe", kind="strategy")
     return {row.symbol for row in rows}
 
 

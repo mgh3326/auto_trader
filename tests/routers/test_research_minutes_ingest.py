@@ -7,10 +7,12 @@ the session is a recording fake, the real router and writer run.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from fakeredis import FakeAsyncRedis
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -19,12 +21,15 @@ from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers.research_minutes_ingest import router as ingest_router
 from app.services.research_candles import minute_ingest as mi
+from app.services.research_candles import minute_requests
 from app.services.research_candles import session_minutes_collector as sc
+from app.services.research_candles.targets_cache import TargetsCache
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _INGEST_PATH = "/trading/api/research-minutes/ingest"
 _TARGETS_PATH = "/trading/api/research-minutes/targets"
+_REQUESTS_PATH = "/trading/api/research-minutes/requests"
 _HEADER = "X-Research-Minutes-Ingest-Token"
 _TOKEN = "minutes-secret"
 
@@ -105,6 +110,29 @@ async def _get(path: str, db: Any):
         transport=ASGITransport(app=app), base_url="https://test"
     ) as client:
         return await client.get(path, headers={_HEADER: _TOKEN})
+
+
+async def test_request_status_api_returns_the_registered_request_id(monkeypatch):
+    redis = FakeAsyncRedis(decode_responses=True)
+    key = minute_requests.RequestKey(
+        market="kr", symbol="005930", venue="KRX", session="KRX_REGULAR"
+    )
+    submitted = await minute_requests.RequestStore(redis).submit(
+        key, datetime(2026, 12, 2, 1, tzinfo=UTC), eligible=True
+    )
+
+    @asynccontextmanager
+    async def redis_client():
+        yield redis
+
+    monkeypatch.setattr(minute_requests, "redis_client", redis_client)
+    response = await _get(
+        f"{_REQUESTS_PATH}?market=kr&symbol=005930&venue=KRX&session=KRX_REGULAR",
+        _FakeSession(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["request_id"] == submitted.status.request_id
 
 
 @pytest.fixture(autouse=True)
@@ -290,3 +318,188 @@ async def test_the_real_app_mounts_the_surface_and_gate_off_is_404(
         reply = await client.post(_INGEST_PATH, json={"market": "kr", "bars": []})
     assert reply.status_code == 404
     assert reply.json() == {"detail": "Not Found"}
+
+
+# ------------------------------------------------------- hk 8438: tape view --
+
+
+class _NoHoldingsKis:
+    async def fetch_my_stocks(self) -> list[dict[str, Any]]:
+        return []
+
+    async def fetch_my_us_stocks(self) -> list[dict[str, Any]]:
+        return []
+
+
+@pytest.fixture
+def fresh_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.routers.research_minutes_ingest._TAPE_CACHE", TargetsCache()
+    )
+    monkeypatch.setattr(
+        "app.routers.research_minutes_ingest._TARGETS_CACHE", TargetsCache()
+    )
+    monkeypatch.setattr("app.services.brokers.kis.client.KISClient", _NoHoldingsKis)
+    monkeypatch.setattr("app.routers.research_minutes_ingest.MCP_USER_ID", 42)
+
+
+def _tape_payload(rows: list[tuple[str, str]]) -> dict[str, Any]:
+    return {
+        "market": "kr",
+        "view": "tape",
+        "generated_at": "2026-12-04T01:00:00+00:00",
+        "tape": [
+            {"symbol": symbol, "origin": origin, "nxt_eligible": True}
+            for symbol, origin in rows
+        ],
+        "tape_total": len(rows),
+        "candidate_scoring_reason": None,
+        "errors": [],
+    }
+
+
+async def test_tape_view_cuts_the_ranked_list_at_the_limit(
+    monkeypatch: pytest.MonkeyPatch, fresh_caches: None
+) -> None:
+    rows = [("041510", "level_plans"), ("000100", "level_plans"), ("000900", "held")]
+
+    async def _fake_tape(**kwargs: Any) -> dict[str, Any]:
+        assert kwargs["market"] == "kr"
+        assert kwargs["user_id"] == 42
+        return _tape_payload(rows)
+
+    monkeypatch.setattr(mi, "build_tape_payload", _fake_tape)
+
+    reply = await _get(f"{_TARGETS_PATH}?market=kr&view=tape&limit=2", object())
+
+    assert reply.status_code == 200
+    payload = reply.json()
+    assert payload["symbols"] == ["041510", "000100"]
+    assert [row["origin"] for row in payload["tape"]] == ["level_plans", "level_plans"]
+    assert payload["limit"] == 2
+    assert payload["returned"] == 2
+    assert payload["truncated"] is True
+    assert payload["tape_total"] == 3
+    assert payload["view"] == "tape"
+    assert isinstance(payload["computed_at"], str)
+
+
+async def test_tape_targets_projection_matches_fillwire_decoder(
+    monkeypatch: pytest.MonkeyPatch, fresh_caches: None
+) -> None:
+    async def _fake_tape(**kwargs: Any) -> dict[str, Any]:
+        return _tape_payload(
+            [("041510", "level_plans"), ("000100", "held"), ("000900", "scoring")]
+        ) | {
+            "tape": [
+                {"symbol": "041510", "origin": "level_plans", "nxt_eligible": True},
+                {"symbol": "000100", "origin": "held", "nxt_eligible": False},
+                {"symbol": "000900", "origin": "scoring", "nxt_eligible": True},
+            ]
+        }
+
+    monkeypatch.setattr(mi, "build_tape_payload", _fake_tape)
+
+    payload = (
+        await _get(f"{_TARGETS_PATH}?market=kr&view=tape&limit=2", object())
+    ).json()
+
+    # Port of Fillwire's decodeEndpointTargets selection rules: `targets` wins;
+    # otherwise targeted_symbols is filtered by nxt_eligible when present.
+    targets = payload.get("targets")
+    if targets is None:
+        targets = payload.get("targeted_symbols")
+        nxt = set(payload.get("nxt_eligible", []))
+        if nxt:
+            targets = [symbol for symbol in targets if symbol in nxt]
+    assert payload["market"] == "kr"
+    assert payload["targeted_symbols"] == ["041510", "000100"]
+    assert payload["nxt_eligible"] == ["041510"]
+    assert targets == ["041510"]
+
+
+async def test_tape_view_defaults_to_limit_40_and_says_when_nothing_is_cut(
+    monkeypatch: pytest.MonkeyPatch, fresh_caches: None
+) -> None:
+    async def _fake_tape(**kwargs: Any) -> dict[str, Any]:
+        return _tape_payload([("000100", "level_plans")])
+
+    monkeypatch.setattr(mi, "build_tape_payload", _fake_tape)
+
+    payload = (await _get(f"{_TARGETS_PATH}?market=kr&view=tape", object())).json()
+
+    assert payload["limit"] == 40
+    assert payload["symbols"] == ["000100"]
+    assert payload["truncated"] is False
+
+
+async def test_a_041510_reduce_plan_reaches_the_tape_within_40_with_38_holdings(
+    monkeypatch: pytest.MonkeyPatch, fresh_caches: None
+) -> None:
+    """The real tape payload and slicing, with the origins that decide the order."""
+    from app.services.research_candles import session_minutes_collector as collector
+
+    holdings = [f"{n:06d}" for n in range(1000, 1038)]
+    fixed = ["069500", "229200"]
+    level_plans = collector.level_plan_priority(
+        [
+            {"symbol": "000100", "side": "buy", "scoring_rank": 1, "state": "active"},
+            {
+                "symbol": "041510",
+                "side": "reduce",
+                "scoring_rank": None,
+                "state": "active",
+            },
+        ],
+        "kr",
+    )
+    entries = collector.tape_priority(
+        "kr",
+        level_plans=level_plans,
+        held=holdings,
+        fixed=fixed,
+        scoring=[],
+    )
+
+    async def _tape_targets(**kwargs: Any) -> collector.TapeSet:
+        return collector.TapeSet(
+            entries=entries,
+            nxt_eligible={symbol for symbol, _ in entries},
+            errors=[],
+            scoring_reason=None,
+        )
+
+    monkeypatch.setattr(mi, "tape_targets", _tape_targets)
+
+    payload = (
+        await _get(f"{_TARGETS_PATH}?market=kr&view=tape&limit=40", object())
+    ).json()
+
+    assert payload["symbols"][0] == "041510"
+    assert "041510" in payload["symbols"]
+    assert payload["returned"] == 40
+    assert payload["truncated"] is True  # 2 plans + 38 held + 2 fixed = 42 candidates
+
+
+async def test_limit_outside_the_range_is_rejected(fresh_caches: None) -> None:
+    low = await _get(f"{_TARGETS_PATH}?market=kr&view=tape&limit=0", object())
+    high = await _get(f"{_TARGETS_PATH}?market=kr&view=tape&limit=151", object())
+    assert low.status_code == 422
+    assert high.status_code == 422
+
+
+async def test_the_default_view_carries_no_tape_fields(
+    monkeypatch: pytest.MonkeyPatch, fresh_caches: None
+) -> None:
+    fake = _fake_targets()
+
+    async def _fake_build_targets(**kwargs: Any) -> sc.TargetSet:
+        return fake
+
+    monkeypatch.setattr(mi, "build_targets", _fake_build_targets)
+
+    payload = (await _get(f"{_TARGETS_PATH}?market=kr&limit=3", object())).json()
+
+    assert payload["targeted_symbols"] == fake.symbols
+    for key in ("tape", "symbols", "truncated", "returned", "view"):
+        assert key not in payload

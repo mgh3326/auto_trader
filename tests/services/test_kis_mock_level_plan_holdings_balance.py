@@ -22,7 +22,11 @@ class _Client:
     def __init__(self, is_mock: bool = False) -> None:
         self.is_mock = is_mock
         self._account = _Account()
+        self.closed = False
         _Client.last = self
+
+    async def close(self) -> None:
+        self.closed = True
 
 
 @pytest.mark.asyncio
@@ -33,6 +37,7 @@ async def test_balance_read_uses_the_account_client(monkeypatch) -> None:
     result = await holdings._kis_mock_balance()
     assert result == {"rows": [], "complete": True}
     assert _Client.last is not None and _Client.last.is_mock is True
+    assert _Client.last.closed
     assert _Client.last._account.calls == [{"is_mock": True}]
     assert not hasattr(_Client.last, "fetch_my_stocks_with_completion")
 

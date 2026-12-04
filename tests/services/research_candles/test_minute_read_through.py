@@ -101,6 +101,9 @@ def dependencies(monkeypatch):
 
     monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_ENABLED", True)
     monkeypatch.setattr(kis_p2_active, "pilot_active", AsyncMock(return_value=False))
+    # Most read-through tests model a collector that has had a chance to run
+    # each minute; cadence lag has dedicated five-minute cases in the router tests.
+    monkeypatch.setattr(reader, "RUN_CADENCE", timedelta(minutes=1))
     db, redis = MemorySession(), MemoryRedis()
 
     @asynccontextmanager
@@ -182,12 +185,17 @@ async def test_small_gap_writes_closed_bars_once_and_reuses_first_receipt(depend
     kis.inquire_minute_chart.assert_awaited_once_with(
         "005930", market="J", time_unit=1, n=200, end_time="090100"
     )
-    assert first.status.state == second.status.state == "complete"
+    assert first.status.state == "accepted"
+    assert second.status.state == "accepted"
     assert first.frame["close"].tolist() == second.frame["close"].tolist() == [10, 20]
     assert (OPEN + 2 * MINUTE, "005930", "KRX") not in db.rows
     assert db.rows[OPEN + MINUTE, "005930", "KRX"]["retrieved_at"] == receipt
     assert db.commits == 1
-    assert not redis.records
+    request_id = first.status.request_id
+    assert request_id and len(redis.records) == 1
+    assert db.rows[OPEN + MINUTE, "005930", "KRX"]["batch_id"].startswith(
+        f"ondemand-{request_id}-"
+    )
 
 
 @pytest.mark.asyncio
@@ -212,21 +220,21 @@ async def test_large_gap_exposes_same_coalesced_request_and_partial_rows_on_both
     assert status.state == "accepted"
     assert status.missing_minutes == 239
     assert mcp["rows"][0]["close"] == web.candles[0].close == 10
-    assert list(redis.records) == [status.request_id]
+    key = reader.requests.RequestKey.model_validate(status.key)
+    assert list(redis.records) == [key.storage_key]
     kis.inquire_minute_chart.assert_not_awaited()
 
-    key = reader.requests.RequestKey.model_validate(status.key)
     record = reader.requests.RequestRecord.model_validate_json(
-        redis.records[status.request_id]
+        redis.records[key.storage_key]
     )
-    redis.records[status.request_id] = record.model_copy(
+    redis.records[key.storage_key] = record.model_copy(
         update={"state": "collecting"}
     ).model_dump_json()
     running = await get_stock_detail_candles(
         "kr", "005930", object(), period="5m", venue=None
     )
     assert running.minute_read.state == "running"
-    assert running.minute_read.request_id == key.storage_key
+    assert running.minute_read.request_id == record.request_id
 
 
 @pytest.mark.asyncio

@@ -112,6 +112,20 @@ class Journal:
                         and "send_entered" in bound
                     ):
                         raise PilotTransitionRefused("pilot_send_already_entered")
+                    # hk 8442: the one terminal after a committed send marker that
+                    # is not broker evidence: the pre-send hook refused after the
+                    # marker (plan expired), so the transport never started. It is
+                    # only valid right after the marker, with nothing else bound.
+                    if (
+                        kind == "terminal"
+                        and fields.get("state") == "not_sent_after_marker"
+                        and (
+                            bound != {"claim", "send_entered"}
+                            or fields.get("reason") != "plan_expired"
+                            or fields.get("quantity") != "0"
+                        )
+                    ):
+                        raise PilotTransitionRefused("pilot_abort_not_after_marker")
             await session.execute(
                 text(
                     "INSERT INTO public.upbit_execution_pilot_events (occurred_at, event) "

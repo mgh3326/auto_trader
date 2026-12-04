@@ -16,8 +16,13 @@ values. A run whose file read failed partway commits nothing.
 Dry-run is the default and never opens a database session; ``--commit``
 writes through ``app.services.toss_ai_signals.store`` only.
 
+Capture health (hk 8384): the window must contain at least one HTTP 200 line
+(a 403 feed captured for days must not look green), and during KST 08:00–20:00
+the newest usable 200 line must be no older than ``--max-ok-age`` (default
+2h). Rows from good lines are still inserted before that verdict is reported.
+
 Exit codes: 0 all dates ok, 1 any date failed or any write failed,
-2 bad input.
+2 bad input, 3 capture unhealthy (rows may still have been inserted).
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ import datetime as dt
 import gzip
 import json
 import logging
+import re
 import sys
 import zlib
 from pathlib import Path
@@ -37,6 +43,7 @@ from app.services.toss_ai_signals.parsing import (
     SOURCE,
     build_signal,
     parse_capture_line,
+    parse_timestamp,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,12 +51,31 @@ logger = logging.getLogger(__name__)
 EXIT_OK = 0
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
+EXIT_CAPTURE_UNHEALTHY = 3
 
 CAPTURE_DIR = Path("/var/lib/at-capture/toss-ai")
 FILE_NAMES = ("signals.jsonl", "signals.jsonl.gz")
 # A detail-only trace is held this long so a feed line captured in a later tick
 # can join it before the insert-only row is frozen (the DAG ticks every 15 min).
 DETAIL_FEED_GRACE = dt.timedelta(minutes=60)
+DEFAULT_MAX_OK_AGE = "2h"
+KST = dt.timezone(dt.timedelta(hours=9))
+# The staleness rule applies only inside this KST window (start inclusive, end
+# exclusive); outside it a stale last 200 line is not a health failure.
+HEALTH_WINDOW_START_HOUR = 8
+HEALTH_WINDOW_END_HOUR = 20
+
+_DURATION = re.compile(r"([1-9][0-9]*)([hm])")
+
+
+def _parse_max_ok_age(raw: str) -> dt.timedelta:
+    match = _DURATION.fullmatch(raw.strip())
+    if match is None:
+        raise argparse.ArgumentTypeError("--max-ok-age must look like 90m or 2h")
+    amount = int(match.group(1))
+    if match.group(2) == "h":
+        return dt.timedelta(hours=amount)
+    return dt.timedelta(minutes=amount)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -62,6 +88,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--capture-dir",
         default=str(CAPTURE_DIR),
         help="Capture root holding <KST date>/signals.jsonl[.gz].",
+    )
+    parser.add_argument(
+        "--max-ok-age",
+        type=_parse_max_ok_age,
+        default=DEFAULT_MAX_OK_AGE,
+        help="Newest usable HTTP 200 line may be at most this old during KST "
+        "08:00-20:00 (e.g. 90m, 2h; default 2h).",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -158,10 +191,52 @@ def _merge_parts(
         current["signal_id"] = part["signal_id"]
 
 
+def _status_key(line: Any) -> str:
+    """Label a line by its HTTP status for the health counts (never raises)."""
+    if not isinstance(line, dict):
+        return "unparseable"
+    if "status" not in line:
+        return "missing"
+    return str(line["status"])
+
+
+def _is_http_200(line: dict[str, Any]) -> bool:
+    return line.get("status") in (200, "200")
+
+
+def _count_status(day_summary: dict[str, Any], key: str) -> None:
+    counts = day_summary["http_status_counts"]
+    counts[key] = counts.get(key, 0) + 1
+
+
+def _newest(
+    current: dt.datetime | None, candidate: dt.datetime | None
+) -> dt.datetime | None:
+    if candidate is None:
+        return current
+    if current is None or candidate > current:
+        return candidate
+    return current
+
+
 def _scan_day(capture_dir: Path, day: dt.date) -> tuple[dict[str, Any], list[Any]]:
-    """Read one capture day; returns its summary and the parsed parts in order."""
+    """Read one capture day; returns its summary and the parsed parts in order.
+
+    Besides the parse counts, the summary records every line's HTTP status
+    (``http_status_counts``), how many lines were HTTP 200 (``http_200_lines``),
+    and the newest usable HTTP 200 line's receipt (``last_ok_received_at``): a
+    200 line that the loader would skip as an error response is not usable.
+    """
     day_dir = capture_dir / day.isoformat()
-    day_summary: dict[str, Any] = {"lines": 0, "parsed": 0, "skipped": 0, "files": []}
+    day_summary: dict[str, Any] = {
+        "lines": 0,
+        "parsed": 0,
+        "skipped": 0,
+        "files": [],
+        "http_status_counts": {},
+        "http_200_lines": 0,
+        "last_ok_received_at": None,
+    }
     parts: list[Any] = []
     try:
         paths = [day_dir / name for name in FILE_NAMES if (day_dir / name).is_file()]
@@ -176,8 +251,21 @@ def _scan_day(capture_dir: Path, day: dt.date) -> tuple[dict[str, Any], list[Any
                     line = json.loads(raw)
                 except ValueError:
                     day_summary["skipped"] += 1
+                    _count_status(day_summary, "unparseable")
                     continue
-                if not isinstance(line, dict) or _is_skipped_line(line):
+                _count_status(day_summary, _status_key(line))
+                if not isinstance(line, dict):
+                    day_summary["skipped"] += 1
+                    continue
+                skipped_line = _is_skipped_line(line)
+                if _is_http_200(line):
+                    day_summary["http_200_lines"] += 1
+                    if not skipped_line:
+                        received = parse_timestamp(line.get("received_at"))
+                        day_summary["last_ok_received_at"] = _newest(
+                            day_summary["last_ok_received_at"], received
+                        )
+                if skipped_line:
                     day_summary["skipped"] += 1
                     continue
                 parsed = parse_capture_line(line)
@@ -201,6 +289,7 @@ def load_dates(
     *,
     now: dt.datetime | None = None,
     detail_grace: dt.timedelta = DETAIL_FEED_GRACE,
+    max_ok_age: dt.timedelta = dt.timedelta(hours=2),
 ) -> dict[str, Any]:
     """Merge the requested KST dates (plus the preceding day as join context).
 
@@ -220,6 +309,13 @@ def load_dates(
     pending: list[dict[str, Any]] = []
     summary: dict[str, Any] = {"dates": {}, "source": SOURCE}
     failed = False
+    # Health counts: the window's own lines decide "no HTTP 200 at all"; the
+    # newest usable 200 line may come from the window or the context day.
+    window_counts: dict[str, int] = {}
+    window_lines = 0
+    window_skipped = 0
+    window_http_200 = 0
+    last_ok: dt.datetime | None = None
     context_day = from_date - dt.timedelta(days=1)
     context_summary, context_parts = _scan_day(capture_dir, context_day)
     context_error = context_summary.get("error")
@@ -227,6 +323,7 @@ def load_dates(
         failed = context_error is not None
         for part in context_parts:
             _merge_parts(merged, pending, part)
+        last_ok = _newest(last_ok, context_summary["last_ok_received_at"])
         summary["context"] = {
             **context_summary,
             "date": context_day.isoformat(),
@@ -241,6 +338,12 @@ def load_dates(
         for part in day_parts:
             _merge_parts(merged, pending, part)
         summary["dates"][day.isoformat()] = day_summary
+        window_lines += day_summary["lines"]
+        window_skipped += day_summary["skipped"]
+        window_http_200 += day_summary["http_200_lines"]
+        for key, count in day_summary["http_status_counts"].items():
+            window_counts[key] = window_counts.get(key, 0) + count
+        last_ok = _newest(last_ok, day_summary["last_ok_received_at"])
         day += dt.timedelta(days=1)
     # Second pass: resolve feed entries that lacked a trace id via the
     # signal ids the detail entries proved, then materialize only complete,
@@ -287,7 +390,60 @@ def load_dates(
     summary["detail_without_feed_deferred"] = detail_waiting
     summary["feed_unjoinable"] = unjoinable
     summary["failed"] = failed
+    summary["lines"] = window_lines
+    summary["skipped"] = window_skipped
+    summary["http_status_counts"] = dict(sorted(window_counts.items()))
+    summary["http_200_lines"] = window_http_200
+    summary["last_ok_received_at"] = last_ok
+    summary["capture_health"] = assess_capture_health(
+        window_lines=window_lines,
+        window_http_200=window_http_200,
+        last_ok_at=last_ok,
+        now=now,
+        max_ok_age=max_ok_age,
+    )
     return {"signals": signals, "news": news, "summary": summary}
+
+
+def assess_capture_health(
+    *,
+    window_lines: int,
+    window_http_200: int,
+    last_ok_at: dt.datetime | None,
+    now: dt.datetime,
+    max_ok_age: dt.timedelta,
+) -> dict[str, Any]:
+    """Pure health verdict for the capture window (hk 8384).
+
+    Unhealthy when the window has lines but none is HTTP 200, when it has 200
+    lines but none is usable, or (inside KST 08:00–20:00 only) when the newest
+    usable 200 line is older than ``max_ok_age``. A window with no lines is not
+    judged here: a missing capture file is already a read failure.
+    """
+    kst_now = now.astimezone(KST)
+    in_window = HEALTH_WINDOW_START_HOUR <= kst_now.hour < HEALTH_WINDOW_END_HOUR
+    reason: str | None = None
+    if window_lines > 0 and window_http_200 == 0:
+        reason = "no_http_200_lines"
+    elif window_http_200 > 0 and last_ok_at is None:
+        reason = "no_usable_http_200_lines"
+    elif in_window and last_ok_at is not None and now - last_ok_at > max_ok_age:
+        reason = "last_ok_stale"
+    return {
+        "healthy": reason is None,
+        "reason": reason,
+        "checked_at": now.isoformat(),
+        "kst_check_window": in_window,
+        "max_ok_age_seconds": int(max_ok_age.total_seconds()),
+    }
+
+
+def _exit_code(summary: dict[str, Any]) -> int:
+    if summary["failed"]:
+        return EXIT_FAILURE
+    if not summary["capture_health"]["healthy"]:
+        return EXIT_CAPTURE_UNHEALTHY
+    return EXIT_OK
 
 
 async def _commit(
@@ -306,18 +462,24 @@ async def _commit(
         return counts
 
 
-async def run(args: argparse.Namespace) -> int:
+async def run(args: argparse.Namespace, *, now: dt.datetime | None = None) -> int:
     from_date = _parse_date(args.from_date)
     to_date = _parse_date(args.to_date)
     if from_date is None or to_date is None:
         return _usage_error("--from-date/--to-date must be YYYY-MM-DD")
     if from_date > to_date:
         return _usage_error("--to-date must not precede --from-date")
-    loaded = load_dates(Path(args.capture_dir), from_date, to_date)
+    loaded = load_dates(
+        Path(args.capture_dir),
+        from_date,
+        to_date,
+        now=now,
+        max_ok_age=args.max_ok_age,
+    )
     summary = loaded["summary"]
     if args.dry_run:
         print(json.dumps(summary, ensure_ascii=False, default=str))
-        return EXIT_FAILURE if summary["failed"] else EXIT_OK
+        return _exit_code(summary)
     if summary["failed"]:
         # A read that failed partway leaves the merge incomplete (a detail whose
         # feed sits in the unread tail, or the reverse). The next run retries the
@@ -331,9 +493,16 @@ async def run(args: argparse.Namespace) -> int:
         summary["error"] = type(exc).__name__
         print(json.dumps(summary, ensure_ascii=False, default=str))
         return EXIT_FAILURE
+    # Insert-only store: ``rowcount`` is the rows that were new; every other
+    # aggregated row was already present. Both are reported so an all-present
+    # rerun is never read as a successful load of new data.
     summary["inserted"] = counts
+    summary["already_present"] = {
+        "toss_ai_signals": len(loaded["signals"]) - counts["toss_ai_signals"],
+        "toss_ai_signal_news": len(loaded["news"]) - counts["toss_ai_signal_news"],
+    }
     print(json.dumps(summary, ensure_ascii=False, default=str))
-    return EXIT_FAILURE if summary["failed"] else EXIT_OK
+    return _exit_code(summary)
 
 
 def main(argv: list[str] | None = None) -> int:

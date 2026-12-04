@@ -85,10 +85,21 @@ class Refusal(StrEnum):
     ACCOUNT_MISMATCH = "account_mismatch"
     PRICE_NORMALIZATION_MISMATCH = "price_normalization_mismatch"
     LOWER_GUARD_REFUSED = "lower_guard_refused"
+    BROKER_REJECTED = "broker_rejected"
     # hk 6991 — v3 intents bound to a daily_plan row (design 6939 §5).
     PLAN_VERSION_STALE = "plan_version_stale"
     PRIOR_INTENT_UNSETTLED = "prior_intent_unsettled"
     PLAN_GUARD_UNAVAILABLE = "plan_guard_unavailable"
+    # hk 8219 — approved-strategy KIS live path.
+    KIS_LIVE_DISABLED = "kis_live_disabled"
+    STRATEGY_NOT_LIVE = "strategy_not_live"
+    STRATEGY_UNAVAILABLE = "strategy_unavailable"
+    STAGE_ONE_CAP_EXCEEDED = "stage_one_cap_exceeded"
+    VENUE_UNAVAILABLE = "venue_unavailable"
+    SESSION_CLOSED = "session_closed"
+    # hk 8354 — the Toss live US path, switched off in the account row itself the
+    # way :class:`Refusal` owns ``kis_live_disabled`` (``store_intent`` says it).
+    TOSS_LIVE_US_DISABLED = "toss_live_us_disabled"
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,8 +215,8 @@ def _exposure_by_order(
     """Quantity and notional each order may have reached, keyed by its submit.
 
     Each order counts at its high-water mark, because an amend with an unknown
-    outcome may or may not have applied. Every row that was not refused counts,
-    including cancelled and failed ones: without fill evidence the gateway cannot
+    outcome may or may not have applied. Rows proven not sent do not count;
+    cancelled and uncertain ones do: without fill evidence the gateway cannot
     prove the quantity is free again, so an intent's caps bound everything it ever
     sent.
     """
@@ -213,7 +224,7 @@ def _exposure_by_order(
     exposure: dict[str, tuple[int, int]] = {}
     for child in children:
         if (
-            child.state is ChildState.REFUSED
+            child.state in NEVER_SENT_STATES
             or child.quantity is None
             or child.limit_price_krw is None
         ):
@@ -270,7 +281,7 @@ def _order_may_have_moved(
     """
     return any(
         row.target_idempotency_key == target.idempotency_key
-        and row.state is not ChildState.REFUSED
+        and row.state not in NEVER_SENT_STATES
         for row in by_key.values()
     )
 
@@ -319,6 +330,7 @@ def decide(
     now: datetime,
     kill_mode: KillMode | None,
     forwarder_accounts: frozenset[str],
+    allow_live_kis: bool = False,
 ) -> Decision:
     """Refuse or allow one new child request.
 
@@ -326,7 +338,13 @@ def decide(
     exposure, and a stuck working order is the worse failure. ``kill_mode`` is
     None only for a cancel, which never reads it.
     """
-    if intent.account not in MOCK_ACCOUNTS:
+    live_kis = (
+        allow_live_kis
+        and intent.account == "kis_live"
+        and intent.schema_version == 3
+        and intent.level_plan_id is not None
+    )
+    if intent.account not in MOCK_ACCOUNTS and not live_kis:
         return Decision(refusal=Refusal.ACCOUNT_NOT_MOCK)
     if intent.account not in forwarder_accounts:
         return Decision(refusal=Refusal.FORWARDER_UNAVAILABLE)
@@ -334,6 +352,22 @@ def decide(
     by_key = {child.idempotency_key: child for child in children}
     if isinstance(request, CancelChild):
         return _decide_cancel(request, by_key)
+
+    if live_kis:
+        from app.services.execution_intent_gateway.live_limits import (
+            within_stage_one_limit,
+        )
+
+        if isinstance(request, AmendChild):
+            return Decision(refusal=Refusal.AMEND_UNSUPPORTED_FOR_ACCOUNT)
+        if len(request.idempotency_key) > 40:
+            return Decision(refusal=Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
+        if not within_stage_one_limit(
+            intent.account,
+            quantity=request.quantity,
+            price=Decimal(request.limit_price_krw),
+        ):
+            return Decision(refusal=Refusal.STAGE_ONE_CAP_EXCEEDED)
 
     if now >= intent.expires_at:
         return Decision(refusal=Refusal.AUTHORIZATION_EXPIRED)

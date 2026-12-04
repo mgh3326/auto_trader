@@ -128,11 +128,11 @@ async def test_default_call_does_not_send() -> None:
     assert h.broker.calls == []
 
 
-def test_gateway_cannot_be_built_with_a_non_mock_forwarder() -> None:
-    with pytest.raises(ValueError, match="non-mock"):
+def test_gateway_cannot_be_built_with_an_unsupported_forwarder() -> None:
+    with pytest.raises(ValueError, match="unsupported"):
         IntentGateway(
             store=MemoryGatewayStore(),
-            forwarders={"kis_live": FakeBroker()},
+            forwarders={"toss_live": FakeBroker()},
             kill_switch=FakeKillSwitch(),
             environment=ENABLED,
         )

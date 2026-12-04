@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core.db import AsyncSessionLocal
-from app.core.timezone import today_kst
+from app.core.timezone import KST, today_kst
 from app.mcp_server.tooling.analysis_tool_handlers import get_disclosures_impl
 from app.mcp_server.tooling.fundamentals._news import handle_get_news
 from app.mcp_server.tooling.kr_flow_signals import handle_get_kr_flow_signals
@@ -167,7 +167,9 @@ async def _stored_disclosures(
         return _part("not_confirmed", source="dart", error_class=error_class), attempts
 
 
-def _coverage_is_complete(partitions: list[Any], market: str, start: date, end: date):
+def _coverage_is_complete(
+    partitions: list[Any], market: str, start: date, end: date, today: date
+):
     expected = {
         (source, category, target_date)
         for target_date in (
@@ -176,7 +178,7 @@ def _coverage_is_complete(partitions: list[Any], market: str, start: date, end: 
         for source, category, source_market in expected_sources_for_date(target_date)
         if source_market == market
         and category in _CALENDAR_COVERAGE_CATEGORIES
-        and not (source == "dart" and target_date >= today_kst())
+        and not (source == "dart" and target_date >= today)
     }
     observed = {
         (part.source, part.category, part.partitionDate): part
@@ -223,7 +225,7 @@ async def _calendar(
                 start, end, now=now, include_opt_in=True
             )
         complete, coverage_time, coverage_error = _coverage_is_complete(
-            coverage.partitions, market, start, end
+            coverage.partitions, market, start, end, now.astimezone(KST).date()
         )
         basis_time = event_time or coverage_time
         if events and not complete:

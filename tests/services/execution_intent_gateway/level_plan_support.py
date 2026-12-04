@@ -20,6 +20,8 @@ from zoneinfo import ZoneInfo
 from app.schemas.execution_intent import (
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
+    LiveKisLevelPlanIntentV3,
+    TossLiveLevelPlanIntentV3,
     contract_digest,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -173,11 +175,13 @@ class FakeSource:
             )
         return found
 
-    async def account_buy_intents(self, *, since: datetime) -> list[PriorIntent]:
+    async def account_buy_intents(
+        self, *, since: datetime, account: str = "kis_mock"
+    ) -> list[PriorIntent]:
         found = []
         for intent in self.store.intents.values():
             if (
-                intent.account != "kis_mock"
+                intent.account != account
                 or intent.side != "buy"
                 or intent.expires_at < since
             ):
@@ -252,12 +256,25 @@ class MemoryWriter:
         self, store: MemoryGatewayStore, *, events: list[str] | None = None
     ) -> None:
         self.store = store
-        self.stored: list[LevelPlanIntentV3 | LevelPlanReduceIntentV3] = []
+        self.stored: list[
+            LevelPlanIntentV3
+            | LevelPlanReduceIntentV3
+            | LiveKisLevelPlanIntentV3
+            | TossLiveLevelPlanIntentV3
+        ] = []
         self.digests: dict[UUID, str] = {}
         self.events = events if events is not None else []
 
     async def store_intent(
-        self, intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3, *, now: datetime
+        self,
+        intent: (
+            LevelPlanIntentV3
+            | LevelPlanReduceIntentV3
+            | LiveKisLevelPlanIntentV3
+            | TossLiveLevelPlanIntentV3
+        ),
+        *,
+        now: datetime,
     ) -> None:
         digest = contract_digest(intent)
         known = self.digests.get(intent.intent_id)
@@ -358,9 +375,11 @@ def make_funding(
     *,
     lock: FakeLock | None = None,
     recorder: MemoryRecorder | None = None,
+    account: str = "kis_mock",
 ) -> Funding:
     return Funding(
         cash=cash or FakeCash(),
         lock=lock or FakeLock(),
         recorder=recorder,
+        account=account,
     )

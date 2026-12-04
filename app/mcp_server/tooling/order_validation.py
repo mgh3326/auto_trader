@@ -814,9 +814,11 @@ async def _fresh_best_ask_for_buy(
         if market_type == "equity_kr":
             route = await _domestic_exchange_route(symbol, is_mock=is_mock)
             market_code = "UN" if route == "SOR" else "J"
-            output1, output2 = await KISClient().inquire_orderbook_snapshot(
-                symbol, market_code
-            )
+            # The mock account must read the mock host's book: the buy ceiling
+            # check belongs to the venue the order executes on.
+            output1, output2 = await KISClient(
+                is_mock=is_mock
+            ).inquire_orderbook_snapshot(symbol, market_code)
             received_at = now_kst()
             book = parse_kis_book(output1, output2=output2)
             best_ask = book.best_ask

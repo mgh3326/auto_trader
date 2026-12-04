@@ -86,6 +86,45 @@ def order_identity_matches(
     return True
 
 
+async def recorded_fill_rows_for_order(
+    db: AsyncSession,
+    *,
+    broker: str,
+    instrument_type: str,
+    symbol: str | None,
+    side: str | None,
+    currency: str | None,
+    broker_order_id: str | None,
+    order_time: datetime | None,
+) -> list[ExecutionLedger]:
+    """In-effect ledger rows recorded for this order identity (no supersede)."""
+    order = order_identity_from_fields(
+        broker=broker,
+        instrument_type=instrument_type,
+        symbol=symbol,
+        side=side,
+        currency=currency,
+        broker_order_id=broker_order_id,
+        order_time=order_time,
+    )
+    if order is None:
+        return []
+    order_id = order[6]
+    result = await db.execute(
+        select(ExecutionLedger).where(
+            ExecutionLedger.broker == broker,
+            ExecutionLedger.account_mode == "live",
+            func.ltrim(ExecutionLedger.broker_order_id, "0") == order_id.lstrip("0"),
+            execution_ledger_in_effect(),
+        )
+    )
+    return [
+        row
+        for row in result.scalars().all()
+        if order_identity_matches(order, order_identity(row))
+    ]
+
+
 async def recorded_fill_qty_for_order(
     db: AsyncSession,
     *,
@@ -98,7 +137,8 @@ async def recorded_fill_qty_for_order(
     order_time: datetime | None,
 ) -> Decimal:
     """Positive in-effect fill qty already recorded for this order identity."""
-    order = order_identity_from_fields(
+    rows = await recorded_fill_rows_for_order(
+        db,
         broker=broker,
         instrument_type=instrument_type,
         symbol=symbol,
@@ -107,19 +147,4 @@ async def recorded_fill_qty_for_order(
         broker_order_id=broker_order_id,
         order_time=order_time,
     )
-    if order is None:
-        return Decimal("0")
-    order_id = order[6]
-    result = await db.execute(
-        select(ExecutionLedger).where(
-            ExecutionLedger.broker == broker,
-            ExecutionLedger.account_mode == "live",
-            func.ltrim(ExecutionLedger.broker_order_id, "0") == order_id.lstrip("0"),
-            execution_ledger_in_effect(),
-        )
-    )
-    total = Decimal("0")
-    for row in result.scalars().all():
-        if order_identity_matches(order, order_identity(row)):
-            total += row.filled_qty
-    return total
+    return sum((row.filled_qty for row in rows), Decimal("0"))

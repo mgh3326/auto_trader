@@ -17,7 +17,8 @@ class ForwardResult:
     hk 5441 adds two proofs, both off by default so the kis_mock forwarder is
     unchanged. ``shadowed``: a shadow forwarder ran and sent nothing by
     construction. ``not_sent_reason``: the request provably never reached the
-    broker (design B29), with the closed reason.
+    broker (design B29), with the closed reason. For KIS live, a typed broker
+    rejection can also prove that a dispatched request created no order.
     """
 
     accepted: bool

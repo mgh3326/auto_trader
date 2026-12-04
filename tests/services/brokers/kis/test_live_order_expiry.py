@@ -157,6 +157,7 @@ def test_cancel_confirm_row_matched_via_orgn_odno():
             odno="0029999999",
             orgn_odno="0029287200",
             sll_buy_dvsn_cd_name="매수취소",
+            cncl_cfrm_qty="2",
             rmn_qty="0",
         ),
     ]

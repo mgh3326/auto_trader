@@ -45,6 +45,9 @@ class _Result:
     def one_or_none(self):
         return self._values[0] if self._values else None
 
+    def first(self):
+        return self._values[0] if self._values else None
+
 
 class _Session:
     def __init__(self, pick_symbols, mover_rows, have_today):
@@ -54,6 +57,8 @@ class _Session:
 
     async def execute(self, statement, params=None):
         text = str(statement)
+        if "public.level_plan_batches" in text:
+            return _Result([])
         if (
             "review.candidate_scoring_runs" in text
             or "operator_watchlist_current" in text

@@ -370,7 +370,9 @@ class AlpacaPaperLimitAdapter:
         price: Decimal,
         client_order_id: str,
         confirm: bool,
+        strategy: str | None = None,
     ) -> FillEvidence:
+        del strategy  # this venue takes its attribution from the journal
         require_enabled()
         if confirm is not True:
             raise PreDispatchRefusal("confirm=True required")

@@ -1212,14 +1212,19 @@ async def cancel_order_impl(
                 is_mock=is_mock,
                 pre_send_hook=pre_send_hook,
             )
-            # ROB-395: keep the live ledger truthful — a cancelled live order must
-            # not stay accepted/pending (otherwise reconcile could still act on it).
+            # ROB-395: an ACK leaves the order eligible for fill reconciliation.
             if not is_mock and result.get("success"):
-                from app.mcp_server.tooling.kis_live_ledger import (
-                    _mark_ledger_cancelled,
-                )
+                from app.services.brokers.kis.domestic_attempt import current_attempt
 
-                await _mark_ledger_cancelled(order_id)
+                attempt = current_attempt()
+                if attempt is None or not attempt.e1_live_cancel:
+                    from app.mcp_server.tooling.kis_live_ledger import (
+                        _record_kis_live_cancel_ack,
+                    )
+
+                    await _record_kis_live_cancel_ack(
+                        order_id, symbol=result.get("symbol") or symbol
+                    )
         elif market_type == "equity_us":
             result = await _cancel_kis_overseas(
                 order_id,

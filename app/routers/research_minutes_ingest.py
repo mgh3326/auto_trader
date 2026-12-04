@@ -12,6 +12,8 @@ uses. Whichever process arrives first fixes ``retrieved_at`` (first receipt).
 * ``GET  /api/research-minutes/targets?market=kr|us`` — read-only: the
   ``build_targets`` result (hk 6299 tiers) the collector would use, so the tier
   rule stays in one place instead of being re-implemented in Go.
+  ``&view=tape&limit=N`` (hk 8438) answers the ranked tape list instead: at most
+  ``N`` symbols in plan priority (reduce, buy by rank), held, fixed, scoring top.
 
 Auth and gating live in ``AuthMiddleware``: the gate is off by default and a
 disabled surface answers 404 before any DB access; an unset token is 403 and a
@@ -70,6 +72,13 @@ MCP_USER_ID = _env_int("MCP_USER_ID", 1)
 #: hk 8216: the targets read answers from the last computed payload per market
 #: (60 s TTL, single-flight, stale-while-revalidate). One per process.
 _TARGETS_CACHE = targets_cache.TargetsCache()
+
+#: hk 8438: the tape view caches the full ranked list per market, with the same
+#: single-flight rule. ``limit`` only slices the cached list, so one computation
+#: serves every limit. A separate instance: the two payloads have different shapes.
+_TAPE_CACHE = targets_cache.TargetsCache()
+TAPE_MAX_LIMIT = 150
+TAPE_DEFAULT_LIMIT = 40
 
 #: A write failure is reported by class name only — a driver message can carry
 #: payload fragments and is never echoed. Bounded to the same shape either way.
@@ -296,7 +305,8 @@ async def request_research_minutes(
             if existing.state != "expired":
                 return existing
             eligible = await minute_requests.supported(db, key)
-            return await store.submit(key, datetime.now(UTC), eligible=eligible)
+            submitted = await store.submit(key, datetime.now(UTC), eligible=eligible)
+            return submitted.status
     except RedisError as exc:
         raise HTTPException(503, "research minute request store unavailable") from exc
 
@@ -315,28 +325,81 @@ async def get_research_minute_request(
 @router.get(_TARGETS_PATH)
 async def get_research_minute_targets(
     market: Literal["kr", "us"],
+    view: Literal["default", "tape"] = "default",
+    limit: Annotated[int, Query(ge=1, le=TAPE_MAX_LIMIT)] = TAPE_DEFAULT_LIMIT,
 ) -> dict[str, Any]:
     # Auth/gate: validated upstream by AuthMiddleware (same token as the ingest).
     # Read-only: build_targets selects symbols; this handler never reads a quote
     # and never writes. The payload is served from the per-market cache; a
     # recompute opens its own session, because a background refresh outlives
     # the request that started it.
+    #
+    # hk 8438: ``view=tape`` answers the ranked tape list cut at ``limit``; the
+    # default view is unchanged and ignores ``limit``.
+    if view == "tape":
+        payload = await _TAPE_CACHE.get(market, lambda: _compute_tape(market))
+        return _tape_slice(payload, limit)
     return await _TARGETS_CACHE.get(market, lambda: _compute_targets(market))
 
 
-async def _compute_targets(market: Literal["kr", "us"]) -> dict[str, Any]:
+def _tape_slice(payload: dict[str, Any], limit: int) -> dict[str, Any]:
+    """The first ``limit`` tape rows of the cached ranking (hk 8438)."""
+    tape = list(payload["tape"])
+    head = tape[:limit]
+    sliced_symbols = [row["symbol"] for row in head]
+    result = {
+        **payload,
+        "tape": head,
+        "symbols": sliced_symbols,
+        "targeted_symbols": sliced_symbols,
+        "limit": limit,
+        "returned": len(head),
+        "truncated": len(tape) > limit,
+    }
+    result["market"] = payload["market"]
+    if result["market"] == "kr":
+        result["nxt_eligible"] = [
+            row["symbol"] for row in head if row["nxt_eligible"] is True
+        ]
+    return result
+
+
+def _holdings_reader() -> collector.KisMinuteReader:
+    """The holdings-only KIS reader, or the unavailable stand-in (targets still answer)."""
     try:
         from app.services.brokers.kis.client import KISClient
 
-        kis: collector.KisMinuteReader = _HoldingsOnlyReader(
-            cast(collector.KisMinuteReader, KISClient())
-        )
+        return _HoldingsOnlyReader(cast(collector.KisMinuteReader, KISClient()))
     except Exception as exc:  # noqa: BLE001 - targets still answers, holdings absent
         logger.warning(
             "research minute targets: kis client unavailable error=%s",
             type(exc).__name__,
         )
-        kis = cast(collector.KisMinuteReader, _UnavailableKisReader())
+        return cast(collector.KisMinuteReader, _UnavailableKisReader())
+
+
+async def _compute_tape(market: Literal["kr", "us"]) -> dict[str, Any]:
+    kis = _holdings_reader()
+    now = datetime.now(UTC)
+    fixed_raw = (
+        settings.SESSION_MINUTES_FIXED_SYMBOLS_KR
+        if market == "kr"
+        else settings.SESSION_MINUTES_FIXED_SYMBOLS_US
+    )
+    async with AsyncSessionLocal() as session:
+        return await minute_ingest.build_tape_payload(
+            market=market,
+            session=session,
+            kis=kis,
+            user_id=MCP_USER_ID,
+            fixed_symbols_raw=fixed_raw,
+            now=now,
+            scoring_top_n=settings.SESSION_MINUTES_SCORING_TOP_N,
+        )
+
+
+async def _compute_targets(market: Literal["kr", "us"]) -> dict[str, Any]:
+    kis = _holdings_reader()
 
     now = datetime.now(UTC)
     fixed_raw = (
@@ -365,6 +428,7 @@ async def _compute_targets(market: Literal["kr", "us"]) -> dict[str, Any]:
             scoring_top_n=settings.SESSION_MINUTES_SCORING_TOP_N,
             scoring_budget=settings.SESSION_MINUTES_BUDGET_SCORING,
             on_demand_budget=settings.SESSION_MINUTES_BUDGET_ON_DEMAND,
+            level_plans_budget=settings.SESSION_MINUTES_BUDGET_LEVEL_PLANS,
             request_store=minute_requests.RequestStore(redis),
         )
 

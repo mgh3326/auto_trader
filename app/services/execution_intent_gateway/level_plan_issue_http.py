@@ -20,12 +20,23 @@ version check, the call into :func:`issue_level_plan_intents` and the answer.
   active the caller asks again on the next session day and gets a new intent (a new
   id, that day's close). A holiday or an already closed session is
   ``refused / session_closed`` or ``calendar_unknown``: nothing is issued.
-* **The account is the server's.** The account reference is derived from the
-  configured kis_mock account; the body cannot name one, and an unconfigured
-  account is ``refused / account_unassigned``.
+* **The account is the server's.** The body cannot name one. The account is chosen
+  from the stored plan row: a row whose ``account_type`` is ``live`` is issued for
+  ``kis_live`` (hk 8352, when the route carries live dependencies) or, when its
+  market is ``us`` and the route carries the Toss dependencies, for ``toss_live``
+  (hk 8354); every other row for ``kis_mock`` exactly as before. The reference is
+  derived from the configured account of that kind, and an unconfigured account is
+  ``refused / account_unassigned``. The ``kis_live`` path is the hk 8274 issuer
+  unchanged: it issues only for a strategy the registry shows ``live`` for ``kr``,
+  funds from the live account's orderable cash, never cancels a live order, and
+  refuses with the same closed codes. The ``toss_live`` path is that issuer's US
+  shape: registry market ``us``, the broker's cash in whole USD cents, the XNYS
+  regular session as the expiry bound, whole shares, and settlement only on
+  terminal Toss order detail that still equals the execution ledger.
 
-Nothing here sends an order. The issuer's one broker-facing act is the cancel it
-hands to the gateway for an order of its own that is still working.
+The mock reduce path can read broker holdings to resolve omitted quantities.
+The route places no orders and delegates cancellation of its own working order
+to the gateway.
 """
 
 from __future__ import annotations
@@ -41,13 +52,18 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    LIVE_ACCOUNT,
     REDUCE_SIDE,
+    TOSS_LIVE_ACCOUNT,
     BatchEntry,
     CancelSender,
     EvidenceReader,
     IntentWriter,
     IssueRequest,
+    LiveFacts,
     PlanSource,
+    ReduceQuantityReader,
+    TossFacts,
     issue_level_plan_intents,
     krx_session_close,
     krx_session_open,
@@ -59,6 +75,9 @@ from app.services.level_plans import trigger_rules
 #: order (and may send a cancel), so it needs the same per-call confirmation as a
 #: child request, bound to the one version it is for.
 CONFIRM_PREFIX: Final = "lp"
+
+#: The plan market whose live rows the Toss issuer acts on.
+TOSS_MARKET: Final = "us"
 
 
 def confirm_text(plan_id: int, version: int) -> str:
@@ -121,6 +140,34 @@ class IssueBody(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class LiveIssueDeps:
+    """hk 8352: what a ``kis_live`` issuance needs besides the shared stores.
+
+    The live account has its own cash, its own lock identity (the lock is keyed by
+    the account reference) and its own reference, and reads the registry stage and
+    the rule-A settlement through ``facts``.
+    """
+
+    funding: Funding
+    account_ref: Callable[[], str | None]
+    facts: LiveFacts
+
+
+@dataclass(frozen=True, slots=True)
+class TossLiveIssueDeps:
+    """hk 8354: what a ``toss_live`` issuance needs, on the same pattern.
+
+    Its own cash (USD, read in whole cents), its own lock identity and account
+    reference (Toss's account sequence), and the registry stage plus the Toss
+    settlement through ``facts``.
+    """
+
+    funding: Funding
+    account_ref: Callable[[], str | None]
+    facts: TossFacts
+
+
+@dataclass(frozen=True, slots=True)
 class IssueDeps:
     """Everything the issuance needs; the route builds it, a test replaces it."""
 
@@ -133,6 +180,12 @@ class IssueDeps:
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close
     session_open: Callable[[date], datetime | None] = krx_session_open
+    #: ``None``: the route issues for ``kis_mock`` only, as it did before hk 8352.
+    live: LiveIssueDeps | None = None
+    #: ``None``: a live US regular plan row is not a Toss issuance here. It is then
+    #: a ``kis_live`` request, which refuses ``market_not_supported`` as before.
+    toss: TossLiveIssueDeps | None = None
+    reduce_quantities: ReduceQuantityReader | None = None
 
 
 class VersionNotFound(Exception):
@@ -162,7 +215,12 @@ def _jsonable(value: Any) -> Any:
 
 
 def _requests(
-    body: IssueBody, *, plan_id: int, side: str | None, account_ref: str | None
+    body: IssueBody,
+    *,
+    plan_id: int,
+    side: str | None,
+    account_ref: str | None,
+    account: str,
 ) -> list[IssueRequest]:
     if side != REDUCE_SIDE:
         # A buy takes no leg, delivery, sellable or quote; the issuer refuses a
@@ -176,11 +234,15 @@ def _requests(
                     account_ref=account_ref,
                     delivery=body.delivery,
                     leg=legs[0].leg if legs else None,
+                    account=account,
                 )
             ]
         return [
             IssueRequest(
-                plan_id=plan_id, position=body.position, account_ref=account_ref
+                plan_id=plan_id,
+                position=body.position,
+                account_ref=account_ref,
+                account=account,
             )
         ]
     legs = body.legs or [LegBody(leg="target"), LegBody(leg="stop")]
@@ -198,7 +260,9 @@ def _requests(
                 delivery=body.delivery,
                 leg=item.leg,
                 sellable=item.sellable,
+                resolve_position="position" not in body.model_fields_set,
                 quote=item.quote.to_quote() if item.quote is not None else None,
+                account=account,
             )
         )
     return requests
@@ -242,8 +306,30 @@ async def issue_version(
         raise VersionNotFound("plan_not_found")
     if row.plan_version != version:
         raise VersionNotFound("plan_version_not_found")
+    # The account is the stored row's, never the caller's: a live US regular row
+    # is a ``toss_live`` issuance when this route carries the Toss dependencies
+    # (hk 8354), any other ``live`` row a ``kis_live`` one when it carries the KIS
+    # dependencies, and every other row a ``kis_mock`` one exactly as before.
+    toss = (
+        deps.toss if row.account_type == "live" and row.market == TOSS_MARKET else None
+    )
+    live = deps.live if row.account_type == "live" and toss is None else None
+    if toss is not None:
+        account, account_ref, funding = (
+            TOSS_LIVE_ACCOUNT,
+            toss.account_ref,
+            toss.funding,
+        )
+    elif live is not None:
+        account, account_ref, funding = LIVE_ACCOUNT, live.account_ref, live.funding
+    else:
+        account, account_ref, funding = "kis_mock", deps.account_ref, deps.funding
     requests = _requests(
-        body, plan_id=plan_id, side=row.side, account_ref=deps.account_ref()
+        body,
+        plan_id=plan_id,
+        side=row.side,
+        account_ref=account_ref(),
+        account=account,
     )
     entries: Sequence[BatchEntry] = await issue_level_plan_intents(
         deps.source,
@@ -251,10 +337,13 @@ async def issue_version(
         deps.writer,
         requests=requests,
         now=deps.clock(),
-        funding=deps.funding,
+        funding=funding,
         cancel=deps.cancel,
         session_close=deps.session_close,
         session_open=deps.session_open,
+        live=live.facts if live is not None else None,
+        toss=toss.facts if toss is not None else None,
+        reduce_quantities=deps.reduce_quantities,
     )
     return {
         "plan_id": plan_id,
@@ -275,7 +364,10 @@ __all__ = [
     "InvalidIssueRequest",
     "IssueDeps",
     "LegBody",
+    "LiveIssueDeps",
     "QuoteBody",
+    "TOSS_MARKET",
+    "TossLiveIssueDeps",
     "VersionNotFound",
     "confirm_text",
     "issue_version",

@@ -147,6 +147,7 @@ tests/scripts/test_dagu_futures_minutes_dags.py
 tests/scripts/test_dagu_intraday_movers_dag.py
 tests/scripts/test_dagu_kr_trading_flags_dag.py
 tests/scripts/test_dagu_kr_valuation_dag.py
+tests/scripts/test_dagu_level_plan_mock_kr_dag.py
 tests/scripts/test_dagu_level_plans_dag.py
 tests/scripts/test_dagu_naver_disclosures_dag.py
 tests/scripts/test_dagu_rsi_5m_dag.py
@@ -257,6 +258,7 @@ tests/services/execution_intent_gateway/test_plan_version.py
 tests/services/execution_intent_gateway/test_plan_version_db.py
 tests/services/execution_intent_gateway/test_query_db.py
 tests/services/execution_intent_gateway/test_store_db.py
+tests/services/execution_intent_gateway/test_toss_live_us_forwarder.py
 tests/services/execution_intent_gateway/test_upbit_db.py
 tests/services/execution_intent_gateway/test_upbit_http_route.py
 tests/services/execution_intent_gateway/test_upbit_static_boundaries.py
@@ -402,6 +404,7 @@ tests/services/research_candles/test_session_coverage_runs.py
 tests/services/research_candles/test_session_minutes_collector.py
 tests/services/research_candles/test_session_minutes_db.py
 tests/services/research_candles/test_session_minutes_earlier_page.py
+tests/services/research_candles/test_session_minutes_tape.py
 tests/services/research_candles/test_session_minutes_targets.py
 tests/services/research_candles/test_session_minutes_tiers.py
 tests/services/research_candles/test_session_segment.py
@@ -528,6 +531,7 @@ tests/test_hk7868_hold_drop_migration.py
 tests/test_hk7868_holdings_check_fix_db.py
 tests/test_hk7901_kr_rsi_5m_migration_db.py
 tests/test_hk8203_mover_grants_migration.py
+tests/test_hk8411_kis_mock_venue_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py

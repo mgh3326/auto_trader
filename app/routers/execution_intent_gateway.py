@@ -14,7 +14,9 @@ A child request cannot create an intent: a body with any field outside E1's chil
 request is refused, so a caller cannot name an account. The one way to create an
 intent is ``POST /level-plans/{plan_id}/versions/{version}/intents`` (hk 8214), which
 runs the level plan issuer over a stored plan version: the body names no account,
-price or quantity, only the holding and, for a reduce row, the legs.
+price or quantity, only the holding and, for a reduce row, the legs. The account is
+the stored row's (hk 8352): a ``live`` row is issued for ``kis_live`` by the same
+issuer, any other row for ``kis_mock``.
 """
 
 from __future__ import annotations
@@ -52,27 +54,38 @@ from app.services.execution_intent_gateway.gateway import (
     GatewayOutcome,
     IntentGateway,
 )
+from app.services.execution_intent_gateway.kis_live_forwarder import KisLiveForwarder
 from app.services.execution_intent_gateway.kis_mock_forwarder import KisMockForwarder
 from app.services.execution_intent_gateway.kis_us_day_shadow import KisUsDayShadowPath
 from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_funding_io import (
+    KisLiveCashReader,
     KisMockCashReader,
+    KisMockReduceQuantityReader,
     SqlAccountLock,
     SqlFundingRecorder,
+    TossLiveCashReader,
 )
 from app.services.execution_intent_gateway.level_plan_issue_http import (
     InvalidIssueRequest,
     IssueBody,
     IssueDeps,
+    LiveIssueDeps,
+    TossLiveIssueDeps,
     VersionNotFound,
     confirm_text,
     issue_version,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    TOSS_LIVE_ACCOUNT,
+    kis_live_account_ref,
     kis_mock_account_ref,
+    toss_live_account_ref,
 )
 from app.services.execution_intent_gateway.level_plan_source import (
     SqlLevelPlanSource,
+    SqlLiveFacts,
+    SqlTossFacts,
 )
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import (
@@ -181,10 +194,20 @@ def get_intent_gateway() -> IntentGateway:
     """
     guard = SqlPlanGuard(AsyncSessionLocal)
     store = SqlAlchemyGatewayStore(AsyncSessionLocal, plan_guard=guard)
+    live_kill = PostgresAccountControlStore("kis_live_kr", AsyncSessionLocal)
     return IntentGateway(
         store=store,
-        forwarders={"kis_mock": KisMockForwarder(journal=store)},
+        forwarders={
+            "kis_mock": KisMockForwarder(journal=store),
+            "kis_live": KisLiveForwarder(
+                session_factory=AsyncSessionLocal,
+                kill_switch=live_kill,
+                journal=store,
+                environment=os.environ,
+            ),
+        },
         kill_switch=PostgresKillSwitchStore(),
+        live_kill_switch=live_kill,
         upbit=get_upbit_path(),
         plan_guard=guard,
         kis_us_day_shadow=get_kis_us_day_shadow(),
@@ -194,7 +217,14 @@ def get_intent_gateway() -> IntentGateway:
 def get_level_plan_issue_deps(
     gateway: Annotated[IntentGateway, Depends(get_intent_gateway)],
 ) -> IssueDeps:
-    """The issuer's stores, the account's cash and lock, and the gateway's cancel."""
+    """The issuer's stores, the account's cash and lock, and the gateway's cancel.
+
+    A plan row whose ``account_type`` is ``live`` is issued for the account its
+    market names: ``us`` for ``toss_live`` (hk 8354), otherwise ``kis_live`` (hk
+    8352), each with that account's own cash, lock identity and reference and its
+    own registry/settlement facts; every other row takes the ``kis_mock`` path as
+    before.
+    """
     store = SqlAlchemyGatewayStore(AsyncSessionLocal)
 
     async def cancel(child: Any) -> GatewayOutcome:
@@ -213,6 +243,29 @@ def get_level_plan_issue_deps(
         ),
         cancel=cancel,
         account_ref=kis_mock_account_ref,
+        reduce_quantities=KisMockReduceQuantityReader(AsyncSessionLocal),
+        live=LiveIssueDeps(
+            funding=Funding(
+                cash=KisLiveCashReader(),
+                lock=SqlAccountLock(),
+                recorder=SqlFundingRecorder(AsyncSessionLocal),
+                account="kis_live",
+            ),
+            account_ref=kis_live_account_ref,
+            facts=SqlLiveFacts(AsyncSessionLocal),
+        ),
+        # hk 8354: live US regular plans are issued for ``toss_live``, with the Toss
+        # account's own USD cash, lock identity and reference and its own facts.
+        toss=TossLiveIssueDeps(
+            funding=Funding(
+                cash=TossLiveCashReader(),
+                lock=SqlAccountLock(),
+                recorder=SqlFundingRecorder(AsyncSessionLocal),
+                account=TOSS_LIVE_ACCOUNT,
+            ),
+            account_ref=toss_live_account_ref,
+            facts=SqlTossFacts(AsyncSessionLocal),
+        ),
     )
 
 

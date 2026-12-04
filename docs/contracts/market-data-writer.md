@@ -29,6 +29,19 @@ The group has SELECT and INSERT on base chart tables, the KR auction minute
 revisions and `research.kr_auction_observations`. It has schema USAGE and SELECT on the three daily revision tables,
 the KR, US and Upbit symbol universes, and `public.operator_watchlist_current`.
 The watchlist history and strategy registry stay outside the role.
+For Fillwire `upbit-minute` holdings selection, it also has USAGE on schema
+`review` and SELECT on `review.account_value_snapshots`; migration hk 8394 adds
+and revokes these two ACLs. The SELECT is table-wide: any login inheriting
+`at_marketdata_writer` can read every account row in markets `account`, `kr`,
+`us` and `crypto`, including holdings, cash, reasons and FX values. This table
+has no row-level security. The operator accepts this exposure under
+`hk:doc decision/2026-12-04/at-desktop-jobs`:
+this is a single-operator system, and desktop jobs may use the same DB
+permissions as Pi; a scoped writer account is not used. `UPBIT_MINUTE_HOLDINGS_DSN`
+uses this existing group for the latest Upbit account snapshot. Schema USAGE
+does not grant access to other tables, but the table SELECT does expose all
+rows described above. This does not add access to other tables, orders,
+approvals, journals or execution ledgers.
 The role has SELECT and INSERT on `public.crypto_instruments` and USAGE on its
 ID sequence for the seed path below. The hk 7715 revision grants SELECT and
 INSERT on `public.market_events` and USAGE on its ID sequence. If the role is
@@ -236,3 +249,36 @@ Use the lock, lookup and INSERT sequence above on each retry. The writer role
 has no UPDATE or DELETE grant on this table. The 07:00 and 18:30 KST Python
 collector continues to enrich rows through `MarketEventsRepository` and
 preserves the stored `first_received_at` on conflict.
+
+## Upbit minute holdings read (hk 8394)
+
+The `fillwire upbit-minute` process reads the latest Upbit account snapshot
+from `review.account_value_snapshots` using `UPBIT_MINUTE_HOLDINGS_DSN` in every
+enabled mode. The hk 8394 migration grants the existing NOLOGIN group
+`at_marketdata_writer` USAGE on schema `review` and table-wide SELECT on
+`review.account_value_snapshots`. Any login inheriting the group can read every
+account row in markets `account`, `kr`, `us` and `crypto`, including holdings,
+cash, reasons and FX values; the table has no row-level security. The operator
+accepts this exposure under `hk:doc decision/2026-12-04/at-desktop-jobs`,
+which allows desktop jobs the same DB permissions as Pi in this single-operator
+system and supersedes a scoped desktop writer account. Schema USAGE does not
+itself grant access to other tables. The migration skips with a warning if the
+role is absent and never creates the role or default privileges. Its downgrade
+revokes both ACLs. Keep the holdings login scoped to this group and use the
+Upbit snapshot account ID. The latest snapshot can lag intraday balance changes.
+
+### 한국어 번역
+
+`fillwire upbit-minute` 프로세스는 활성화된 모든 모드에서
+`UPBIT_MINUTE_HOLDINGS_DSN`으로 `review.account_value_snapshots`의 최신 Upbit
+계좌 스냅샷을 읽는다. hk 8394 마이그레이션은 기존 NOLOGIN 그룹
+`at_marketdata_writer`에 `review` 스키마 USAGE와 이 표 전체의 SELECT를 부여한다.
+그룹을 상속하는 로그인은 `account`, `kr`, `us`, `crypto` 시장의 모든 계좌 행과
+각 행의 holdings·cash·reasons·FX 값을 읽을 수 있으며 이 표에는 행 수준 보안이
+없다. 단일 운영자 시스템의 데스크톱 작업이 Pi와 같은 DB 권한을 쓸 수 있다는
+운영자 결정 `hk:doc decision/2026-12-04/at-desktop-jobs`에
+따라 이 노출을 허용한다(범위 지정 writer 계정은 사용하지 않는다). 스키마 USAGE
+자체는 다른 표 접근을 허용하지 않는다. 역할이 없으면 경고 후 건너뛰며 역할이나
+기본 권한은 만들지 않는다. 다운그레이드는 두 ACL을 취소한다.
+보유 조회 로그인은 이 그룹만 상속하도록 제한하고 Upbit 스냅샷 계좌 ID를
+사용한다. 최신 스냅샷은 장중 잔액 변경보다 늦을 수 있다.

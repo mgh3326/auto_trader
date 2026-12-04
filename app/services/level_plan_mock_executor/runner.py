@@ -26,11 +26,14 @@ from app.services.level_plan_mock_executor.constants import (
     ARMS,
     FULL_SCORE,
     LOCKED_LIMITS,
+    PLAN_ACCOUNT_KIS_MOCK,
     PLAN_MARKET_BINANCE,
+    PLAN_MARKET_KR,
     PLAN_MARKET_US,
     PRICE_ONLY,
     VENUE_ALPACA_PAPER,
     VENUE_BINANCE_SPOT_DEMO,
+    VENUE_KIS_MOCK,
     assert_limits_locked,
     require_executor_enabled,
 )
@@ -39,7 +42,12 @@ from app.services.level_plan_mock_executor.journal import (
     client_order_id,
     is_executor_leg,
     leg_intent,
+    strategy_for,
     validate_arm,
+)
+from app.services.level_plan_mock_executor.kis_adapter import (
+    KisMockFinalFillUnproven,
+    KisMockOrderNotFound,
 )
 from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
@@ -57,6 +65,7 @@ PlanReader = Callable[[], Awaitable["dict | None"]]
 NOT_FOUND_ERRORS: dict[str, tuple[type[Exception], ...]] = {
     VENUE_BINANCE_SPOT_DEMO: (BinanceDemoOrderNotFound,),
     VENUE_ALPACA_PAPER: (AlpacaPaperOrderNotFound,),
+    VENUE_KIS_MOCK: (KisMockOrderNotFound,),
 }
 
 
@@ -153,6 +162,15 @@ async def read_us_plans() -> dict | None:
     return await _read_plans(PLAN_MARKET_US)
 
 
+async def read_kis_mock_plans() -> dict | None:
+    """Latest ``kr`` plan batch built for the KIS mock account (read-only)."""
+    from app.core.db import AsyncSessionLocal
+    from app.services.level_plans.service import read_account_v2
+
+    async with AsyncSessionLocal() as session:
+        return await read_account_v2(session, PLAN_MARKET_KR, PLAN_ACCOUNT_KIS_MOCK)
+
+
 def _leg_status(evidence: Any) -> str:
     if evidence.terminal:
         if evidence.filled_qty:
@@ -192,6 +210,7 @@ class Executor:
         dry_run: bool,
         clock: Callable[[], datetime] | None = None,
         arm: str | None = None,
+        manage_only: bool = False,
     ):
         if dry_run == bool(confirm):
             raise ValueError("exactly one of dry-run and confirm")
@@ -199,9 +218,17 @@ class Executor:
         self._bind_account = bool(getattr(adapter, "bind_account_to_client_id", False))
         self.adapter, self.recorder, self.read_plans = adapter, recorder, read_plans
         self.confirm, self.dry_run = confirm, dry_run
+        #: Reconcile and cancel only (no new order): the pass after the venue's
+        #: session closed still resolves journal rows and expiry cancels.
+        self.manage_only = manage_only
         self._clock = clock or (lambda: datetime.now(UTC))
         self.report = RunReport(mode="dry_run" if dry_run else "confirm")
         self._rules: dict[str, VenueRules] = {}
+        #: Per-order entry cap in the plan's quote currency (A KRW venue states
+        #: its own cap; every other venue keeps the locked USDT figure).
+        self._notional_cap = getattr(
+            adapter, "max_entry_notional", LOCKED_LIMITS["max_order_notional_usdt"]
+        )
 
     # ----- plumbing -----------------------------------------------------
     def _now(self) -> datetime:
@@ -293,6 +320,7 @@ class Executor:
                 dry_run=self.dry_run,
                 clock=self._clock,
                 arm=label,
+                manage_only=self.manage_only,
             )
             legacy.report = self.report
             books.append(legacy)
@@ -396,7 +424,7 @@ class Executor:
                 await self._reconcile(episode)
                 episode = (await self._episodes()).get(key) or core.Episode(origin)
             quote = None
-            if (
+            if not self.manage_only and (
                 episode.entry is not None
                 or core.entry_precheck(episode.plan, self._now(), superseded) is None
             ):
@@ -416,6 +444,9 @@ class Executor:
                     and core.order_style(origin.market, origin.symbol, origin.version)
                     == "marketable"
                 ),
+                notional_cap=self._notional_cap,
+                replace_day_targets=self.adapter.venue == VENUE_KIS_MOCK,
+                manage_only=self.manage_only,
             )
             if not decision.actions:
                 self._note(episode.plan, "-", "hold", reason=decision.reason)
@@ -457,12 +488,25 @@ class Executor:
                     price=leg.price,
                     client_order_id=leg.client_order_id,
                 )
+            except KisMockFinalFillUnproven:
+                self._note_unproven_kis_fill(episode.plan, leg)
+                continue
             except NOT_FOUND_ERRORS[self.adapter.venue]:
                 if leg.status in {"sending", "uncertain"}:
                     rows = rows or await self._journal_rows()
                     await self._close_absent(leg, rows)
                 continue
             await self._save(leg.client_order_id, leg, evidence)
+
+    def _note_unproven_kis_fill(self, plan: core.PlanView, leg: core.LegView) -> None:
+        error = {
+            "symbol": plan.symbol,
+            "plan_version": plan.version,
+            "client_order_id": leg.client_order_id,
+            "error_class": KisMockFinalFillUnproven.__name__,
+        }
+        if error not in self.report.errors:
+            self.report.errors.append(error)
 
     async def _close_absent(self, leg: core.LegView, rows: list) -> None:
         row = next(r for r in rows if r.client_order_id == leg.client_order_id)
@@ -481,8 +525,12 @@ class Executor:
         ):
             if self.adapter.venue == VENUE_ALPACA_PAPER:
                 close = self.recorder.confirm_alpaca_absence
-            else:
+            elif self.adapter.venue == VENUE_BINANCE_SPOT_DEMO:
                 close = self.recorder.confirm_binance_spot_absence
+            else:
+                # The KIS mock venue never proves absence from the journal
+                # (``confirm_absence`` is always False), so the leg stays.
+                return
             await close(row.client_order_id, account_ref=row.account_ref)
 
     async def _save(self, cid: str, leg: core.LegView, evidence: Any) -> None:
@@ -526,6 +574,9 @@ class Executor:
     async def _act(self, episode: core.Episode, action: core.Action, why: str) -> bool:
         plan = episode.plan
         if isinstance(action, core.Place):
+            if self.manage_only:
+                self._note(plan, action.leg, "hold", reason="manage_only")
+                return False
             return await self._place(episode, action)
         if isinstance(action, core.Cancel):
             self._note(
@@ -577,13 +628,17 @@ class Executor:
             if not isinstance(exc, httpx.HTTPStatusError):
                 raise
             # An already-finished order answers an error; the query below decides.
-        evidence = await self.adapter.evidence(
-            symbol=plan.symbol,
-            side=leg.side,
-            qty=leg.qty,
-            price=leg.price,
-            client_order_id=cid,
-        )
+        try:
+            evidence = await self.adapter.evidence(
+                symbol=plan.symbol,
+                side=leg.side,
+                qty=leg.qty,
+                price=leg.price,
+                client_order_id=cid,
+            )
+        except KisMockFinalFillUnproven:
+            self._note_unproven_kis_fill(plan, leg)
+            return False
         await self._save(cid, leg, evidence)
         return True
 
@@ -597,10 +652,7 @@ class Executor:
         else:
             price = rules.price_down(action.price)
         qty = rules.market.floor(action.qty, price)
-        if (
-            action.leg == "entry"
-            and qty * price > LOCKED_LIMITS["max_order_notional_usdt"]
-        ):
+        if action.leg == "entry" and qty * price > self._notional_cap:
             raise ValueError("entry notional above locked cap")
         return price, qty
 
@@ -704,6 +756,7 @@ class Executor:
                 price=price,
                 client_order_id=cid,
                 confirm=self.confirm,
+                strategy=strategy_for(self.adapter.venue, plan, self.arm),
             )
             leg = core.LegView(
                 action.leg, action.seq, cid, "sending", action.side, qty, price

@@ -151,7 +151,14 @@ def test_locked_limits_are_constants_and_asserted(monkeypatch):
 #: family (recorder, Binance spot demo, demo clients) or a read-only level-plan
 #: reader; no live broker, order or approval module is on this list.
 ALLOWED_MODULES = {
+    "app.core.config",
     "app.core.db",
+    "app.models.execution_ledger",
+    "app.models.review",
+    # KRX tick table (a leaf module; ``app.mcp_server`` itself is side-effect-free)
+    "app.mcp_server.tick_size",
+    "app.services.kr_symbol_universe_service",
+    "app.services.mandate.account_ref",
     "app.services.brokers.alpaca.config",
     "app.services.brokers.alpaca.endpoints",
     "app.services.brokers.alpaca.exceptions",
@@ -170,6 +177,22 @@ ALLOWED_MODULES = {
 }
 OWN_PREFIX = "app.services.level_plan_mock_executor"
 GUARDED = (*sorted(PACKAGE.glob("*.py")), SCRIPT)
+#: Modules under a forbidden prefix that the closure may load (leaf helpers only).
+ALLOWED_IN_CLOSURE = frozenset({"app.mcp_server", "app.mcp_server.tick_size"})
+#: The broker/order/mock-stack seams the KR venue touches. They may be imported
+#: only inside a function, so importing the executor never loads that stack.
+LAZY_MODULES = {
+    # the KIS mock place/cancel services (hard-rule-7 attribution inside them)
+    "app.mcp_server.tooling.order_execution",
+    "app.mcp_server.tooling.orders_modify_cancel",
+    # the mock-host KIS client (quotes and the symbol classification read)
+    "app.services.brokers.kis.client",
+    # the send-outcome tracker that proves "no POST created an order"
+    "app.services.brokers.kis.send_outcome",
+    "app.services.brokers.kis.pre_send",
+}
+#: The one order-send call of the package (the existing kis_mock place service).
+ORDER_SEND_CALL = "_place_order_impl"
 
 
 def _repository_imports(tree: ast.Module):
@@ -185,13 +208,74 @@ def _repository_imports(tree: ast.Module):
                 yield module
 
 
+def _module_level_imports(tree: ast.Module):
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in {"app", "scripts", "research"}:
+                    yield alias.name
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.split(".")[0] in {"app", "scripts", "research"}:
+                yield module
+
+
+@pytest.mark.parametrize("path", GUARDED, ids=lambda p: p.name)
+def test_broker_and_order_seams_are_imported_lazily(path):
+    """The KIS mock venue may reach the broker/MCP stack only inside functions.
+
+    A module-level import would load that stack (live order code included) for
+    every user of the executor; the seams are therefore function-local and the
+    closure test above proves importing the CLI loads none of them.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    module_level = set(_module_level_imports(tree))
+    assert not (module_level & LAZY_MODULES), (
+        f"{path.name} imports {sorted(module_level & LAZY_MODULES)} at module level"
+    )
+    assert not any(
+        module.startswith(("app.mcp_server.", "app.services.brokers."))
+        for module in module_level
+        if module not in ALLOWED_MODULES
+    ), f"{path.name} imports the broker/MCP stack at module level"
+
+
+def test_the_only_order_send_call_is_the_kis_mock_service_with_is_mock_true():
+    """The KR venue sends orders through one service call, hard-pinned to mock."""
+    tree = ast.parse(
+        (PACKAGE / "kis_adapter.py").read_text(encoding="utf-8"),
+        filename="kis_adapter.py",
+    )
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == ORDER_SEND_CALL)
+            or (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == ORDER_SEND_CALL
+            )
+        )
+    ]
+    assert len(calls) == 1, "the KR venue must have exactly one order-send call"
+    keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
+    assert keywords.get("is_mock") is not None
+    assert isinstance(keywords["is_mock"], ast.Constant)
+    assert keywords["is_mock"].value is True
+    assert keywords.get("market") is not None
+    assert getattr(keywords["market"], "value", None) == "kr"
+
+
 @pytest.mark.parametrize("path", GUARDED, ids=lambda p: p.name)
 def test_only_mock_family_modules_are_imported(path):
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for module in _repository_imports(tree):
-        assert module.startswith(OWN_PREFIX) or module in ALLOWED_MODULES, (
-            f"{path.name} imports unapproved dependency {module!r}"
-        )
+        assert (
+            module.startswith(OWN_PREFIX)
+            or module in ALLOWED_MODULES
+            or module in LAZY_MODULES
+        ), f"{path.name} imports unapproved dependency {module!r}"
 
 
 def test_import_closure_loads_no_live_broker_or_order_module():
@@ -209,11 +293,15 @@ def test_import_closure_loads_no_live_broker_or_order_module():
         "app.routers",
     )
     prefixes = json.dumps(list(forbidden))
+    # The KRX tick table is a leaf helper the KR venue needs at import time; every
+    # other module under a forbidden prefix still fails the closure.
+    allowed = json.dumps(sorted(ALLOWED_IN_CLOSURE))
     code = (
         "import json, sys;"
         "import scripts.level_plan_mock_executor;"
         f"bad = sorted(m for m in sys.modules"
-        f" if any(m == p or m.startswith(p + '.') for p in {prefixes}));"
+        f" if any(m == p or m.startswith(p + '.') for p in {prefixes})"
+        f" and m not in {allowed});"
         "print(json.dumps(bad))"
     )
     result = subprocess.run(

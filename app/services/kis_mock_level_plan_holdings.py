@@ -38,6 +38,7 @@ __all__ = [
     "LEDGER_WINDOW",
     "BalanceReader",
     "read_kis_mock_holdings",
+    "read_confirmed_mock_quantities",
 ]
 
 BALANCE_BASIS = "kis_mock_balance"
@@ -71,7 +72,10 @@ async def _kis_mock_balance() -> dict[str, Any]:
     client = KISClient(is_mock=True)
     # The completion-proven read lives on the account client; KISClient does not
     # delegate it (hk 8086).
-    return await client._account.fetch_my_stocks_with_completion(is_mock=True)
+    try:
+        return await client._account.fetch_my_stocks_with_completion(is_mock=True)
+    finally:
+        await client.close()
 
 
 def _positive(value: object) -> Decimal | None:
@@ -103,6 +107,16 @@ def _from_balance(
             return None, "kis_mock_balance_unparseable"
         quantities[symbol] = quantities.get(symbol, Decimal(0)) + quantity
     return quantities, None
+
+
+async def read_confirmed_mock_quantities() -> dict[str, Decimal]:
+    """Read KIS mock holdings with completion evidence, without a ledger fallback."""
+    if not _configured():
+        raise ValueError("kis_mock_not_configured")
+    quantities, reason = _from_balance(await _kis_mock_balance())
+    if quantities is None:
+        raise ValueError(reason)
+    return quantities
 
 
 async def _ledger_net(

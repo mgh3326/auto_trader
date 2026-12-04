@@ -49,6 +49,7 @@ tests/mcp_server/tooling/test_decision_table_validate.py
 tests/mcp_server/tooling/test_execute_and_record_routing.py
 tests/mcp_server/tooling/test_fx_pnl.py
 tests/mcp_server/tooling/test_get_holdings_news.py
+tests/mcp_server/tooling/test_kis_live_reconcile_booking.py
 tests/mcp_server/tooling/test_kis_live_reconcile_tool.py
 tests/mcp_server/tooling/test_live_ledger_correlation_id.py
 tests/mcp_server/tooling/test_live_order_evidence_upbit.py
@@ -67,6 +68,7 @@ tests/models/test_rob734_mirror_schema.py
 tests/models/test_trading_decision_models.py
 tests/monitoring/test_execution_metrics.py
 tests/research/binance_archive/test_binance_archive.py
+tests/research/crypto_drop_case/test_case.py
 tests/research/crypto_trend/test_archive.py
 tests/research/crypto_trend/test_http_allowlist.py
 tests/research/crypto_trend/test_run_guard.py
@@ -151,6 +153,7 @@ tests/scripts/test_futures_demo_confirm_reconcile.py
 tests/scripts/test_import_krx_short_balance_cli.py
 tests/scripts/test_invest_perf_report.py
 tests/scripts/test_kis_live_auto_reconcile_cli.py
+tests/scripts/test_kis_live_final_fill_cli.py
 tests/scripts/test_mock_session_mcp.py
 tests/scripts/test_native_retirement.py
 tests/scripts/test_nhplug_mock_smoke.py
@@ -320,6 +323,7 @@ tests/services/kis_websocket/test_protocol.py
 tests/services/kr_market_close_summary/test_kr_market_close_summary.py
 tests/services/kr_trading_flags/test_snapshot_diff.py
 tests/services/krx_short_daily/test_request_wire.py
+tests/services/level_plan_mock_executor/test_kis_cli.py
 tests/services/mandate/test_batch_callback.py
 tests/services/mandate/test_batch_cli.py
 tests/services/mandate/test_batch_migration_shape.py
@@ -487,6 +491,7 @@ tests/services/test_toss_reopen_anomalies.py
 tests/services/test_tradingview_normalizer.py
 tests/services/test_upbit_execution_pilot.py
 tests/services/test_upbit_execution_pilot_db.py
+tests/services/test_upbit_execution_pilot_level_plan.py
 tests/services/test_upbit_futures_boundary.py
 tests/services/test_watch_lifecycle_service.py
 tests/services/trade_journal/test_decision_id.py

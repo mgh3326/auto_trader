@@ -201,7 +201,7 @@ async def _cache_first_kr(
         cached = await repo.fetch_recent(
             market=MarketKey.KR, symbol=symbol, partition=partition, count=count
         )
-        if len(cached) >= count and _cache_is_fresh_equity(cached, "XKRX"):
+        if len(cached) >= count and _cache_is_fresh_equity(cached, "XKRX", now=now):
             logger.debug(
                 "daily_candles cache hit market=%s symbol=%s rows=%d",
                 "kr",

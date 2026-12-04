@@ -1123,6 +1123,7 @@ class Settings(BaseSettings):
     SESSION_MINUTES_SCORING_TOP_N: int = 30
     SESSION_MINUTES_BUDGET_SCORING: int = 60
     SESSION_MINUTES_BUDGET_ON_DEMAND: int = Field(default=5, ge=0, le=20)
+    SESSION_MINUTES_BUDGET_LEVEL_PLANS: int = Field(default=20, ge=0)
     # hk 6554 — US 장중 승격 순서: 거래대금(USD) 하한 이상이 먼저 온다(제외가 아니라 버킷).
     # 기본값은 임시 값이며 11-25 실측 dry-run 으로 다시 확인한다.
     SESSION_MINUTES_US_MOVER_MIN_DOLLAR_VOLUME: int = 100000
@@ -1130,6 +1131,9 @@ class Settings(BaseSettings):
     # 읽기 엔드포인트. 기본 off 이며 정확히 "true" 일 때만 열린다. 게이트가 꺼져
     # 있으면 어떤 경로든 DB 접근 전에 404 다. 토큰이 비어 있으면 403, 틀리면 401
     # 이며 세션 쿠키로 대체할 수 없다. 값은 로그·응답에 남기지 않는다.
+    COLLECTION_STATUS_ENABLED: bool = False
+    COLLECTION_STATUS_TOKEN: str = ""
+
     RESEARCH_MINUTES_INGEST_ENABLED: bool = False
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
@@ -1175,6 +1179,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
+        "COLLECTION_STATUS_ENABLED",
         "STRATEGY_REGISTRY_READ_ENABLED",
         "STRATEGY_APPROVAL_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",

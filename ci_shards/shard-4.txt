@@ -55,6 +55,9 @@ tests/research/crypto_corpus/test_policy_loader.py
 tests/research/data_plane/test_data_plane_guards.py
 tests/research/data_plane/test_data_plane_health.py
 tests/research/data_plane/test_data_plane_input_guards.py
+tests/research/data_plane/test_data_plane_registry.py
+tests/research/data_plane/test_data_plane_registry_db.py
+tests/research/data_plane/test_data_plane_registry_migration.py
 tests/research/dfc_v22_research_min/test_a2_contract_transcription.py
 tests/research/eval_contract/test_eval_contract_kr_d3.py
 tests/research/eval_contract/test_eval_contract_types.py
@@ -80,6 +83,7 @@ tests/research/us_universe/test_us_universe_committed.py
 tests/research/us_universe/test_us_universe_rebuild.py
 tests/research_contracts/test_strategy_ownership_manifest.py
 tests/routers/test_candidate_discovery.py
+tests/routers/test_collection_status.py
 tests/routers/test_execution_ledger_ingest_auth.py
 tests/routers/test_execution_ledger_ingest_fillwire.py
 tests/routers/test_invest_retrospectives_router.py
@@ -111,6 +115,7 @@ tests/scripts/b0x/kr/test_submission_ast_guard.py
 tests/scripts/b0x/test_contract_stamp.py
 tests/scripts/b0x/us/test_run_b0x_us_cycle_cli.py
 tests/scripts/test_backfill_kr_candles_1m_toss.py
+tests/scripts/test_binance_p4_reconcile_report.py
 tests/scripts/test_compare_go_py_minutes.py
 tests/scripts/test_dagu_binance_usdm_quote_compare.py
 tests/scripts/test_dagu_fnguide_consensus_dag.py
@@ -118,6 +123,7 @@ tests/scripts/test_dagu_kofia_freesis.py
 tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_level_plan_mock_dag.py
 tests/scripts/test_dagu_level_plan_mock_us_dag.py
+tests/scripts/test_dagu_p4_evaluation_watch.py
 tests/scripts/test_dagu_upbit_1m_dag.py
 tests/scripts/test_dagu_upbit_intraday_shadow_dag.py
 tests/scripts/test_diagnose_collection_usage.py
@@ -128,6 +134,7 @@ tests/scripts/test_execution_mandates_cli.py
 tests/scripts/test_invest_reports_us_schedule_cli.py
 tests/scripts/test_lane_event_kickoff.py
 tests/scripts/test_nhplug_collect_period.py
+tests/scripts/test_p4_evaluation_watch.py
 tests/scripts/test_run_rob1040_crs24_refreeze.py
 tests/services/account_value/test_completeness.py
 tests/services/account_value/test_market_return.py
@@ -207,6 +214,14 @@ tests/services/execution_intent_gateway/test_autonomous_decisions.py
 tests/services/execution_intent_gateway/test_followup_capability.py
 tests/services/execution_intent_gateway/test_intent_query.py
 tests/services/execution_intent_gateway/test_intent_schema.py
+tests/services/execution_intent_gateway/test_kis_live_forwarder.py
+tests/services/execution_intent_gateway/test_kis_live_transport_context.py
+tests/services/execution_intent_gateway/test_live_authority.py
+tests/services/execution_intent_gateway/test_live_kis_gateway.py
+tests/services/execution_intent_gateway/test_live_kis_migration.py
+tests/services/execution_intent_gateway/test_live_kis_schema.py
+tests/services/execution_intent_gateway/test_live_ledger_evidence.py
+tests/services/execution_intent_gateway/test_live_limits.py
 tests/services/execution_intent_gateway/test_upbit_forwarders.py
 tests/services/execution_intent_gateway/test_upbit_query.py
 tests/services/execution_ledger/test_fill_sinks.py
@@ -272,6 +287,7 @@ tests/services/level_plan_mock_executor/test_alpaca_runner.py
 tests/services/level_plan_mock_executor/test_arms.py
 tests/services/level_plan_mock_executor/test_core.py
 tests/services/level_plan_mock_executor/test_gates_and_boundary.py
+tests/services/level_plan_mock_executor/test_kis_runner.py
 tests/services/level_plan_mock_executor/test_runner.py
 tests/services/mandate/test_batches_db.py
 tests/services/mandate/test_cli_db.py

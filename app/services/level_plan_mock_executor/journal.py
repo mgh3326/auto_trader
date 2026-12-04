@@ -84,6 +84,16 @@ def strategy_id(plan: PlanView, arm: str | None = None, *, paired: bool = True) 
     return base if validate_arm(arm) is None else f"{base}.{arm}"
 
 
+def strategy_for(venue: str, plan: PlanView, arm: str | None = None) -> str:
+    """The strategy label the journal and the venue attribution both record.
+
+    The paired comparison arms of the Alpaca paper venue keep their
+    ``level_plan.v1.<arm>`` namespace; every other venue (and the unlabelled
+    arm) uses ``level_plan.<rule_version>[.<arm>]``.
+    """
+    return strategy_id(plan, arm, paired=venue == VENUE_ALPACA_PAPER)
+
+
 def episode_id(plan: PlanView) -> str:
     return f"lp-{plan.symbol}-v{plan.version}-p{plan.plan_id}"[:128]
 
@@ -113,7 +123,7 @@ def leg_intent(
     every leg of one episode derives its id from the same plan id.
     """
     return OrderIntent(
-        strategy_id=strategy_id(plan, arm, paired=venue == VENUE_ALPACA_PAPER),
+        strategy_id=strategy_for(venue, plan, arm),
         venue=venue,
         account_ref=account_ref,
         episode_id=episode_id(plan),
@@ -201,15 +211,22 @@ def build_episodes(
     for key, group in grouped.items():
         group.sort(key=lambda r: (LEGS.index(r.meta["leg"]), int(r.meta["seq"])))
         plan = PlanView.from_snapshot(group[0].meta["plan"])
-        entry = target = None
+        entry = None
+        targets: list[LegView] = []
         stops: list[LegView] = []
         for row in group:
             view = _leg_view(row)
             if view.leg == "entry":
                 entry = view
             elif view.leg == "target":
-                target = view
+                targets.append(view)
             else:
                 stops.append(view)
-        episodes[key] = Episode(plan, entry, target, tuple(stops))
+        episodes[key] = Episode(
+            plan,
+            entry,
+            targets[-1] if targets else None,
+            tuple(stops),
+            tuple(targets),
+        )
     return episodes

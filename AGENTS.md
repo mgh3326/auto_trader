@@ -150,7 +150,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    | TradingView 알림 → 모의 주문(Binance 데모, Alpaca Paper) | 자동. 실계좌 경로로는 연결하지 않는다 | `decision/2026-11-30/at-unattended-pilots` 3항 |
    | 실전 pilot(아래 P2·P4·P5·P6 예외, 병합되면 P1) | 설계 세션: 게이트 설정, 실행 시작(`--confirm`, 예약 실행 포함), 정지. 운영자에게 묻지 않는다 | `decision/2026-11-30/at-design-session-runs-live-pilots` 1항 |
    | 새 실전 pilot: 기존 실계좌, 현금 또는 1배, 지정가만, 주문당 300,000 KRW 이하, 잠금 상수, 기본 off 게이트와 실행별 `--confirm`, kill, append-only 저널, 종료일 | 설계 세션이 결정 문서를 쓰고 시작한다. 그 PR 이 아래에 예외 문장을 더한다 | 같은 결정 2항 |
-   | 전략 자동 실주문(Fillwire → E1 게이트웨이) | 승인 단위는 전략이다. 운영자가 전략 레지스트리 항목을 `live`로 승격하면(보드 승인 포함, hk 8221) Fillwire가 주문별 승인 없이 실행한다 | `decision/2026-12-03/at-live-orders-by-approved-strategy`, `decision/2026-12-03/at-strategy-approval-on-board`. 운영자가 승격한 전략에 한해 `decision/2026-11-28/at-operator-list-recommended` 5항의 보류를 푼다 |
+   | 전략 자동 실주문(Fillwire → E1 게이트웨이) | 승인 단위는 전략이다. 운영자가 전략 레지스트리 항목을 `live`로 승격하면(보드 승인 포함, hk 8221) Fillwire가 주문별 승인 없이 실행한다. KIS KRX 정규장은 기본 off `EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED`와 계좌 kill·계좌 지문·호출별 confirm이 필요하다. E1 NXT 신규·취소·정정은 hk 8288까지 지원하지 않는다 | `decision/2026-12-03/at-live-orders-by-approved-strategy`, `decision/2026-12-03/at-strategy-approval-on-board`, `decision/2026-12-03/at-live-pilot-caps-stage1`. 운영자가 승격한 전략에 한해 `decision/2026-11-28/at-operator-list-recommended` 5항의 보류를 푼다 |
    | 실계좌 세션의 판단 주문 | 기존 제안·자동승인·승인 카드 경로 | `docs/agent-contracts/approval-and-shadow-contracts.md` |
    | 선물·신용·공매도·1배 초과 pilot(P3 포함), Upbit funding buy(hk 7378)의 매수 정책 작성과 시작, 계좌·키·입출금 | 운영자 | `decision/2026-11-30/at-design-session-runs-live-pilots` |
 
@@ -172,7 +172,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    각각 `KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED`와 `TOSS_TERMINAL_AUTO_RECONCILE_ENABLED`
    하나로 허용한다. 체결·저널·실현손익은 기존 게이트 뒤에 남는다.
    hk 5946의 명시 운영자 결정(2026-11-21, `decision-request/2026-11-21/at-futures-expansion` Q1–Q12 및 `decision-request/2026-11-21/at-futures-t3-values`)은 KIS 국내 선물 **모의(주간)** 주문의 place/cancel 경로만 예외로 허용한다 — 미니 KOSPI200 선물 한정, 지정가·1계약·동시 1포지션, 기본 off `KIS_FUTURES_MOCK_ENABLED`(정확히 `"true"`) AND 호출별 confirm 이중 게이트, 어떤 CLI·env 로도 올릴 수 없는 잠금 상수(계약 명목 50,000,000 KRW·일일 손실 한도 1,000,000 KRW·방향 인식 가드 0.02)다. 기존 상한과 기존 손실매도 가드는 바뀌지 않고, 옵션·야간 세션·실계좌·일반 KOSPI200 선물·자동 롤오버·스케줄러는 허용되지 않는다(실계좌는 새 결정이 필요하다).
-   hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` forwarder만 예외다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하고, 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
+   hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` forwarder를 허용한다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하고, 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
    hk 7373 운영자 결정(`decision/2026-11-29/at-live-pilots-approved`)은 KIS live P2의
    NXT 프리·애프터 지정가 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
    호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
@@ -197,6 +197,7 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    `api.binance.com`은 키 권한 조회만 허용한다.
    P4 잠금 상수는 진입 목표 120 USDT(체결 확인 중단선 126 USDT)·UTC일 순손실 중단 100 USDT·잠금 최대 포지션 4(기본 실행 포지션 한도 2)이고 one-way·isolated·1x·LIMIT IOC·종료일은 그대로다(운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`, 이전 60/63/50 USDT·기본 1포지션에서 상향).
    hk 7372의 명시 운영자 결정(2026-11-29, `decision/2026-11-29/at-live-pilots-approved`)은 Upbit P1 실행 품질 파일럿만 허용한다. `UPBIT_EXECUTION_PILOT_ENABLED`가 정확히 `true`이고 호출별 `--confirm`이 있어야 한다. KRW-BTC·KRW-ETH, 주문당 200,000 KRW, KST 하루 40건·실현손실 100,000 KRW, 총 노출 2,000,000 KRW, 종료일 2026-12-31 KST를 고정한다(운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`, 이전 50,000/40건/50,000/1,000,000 KRW에서 상향). 기존 실주문 가드에 계좌 지문, 킬 스위치, 추가 전용 선점 기록을 더한다. 송신 결과가 불명확하면 예약을 유지하고 재송신하지 않는다. 손실매도는 운영자 카드 경로로 남긴다.
+   hk 8442: 선택 `run-once --level-plan-id <id>`는 `upbit` 라이브 레벨 플랜에서 진입 마켓(KRW-BTC·KRW-ETH만)을 고르고 매수 claim에 플랜 출처를 남기며, 최우선 매도호가가 플랜 매수 지정가 이하이면서 플랜 무효화가보다 위이고, 최우선 매수호가가 플랜 손절가보다 엄격히 위일 때만 새 진입을 보낸다. 활성·매수·라이브·미만료·고정 마켓이 아니면 새 진입만 쓰기 없이 거부하고(미해결 주문 복구·열린 매수 청산은 그대로 진행), 가격 방식·상한·게이트는 바꾸지 않는다.
    hk 7378의 명시 운영자 결정(`decision/2026-11-29/at-funding-buy-runner`)은 수동 Upbit funding buy CLI만 예외로 허용한다.
    `UPBIT_FUNDING_BUY_ENABLED` 정확히 `true` AND 실행별 `--confirm`, 계좌 지문, kill 파일,
    단일 송신 저널을 요구한다. 정책 예산 1,000,000 KRW 이하, KRW-USDT/BTC/ETH 지정가 매수만,
