@@ -509,17 +509,16 @@ async def _reconcile_one_toss_row(
     # classifies the fetched DTO without comparing its ``orderId`` to the
     # requested one, so a mismatched detail (order B under order A's row) would
     # otherwise close A as B's terminal state and no later pass could reopen it
-    # (``list_open`` only selects open statuses). A mismatch is a transient,
-    # retryable failure: record it and leave the row open.
+    # (``list_open`` only selects open statuses).
     fetched_order_id = _evidence_order_id(evidence)
     expected_order_id = str(row.broker_order_id or "").strip()
     # 🔴 Identity must be **proven** before broker evidence may change this row's
-    # status or book a fill: the detail has to name exactly this row's order id.
-    # An empty/whitespace id is not proof either — the GET parser stores
-    # ``str(row["orderId"])`` unvalidated, so a CANCELED/FILLED detail with a blank
-    # id would otherwise close A (and no later pass re-selects a closed row) or book
-    # a fill against it. Both mismatch and unprovable identity are transient,
-    # retryable failures that leave the row open.
+    # status, project its rung or book a fill: the detail has to name exactly this
+    # row's order id. An empty/whitespace id is not proof either — the GET parser
+    # stores ``str(row["orderId"])`` unvalidated, so a CANCELED/FILLED detail with a
+    # blank id would otherwise close A (and no later pass re-selects a closed row) or
+    # book a fill against it. Nothing is written here: the row stays open and the
+    # next pass fetches the detail again.
     if fetched_order_id != expected_order_id:
         base["verdict"] = "anomaly"
         base["local_status"] = row.status
@@ -535,16 +534,6 @@ async def _reconcile_one_toss_row(
             else "broker detail names no order"
         )
         base["requires_manual_review"] = False
-        if not dry_run:
-            async with _order_session_factory()() as db:
-                await TossLiveOrderLedgerService(db).record_transient_reconcile_error(
-                    ledger_id=row.id,
-                    error={
-                        "type": "evidence_order_id_mismatch",
-                        "expected_order_id": expected_order_id,
-                        "fetched_order_id": fetched_order_id,
-                    },
-                )
         return base
     base["verdict"] = evidence.verdict
     base["broker_status"] = evidence.broker_status
