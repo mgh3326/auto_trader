@@ -38,7 +38,8 @@ INTENT_ACCOUNT_BY_VERSION_SQL = (
     "(schema_version = 1 AND account = 'kis_mock' AND venue = 'krx') "
     "OR (schema_version = 2 AND account = 'upbit_live' AND venue = 'upbit') "
     "OR (schema_version = 3 AND account = 'kis_mock' AND venue = 'krx') "
-    "OR (schema_version = 3 AND account = 'kis_live' AND venue IN ('krx', 'nxt'))"
+    "OR (schema_version = 3 AND account = 'kis_live' AND venue IN ('krx', 'nxt')) "
+    "OR (schema_version = 3 AND account = 'toss_live' AND venue = 'us')"
 )
 INTENT_V1_SHAPE_SQL = (
     "schema_version <> 1 OR ("
@@ -137,13 +138,39 @@ INTENT_V3_SHAPE_SQL = (
 # Keep the legacy expression above unchanged: existing daily-plan and mock
 # level-plan records retain their exact shape. The live branch can only bind a
 # level plan and cannot exceed the approved stage-one order limits.
-_V3_LIVE_BASE_SQL = INTENT_V3_SHAPE_SQL.replace(
+#: The hk 8219 base: the reduce shape with NXT admitted, which the KIS branch
+#: repeats byte for byte.
+_V3_LIVE_KIS_BASE_SQL = INTENT_V3_SHAPE_SQL.replace(
     "AND plan_venue = 'KRX' AND plan_session IS NOT NULL ",
     "AND plan_venue IN ('KRX', 'NXT') AND plan_session IS NOT NULL ",
 )
-INTENT_V3_WITH_LIVE_KIS_SQL = (
-    "(account <> 'kis_live' AND (" + INTENT_V3_SHAPE_SQL + ")) OR ("
-    "account = 'kis_live' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
+#: The same base with the US venue, which only the Toss branch reads.
+_V3_LIVE_BASE_SQL = INTENT_V3_SHAPE_SQL.replace(
+    "AND plan_venue = 'KRX' AND plan_session IS NOT NULL ",
+    "AND plan_venue IN ('KRX', 'NXT', 'US') AND plan_session IS NOT NULL ",
+)
+#: hk 8354: the Toss US branch. Whole USD cents in the ``*_krw`` columns, a buy with
+#: its invalidation price below the limit, and the inventory range a buy leaves
+#: exactly ``[held, held + quantity]``.
+_TOSS_LIVE_BRANCH = (
+    "account = 'toss_live' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
+    "AND level_plan_id IS NOT NULL AND level_plan_side = 'buy' "
+    "AND level_plan_leg IS NULL AND level_plan_delivery IS NULL "
+    "AND venue = 'us' AND plan_venue = 'US' AND plan_session = 'us_regular' "
+    "AND invalidation_price_krw IS NOT NULL "
+    "AND limit_price_krw IS NOT NULL AND max_notional_krw IS NOT NULL "
+    "AND max_notional_krw >= max_quantity * limit_price_krw "
+    "AND min_position_after = position_at_authorization "
+    "AND max_position_after = position_at_authorization + max_quantity"
+)
+#: The hk 8219 definition with the Toss account taken out of its legacy branch; the
+#: KIS and legacy predicates are that migration's bytes, and the Toss branch is the
+#: only addition (hk 8354).
+_LIVE_KIS_SQL = (
+    "(account <> 'kis_live' AND ("
+    + INTENT_V3_SHAPE_SQL
+    + ")) OR ("
+    "account = 'kis_live' AND schema_version = 3 AND (" + _V3_LIVE_KIS_BASE_SQL + ") "
     "AND level_plan_id IS NOT NULL "
     "AND ((venue = 'krx' AND plan_venue = 'KRX' AND plan_session = 'krx_regular') "
     "OR (venue = 'nxt' AND plan_venue = 'NXT' "
@@ -157,6 +184,15 @@ INTENT_V3_WITH_LIVE_KIS_SQL = (
     "AND (level_plan_side <> 'buy' OR "
     "(min_position_after = position_at_authorization "
     "AND max_position_after = position_at_authorization + max_quantity)))"
+)
+INTENT_V3_WITH_LIVE_KIS_SQL = (
+    _LIVE_KIS_SQL.replace(
+        "(account <> 'kis_live' AND (",
+        "(account <> 'kis_live' AND account <> 'toss_live' AND (",
+    )
+    + " OR ("
+    + _TOSS_LIVE_BRANCH
+    + ")"
 )
 INTENT_PLAN_COLUMNS_V3_ONLY_SQL = (
     "schema_version = 3 OR (plan_head_id IS NULL AND plan_version IS NULL "

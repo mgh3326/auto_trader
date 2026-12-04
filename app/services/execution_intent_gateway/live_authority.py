@@ -188,11 +188,16 @@ class SqlStrategyReader:
         )
 
 
+#: The markets a live intent may be issued for, and whose stage this check reads.
+#: ``kr`` is the KIS live path (hk 8274, 8219); ``us`` the Toss live path (hk 8354).
+LIVE_MARKETS: frozenset[str] = frozenset({"kr", "us"})
+
+
 async def check_live_strategy(
     reader: StrategyReader, *, strategy: str, market: str
 ) -> bool:
     """Read afresh; a missing or mismatched row is never approval."""
-    if not strategy or market != "kr":
+    if not strategy or market not in LIVE_MARKETS:
         return False
     return strategy_is_live(
         await reader.current(strategy), strategy=strategy, market=market
