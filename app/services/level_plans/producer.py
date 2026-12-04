@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.level_plans import held as held_rules
 from app.services.level_plans import mock_account as mock_rules
-from app.services.level_plans import readers, scoring
+from app.services.level_plans import readers, scoring, trigger_rules
 from app.services.level_plans.rules import (
     Bar,
     DailyPlanBound,
@@ -683,14 +683,21 @@ def _held_params(
 async def _strategy_live(db: AsyncSession, market: str) -> bool:
     """Whether this market's plan strategy is ``live`` in the registry (hk 8354).
 
-    The plan strategy id is ``level_plan.<rules version>``. A market the
-    registry cannot name, an absent view or a read failure is ``False``: the
-    plans are mock levels, which is the safe direction for every consumer.
+    🔴 The registry id must be the **row's** rule version, not the batch's: the
+    store writes ``trigger_rules.RULE_VERSION`` into every buy plan row
+    (``v2.derive_buy``) and the E1 issuer reads ``level_plan.<row.rule_version>``
+    from that row. Marking the batch's ``RULES_VERSION`` live would create live
+    rows the issuer rejects ``strategy_not_live``, and marking only the row's id
+    would leave the batch check mock. Both are the same executable rule, so both
+    ids are asked and the plan is live only when the row's id is among them.
+
+    A market the registry cannot name, an absent view or a read failure is
+    ``False``: the plans are mock levels, which is the safe direction.
     """
     if market not in REGISTRY_LIVE_MARKETS:
         return False
     live = await readers.live_strategy_ids(db, WATCHLIST_MARKET[market])
-    return plan_strategy(RULES_VERSION) in live
+    return plan_strategy(trigger_rules.RULE_VERSION) in live
 
 
 async def _nxt_eligibility(

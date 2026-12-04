@@ -151,7 +151,9 @@ _V3_LIVE_BASE_SQL = INTENT_V3_SHAPE_SQL.replace(
 )
 #: hk 8354: the Toss US branch. Whole USD cents in the ``*_krw`` columns, a buy with
 #: its invalidation price below the limit, and the inventory range a buy leaves
-#: exactly ``[held, held + quantity]``.
+#: exactly ``[held, held + quantity]``. The notional/price ceiling is the shared
+#: ``MAX_INTENT_NOTIONAL_KRW`` (5,000,000 — USD 50,000 in this account's cents);
+#: the hk 8219 stage-one caps are KRW magnitudes and do not apply here.
 _TOSS_LIVE_BRANCH = (
     "account = 'toss_live' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
     "AND level_plan_id IS NOT NULL AND level_plan_side = 'buy' "
@@ -167,9 +169,7 @@ _TOSS_LIVE_BRANCH = (
 #: KIS and legacy predicates are that migration's bytes, and the Toss branch is the
 #: only addition (hk 8354).
 _LIVE_KIS_SQL = (
-    "(account <> 'kis_live' AND ("
-    + INTENT_V3_SHAPE_SQL
-    + ")) OR ("
+    "(account <> 'kis_live' AND (" + INTENT_V3_SHAPE_SQL + ")) OR ("
     "account = 'kis_live' AND schema_version = 3 AND (" + _V3_LIVE_KIS_BASE_SQL + ") "
     "AND level_plan_id IS NOT NULL "
     "AND ((venue = 'krx' AND plan_venue = 'KRX' AND plan_session = 'krx_regular') "

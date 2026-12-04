@@ -379,6 +379,31 @@ class SqlAlchemyGatewayStore:
                 "invalidation_price_krw": binding.invalidation_price_krw,
             }
         async with self._session_factory() as session:
+            if live_toss:
+                # hk 8354: the issuer checked the version before it waited on the
+                # broker's cash and settlement, so the publisher may have committed
+                # a newer version since. Re-check it inside this insert's own
+                # transaction, under the publisher's symbol lock, so an intent is
+                # never stored for a version that has been superseded.
+                if intent.level_plan is None or intent.plan_version is None:
+                    raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+                from app.services.execution_intent_gateway.level_plan_source import (
+                    MARKET_OF_VENUE,
+                    latest_level_plan_version,
+                )
+
+                market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+                if market is None:
+                    raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+                    {"key": f"level-plan:{market}:{intent.symbol}"},
+                )
+                latest = await latest_level_plan_version(
+                    session, market=market, symbol=intent.symbol
+                )
+                if latest != intent.plan_version:
+                    raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
             if live_kis and not await check_live_strategy(
                 SqlStrategyReader(session), strategy=intent.strategy, market="kr"
             ):

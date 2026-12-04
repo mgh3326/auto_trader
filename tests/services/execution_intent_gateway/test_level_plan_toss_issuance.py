@@ -279,9 +279,7 @@ def test_a_fractional_quantity_is_refused() -> None:
     # US shares are whole. A plan asking for 7.5 is refused, never rounded down
     # into a smaller order than the plan's numbers.
     with pytest.raises(LevelPlanRefused) as refused:
-        check_row(
-            toss_row(quantity=Decimal("7.5")), now=NOW_TOSS, account="toss_live"
-        )
+        check_row(toss_row(quantity=Decimal("7.5")), now=NOW_TOSS, account="toss_live")
     assert refused.value.code == "quantity_not_whole"
 
 
@@ -557,6 +555,40 @@ def _replace_child(child: ChildSnapshot, **overrides: Any) -> ChildSnapshot:
 
 
 # --- the account's unit ------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_reply_in_another_currency_is_unknown_cash() -> None:
+    from types import SimpleNamespace
+
+    from app.services.execution_intent_gateway.level_plan_funding import CashUnknown
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        TossLiveCashReader,
+    )
+
+    class Client:
+        def __init__(self, currency: str) -> None:
+            self.currency = currency
+            self.closed = False
+
+        async def buying_power(self, *, currency: str):
+            return SimpleNamespace(
+                currency=self.currency, cash_buying_power=Decimal("100000")
+            )
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    usd = Client("USD")
+    read = await TossLiveCashReader(client=usd, clock=lambda: NOW_TOSS).read()
+    assert read.orderable_krw == 10_000_000  # 100,000 USD in cents
+    # An injected client is the caller's: the reader does not close it.
+    assert usd.closed is False
+
+    # A KRW reply must never be read as USD cash.
+    with pytest.raises(CashUnknown) as refused:
+        await TossLiveCashReader(client=Client("KRW"), clock=lambda: NOW_TOSS).read()
+    assert refused.value.reason == "cash_currency_mismatch"
 
 
 def test_usd_cash_is_read_in_whole_cents_and_a_sub_cent_balance_is_unknown() -> None:

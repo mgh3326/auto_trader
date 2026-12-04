@@ -22,12 +22,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
     ChildSnapshot,
@@ -64,9 +65,39 @@ class _Record:
 
 _LEDGER_ROWS = text(
     "SELECT broker_order_id, symbol, side, status, broker_status, filled_qty, "
-    "requires_manual_review FROM review.toss_live_order_ledger "
+    "requires_manual_review, raw_response FROM review.toss_live_order_ledger "
     "WHERE broker_order_id = ANY(:ids)"
 )
+
+
+def _explicit_filled_qty(raw: object) -> int | None:
+    """The broker's explicit cumulative quantity from a stored order snapshot.
+
+    The snapshot is ``GET /orders/{orderId}`` as the reconcile kernel persisted it in
+    ``raw_response`` (``execution.filledQuantity``). That kernel leaves ``filled_qty``
+    NULL on its no-fill branch, so a terminal zero-fill cancel or rejection carries
+    its quantity only here. ``None`` when the snapshot does not carry a readable
+    integer — a missing quantity stays unknown, never read as a zero fill.
+    """
+    if not isinstance(raw, dict):
+        return None
+    execution = raw.get("execution")
+    if not isinstance(execution, dict):
+        return None
+    value = execution.get("filledQuantity")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        quantity = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    if (
+        not quantity.is_finite()
+        or quantity < 0
+        or quantity != quantity.to_integral_value()
+    ):
+        return None
+    return int(quantity)
 
 
 async def read_toss_settlement(
@@ -76,10 +107,13 @@ async def read_toss_settlement(
 
     ``orders`` maps each order root (the E1 submit key) to the Toss ``orderId`` its
     child recorded. A root is settled only when exactly one ledger row carries that
-    order id, that row is terminal with a readable fill quantity, and the in-effect
-    execution ledger books exactly that quantity for the order. Everything else — no
-    row, an open status, a missing quantity, a manual-review flag, a disagreement, an
-    unreadable ledger — is not settled.
+    order id, that row is terminal with a readable fill quantity (the booked
+    ``filled_qty``, or the broker's explicit ``execution.filledQuantity`` in a
+    persisted snapshot when the kernel left the booked column NULL — a genuine
+    zero-fill cancel/rejection), and the in-effect execution ledger books exactly
+    that quantity for the order. Everything else — no row, an open status, a missing
+    quantity, a manual-review flag, a disagreement, an unreadable ledger — is not
+    settled.
     """
     wanted = {root: oid for root, oid in orders.items() if oid}
     if not wanted:
@@ -128,19 +162,27 @@ async def _terminal_rows(
     found: dict[str, list[_Record]] = {}
     result = await session.execute(_LEDGER_ROWS, {"ids": list(order_ids)})
     for row in result.all():
-        quantity = row.filled_qty
         if (
             str(row.broker_status or "").upper() not in TERMINAL_BROKER_STATUSES
             or str(row.status) not in SETTLED_LEDGER_STATUSES
             or row.requires_manual_review
-            or quantity is None
         ):
             continue
-        value = Decimal(quantity)
-        if not value.is_finite() or value != value.to_integral_value() or value < 0:
-            continue
+        if row.filled_qty is not None:
+            value = Decimal(row.filled_qty)
+            if not value.is_finite() or value != value.to_integral_value() or value < 0:
+                continue
+            quantity = int(value)
+        else:
+            # A terminal order the reconcile kernel stored without a booked
+            # quantity: its explicit broker quantity is the only evidence, and a
+            # snapshot without one stays unknown.
+            explicit = _explicit_filled_qty(row.raw_response)
+            if explicit is None:
+                continue
+            quantity = explicit
         found.setdefault(str(row.broker_order_id), []).append(
-            _Record(symbol=str(row.symbol), side=str(row.side), filled_qty=int(value))
+            _Record(symbol=str(row.symbol), side=str(row.side), filled_qty=quantity)
         )
     return {order_id: rows[0] for order_id, rows in found.items() if len(rows) == 1}
 
@@ -149,7 +191,8 @@ async def _booked_qty(
     session: AsyncSession, *, symbol: str, side: str, order_id: str
 ) -> int | None:
     """What ``execution_ledger_in_effect`` books for the Toss order, or ``None``."""
-    from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
+    # The ledger package is imported inside the read: this package must stay
+    # import-pure of it (the gateway's own static guard).
     from app.services.execution_ledger.supersede import supersede_provisional
 
     rows = list(

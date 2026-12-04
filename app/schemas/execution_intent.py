@@ -430,10 +430,15 @@ class TossLiveLevelPlanIntentV3(ExecutionIntentV1):
 
     Same ``schema_version`` 3 and gateway path as the KIS live intent; the
     account and venue are the Toss US ones and the plan binding is US. Only the
-    level plan issuer builds one. ``LOCKED_ENVELOPE`` and
-    ``MAX_INTENT_NOTIONAL_KRW`` bound it exactly as they bound v1, in the same
-    units: whole USD cents (``max_notional_krw`` <= 500,000,000c searches the
-    ``$.``); the quantity is a whole number of shares, never a fraction.
+    level plan issuer builds one.
+
+    The money columns hold **whole USD cents** here, so the shared ceiling is read
+    in that unit: ``max_notional_krw <= MAX_INTENT_NOTIONAL_KRW`` (5,000,000) is
+    **USD 50,000** for a Toss intent, and the gateway's ``LOCKED_ENVELOPE`` check
+    compares the same integer. The quantity is a whole number of shares, never a
+    fraction. The hk 8219 stage-one caps are KRW magnitudes and do **not** apply:
+    no Toss-specific cap has been decided (the task's boundary is "envelope/caps
+    unchanged"), so this account's bound is that shared ceiling alone.
     """
 
     schema_version: Literal[3]  # type: ignore[assignment]
@@ -450,9 +455,7 @@ class TossLiveLevelPlanIntentV3(ExecutionIntentV1):
             raise ValueError("a Toss live level plan intent buys")
         if plan.invalidation_price_krw >= self.limit_price_krw:
             raise ValueError("invalidation price must be below the entry limit")
-        if not (
-            self.max_quantity * self.limit_price_krw <= self.max_notional_krw
-        ):
+        if not (self.max_quantity * self.limit_price_krw <= self.max_notional_krw):
             raise ValueError("notional ceiling is below quantity times the limit")
         if (
             inventory.min_position_after != inventory.position_at_authorization

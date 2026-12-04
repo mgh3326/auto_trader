@@ -2187,10 +2187,13 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   `operator_watchlist_current` 뷰 자체가 없는 경우의 모든 종목)은 `mock_only=true`다 — fillwire 는
   그 계획으로 실주문을 내지 않는다. `binance` 는 라이브 경로가 없어 행이 있어도 항상
   `mock_only=true`(`mock_venue`)다. 뷰 부재는 `watchlist_state="absent"` 로 보고되지만 계획은 만들어진다.
-  **`us`(정규장, hk 8354)**: 워치리스트 행이 있고 **그 계획의 전략**(`level_plan.<rules version>`)이
-  전략 레지스트리에서 시장 `us` 에 `live` 일 때만 `mock_only=false`·`account_type=live` 다. 레지스트리를
-  읽지 못하면 fail-closed(행이 있어도 mock)이며, **`us_day` 는 항상 mock** 이다. 바뀌는 것은 이
-  표지뿐이고 매수 구간 규칙·후보 선정은 그대로다. 그 live 표지를 읽는 발급 경로는 브로커·레저 계약의
+  **`us`(정규장, hk 8354)**: 워치리스트 행이 있고 **그 계획의 전략**(발급기가 읽는
+  `level_plan.<row.rule_version>`)이 전략 레지스트리에서 시장 `us` 에 `live` 일 때만
+  `mock_only=false`·`account_type=live` 다. 레지스트리를 읽지 못하면 fail-closed(행이 있어도 mock)다.
+  `us_day` 는 **이 레지스트리 조건의 대상이 아니다** — 워치리스트 규칙만 따르므로 워치리스트에 오른
+  `us_day` 종목은 이전과 같이 `account_type=live` 로 저장된다(동작 불변). 다만 그 행은 어느 E1 발급
+  경로도 받지 않는다(발급기는 정규장 `us` 만 Toss 로 발급한다). 바뀌는 것은 `us` 의 이 표지뿐이고
+  매수 구간 규칙·후보 선정은 그대로다. 그 live 표지를 읽는 발급 경로는 브로커·레저 계약의
   「v3 의도 — level plan 발급 경로의 toss_live (hk 8354)」 절이다.
 - **일일 계획 결선(KR)**: `review.daily_plan_*` 의 해당 세션 `PUBLISHED` 버전들을 접어 **행 키
   (`row_kind`+`account_ref`)별 가장 최근 행**을 유효 집합으로 삼는다(버전은 변경 행만 담고 한 종목에

@@ -54,6 +54,8 @@ def _load(filename: str, name: str) -> Any:
 
 _KIS = _load("20261203_hk8219_kis_live_intent.py", "hk8219_for_hk8354")
 _REDUCE = _load("20261202_hk8063_level_reduce_intent.py", "hk8063_for_hk8354")
+#: The non-live v3 reason list the journal guard's SQL embeds (hk 6991).
+_V3 = _load("20261127_hk6991_intent_v3.py", "hk6991_for_hk8354")
 
 INTENT_ACCOUNT_BY_VERSION_SQL = (
     "(schema_version = 1 AND account = 'kis_mock' AND venue = 'krx') "
@@ -128,21 +130,47 @@ ALTER_DDL = (
 )
 
 
+#: The hk 8219 reason clause exactly as installed: the live branch filters its closed
+#: list, and the other branch keeps the non-live v3 one.
+_KIS_REASON_CLAUSE = (
+    "((intent_account = 'kis_live' AND NEW.refusal_reason NOT IN ("
+    "'plan_version_stale', 'prior_intent_unsettled', 'account_mismatch', "
+    "'authorization_expired', 'broker_rejected', 'kis_live_disabled', "
+    "'lower_guard_refused', 'session_closed', 'stage_one_cap_exceeded', "
+    "'strategy_not_live', 'strategy_unavailable', 'submissions_killed', "
+    "'venue_unavailable')) OR (intent_account IS DISTINCT FROM 'kis_live' "
+    "AND NEW.refusal_reason NOT IN ('plan_version_stale', 'prior_intent_unsettled')))"
+)
+
+
 def _live_child_guard(previous: str) -> str:
-    """The hk 8219 guard, with ``toss_live`` held to the same closed reason list."""
-    guard = previous
-    for old, new in (
-        ("intent_account = 'kis_live'", "intent_account IN ('kis_live', 'toss_live')"),
-        (
-            "intent_account IS DISTINCT FROM 'kis_live'",
-            "intent_account IS DISTINCT FROM 'kis_live' "
-            "AND intent_account IS DISTINCT FROM 'toss_live'",
-        ),
-    ):
-        if guard.count(old) != 1:
-            raise RuntimeError("previous child guard changed")
-        guard = guard.replace(old, new)
-    return guard
+    """The hk 8219 guard, rebuilt so its live branch uses **this** reason list.
+
+    The reason list lives in SQL, so replacing only the account predicates leaves
+    ``toss_live_us_disabled`` absent from the installed trigger and a Toss child
+    ended ``not_sent`` with it is rejected by PostgreSQL. The whole v3 reason
+    clause is regenerated from :data:`LIVE_NOT_SENT_REASONS`, which must still be
+    the hk 8219 list plus the Toss gate (asserted here, so the two cannot drift).
+    """
+    kis_reasons = _KIS.LIVE_NOT_SENT_REASONS
+    expected = (*kis_reasons[:-1], "toss_live_us_disabled", kis_reasons[-1])
+    if tuple(LIVE_NOT_SENT_REASONS) != expected:
+        raise RuntimeError("LIVE_NOT_SENT_REASONS drifted from the hk 8219 list")
+    live_reasons = ", ".join(
+        f"'{reason}'"
+        for reason in (*_V3.V3_NOT_SENT_REASONS, *LIVE_NOT_SENT_REASONS)
+    )
+    old_reasons = ", ".join(f"'{reason}'" for reason in _V3.V3_NOT_SENT_REASONS)
+    new_clause = (
+        "((intent_account IN ('kis_live', 'toss_live') "
+        f"AND NEW.refusal_reason NOT IN ({live_reasons})) OR "
+        "(intent_account IS DISTINCT FROM 'kis_live' "
+        "AND intent_account IS DISTINCT FROM 'toss_live' "
+        f"AND NEW.refusal_reason NOT IN ({old_reasons})))"
+    )
+    if previous.count(_KIS_REASON_CLAUSE) != 1:
+        raise RuntimeError("previous child guard changed")
+    return previous.replace(_KIS_REASON_CLAUSE, new_clause)
 
 
 GUARD_DDL = (_live_child_guard(_KIS.GUARD_DDL[0]),)

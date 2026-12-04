@@ -28,8 +28,9 @@ ALWAYS_MOCK_MARKETS: Final[frozenset[str]] = frozenset({"binance"})
 #: Markets whose live eligibility additionally needs the plan strategy to be
 #: ``live`` for that market in the registry (hk 8354): the US regular session,
 #: whose plans the Toss live issuer acts on. ``kr``/``kr_nxt`` keep their own
-#: rule (a listed symbol is live-eligible; the KIS issuer re-checks the stage),
-#: and ``us_day`` plans stay mock-only.
+#: rule (a listed symbol is live-eligible; the KIS issuer re-checks the stage).
+#: ``us_day`` is not gated here: it keeps the watchlist rule it always had (a
+#: listed symbol is stored ``live``), and no E1 issuer accepts those rows.
 REGISTRY_LIVE_MARKETS: Final[frozenset[str]] = frozenset({"us"})
 
 #: The strategy id a level plan carries: the E1 issuer's ``RULE_PREFIX`` and the

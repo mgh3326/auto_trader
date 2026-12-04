@@ -215,6 +215,17 @@ def test_the_toss_upgrade_swaps_only_checks_and_the_guard():
     assert joined.count("CREATE OR REPLACE FUNCTION") == 1
 
 
+def test_the_emitted_guard_accepts_the_toss_gate_reason():
+    """The installed SQL embeds its own reason list, not only the account test."""
+    guard = TOSS.GUARD_DDL[0]
+    # The Toss gate reason must be inside the live branch's NOT IN list.
+    live_clause = guard.split("intent_account IN ('kis_live', 'toss_live')", 1)[1]
+    assert "'toss_live_us_disabled'" in live_clause.split(")", 1)[0]
+    # ...and not in the non-live v3 list, which keeps its closed set.
+    other = live_clause.split("intent_account IS DISTINCT FROM 'kis_live'", 1)[1]
+    assert "'toss_live_us_disabled'" not in other.split("))", 1)[0]
+
+
 def test_child_guard_keeps_new_not_sent_reasons_account_scoped():
     # hk 8354 widens the guard's closed list to the Toss live gate; the newest
     # migration (and so the deployed DB) is what the code must agree with.

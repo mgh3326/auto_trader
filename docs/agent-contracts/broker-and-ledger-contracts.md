@@ -679,14 +679,18 @@ hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED
 레벨 플랜 `us`(정규장) 행의 `account_type=live` 표지(위 시장 데이터 계약의 `mock_only` 절)는 이 발급 경로다.
 계좌는 저장된 행의 시장이 정한다 — `account_type=live` 이고 `market='us'` 면 `toss_live`, 그 밖의 `live`
 행은 `kis_live`(hk 8352), 나머지는 `kis_mock` 그대로다. 본문은 여전히 계좌·가격·수량을 이름 붙일 수 없다.
-🔴 실계좌 브로커 호출은 없다: 이 경로는 의도를 저장할 뿐이고, 브로커에 닿는 유일한 발급기의 행위는 자기
-작업 중 `kis_mock` 주문의 취소다(Toss 주문은 취소하지 않는다).
+🔴 실계좌 주문 변경은 없다: 이 경로는 의도를 저장할 뿐이고, 브로커에 닿는 발급기의 행위는 자기 작업 중
+`kis_mock` 주문의 취소 하나다(Toss 주문은 취소하지 않는다). 읽기 쪽은 계좌의 주문가능현금을 조회하는
+`TossLiveCashReader`(읽기 전용 `GET /api/v1/buying-power`)와 정산 증거 조회뿐이며, 주문·정정·취소를 보내지
+않는다.
 
 - **형태**: `TossLiveLevelPlanIntentV3`(`account=toss_live`, `venue=us`, 결속 `market=us`·`venue=US`·
   `session=us_regular`). 🔴 `*_krw` 필드와 열은 KR 경로와 공유이고 **Toss 행에서는 단위가 USD 센트**다 —
   계획 가격(미국 달러)에 100 을 곱해 정수 센트로 만들고, 1센트보다 작은 틱(1달러 미만 종목의 소수 틱)은
   **반올림하지 않고 `price_not_whole_cent` 로 거부**한다. 수량은 정수 주이며 소수는 `quantity_not_whole` 이다.
-  `LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`(5,000,000)·hk 8219 stage-one 상한은 이 단위로 그대로 적용된다.
+  상한은 공유 `LOCKED_ENVELOPE`·`MAX_INTENT_NOTIONAL_KRW`(5,000,000) 하나뿐이고 **이 계좌에서는 그 단위가 센트**
+  라서 의도당 상한이 USD 50,000 이다. hk 8219 stage-one 상한은 KRW 크기이고 이 계좌에 적용되지 않는다 —
+  Toss 전용 상한은 아직 결정되지 않았고, 이 PR 은 그 상한을 새로 만들지 않는다(경계: caps 불변).
 - **세션·날짜**: 발급일은 **뉴욕 달력**의 날짜이고, 만료는 계획 만료와 **XNYS 정규장 마감**(조기 폐장 반영) 중
   이른 값이다(`us_session_close`). KRX 달력은 Toss 발급에 쓰지 않는다(발급기가 기본 KRX 창을 받더라도
   Toss 계좌는 XNYS 창으로 다시 판정한다).

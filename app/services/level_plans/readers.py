@@ -128,9 +128,15 @@ async def live_strategy_ids(db: AsyncSession, market: str) -> frozenset[str]:
     Empty when the view is absent or the read fails: a plan is then a mock level,
     which is the safe direction. The mapping markets are the registry's own
     (``kr``, ``us``, ...), not the plan markets; a ``kr_nxt`` plan asks for ``kr``.
+
+    🔴 The read runs inside a **SAVEPOINT**: an absent view or a denied SELECT is a
+    SQL error and PostgreSQL then aborts the whole transaction, so the caller's next
+    statement (``build_all`` reuses one session across markets) would fail. Rolling
+    the savepoint back leaves the caller's transaction usable.
     """
     try:
-        live = await _rows(db, _LIVE_STRATEGIES, {"market": market})
+        async with db.begin_nested():
+            live = await _rows(db, _LIVE_STRATEGIES, {"market": market})
     except Exception as exc:  # noqa: BLE001 - an unreadable registry plans mock
         logger.warning(
             "level plan live strategies unreadable: error_class=%s", type(exc).__name__

@@ -285,12 +285,14 @@ class TossLiveCashReader:
         self._clock = clock
 
     async def read(self) -> CashRead:
+        owns_client = False
+        client = self._client
         try:
-            client = self._client
             if client is None:
                 from app.services.brokers.toss.client import TossReadClient
 
                 client = TossReadClient.from_settings()
+                owns_client = True
             power = await client.buying_power(currency=self.CURRENCY)
         except Exception as exc:  # noqa: BLE001 - any failed read is "unknown"
             logger.warning(
@@ -298,6 +300,25 @@ class TossLiveCashReader:
                 type(exc).__name__,
             )
             raise CashUnknown("cash_read_failed") from exc
+        finally:
+            # A client this reader built carries its own connection pool: close it
+            # so repeated issuance retains no sockets. An injected client is the
+            # caller's to close.
+            if owns_client:
+                try:
+                    await client.aclose()  # type: ignore[union-attr]
+                except Exception as exc:  # noqa: BLE001 - closing is best effort
+                    logger.debug(
+                        "toss_live cash client close failed: error_class=%s",
+                        type(exc).__name__,
+                    )
+        if str(power.currency or "").upper() != self.CURRENCY:
+            # A reply for another currency is not this account's USD cash: the
+            # amount would be read in the wrong unit (100,000 KRW as $100,000).
+            logger.warning(
+                "toss_live buying-power currency mismatch: got=%r", power.currency
+            )
+            raise CashUnknown("cash_currency_mismatch")
         return CashRead(
             orderable_krw=parse_cents(power.cash_buying_power),
             read_at=self._clock(),

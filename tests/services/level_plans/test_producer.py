@@ -257,7 +257,15 @@ async def test_us_regular_plans_are_mock_only_without_a_live_strategy(
 
 
 @pytest.mark.parametrize(
-    "live", [frozenset({"level_plan.level-plan-v1"}), frozenset({"other"})]
+    "live",
+    [
+        # The rule version the store writes to the row (v2.derive_buy) is the id
+        # the issuer checks — this one must make the plan live.
+        frozenset({"level_plan.level-plan-v2-rule-1"}),
+        # The batch rules version alone is not what the row carries.
+        frozenset({"level_plan.level-plan-v1"}),
+        frozenset({"other"}),
+    ],
 )
 async def test_us_regular_plans_follow_the_registry_live_strategy(
     monkeypatch: pytest.MonkeyPatch, live: frozenset[str]
@@ -289,7 +297,9 @@ async def test_us_regular_plans_follow_the_registry_live_strategy(
     batch = await producer.build_market(None, "us", top_n=20, now=NOW)
 
     plan = batch.plans[0]
-    is_live = "level_plan.level-plan-v1" in live
+    # The row's own rule version is what the issuer reads; a batch-version entry
+    # alone leaves the row mock, so the issuer never sees a row it must refuse.
+    is_live = "level_plan.level-plan-v2-rule-1" in live
     assert asked == ["us"]
     assert plan.mock_only is not is_live
     assert ("mock_venue" in plan.rationale_codes) is not is_live
@@ -312,7 +322,7 @@ async def test_us_day_plans_are_unchanged_by_the_registry(
         return ["AAPL"]
 
     async def live_strategy_ids(db, market: str):
-        return frozenset({"level_plan.level-plan-v1"})
+        return frozenset({"level_plan.level-plan-v2-rule-1"})
 
     _patch(
         monkeypatch,
@@ -328,12 +338,14 @@ async def test_us_day_plans_are_unchanged_by_the_registry(
     assert batch.plans[0].mock_only is False
 
 
-async def test_kr_plans_do_not_ask_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_kr_plans_do_not_ask_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     asked: list[str] = []
 
     async def live_strategy_ids(db, market: str):
         asked.append(market)
-        return frozenset({"level_plan.level-plan-v1"})
+        return frozenset({"level_plan.level-plan-v2-rule-1"})
 
     _patch(monkeypatch, live_strategy_ids=live_strategy_ids)
     batch = await producer.build_market(None, "kr", top_n=20, now=NOW)

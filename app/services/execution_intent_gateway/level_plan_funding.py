@@ -79,11 +79,14 @@ RESERVATION_LOOKBACK: Final = timedelta(days=3)
 CASH_FIELDS: Final[tuple[str, ...]] = ("stck_cash_ord_psbl_amt", "ord_psbl_cash")
 
 #: Why the cash is not known. Closed; the migration repeats it and a test pins both.
+#: ``cash_currency_mismatch`` is hk 8354: the Toss broker answered with a currency
+#: other than the one asked for, so the amount cannot be read in the account's unit.
 CASH_REASONS: Final[tuple[str, ...]] = (
     "cash_read_failed",
     "cash_field_missing",
     "cash_value_invalid",
     "cash_stale",
+    "cash_currency_mismatch",
 )
 #: Funding outcomes and their closed reasons, as recorded.
 OUTCOMES: Final[tuple[str, ...]] = ("funded", "not_funded", "cash_unknown")
