@@ -1753,7 +1753,10 @@ async def collect(
                         writer if not dry_run else None,
                         claimed,
                         clock=clock,
-                        batch=batch,
+                        batch=(
+                            f"ondemand-{claimed.request_id}-"
+                            f"{clock().strftime('%Y%m%dT%H%M%SZ')}"
+                        ),
                     )
                     inserted += new
                     already_present += present
