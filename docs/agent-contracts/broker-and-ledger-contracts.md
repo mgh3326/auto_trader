@@ -2148,7 +2148,8 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 잔량과 평균매수가 × 1.01 미만의 청산은 운영자 카드로 인계한다.
 
 - CLI는 `python -m scripts.upbit_execution_pilot`이다. 운영자는 같은 AT PostgreSQL을 사용하는 환경에서 `enroll --confirm`을 한 번 실행한다. 이후 `run-once`는
-  기본 dry-run이며 네트워크와 저널에 접근하지 않는다. 실주문·취소는
+  기본 dry-run이며 네트워크와 저널에 접근하지 않는다. 예외로 `--level-plan-id`를 준 dry-run은
+  설정된 PostgreSQL에서 플랜 SELECT 하나만 읽는다(두 경우 모두 브로커·저널 접근 없음). 실주문·취소는
   `UPBIT_EXECUTION_PILOT_ENABLED=true`와 호출별 `--confirm`이 함께 필요하다.
   주문당 200,000 KRW, KST 하루 40건·실현손실 100,000 KRW, 총 노출
   2,000,000 KRW, 종료일 2026-12-31 KST는 코드 상수다(운영자 결정
@@ -2156,7 +2157,7 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - hk 8442 레벨 플랜 진입: `run-once --level-plan-id <id>`는 `pilot_safety.level_plan_pick`
   으로 `upbit` 라이브 배치의 최신 플랜을 읽어(SELECT 하나) 새 매수의 마켓을 정한다.
   마켓은 KRW-BTC·KRW-ETH만, 활성·매수·라이브(`mock_only=false`)·미만료여야 하며 아니면
-  새 진입만 막고 `level_plan_refused`와 닫힌 사유를 돌려준다(플랜을 읽지 못하면 `plan_unreadable`). 플랜 만료는 진입 판단 때, claim 직전 마지막 fence 뒤, 송신 직전 훅의 fence 뒤, 송신 진입 기록 커밋 직후에 다시 확인한다. claim 전이면 쓰지 않고, 송신 진입 기록 전이면 `not_sent`/`plan_expired`로, 송신 진입 기록 직후면 훅이 반환하기 전에 거부해 전송이 시작되지 않으므로 `not_sent_after_marker`/`plan_expired`(수량 0)로 종결한다. 저널은 이 종결을 claim과 송신 진입 기록만 있는 레그에서만 받는다. 거부 자체는 아무것도 쓰지
+  새 진입만 막고 `level_plan_refused`와 닫힌 사유를 돌려준다(플랜을 읽지 못하거나 읽기가 10초 안에 끝나지 않으면 `plan_unreadable`). 첫 만료 판정은 읽기가 끝난 시각 기준이다. 플랜 만료는 진입 판단 때, claim 전 거부 결정을 저널에 쓰기 직전, claim 직전 마지막 fence 뒤, 송신 직전 훅의 fence 뒤, 송신 진입 기록 커밋 직후에 다시 확인한다. claim 전이면 쓰지 않고, 송신 진입 기록 전이면 `not_sent`/`plan_expired`로, 송신 진입 기록 직후면 훅이 반환하기 전에 거부해 전송이 시작되지 않으므로 `not_sent_after_marker`/`plan_expired`(수량 0)로 종결한다. 이 종결 기록을 기한(20초) 안에 증명하지 못하면 다시 쓰지 않고 `abort_terminal_unproven`을 돌려주며, 레그는 예약 상태로 남아 재송신되지 않는다. 저널은 이 종결을 claim과 송신 진입 기록만 있는 레그에서만 받는다. 거부 자체는 아무것도 쓰지
   않으며, 미해결 claim 복구와 열린 매수의 청산·인계는 플랜과 무관하게 그대로 진행한다. 새 진입은 최우선
   매도호가가 플랜 `buy_limit_price` 이하일 때만 보낸다(플랜 자체의 `ask_at_or_below`
   트리거; 모든 가격 방식이 매도호가 이하라 주문가도 플랜 지정가 이하). 조건이 맞지 않으면

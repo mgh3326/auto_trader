@@ -19,8 +19,8 @@ from app.services.pilot_safety.level_plan_pick import (
     LevelPlanPick,
     LevelPlanRefused,
     PlanLoader,
+    check_plan,
     load_newest_live_plan,
-    select_level_plan,
 )
 from app.services.upbit_execution_pilot_journal import (
     Journal,
@@ -48,6 +48,9 @@ ABORTED_AFTER_MARKER = "not_sent_after_marker"
 #: hk 8442: the whole post-marker terminal settlement (append, read-back, one
 #: retry) is bounded by this deadline; past it the leg stays reserved.
 ABORT_SETTLE_DEADLINE = timedelta(seconds=20)
+# hk 8442: a plan read that does not return by this deadline is ``plan_unreadable``
+# (new entry blocked), so claim recovery and exits are never held up by it.
+PLAN_READ_DEADLINE = timedelta(seconds=10)
 
 
 def plan_expired(pick: LevelPlanPick | None) -> bool:
@@ -203,13 +206,24 @@ async def pick_level_plan(
     The plan picks the market (KRW-BTC or KRW-ETH only) and tags the buy claim;
     the entry also waits for the plan's own trigger (touch ask at or below the
     plan buy limit). Pricing arms, caps, gates and the journal are P1's own.
+    Expiry is judged at the time the read returns, and the read is bounded by
+    :data:`PLAN_READ_DEADLINE` (a timeout raises ``TimeoutError``).
     """
-    return await select_level_plan(
-        level_plan_id,
+    if (
+        isinstance(level_plan_id, bool)
+        or not isinstance(level_plan_id, int)
+        or level_plan_id <= 0
+    ):
+        raise LevelPlanRefused("plan_id_invalid")
+    row = await asyncio.wait_for(
+        loader(level_plan_id), PLAN_READ_DEADLINE.total_seconds()
+    )
+    return check_plan(
+        row,
         market=PLAN_MARKET,
         pilot_symbols=MARKETS,
         now=now(),
-        loader=loader,
+        requested_id=level_plan_id,
     )
 
 
@@ -595,10 +609,17 @@ async def _run_once(
                 "buy_limit_price": str(limit),
                 **pick.report(),
             }
+
+    async def refuse_entry(**fields: Any) -> dict:
+        # hk 8442: a plan that expired before the claim writes nothing, so a
+        # refusal found after it expired is not journaled either.
+        if plan_entry and plan_expired(pick):
+            return {"state": "level_plan_refused", "reason": "plan_expired"}
+        return await record("decision", **fields)
+
     price = price_for(arm, side, book)
     if price is None:
-        return await record(
-            "decision",
+        return await refuse_entry(
             signal_id=signal,
             market=market,
             arm=arm,
@@ -620,12 +641,12 @@ async def _run_once(
     if open_buy and notional > ORDER_CAP:
         return await handoff(open_buy, quantity, "exit_above_order_cap")
     if not Decimal(5_000) <= notional <= min(ORDER_CAP, EXPOSURE_CAP):
-        return await record("decision", signal_id=signal, reason="order_notional")
+        return await refuse_entry(signal_id=signal, reason="order_notional")
     try:
         await verify_inventory(quantity, price)
     except ValueError as exc:
-        return await record(
-            "decision", signal_id=signal, market=market, arm=arm, reason=str(exc)
+        return await refuse_entry(
+            signal_id=signal, market=market, arm=arm, reason=str(exc)
         )
 
     key = f"p1-{uuid4().hex}"
@@ -668,8 +689,7 @@ async def _run_once(
             except (InvalidOperation, ValueError):
                 last_trade = Decimal(0)
             if 0 < last_trade < price:
-                return await record(
-                    "decision",
+                return await refuse_entry(
                     signal_id=signal,
                     side=side,
                     market=market,
@@ -680,8 +700,7 @@ async def _run_once(
                     book=book,
                     receipt_at=receipt.isoformat(),
                 )
-        return await record(
-            "decision",
+        return await refuse_entry(
             signal_id=signal,
             reason=lower_refusal(preview, "approval_preview_refused"),
         )
@@ -797,6 +816,19 @@ async def _run_once(
             raise asyncio.CancelledError
         return None if task.cancelled() else task.result()
 
+    def aborted_outcome() -> dict:
+        # hk 8442: return the proven terminal. If settlement could not prove one,
+        # never append again (that could hold the runner lock, or be refused after
+        # a hidden commit): the leg stays reserved, never sent and never resent.
+        if aborted_event is not None:
+            return aborted_event
+        logger.warning("upbit_p1_abort_terminal_unproven key=%s", key)
+        return {
+            "state": "abort_terminal_unproven",
+            "key": key,
+            "reason": "plan_expired",
+        }
+
     async def record_aborted_after_marker() -> dict:
         return await record(
             "terminal",
@@ -812,7 +844,7 @@ async def _run_once(
             **args, dry_run=False, approval_hash=approval, pre_send_hook=submit_fence
         )
         if aborted_after_marker:
-            return aborted_event or await record_aborted_after_marker()
+            return aborted_outcome()
         if entered_at is None:
             return await record(
                 "terminal",
@@ -841,7 +873,7 @@ async def _run_once(
         )
     except Exception as exc:  # noqa: BLE001 - The committed claim prevents retry.
         if aborted_after_marker:
-            return aborted_event or await record_aborted_after_marker()
+            return aborted_outcome()
         if entered_at is None:
             return await record(
                 "terminal",

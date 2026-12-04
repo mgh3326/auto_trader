@@ -66,6 +66,8 @@ async def _dry_run(level_plan_id: int | None) -> dict:
         pick = await pick_level_plan(level_plan_id)
     except LevelPlanRefused as refused:
         return {"state": "level_plan_refused", "reason": refused.reason}
+    except Exception:  # noqa: BLE001 - reported like run_once, without details.
+        return {"state": "level_plan_refused", "reason": "plan_unreadable"}
     return {
         "state": "dry_run",
         "market": pick.symbol,

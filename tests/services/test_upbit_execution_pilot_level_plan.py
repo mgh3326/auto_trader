@@ -814,3 +814,140 @@ async def test_blocked_abort_settlement_is_bounded_and_keeps_the_reservation(
         await asyncio.wait_for(run, 2)
     kinds = [row["kind"] for row in await original_events()]
     assert kinds[-2:] == ["claim", "send_entered"]  # reserved, never sent
+
+
+@pytest.mark.asyncio
+async def test_unproven_abort_settlement_appends_nothing_more(live_env, monkeypatch):
+    """Settlement that times out returns unproven; no further append is tried."""
+    import asyncio
+
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+    monkeypatch.setattr(pilot, "ABORT_SETTLE_DEADLINE", timedelta(seconds=0.05))
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        try:
+            await kwargs["pre_send_hook"]()
+        except Exception:
+            return {"success": False}
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original_append, original_events = journal.append, journal.events
+    blocked = [False]
+    terminal_attempts = []
+
+    async def append(kind, *, at, **fields):
+        if kind == "terminal":
+            terminal_attempts.append(fields)
+            blocked[0] = True
+            raise ConnectionError
+        event = await original_append(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        return event
+
+    async def events():
+        if blocked[0]:
+            await asyncio.Event().wait()  # read-back blocked indefinitely
+        return await original_events()
+
+    journal.append, journal.events = append, events
+    result = await asyncio.wait_for(
+        pilot.run_once(
+            journal,
+            account="account",
+            confirm=True,
+            level_plan_id=77,
+            plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+        ),
+        2,
+    )
+    assert result["state"] == "abort_terminal_unproven"
+    assert result["reason"] == "plan_expired"
+    assert len(terminal_attempts) == 1  # no append after the deadline
+    kinds = [row["kind"] for row in await original_events()]
+    assert kinds[-2:] == ["claim", "send_entered"]  # reserved, never sent
+
+
+@pytest.mark.asyncio
+async def test_plan_expiring_during_the_read_is_refused(live_env, monkeypatch):
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+
+    async def load(plan_id):
+        current[0] = NOW + timedelta(seconds=2)  # the SELECT took two seconds
+        return _plan(valid_until=NOW + timedelta(seconds=1))
+
+    with pytest.raises(pilot.LevelPlanRefused) as refused:
+        await pilot.pick_level_plan(77, loader=load)
+    assert refused.value.reason == "plan_expired"
+
+
+@pytest.mark.asyncio
+async def test_a_hung_plan_read_blocks_entry_only(live_env, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(pilot, "PLAN_READ_DEADLINE", timedelta(seconds=0.05))
+
+    async def hang(plan_id):
+        await asyncio.Event().wait()
+
+    journal = await _journal()
+    before = list(await journal.events())
+    result = await asyncio.wait_for(
+        pilot.run_once(
+            journal,
+            account="account",
+            confirm=True,
+            level_plan_id=77,
+            plan_loader=hang,
+        ),
+        2,
+    )
+    assert result == {"state": "level_plan_refused", "reason": "plan_unreadable"}
+    assert await journal.events() == before
+    assert live_env["sent"] == []
+
+
+@pytest.mark.asyncio
+async def test_plan_expiring_before_a_preview_refusal_writes_nothing(
+    live_env, monkeypatch
+):
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+
+    async def place(**kwargs):
+        current[0] = NOW + timedelta(seconds=2)
+        return {"success": False, "error": "preview refused"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    before = list(await journal.events())
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+    )
+    assert result == {"state": "level_plan_refused", "reason": "plan_expired"}
+    assert await journal.events() == before
+
+
+def test_cli_dry_run_reports_an_unreadable_plan(monkeypatch, capsys):
+    import asyncio
+
+    async def broken(level_plan_id):
+        raise ConnectionError("db down: secret-host")
+
+    monkeypatch.setattr(cli, "pick_level_plan", broken)
+    result = asyncio.run(cli._dry_run(77))
+    assert result == {"state": "level_plan_refused", "reason": "plan_unreadable"}
