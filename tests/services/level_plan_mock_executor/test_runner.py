@@ -623,13 +623,16 @@ async def test_level_plan_mock_loop_sigterm_waits_for_iteration_boundary(monkeyp
 
     monkeypatch.setattr(cli, "run", once)
     monkeypatch.setattr(cli, "_wait_for_next_boundary", next_tick)
-    assert await cli.run_loop(
-        confirm=True,
-        venue="binance_spot_demo",
-        arm="both",
-        interval=60,
-        stop=stop,
-    ) == 0
+    assert (
+        await cli.run_loop(
+            confirm=True,
+            venue="binance_spot_demo",
+            arm="both",
+            interval=60,
+            stop=stop,
+        )
+        == 0
+    )
     assert completed
     assert calls == 1
 
@@ -651,10 +654,13 @@ async def test_level_plan_mock_loop_skips_alpaca_outside_et_window(monkeypatch):
 
     monkeypatch.setattr(cli, "run", unexpected_run)
     monkeypatch.setattr(cli, "_wait_for_next_boundary", next_tick)
-    assert await cli.run_loop(
-        confirm=True,
-        venue="alpaca_paper",
-        arm="both",
-        interval=60,
-        stop=stop,
-    ) == 0
+    assert (
+        await cli.run_loop(
+            confirm=True,
+            venue="alpaca_paper",
+            arm="both",
+            interval=60,
+            stop=stop,
+        )
+        == 0
+    )

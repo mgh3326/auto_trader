@@ -141,9 +141,7 @@ async def run_loop(
             except Exception as exc:
                 # A transient DB/connection failure should not end a service.
                 print(
-                    json.dumps(
-                        {"error": type(exc).__name__, "iteration": iteration}
-                    ),
+                    json.dumps({"error": type(exc).__name__, "iteration": iteration}),
                     file=sys.stderr,
                 )
         if await _wait_for_next_boundary(stop, interval):
