@@ -361,9 +361,7 @@ async def read_latest_minutes(
         ),
     )
     start = max(opens, latest_complete_end - count * collector.BAR)
-    pending_minutes = max(
-        0, (horizon_end - collector_expected_end) // collector.BAR
-    )
+    pending_minutes = max(0, (horizon_end - collector_expected_end) // collector.BAR)
     result = await _read_range(
         db,
         key,
