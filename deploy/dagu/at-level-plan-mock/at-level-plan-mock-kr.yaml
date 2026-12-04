@@ -8,8 +8,9 @@
 # session. One pass reads the latest `kr` level-plan batch built for the
 # mock account (`build_level_plans --account kis_mock`), reconciles the mock
 # journal with the KIS mock ledger and acts: whole-share DAY limit entries,
-# target and stop limit sells, cancels at expiry/supersede. It only reaches the
-# KIS mock host and the mock journal. The process needs
+# target and stop limit sells, cancels at expiry/supersede. The shared order
+# service can read a live reference quote. Orders and executor books use KIS mock.
+# The process needs
 # LEVEL_PLAN_MOCK_EXECUTOR_ENABLED=true plus the existing KIS mock config
 # (KIS_MOCK_ENABLED, KIS_MOCK_APP_KEY/SECRET, KIS_MOCK_ACCOUNT_NO) in its env
 # file; without them it refuses before any DB or network access. Registration

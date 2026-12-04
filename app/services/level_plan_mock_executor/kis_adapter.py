@@ -15,11 +15,11 @@ This venue executes the KR plan set of the KIS mock account:
   POST and reserves the send intent; ``strategy`` is
   ``level_plan.<rule_version>[.<arm>]`` (the journal's own strategy id), never a
   placeholder.
-* **evidence** — a leg's fills are read from the mock order ledger row of its
-  correlation id (the client order id) and the *in-effect* ``execution_ledger``
-  rows of that order number on its KST trading day. The place response is never
-  fill evidence. No ledger row means "not proven" (``KisMockOrderNotFound``):
-  the leg stays ``sending``/``uncertain`` and is never resent.
+* **evidence** — the mock order ledger binds the client order id to an order
+  number and KST trading day. In-effect execution rows give a duplicate-safe
+  fill floor. The exact KIS mock daily-order row can prove cumulative fills
+  and closure. A prior-day order needs positive terminal evidence from that
+  row. A missing binding leaves the leg unresolved and it is never resent.
 * **cancels** — the existing kis_mock cancel service, addressed by the ledger's
   own broker order number.
 
@@ -82,6 +82,10 @@ class KisMockOrderNotFound(LookupError):
 
 class KisMockEvidencePending(RuntimeError):
     """The place call returned without a provable outcome; never resent."""
+
+
+class KisMockFinalFillUnproven(RuntimeError):
+    """An ended or prior-day order lacks exact final broker evidence."""
 
 
 class KisMockQuoteRefused(ValueError):
@@ -426,11 +430,11 @@ class KisMockLimitAdapter:
                 raise PreDispatchRefusal(problem)
         leg = leg_of_client_order_id(client_order_id)
 
+        checked_at: datetime | None = None
+
         async def pre_send_hook() -> None:
-            # The transport hook fires immediately before each POST attempt; the
-            # buy's authorizing book may already have aged past its 5 s window
-            # while the service validated the order.
-            await self._pre_send_hook(symbol, side)
+            nonlocal checked_at
+            checked_at = await self._pre_send_hook(symbol, side, price, checked_at)
 
         result = await self._place(
             symbol=symbol,
@@ -463,7 +467,9 @@ class KisMockLimitAdapter:
             client_order_id=client_order_id,
         )
 
-    async def _pre_send_hook(self, symbol: str, side: str) -> None:
+    async def _pre_send_hook(
+        self, symbol: str, side: str, limit: Decimal, checked_at: datetime | None
+    ) -> datetime | None:
         """Runs immediately before every broker POST attempt of the service."""
         from app.services.brokers.kis.pre_send import PreSendFreshnessError
 
@@ -473,10 +479,23 @@ class KisMockLimitAdapter:
             raise PreSendFreshnessError(("kis_mock_gates_off",)) from exc
         if krx_session(self._clock()) != SESSION_REGULAR:
             raise PreSendFreshnessError(("krx_session_closed",))
-        if side == "buy":
-            problem = self._authorization_problem(symbol)
-            if problem is not None:
-                raise PreSendFreshnessError((problem,))
+        if side != "buy":
+            return None
+        now = self._clock()
+        # A book refresh uses the same mock gate. Reuse that fresh result when
+        # the transport reruns the hook to acquire the next available permit.
+        if checked_at is not None and timedelta(0) <= now - checked_at <= QUOTE_MAX_AGE:
+            return checked_at
+        try:
+            book = await self.quote(symbol)
+        except KisMockQuoteRefused as exc:
+            raise PreSendFreshnessError(("quote_unavailable",)) from exc
+        problem = self._authorization_problem(symbol)
+        if problem is not None:
+            raise PreSendFreshnessError((problem,))
+        if book.best_ask is None or book.best_ask > limit:
+            raise PreSendFreshnessError(("ask_above_limit",))
+        return book.observed_at
 
     async def evidence(
         self,
@@ -492,90 +511,114 @@ class KisMockLimitAdapter:
             raise KisMockOrderNotFound(client_order_id)
         if row.side != side or row.quantity != qty or row.price != price:
             raise ValueError("broker order identity mismatch")
+        if row.status == "rejected" and not row.broker_order_id:
+            return FillEvidence(row.broker_order_id, "REJECTED", Decimal(0), None, True)
         filled, average = await self._read_filled(row)
         if not filled.is_finite() or filled < 0 or filled > qty:
             raise ValueError("invalid broker fill quantity")
         prior_day = row.trade_day < self._clock().astimezone(KST).date()
-        locally_closed = row.lifecycle_state == "reconciled" or (
-            row.lifecycle_state == "cancelled" and row.broker_cancel_confirmed
-        )
-        if row.status == "rejected":
-            # A provider-declared rejection is terminal with no fill, with or
-            # without an order number (`_record_kis_mock_order` persists both).
-            status, terminal = "REJECTED", True
-        elif filled >= qty:
-            # Complete, duplicate-safe execution coverage is the fill proof; the
-            # mock reconciler's own full-fill row (`fill`/`fill_detected`) is
-            # excluded from its open-order scans and may never read `reconciled`.
-            status, terminal = "FILLED", True
-        elif (
-            (prior_day or locally_closed)
-            and side == "sell"
-            and leg_of_client_order_id(client_order_id) == "target"
-        ):
-            status, terminal = (
-                ("CANCELED", True)
-                if await self._target_ended(symbol, row, filled, prior_day=prior_day)
-                else ("PARTIALLY_FILLED" if filled else "ACCEPTED", False)
+        needs_final = prior_day or row.broker_cancel_confirmed
+        if not prior_day and row.status == "rejected" and not filled:
+            return FillEvidence(row.broker_order_id, "REJECTED", Decimal(0), None, True)
+        if not prior_day and filled == qty:
+            return FillEvidence(
+                row.broker_order_id, "FILLED", filled, average, True, filled
             )
-        elif locally_closed:
-            status, terminal = "CANCELED", True
-        else:
-            terminal = False
-            status = "PARTIALLY_FILLED" if filled > 0 else "ACCEPTED"
-        if status == "FILLED" and filled != qty:
-            raise ValueError("incomplete filled response")
+
+        # Lifecycle flags indicate when a broker read may decide the leg. They
+        # carry no final cumulative fill quantity of their own.
+        if needs_final or filled or row.lifecycle_state != "accepted":
+            observed = await self._daily_fill(symbol, row, filled, prior_day=prior_day)
+            if observed is not None and (observed.terminal or not needs_final):
+                return observed
+        if needs_final:
+            raise KisMockFinalFillUnproven("missing final KIS mock order evidence")
         return FillEvidence(
             row.broker_order_id,
-            status,
+            "PARTIALLY_FILLED" if filled else "ACCEPTED",
             filled,
             average if filled else None,
-            terminal,
+            False,
             held_qty=filled,
         )
 
-    async def _target_ended(
-        self, symbol: str, order: MockOrderRow, filled: Decimal, *, prior_day: bool
-    ) -> bool:
-        """Require an exact final order snapshot agreeing with the ledger fill."""
+    async def _daily_fill(
+        self, symbol: str, order: MockOrderRow, floor: Decimal, *, prior_day: bool
+    ) -> FillEvidence | None:
+        """Read exact cumulative execution and terminal evidence from one order."""
         order_no = order.broker_order_id.lstrip("0")
         if (
             self._read_daily_order is None
             or not order_no.isascii()
             or not order_no.isdecimal()
         ):
-            return False
+            return None
         self._gates()
         rows = await self._read_daily_order(symbol, order)
         day = order.trade_day.strftime("%Y%m%d")
         matched = [
             row for row in rows if str(row.get("odno", "")).lstrip("0") == order_no
         ]
-        if not matched or any(row != matched[0] for row in matched[1:]):
-            return False
+        if len(matched) != 1:
+            return None
         row = matched[0]
         if (
             row.get("ord_dt") != day
             or row.get("pdno") != symbol
-            or row.get("sll_buy_dvsn_cd") != "01"
+            or row.get("sll_buy_dvsn_cd") != ("02" if order.side == "buy" else "01")
             or _decimal(row.get("ord_qty")) != order.quantity
             or _decimal(row.get("ord_unpr")) != order.price
-            or _decimal(row.get("tot_ccld_qty")) != filled
-            or _decimal(row.get("rmn_qty")) != 0
         ):
-            return False
+            return None
+
+        filled = _decimal(row.get("tot_ccld_qty"))
+        if (
+            filled is None
+            or not 0 <= filled <= order.quantity
+            or filled != filled.to_integral_value()
+        ):
+            return None
+        if filled < floor:
+            raise KisMockFinalFillUnproven("broker cumulative fill below ledger floor")
+        average = None
+        if filled:
+            average = _decimal(row.get("avg_prvs"))
+            if average is None or average <= 0:
+                amount = _decimal(row.get("tot_ccld_amt"))
+                if amount is None or amount <= 0:
+                    return None
+                average = amount / filled
+
         unfilled = order.quantity - filled
+        raw_remaining = row.get("rmn_qty")
+        remaining = _decimal(raw_remaining)
+        if remaining is None and not _blank(raw_remaining):
+            return None
+        if remaining is not None and (
+            not 0 <= remaining <= unfilled or remaining != remaining.to_integral_value()
+        ):
+            return None
+        cancel_flag = row.get("cncl_yn")
         canceled = _decimal(row.get("cncl_cfrm_qty"))
         rejected = _decimal(row.get("rjct_qty"))
-        return (
-            row.get("cncl_yn") == "Y"
+        canceled_remainder = (
+            cancel_flag == "Y"
             and canceled == unfilled
             and (rejected == 0 or _blank(row.get("rjct_qty")))
-        ) or (
+        )
+        expired_remainder = (
             prior_day
-            and row.get("cncl_yn") == "N"
+            and cancel_flag == "N"
             and rejected == unfilled
             and (canceled == 0 or _blank(row.get("cncl_cfrm_qty")))
+        )
+        terminal = remaining == 0 or canceled_remainder or expired_remainder
+        if terminal:
+            status = "FILLED" if filled == order.quantity else "CANCELED"
+        else:
+            status = "PARTIALLY_FILLED" if filled else "ACCEPTED"
+        return FillEvidence(
+            order.broker_order_id, status, filled, average, terminal, held_qty=filled
         )
 
     async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:
@@ -585,8 +628,15 @@ class KisMockLimitAdapter:
         row = await self._read_order(client_order_id)
         if row is None:
             raise KisMockOrderNotFound(client_order_id)
-        if row.lifecycle_state == "cancelled" and row.broker_cancel_confirmed:
-            return  # Final fill coverage can lag a broker-confirmed cancellation.
+        if (
+            row.trade_day < self._clock().astimezone(KST).date()
+            or row.broker_cancel_confirmed
+            or row.status == "rejected"
+        ):
+            return  # Reconciliation still requires final order evidence.
+        filled, _ = await self._read_filled(row)
+        if filled == row.quantity:
+            return
         await self._cancel(
             order_no=row.broker_order_id,
             symbol=symbol,
@@ -785,7 +835,7 @@ class _KisMockReads:
             start_date=day,
             end_date=day,
             stock_code=symbol,
-            side="01",
+            side="02" if order.side == "buy" else "01",
             order_number=order.broker_order_id,
             is_mock=True,
             require_complete=True,
@@ -849,6 +899,7 @@ async def build_kis_mock_adapter(
 __all__ = [
     "KisBook",
     "KisMockEvidencePending",
+    "KisMockFinalFillUnproven",
     "KisMockLimitAdapter",
     "KisMockOrderNotFound",
     "KisMockQuoteRefused",

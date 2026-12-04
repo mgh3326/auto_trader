@@ -289,7 +289,48 @@ async def test_a_full_fill_opens_the_target_while_the_ledger_still_says_accepted
     assert venue.sent[1]["price"] == D("75000")
 
 
-async def test_a_prior_day_target_is_replaced_only_after_final_fills_are_booked():
+def daily_order(symbol, order, *, filled, remaining, average="70000"):
+    return {
+        "odno": order.broker_order_id,
+        "ord_dt": order.trade_day.strftime("%Y%m%d"),
+        "pdno": symbol,
+        "sll_buy_dvsn_cd": "02" if order.side == "buy" else "01",
+        "ord_qty": str(order.quantity),
+        "ord_unpr": str(order.price),
+        "tot_ccld_qty": filled,
+        "rmn_qty": remaining,
+        "avg_prvs": average,
+    }
+
+
+async def test_order_bound_cumulative_fill_opens_target_for_the_whole_entry():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    # The ledger floor only sees the larger of the two execution notices (2+1).
+    venue.fill(entry.client_order_id, D("2"))
+
+    async def read_daily_order(symbol, order):
+        assert (
+            order.broker_order_id
+            == venue.orders[entry.client_order_id]["broker_order_id"]
+        )
+        return [daily_order(symbol, order, filled="3", remaining="0", average="69900")]
+
+    manager = executor(venue, recorder, batch)
+    manager.adapter = venue.adapter(read_daily_order=read_daily_order)
+    report = await manager.run()
+
+    (target,) = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert target["qty"] == D("3")
+    assert recorder.rows[entry.client_order_id].meta["filled_qty"] == "3"
+    assert recorder.rows[entry.client_order_id].status == "filled"
+    assert report["errors"] == []
+
+
+async def test_a_prior_day_target_needs_broker_terminal_evidence():
     venue, recorder = KisVenue(), FakeRecorder()
     batch = kr_batch(kr_plan())
     await executor(venue, recorder, batch).run()
@@ -298,6 +339,7 @@ async def test_a_prior_day_target_is_replaced_only_after_final_fills_are_booked(
     order = venue.orders[target.client_order_id]
     order.update(trade_day=friday, lifecycle="stale")
     venue.now = NOW + timedelta(days=3)
+    remaining = "2"
 
     async def read_daily_order(symbol, row):
         assert (symbol, row.broker_order_id, row.trade_day) == (
@@ -306,65 +348,108 @@ async def test_a_prior_day_target_is_replaced_only_after_final_fills_are_booked(
             friday,
         )
         return [
-            {
-                "odno": row.broker_order_id,
-                "ord_dt": friday.strftime("%Y%m%d"),
-                "pdno": SYMBOL,
-                "sll_buy_dvsn_cd": "01",
-                "ord_qty": "3",
-                "ord_unpr": "75000",
-                "tot_ccld_qty": "1",
-                "rmn_qty": "0",
-                "rjct_qty": "2",
-                "cncl_yn": "N",
-            }
+            daily_order(symbol, row, filled="1", remaining=remaining, average="75000")
         ]
 
     monday = executor(venue, recorder, batch, now=venue.now)
     monday.adapter = venue.adapter(read_daily_order=read_daily_order)
-    await monday.run()
+    report = await monday.run()
     assert [sent["qty"] for sent in venue.sent if sent["side"] == "sell"] == [D("3")]
+    assert [error["error_class"] for error in report["errors"]] == [
+        "KisMockFinalFillUnproven"
+    ]
 
-    order["filled"] = D("1")
+    remaining = "0"
     await monday.run()
     sells = [sent for sent in venue.sent if sent["side"] == "sell"]
     assert [sent["qty"] for sent in sells] == [D("3"), D("2")]
     assert sells[1]["client_order_id"].startswith("lpm-t1-")
+    assert venue.cancels == []
 
 
-async def test_stop_waits_for_final_fill_coverage_after_target_cancel():
+async def test_prior_day_partial_entry_opens_a_target_after_terminal_proof():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    venue.fill(entry.client_order_id, D("1"))
+    friday = NOW.astimezone(KST).date()
+    order = venue.orders[entry.client_order_id]
+    order.update(trade_day=friday, lifecycle="stale")
+    venue.now = NOW + timedelta(days=3)
+
+    async def read_daily_order(symbol, row):
+        assert (row.side, row.trade_day) == ("buy", friday)
+        return [daily_order(symbol, row, filled="2", remaining="0", average="69900")]
+
+    monday = executor(venue, recorder, batch, now=venue.now)
+    monday.adapter = venue.adapter(read_daily_order=read_daily_order)
+    await monday.run()
+
+    (target,) = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert target["qty"] == D("2")
+    assert recorder.rows[entry.client_order_id].meta["filled_qty"] == "2"
+    assert recorder.rows[entry.client_order_id].status == "filled"
+    assert venue.cancels == []
+
+
+async def test_prior_day_unfilled_stop_can_submit_a_new_stop_after_terminal_proof():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    venue.fill(rows(recorder)[0].client_order_id)
+    venue.bid = D("65000")
+    await executor(venue, recorder, batch).run()
+    stop = next(row for row in rows(recorder) if row.meta["leg"] == "stop")
+    friday = NOW.astimezone(KST).date()
+    order = venue.orders[stop.client_order_id]
+    order.update(trade_day=friday, lifecycle="stale")
+    venue.now = NOW + timedelta(days=3)
+
+    async def read_daily_order(symbol, row):
+        assert (row.broker_order_id, row.trade_day) == (
+            order["broker_order_id"],
+            friday,
+        )
+        return [daily_order(symbol, row, filled="0", remaining="0", average="0")]
+
+    monday = executor(venue, recorder, batch, now=venue.now)
+    monday.adapter = venue.adapter(read_daily_order=read_daily_order)
+    await monday.run()
+
+    sells = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert [sent["qty"] for sent in sells] == [D("3"), D("3")]
+    assert sells[1]["client_order_id"].startswith("lpm-s1-")
+    assert venue.cancels == []
+
+
+async def test_stop_reports_missing_target_proof_then_uses_broker_cumulative_fill():
     venue, recorder = KisVenue(), FakeRecorder()
     batch = kr_batch(kr_plan())
     await executor(venue, recorder, batch).run()
     target = next(row for row in rows(recorder) if row.meta["leg"] == "target")
     order = venue.orders[target.client_order_id]
     venue.bid = D("65000")
+    proof_available = False
 
     async def read_daily_order(symbol, row):
         assert order["cancel_confirmed"]
-        return [
-            {
-                "odno": row.broker_order_id,
-                "ord_dt": row.trade_day.strftime("%Y%m%d"),
-                "pdno": symbol,
-                "sll_buy_dvsn_cd": "01",
-                "ord_qty": "3",
-                "ord_unpr": "75000",
-                "tot_ccld_qty": "1",
-                "rmn_qty": "0",
-                "rjct_qty": "0",
-                "cncl_yn": "Y",
-                "cncl_cfrm_qty": "2",
-            }
-        ]
+        if not proof_available:
+            return []
+        return [daily_order(symbol, row, filled="1", remaining="0", average="75000")]
 
     manager = executor(venue, recorder, batch)
     manager.adapter = venue.adapter(read_daily_order=read_daily_order)
-    await manager.run()
+    report = await manager.run()
     assert [sent["qty"] for sent in venue.sent if sent["side"] == "sell"] == [D("3")]
     assert venue.cancels == [order["broker_order_id"]]
+    assert [error["error_class"] for error in report["errors"]] == [
+        "KisMockFinalFillUnproven"
+    ]
 
-    order["filled"] = D("1")
+    proof_available = True
     await manager.run()
     sells = [sent for sent in venue.sent if sent["side"] == "sell"]
     assert [sent["qty"] for sent in sells] == [D("3"), D("2")]
