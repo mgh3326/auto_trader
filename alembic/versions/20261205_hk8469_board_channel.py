@@ -8,10 +8,11 @@ Additive: one nullable column on ``review.order_proposals``. NULL reads as
 while a ``board`` row exists so the channel record is never silently lost.
 """
 
-# expand-contract: contract-step 8469
 from __future__ import annotations
 
 from collections.abc import Sequence
+
+import sqlalchemy as sa
 
 from alembic import op
 
@@ -22,11 +23,16 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute("ALTER TABLE review.order_proposals ADD COLUMN approval_channel TEXT")
-    op.execute(
-        "ALTER TABLE review.order_proposals ADD CONSTRAINT "
-        "order_proposals_approval_channel CHECK ("
-        "approval_channel IS NULL OR approval_channel IN ('telegram','board'))"
+    op.add_column(
+        "order_proposals",
+        sa.Column("approval_channel", sa.Text(), nullable=True),
+        schema="review",
+    )
+    op.create_check_constraint(
+        "order_proposals_approval_channel",
+        "order_proposals",
+        "approval_channel IS NULL OR approval_channel IN ('telegram','board')",
+        schema="review",
     )
 
 
