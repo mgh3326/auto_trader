@@ -116,6 +116,7 @@ async def test_minute_becomes_due_at_close_plus_ten_seconds(http_read, monkeypat
     read, db, redis, candles, _ = http_read
     observed = OPEN + 4 * MINUTE + timedelta(seconds=10)
     monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    db.seed(1)
     db.seed(2)
     candles.inquire_minute_chart.return_value = pd.DataFrame()
 
@@ -134,7 +135,7 @@ async def test_old_real_gap_still_queues_and_reads_provider(http_read, monkeypat
     read, db, redis, candles, _ = http_read
     observed = OPEN + 12 * MINUTE + timedelta(seconds=11)
     monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
-    for offset in range(2, 12):
+    for offset in range(1, 12):
         db.seed(offset)
     candles.inquire_minute_chart.return_value = pd.DataFrame()
 

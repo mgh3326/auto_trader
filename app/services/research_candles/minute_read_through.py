@@ -337,7 +337,6 @@ async def read_latest_minutes(
         opens,
         min(closes, observed.replace(second=0, microsecond=0) + collector.BAR),
     )
-    start = max(opens, horizon_end - count * collector.BAR)
     closed_end = max(
         opens,
         min(
@@ -345,6 +344,7 @@ async def read_latest_minutes(
             (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0),
         ),
     )
+    start = max(opens, closed_end - count * collector.BAR)
     pending_minutes = max(0, (horizon_end - closed_end) // collector.BAR)
     result = await _read_range(
         db,
