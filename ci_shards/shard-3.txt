@@ -261,6 +261,12 @@ tests/services/brokers/toss/test_client.py
 tests/services/brokers/toss/test_minute_candles.py
 tests/services/brokers/toss/test_no_mutation_surface.py
 tests/services/buy_gate_ab_shadow/test_forecast_tag.py
+tests/services/candidate_outcomes/test_horizons.py
+tests/services/candidate_outcomes/test_paths.py
+tests/services/candidate_outcomes/test_readers_db.py
+tests/services/candidate_outcomes/test_records.py
+tests/services/candidate_outcomes/test_report.py
+tests/services/candidate_outcomes/test_rules.py
 tests/services/daily_candles/test_audit_no_other_consumer.py
 tests/services/daily_candles/test_crypto_venue_resolution.py
 tests/services/daily_candles/test_daily_candle_receipts_db.py
