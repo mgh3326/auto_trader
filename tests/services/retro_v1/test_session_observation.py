@@ -844,6 +844,8 @@ async def test_bar_queries_read_first_receipts_with_bound_parameters_only() -> N
     assert not is_first_receipt_batch("x-backfill-1")
     assert not is_first_receipt_batch("promote-1")
     assert is_first_receipt_batch("session-minutes-kr-1")
+    assert is_first_receipt_batch("ondemand-request-1-20261202T000000Z")
+    assert is_first_receipt_batch("readthrough-kr-20261202T000000Z")
 
 
 @pytest.mark.parametrize("market", so.MARKET_ORDER)
