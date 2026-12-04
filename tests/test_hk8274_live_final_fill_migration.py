@@ -76,7 +76,12 @@ def test_downgrade_refuses_while_rows_exist() -> None:
 
 def test_one_head_follows_the_live_forwarder() -> None:
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert script.get_heads() == [REVISION]
+    heads = script.get_heads()
+    assert len(heads) == 1, heads
+    # hk 8354 continues the chain from this revision; the link is still exact.
     assert script.get_revision(REVISION).down_revision == (
         "20261203_hk8219_kis_live_intent"
+    )
+    assert script.get_revision("20261204_hk8354_toss_live_intent").down_revision == (
+        REVISION
     )

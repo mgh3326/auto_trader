@@ -63,7 +63,7 @@ uv run python -m scripts.strategy_registry register \
 ## 등록된 전략 (테스트 픽스처, DB 쓰기 아님)
 
 - `TREND-TSMOM-v1`: Binance USD-M. 코드 SHA는 `app/services/brokers/binance/trend/constants.py`의 git blob ID다(`0a7dac2d4dccfb750ad16b7e25cddce600842f94`). 예산은 봉인 상수 `max_gross_notional_usdt`(240 USDT). 백테스트 근거는 TradingView 4h, 2 그룹(BTC·ETH), 거래 447, PF는 두 그룹 중 낮은 값 1.40, 사후 비용 순손익 272.9 USDT. 인샘플이며 가상 체결이다.
-- `level-plan-v1`: 코드 SHA는 `app/services/level_plans/rules.py`의 git blob ID(`4e923fbe31a58ef43ffdf22b0ed23b2b21fcbb44`). 백테스트 근거가 없으므로 기록하지 않았다. 시장 `us`는 레지스트리 시장 집합에 없어 제외했다.
+- `level-plan-v1`: 코드 SHA는 `app/services/level_plans/rules.py`의 git blob ID(`fa9035af5eb2fd8711186c47dc428824db8a7bc9`). 백테스트 근거가 없으므로 기록하지 않았다. 시장 `us`는 레지스트리 시장 집합에 있고(hk 8236), hk 8354 부터 정규장 `us` 레벨 플랜은 이 전략이 `live` 일 때만 `mock_only=false` 로 저장된다 — 운영자가 이 항목을 `live` 로 승격하려면 `scripts/strategy_registry.py` 대신 보드의 승인 경로(hk 8221)를 쓴다.
 
 픽스처의 코드 SHA는 테스트가 현재 파일 바이트와 대조한다. 파일이 바뀌면 테스트가 실패하며, 레지스트리 항목을 새 SHA로 다시 등록해야 한다.
 
