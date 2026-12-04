@@ -34,6 +34,7 @@ from app.services.level_plans.vocabulary import (
     MIN_TARGET_RETURN_CRYPTO,
     MIN_TARGET_RETURN_EQUITY,
     QUOTE_CURRENCY,
+    REGISTRY_LIVE_MARKETS,
     SUPPORT_ATR_FALLBACK,
     SWING_SPAN,
     SYMBOL_PATTERN,
@@ -118,6 +119,10 @@ class PlanRequest:
     #: buy board and no sell-board row holds it (hk 8005). Such a symbol is never
     #: a buy plan; it is recorded as ``watch``.
     scoring_excluded: str | None = None
+    #: hk 8354: the plan's strategy (``level_plan.<rule version>``) is ``live`` for
+    #: this market in the registry, read at build time. ``False`` is the default, so
+    #: a caller that does not read the registry plans a mock level.
+    strategy_live: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,13 +241,17 @@ def _mock_only(request: PlanRequest) -> bool:
     """A plan without an operator watchlist row is never live-eligible.
 
     The producer marks unlisted symbols, but the rule is enforced here too so a
-    direct caller cannot publish a live level for an operator-unselected
-    symbol. ``binance`` and ``us`` have no live-eligible path at all.
+    direct caller cannot publish a live level for an operator-unselected symbol.
+    ``binance`` has no live path at all. hk 8354: a US regular plan additionally
+    needs its plan strategy ``live`` for the US market in the registry — the
+    producer passes that answer (``strategy_live``) and an unreadable registry is
+    ``False``, so the plan is a mock level, never a guess.
     """
     return (
         request.watchlist is None
         or request.mock_unlisted
         or request.market in ALWAYS_MOCK_MARKETS
+        or (request.market in REGISTRY_LIVE_MARKETS and not request.strategy_live)
     )
 
 
@@ -589,7 +598,9 @@ def build_plan(request: PlanRequest) -> Plan:
     notional = quantity * buy_limit
     if request.watchlist is None or request.mock_unlisted:
         rationale.append("mock_unlisted_candidate")
-    if market in ALWAYS_MOCK_MARKETS:
+    if request.market in ALWAYS_MOCK_MARKETS or (
+        request.market in REGISTRY_LIVE_MARKETS and not request.strategy_live
+    ):
         rationale.append("mock_venue")
 
     return Plan(

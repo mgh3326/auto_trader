@@ -21,10 +21,28 @@ MARKETS: Final[tuple[str, ...]] = (
 EQUITY_MARKETS: Final[frozenset[str]] = frozenset({"kr", "kr_nxt", "us", "us_day"})
 CRYPTO_MARKETS: Final[frozenset[str]] = frozenset({"upbit", "binance"})
 #: Markets whose plans are never live-eligible: ``binance`` has no live account
-#: and no operator watchlist market exists for ``us`` yet (the registry names
-#: ``kr``, ``upbit``, ``binance`` and ``us_day`` only). A plan for these markets
-#: is always ``mock_only`` whatever the watchlist says.
-ALWAYS_MOCK_MARKETS: Final[frozenset[str]] = frozenset({"binance", "us"})
+#: and no live order path. A plan for these markets is always ``mock_only``
+#: whatever the watchlist or the registry says.
+ALWAYS_MOCK_MARKETS: Final[frozenset[str]] = frozenset({"binance"})
+
+#: Markets whose live eligibility additionally needs the plan strategy to be
+#: ``live`` for that market in the registry (hk 8354): the US regular session,
+#: whose plans the Toss live issuer acts on. ``kr``/``kr_nxt`` keep their own
+#: rule (a listed symbol is live-eligible; the KIS issuer re-checks the stage),
+#: and ``us_day`` plans stay mock-only.
+REGISTRY_LIVE_MARKETS: Final[frozenset[str]] = frozenset({"us"})
+
+#: The strategy id a level plan carries: the E1 issuer's ``RULE_PREFIX`` and the
+#: registry entry an operator promotes to ``live``. Defined here because the
+#: level-plan package cannot import the gateway (static guard) and the issuer
+#: imports this constant, so the string has one definition.
+PLAN_STRATEGY_PREFIX: Final = "level_plan."
+
+
+def plan_strategy(rule_version: str | None) -> str:
+    """The registry strategy id of a plan row's rule version."""
+    return f"{PLAN_STRATEGY_PREFIX}{rule_version or ''}"
+
 
 QUOTE_CURRENCY: Final[dict[str, str]] = {
     "kr": "KRW",

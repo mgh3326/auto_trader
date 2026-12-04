@@ -73,9 +73,9 @@ async def watchlist_bounds(
     """Watchlist rows for the plan market, or ``None`` when the view is absent.
 
     ``kr_nxt`` shares the ``kr`` rows; other markets read their own rows. A
-    market the registry does not name (``us``) yields an empty mapping, so
-    every covered US regular candidate is ``mock_only`` until the registry
-    names that market (documented in the contract).
+    market the registry does not name yields an empty mapping, so its covered
+    candidates stay ``mock_only`` (hk 8354: a listed ``us`` symbol is only
+    live-eligible when its plan strategy is also ``live`` in the registry).
     """
     present = (await db.execute(_WATCHLIST_PRESENT)).scalar_one()
     if not present:
@@ -108,6 +108,35 @@ async def watchlist_bounds(
         )
         for row in rows
     }
+
+
+#: The plan strategies of ``market`` that sit at stage ``live`` in the registry.
+#: hk 7454 may not be applied yet, and a missing view reads as "no live
+#: strategy" (mock) through the read's own failure, never as a guess.
+_LIVE_STRATEGIES = text(
+    """
+    SELECT strategy_id
+      FROM public.strategy_registry_current
+     WHERE stage = 'live' AND CAST(:market AS text) = ANY (markets)
+    """
+)
+
+
+async def live_strategy_ids(db: AsyncSession, market: str) -> frozenset[str]:
+    """The strategy ids the registry shows ``live`` for ``market`` (hk 8354).
+
+    Empty when the view is absent or the read fails: a plan is then a mock level,
+    which is the safe direction. The mapping markets are the registry's own
+    (``kr``, ``us``, ...), not the plan markets; a ``kr_nxt`` plan asks for ``kr``.
+    """
+    try:
+        live = await _rows(db, _LIVE_STRATEGIES, {"market": market})
+    except Exception as exc:  # noqa: BLE001 - an unreadable registry plans mock
+        logger.warning(
+            "level plan live strategies unreadable: error_class=%s", type(exc).__name__
+        )
+        return frozenset()
+    return frozenset(str(row.strategy_id) for row in live)
 
 
 _DAILY_PLAN_ROWS = text(

@@ -388,3 +388,48 @@ def test_atr_uses_true_range_including_gaps() -> None:
     assert ranges[0] == Decimal("2")
     # gap from 10 to 19/21 widens the second range beyond high - low.
     assert ranges[1] == Decimal("11")
+
+
+def test_us_plans_need_a_live_strategy_and_us_day_does_not() -> None:
+    bars = tuple(
+        Bar(
+            time=CUTOFF - timedelta(days=40 - index),
+            open=Decimal("100"),
+            high=Decimal("101"),
+            low=Decimal("99"),
+            close=Decimal("100") + Decimal(index) / Decimal("10"),
+            volume=Decimal("100"),
+        )
+        for index in range(40)
+    )
+    bound = WatchlistBound(
+        market="us",
+        symbol="AAPL",
+        budget_krw=Decimal("1500000"),
+        allowed_side="both",
+    )
+
+    def plan(**overrides):
+        request = dict(
+            market="us",
+            symbol="AAPL",
+            bars=bars,
+            cutoff=CUTOFF,
+            observed_at=CUTOFF,
+            expires_at=CUTOFF + timedelta(days=5),
+            watchlist=bound,
+            budget=Decimal("1000"),
+        )
+        request.update(overrides)
+        return rules.build_plan(_request(**request))
+
+    listed = plan()
+    assert listed.state == "active" and listed.mock_only is True
+    assert "mock_venue" in listed.rationale_codes
+    live = plan(strategy_live=True)
+    assert live.mock_only is False
+    assert "mock_venue" not in live.rationale_codes
+    # ``us_day`` keeps its own rule: live for a listed symbol, registry or not.
+    assert plan(market="us_day").mock_only is False
+    # An unlisted symbol is mock whatever the registry says.
+    assert plan(strategy_live=True, mock_unlisted=True).mock_only is True
