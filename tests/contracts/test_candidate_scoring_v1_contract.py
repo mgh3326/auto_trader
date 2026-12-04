@@ -21,6 +21,10 @@ from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers import candidate_scoring
 from app.routers.candidate_scoring import PATH, router
+from tests.services.candidate_scoring.upbit_add_on_fixture import (
+    build_upbit_run,
+    loss_cut,
+)
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts/candidate-scoring/v1"
 RUN_ID = UUID("11111111-1111-4111-8111-111111111111")
@@ -1057,3 +1061,51 @@ async def test_buy_rows_serve_row_kind_and_null_for_pre_hk8079_rows(scoring_http
         (legacy["symbol"], None),
     ]
     assert all("row_kind" not in row for row in body["boards"]["sell"])
+    # hk 8467: a run stored before add_on_plan existed reads it as null.
+    assert all("add_on_plan" not in row for row in payload["buy"] + payload["sell"])
+    assert [row["add_on_plan"] for row in body["boards"]["buy"]] == [None] * 3
+
+
+@pytest.mark.asyncio
+async def test_upbit_add_on_plans_match_contract_and_example(scoring_http, monkeypatch):
+    """The example is what the real builder serves for the Upbit fixture."""
+    client, db = scoring_http
+    _, payload = await build_upbit_run(
+        monkeypatch, loss_cuts=[loss_cut("KRW-SOL", "210000")]
+    )
+    db.market = "upbit"
+    db.payload = payload
+    db.plan = None
+    db.plan_symbol = "KRW-SOL"
+    example = yaml.safe_load(
+        (CONTRACT / "examples" / "upbit_add_on_plans.yaml").read_text()
+    )
+
+    for url, path in (
+        (RUN, ROUTES[1][1]),
+        (f"{RUN}/symbols/KRW-SOL", ROUTES[2][1]),
+    ):
+        response = await client.get("/mount" + url, headers=TOKEN)
+        assert response.status_code == 200
+        body = response.json()
+        validate(path, 200, body)
+        rows = [row for board in body["boards"].values() for row in board or []]
+        served = {
+            row["symbol"]: row["add_on_plan"]
+            for row in rows
+            if row.get("row_kind") == "add_on"
+        }
+        assert served == {symbol: example[symbol] for symbol in served}
+        assert all(
+            row["add_on_plan"] is None
+            for row in rows
+            if row.get("row_kind") != "add_on"
+        )
+        if url == RUN:
+            assert set(served) == set(example)
+            assert {plan["status"] for plan in served.values()} == {
+                "ready",
+                "held_by_weight",
+                "wait_quote_check",
+                "blocked_by_conflict",
+            }
