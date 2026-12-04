@@ -661,6 +661,22 @@ class IntentGateway:
                         )
                 elif revoked:
                     outcome = await persist_not_sent(Refusal.LOWER_GUARD_REFUSED)
+                elif (
+                    forwarded is not None
+                    and intent.venue == "nxt"
+                    and forwarded.accepted
+                    and forwarded.broker_order_id is not None
+                ):
+                    # hk 8288: an NXT forward is accepted only after the P2
+                    # journal ACK (order and branch numbers) was written.
+                    outcome = await self._persist_live_outcome(
+                        request,
+                        intent,
+                        child,
+                        state=ChildState.ACCEPTED,
+                        broker_order_id=forwarded.broker_order_id,
+                        result=_bounded_result(forwarded.result),
+                    )
                 elif forwarded is not None and (
                     forwarded.not_sent_reason in LIVE_NOT_SENT_REASONS
                     or forwarded.not_sent_reason == Refusal.PLAN_VERSION_STALE.value
