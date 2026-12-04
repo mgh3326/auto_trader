@@ -275,7 +275,9 @@ wipe-edit 그대로). 만료는 승인 카드를 원 위치에서 편집하고, 
 (`regular` 필수, 토스 데이마켓은 어휘에 없음, MARKET·replace·cancel 은 정규장 전용).
 hk 8463(2026-12-05 운영자 요청 "미국장 애프터 장 등에서 실전투자")으로 배포 값은
 `[pre, regular, post]` 이다. 코드 기본값은 그대로 `[regular]` 이고, 카드는 여전히 운영자가
-한 건씩 승인한다. #1248 실측: 프리 접수 정수 LIMIT DAY 는 정규장·애프터를 거쳐 08:50 KST 에 취소된다.
+한 건씩 승인한다. 🔴 자동승인(auto) 경로는 토스 US 정규장에서만 돈다: `dispatch_proposal` 은 세션이
+`regular`(또는 보호 청산 `exempt`)가 아니면 `toss_us_extended_session_manual_only` 로 수동 카드에 떨군다
+(재검증·브로커 호출 없음). #1248 실측: 프리 접수 정수 LIMIT DAY 는 정규장·애프터를 거쳐 08:50 KST 에 취소된다.
 
 - **모듈**: `app/services/order_proposals/approval_window.py`
   (`_resolve_toss_us_session`, `apply_toss_us_extended_order_shape`),
