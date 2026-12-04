@@ -739,12 +739,38 @@ async def _run_once(
             aborted_after_marker = True
             # Persist the no-send terminal here, at the transport fence, before
             # unwinding into the order layer's own cleanup awaits.
-            try:
-                aborted_event = await record_aborted_after_marker()
-            except Exception:  # noqa: BLE001 - retried below; the hook still refuses.
-                logger.warning("upbit_p1_abort_terminal_deferred key=%s", key)
+            aborted_event = await settle_abort_terminal()
             raise PreSendFreshnessError(("pilot_plan_expired",))
         entered_at = now()
+
+    async def settle_abort_terminal() -> dict | None:
+        """Write the no-send terminal and let it settle even under cancellation.
+
+        The write is shielded; a cancellation that arrives meanwhile waits for it
+        to finish (under the runner lock) and is then re-raised. One ordinary
+        failure is retried at once; a second leaves the leg reserved (never sent,
+        never resent) and is logged.
+        """
+        cancelled = False
+        event: dict | None = None
+        for attempt in range(2):
+            write = asyncio.ensure_future(record_aborted_after_marker())
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    cancelled = True
+                except Exception:  # noqa: BLE001 - read from the task below.
+                    pass
+            if not write.cancelled() and write.exception() is None:
+                event = write.result()
+                break
+            logger.warning(
+                "upbit_p1_abort_terminal_failed key=%s attempt=%d", key, attempt + 1
+            )
+        if cancelled:
+            raise asyncio.CancelledError
+        return event
 
     async def record_aborted_after_marker() -> dict:
         return await record(

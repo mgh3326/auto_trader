@@ -553,3 +553,101 @@ async def test_journal_accepts_the_abort_only_right_after_the_marker():
             await _journal_with(list(bound)).append(
                 "terminal", at=NOW, key="k", **fields
             )
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_the_abort_write_waits_for_it(live_env, monkeypatch):
+    import asyncio
+
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+    transport = []
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        await kwargs["pre_send_hook"]()
+        transport.append(kwargs)
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original = journal.append
+    writing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def append(kind, *, at, **fields):
+        if kind == "terminal" and fields.get("state") == pilot.ABORTED_AFTER_MARKER:
+            writing.set()
+            await release.wait()
+        event = await original(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        return event
+
+    journal.append = append
+    run = asyncio.ensure_future(
+        pilot.run_once(
+            journal,
+            account="account",
+            confirm=True,
+            level_plan_id=77,
+            plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+        )
+    )
+    await writing.wait()
+    run.cancel()
+    await asyncio.sleep(0)
+    assert not run.done()  # still waiting for the terminal write to settle
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert transport == []
+    last = (await journal.events())[-1]
+    assert (last["kind"], last["state"]) == ("terminal", pilot.ABORTED_AFTER_MARKER)
+
+
+@pytest.mark.asyncio
+async def test_one_failed_abort_write_is_retried_inside_the_hook(live_env, monkeypatch):
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+    seen = []
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        try:
+            await kwargs["pre_send_hook"]()
+        except Exception:
+            seen.append((await journal.events())[-1].get("state"))
+            return {"success": False}
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original = journal.append
+    failures = [1]
+
+    async def append(kind, *, at, **fields):
+        if kind == "terminal" and failures:
+            failures.pop()
+            raise ConnectionError
+        event = await original(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        return event
+
+    journal.append = append
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+    )
+    assert seen == [pilot.ABORTED_AFTER_MARKER]
+    assert result["state"] == pilot.ABORTED_AFTER_MARKER
