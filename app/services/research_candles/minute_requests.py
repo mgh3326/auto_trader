@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.symbol import to_db_symbol
+from app.services.collection_usage import record_minute_request_event
 from app.services.market_events.session_calendar import (
     is_trading_session,
     regular_session_bounds,
@@ -197,6 +198,14 @@ class RequestStore:
             return RequestStatus(key=key, state="expired")
         return RequestRecord.model_validate_json(raw).status()
 
+    async def _observe_submit(self, record: RequestRecord) -> None:
+        await record_minute_request_event(
+            self.redis,
+            record.key.market,
+            record.requested_at.astimezone(UTC),
+            "unsupported" if record.state == "unsupported" else "count",
+        )
+
     async def submit(
         self,
         key: RequestKey,
@@ -215,6 +224,7 @@ class RequestStore:
             if await self.redis.set(
                 key.storage_key, record.model_dump_json(), nx=True, ex=TTL_SECONDS
             ):
+                await self._observe_submit(record)
                 return RequestSubmission(record.status(), created=True)
             raw = await self.redis.get(key.storage_key)
             if raw is None:
@@ -228,6 +238,7 @@ class RequestStore:
                 and newest_missing > existing.last_bar_time
             ):
                 if await self._replace(existing, record):
+                    await self._observe_submit(record)
                     return RequestSubmission(record.status(), created=True)
                 continue
             return RequestSubmission(existing.status(), created=False)
@@ -293,7 +304,7 @@ class RequestStore:
         first: datetime | None = None,
         last: datetime | None = None,
     ) -> None:
-        await self._replace(
+        updated = await self._replace(
             claimed,
             claimed.model_copy(
                 update={
@@ -305,3 +316,12 @@ class RequestStore:
                 }
             ),
         )
+        if updated:
+            now = datetime.now(UTC)
+            await record_minute_request_event(
+                self.redis,
+                claimed.key.market,
+                now,
+                "filled" if first is not None else "failed",
+                elapsed=now - claimed.requested_at,
+            )
