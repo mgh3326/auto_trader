@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.services import upbit_execution_pilot as pilot
+from app.services.upbit_execution_pilot_journal import Journal
 from scripts import upbit_execution_pilot as cli
 from tests.services.test_upbit_execution_pilot import NOW, FakeJournal
 
@@ -354,7 +355,7 @@ async def test_plan_expiring_before_the_claim_writes_and_sends_nothing(
 
 
 @pytest.mark.asyncio
-async def test_plan_expiring_before_the_send_is_not_sent(live_env, monkeypatch):
+async def test_plan_expiring_during_the_preview_writes_no_claim(live_env, monkeypatch):
     from app.mcp_server.tooling import order_execution
 
     current = [NOW]
@@ -371,6 +372,7 @@ async def test_plan_expiring_before_the_send_is_not_sent(live_env, monkeypatch):
 
     monkeypatch.setattr(order_execution, "_place_order_impl", place)
     journal = await _journal()
+    before = list(await journal.events())
     result = await pilot.run_once(
         journal,
         account="account",
@@ -378,11 +380,125 @@ async def test_plan_expiring_before_the_send_is_not_sent(live_env, monkeypatch):
         level_plan_id=77,
         plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
     )
+    assert result == {"state": "level_plan_refused", "reason": "plan_expired"}
+    assert await journal.events() == before
     assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_plan_expiring_while_the_send_marker_commits_never_sends(
+    live_env, monkeypatch
+):
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+    transport = []
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        try:
+            await kwargs["pre_send_hook"]()
+        except Exception:
+            return {"success": False, "error": "pre_send_refused"}
+        transport.append(kwargs)
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original = journal.append
+
+    async def append(kind, *, at, **fields):
+        event = await original(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        return event
+
+    journal.append = append
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+    )
+    assert transport == []
     assert (result["kind"], result["state"], result["reason"]) == (
         "terminal",
-        "not_sent",
+        pilot.ABORTED_AFTER_MARKER,
         "plan_expired",
     )
     kinds = [row["kind"] for row in await journal.events()]
-    assert "send_entered" not in kinds
+    assert kinds[-3:] == ["claim", "send_entered", "terminal"]
+
+
+class _FakeSession:
+    def __init__(self, events):
+        self.events = events
+
+    def begin(self):
+        session = self
+
+        class _Tx:
+            async def __aenter__(self):
+                return session
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Tx()
+
+    async def execute(self, statement, params=None):
+        if "INSERT INTO" in str(statement):
+            import json
+
+            self.events.append(json.loads(params["event"]))
+
+    async def scalar(self, statement, params=None):
+        return False
+
+    async def scalars(self, statement, params=None):
+        return [e for e in self.events if e.get("key") == params["key"]]
+
+
+def _journal_with(events):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def sessions():
+        yield _FakeSession(events)
+
+    return Journal(sessions=sessions)
+
+
+def _abort():
+    return {
+        "state": pilot.ABORTED_AFTER_MARKER,
+        "quantity": "0",
+        "reason": "plan_expired",
+    }
+
+
+@pytest.mark.asyncio
+async def test_journal_accepts_the_abort_only_right_after_the_marker():
+    from app.services.upbit_execution_pilot_journal import PilotTransitionRefused
+
+    claim = {"kind": "claim", "key": "k"}
+    marker = {"kind": "send_entered", "key": "k"}
+    ok = _journal_with([claim, marker])
+    event = await ok.append("terminal", at=NOW, key="k", **_abort())
+    assert event["state"] == pilot.ABORTED_AFTER_MARKER
+
+    for bound, fields in (
+        ([claim], _abort()),
+        ([claim, marker, {"kind": "submitted", "key": "k"}], _abort()),
+        ([claim, marker], {**_abort(), "reason": "other"}),
+        ([claim, marker], {**_abort(), "quantity": "0.1"}),
+    ):
+        with pytest.raises(
+            PilotTransitionRefused, match="pilot_abort_not_after_marker"
+        ):
+            await _journal_with(list(bound)).append(
+                "terminal", at=NOW, key="k", **fields
+            )

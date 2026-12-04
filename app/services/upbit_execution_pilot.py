@@ -40,6 +40,14 @@ HOLD = timedelta(minutes=15)
 REST = timedelta(seconds=60)
 #: hk 8442: the level plan market whose live plans may pick the P1 entry market.
 PLAN_MARKET = "upbit"
+#: hk 8442: the terminal state of a plan buy whose send marker committed but whose
+#: pre-send hook then refused (the plan expired), so the transport never started.
+ABORTED_AFTER_MARKER = "not_sent_after_marker"
+
+
+def plan_expired(pick: LevelPlanPick | None) -> bool:
+    """A plan without a known expiry, or past it, is expired (hk 8442)."""
+    return pick is None or pick.valid_until is None or now() >= pick.valid_until
 
 
 def assert_limits() -> None:
@@ -673,6 +681,9 @@ async def _run_once(
             reason=lower_refusal(preview, "approval_preview_refused"),
         )
     await fence(submit=True)
+    if plan_entry and plan_expired(pick):
+        # hk 8442: the plan expired during the reads above; no claim is written.
+        return {"state": "level_plan_refused", "reason": "plan_expired"}
     plan_fields: dict[str, Any] = (
         {
             **pick.claim_tag(),
@@ -697,16 +708,19 @@ async def _run_once(
     )
     entered_at: datetime | None = None
     refusal = "lower_order_guard"
+    # hk 8442: set when the plan expired while the send marker was committing.
+    # The hook then raises before returning, so the transport never starts (B29).
+    aborted_after_marker = False
 
     async def submit_fence() -> None:
-        nonlocal entered_at, refusal
+        nonlocal entered_at, refusal, aborted_after_marker
         try:
             await verify_inventory(quantity, price)
         except ValueError as exc:
             refusal = str(exc)
             raise PreSendFreshnessError(("pilot_inventory_or_price",)) from None
         await fence(submit=True)
-        if plan_entry and (pick.valid_until is None or now() >= pick.valid_until):
+        if plan_entry and plan_expired(pick):
             # hk 8442: the plan expired between its read and this send.
             refusal = "plan_expired"
             raise PreSendFreshnessError(("pilot_plan_expired",))
@@ -718,12 +732,27 @@ async def _run_once(
         ):
             raise PreSendFreshnessError(("pilot_send_fence_closed",))
         await record("send_entered", key=key, signal_id=signal)
+        if plan_entry and plan_expired(pick):
+            aborted_after_marker = True
+            raise PreSendFreshnessError(("pilot_plan_expired",))
         entered_at = now()
+
+    async def record_aborted_after_marker() -> dict:
+        return await record(
+            "terminal",
+            key=key,
+            signal_id=signal,
+            state=ABORTED_AFTER_MARKER,
+            quantity="0",
+            reason="plan_expired",
+        )
 
     try:
         result = await _place_order_impl(
             **args, dry_run=False, approval_hash=approval, pre_send_hook=submit_fence
         )
+        if aborted_after_marker:
+            return await record_aborted_after_marker()
         if entered_at is None:
             return await record(
                 "terminal",
@@ -751,6 +780,8 @@ async def _run_once(
             signal_id=signal,
         )
     except Exception as exc:  # noqa: BLE001 - The committed claim prevents retry.
+        if aborted_after_marker:
+            return await record_aborted_after_marker()
         if entered_at is None:
             return await record(
                 "terminal",

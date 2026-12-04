@@ -2156,7 +2156,7 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 - hk 8442 레벨 플랜 진입: `run-once --level-plan-id <id>`는 `pilot_safety.level_plan_pick`
   으로 `upbit` 라이브 배치의 최신 플랜을 읽어(SELECT 하나) 새 매수의 마켓을 정한다.
   마켓은 KRW-BTC·KRW-ETH만, 활성·매수·라이브(`mock_only=false`)·미만료여야 하며 아니면
-  새 진입만 막고 `level_plan_refused`와 닫힌 사유를 돌려준다(플랜을 읽지 못하면 `plan_unreadable`). 플랜 만료는 진입 claim 직전과 송신 직전 훅에서 다시 확인하며, 송신 직전에 만료됐으면 `not_sent`/`plan_expired`로 종결한다. 거부 자체는 아무것도 쓰지
+  새 진입만 막고 `level_plan_refused`와 닫힌 사유를 돌려준다(플랜을 읽지 못하면 `plan_unreadable`). 플랜 만료는 진입 판단 때, claim 직전 마지막 fence 뒤, 송신 직전 훅의 fence 뒤, 송신 진입 기록 커밋 직후에 다시 확인한다. claim 전이면 쓰지 않고, 송신 진입 기록 전이면 `not_sent`/`plan_expired`로, 송신 진입 기록 직후면 훅이 반환하기 전에 거부해 전송이 시작되지 않으므로 `not_sent_after_marker`/`plan_expired`(수량 0)로 종결한다. 저널은 이 종결을 claim과 송신 진입 기록만 있는 레그에서만 받는다. 거부 자체는 아무것도 쓰지
   않으며, 미해결 claim 복구와 열린 매수의 청산·인계는 플랜과 무관하게 그대로 진행한다. 새 진입은 최우선
   매도호가가 플랜 `buy_limit_price` 이하일 때만 보낸다(플랜 자체의 `ask_at_or_below`
   트리거; 모든 가격 방식이 매도호가 이하라 주문가도 플랜 지정가 이하). 조건이 맞지 않으면
