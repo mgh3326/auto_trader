@@ -354,6 +354,11 @@ def test_a_reduce_version_returns_one_intent_per_leg(world: World) -> None:  # n
         ("incomplete_balance", "position_unproven"),
         ("balance_error", "position_unproven"),
         ("in_flight", "sellable_unproven"),
+        ("concurrent_claim", "sellable_unproven"),
+        ("stale_reservations", None),
+        ("linked_claim", None),
+        ("unsent_amend", None),
+        ("null_fill", None),
         ("open_orders", "sellable_unproven"),
         ("incomplete_order", "sellable_unproven"),
         ("protection", "sellable_unproven"),
@@ -366,7 +371,7 @@ def test_reduce_resolves_omitted_quantities(
     failure: str | None,
     reason: str | None,
 ) -> None:
-    row = reduce_row(symbol="234567")
+    row = reduce_row(symbol="234567", quantity=HELD)
     world.table.rows[row.plan_id] = row
     balance = AsyncMock(
         return_value={
@@ -385,24 +390,60 @@ def test_reduce_resolves_omitted_quantities(
             if model.__name__ == "ExecutionChildRequest":
                 if failure == "in_flight":
                     raise OSError
-                return [11]
+                if failure == "concurrent_claim" and not balance.await_count:
+                    return []
+                child = SimpleNamespace(
+                    idempotency_key="claim",
+                    action="amend" if failure == "unsent_amend" else "submit",
+                    result={"error_code": "kis_mock_modify_unavailable"}
+                    if failure == "unsent_amend"
+                    else None,
+                    state="uncertain",
+                    quantity=11,
+                    created_at=NOW - timedelta(days=1)
+                    if failure == "stale_reservations"
+                    else NOW,
+                    finished_at=None,
+                    broker_order_id=None,
+                )
+                return [child]
             if failure == "open_orders":
                 raise OSError
+            detail = {"attributed_fill_qty": 10}
+            state = "fill"
+            if failure == "incomplete_order":
+                detail = {}
+            if failure == "null_fill":
+                state = "anomaly"
+                detail = {
+                    "reason_code": "holdings_snapshot_missing",
+                    "attributed_fill_qty": None,
+                }
+            if failure == "stale_reservations":
+                state = "stale"
             return [
                 SimpleNamespace(
-                    lifecycle_state="fill",
+                    id=1,
+                    order_no="order",
+                    correlation_id="intent-gateway:claim"
+                    if failure == "linked_claim"
+                    else None,
+                    trade_date=NOW - timedelta(days=1)
+                    if failure == "stale_reservations"
+                    else NOW,
+                    lifecycle_state=state,
                     quantity=30,
-                    last_reconcile_detail=(
-                        {}
-                        if failure == "incomplete_order"
-                        else {"attributed_fill_qty": 10}
-                    ),
+                    last_reconcile_detail=detail,
                 )
             ]
 
-        yield SimpleNamespace(scalars=scalars)
+        async def read_rows(statement):
+            rows = await scalars(statement)
+            return SimpleNamespace(all=lambda: rows)
 
-    resolver = KisMockReduceQuantityReader(session)
+        yield SimpleNamespace(scalars=read_rows)
+
+    resolver = KisMockReduceQuantityReader(session, clock=lambda: NOW)
     protected = AsyncMock(
         return_value=HELD + 1 if failure == "excess_protection" else 7,
         side_effect=OSError if failure == "protection" else None,
@@ -420,7 +461,7 @@ def test_reduce_resolves_omitted_quantities(
                     "venue": "KRX",
                     "observed_at": NOW.isoformat(),
                     "best_bid": TARGET,
-                    "bid_depth": PLANNED,
+                    "bid_depth": HELD,
                 },
             }
         ],
@@ -435,7 +476,13 @@ def test_reduce_resolves_omitted_quantities(
         return
 
     assert entry["status"] == "issued"
-    assert entry["max_quantity"] == HELD - 20 - 11 - 7
+    reserved = {
+        "stale_reservations": 0,
+        "linked_claim": 20,
+        "unsent_amend": 20,
+        "null_fill": 41,
+    }.get(failure, 31)
+    assert entry["max_quantity"] == HELD - reserved - 7
     assert (
         world.store.intents[next(iter(world.store.intents))].position_at_authorization
         == HELD

@@ -44,8 +44,12 @@ from typing import Any, Final, Protocol
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import KST, now_kst
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
 from app.models.review import KISMockOrderLedger
+from app.services.execution_intent_gateway.kis_mock_forwarder import (
+    order_correlation_id,
+)
 from app.services.execution_intent_gateway.level_plan_funding import (
     AccountLockBusy,
     AccountLockLost,
@@ -247,22 +251,20 @@ def _whole_shares(raw: object) -> int:
 class KisMockReduceQuantityReader:
     """Read the configured mock account's holding and outstanding sell reservations."""
 
-    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: Callable[[], AsyncSession],
+        *,
+        clock: Callable[[], datetime] = now_kst,
+    ) -> None:
         self._session_factory = session_factory
+        self._clock = clock
 
     async def __call__(
         self, symbol: str, position: int | None, sellable: int | None
     ) -> tuple[int, int]:
-        reserved = 0
-        if sellable is None:
-            # Read claims before the ledger and reservations before the balance.
-            # A send settling during these reads can leave an extra reservation.
-            try:
-                async with self._session_factory() as session:
-                    reserved = await self.in_flight_sells(session, symbol)
-                    reserved += await self.open_sells(session, symbol)
-            except Exception as exc:  # noqa: BLE001 - unknown reservations refuse issuance
-                raise LevelPlanRefused("sellable_unproven") from exc
+        now = self._clock()
+        before = await self._reservations(symbol, now) if sellable is None else {}
 
         if position is None:
             try:
@@ -275,62 +277,118 @@ class KisMockReduceQuantityReader:
 
         try:
             protected = _whole_shares(await self.protected_quantity(symbol, position))
-        except Exception as exc:  # noqa: BLE001 - unknown reservations refuse issuance
+        except Exception as exc:  # noqa: BLE001 - unknown protection refuses issuance
             raise LevelPlanRefused("sellable_unproven") from exc
         if protected > position:
             raise LevelPlanRefused("protected_exceeds_position")
-        return position, max(0, position - reserved - protected)
 
-    async def in_flight_sells(self, session: AsyncSession, symbol: str) -> int:
+        # Compare reservation identities and quantities across the balance read.
+        # Equal totals alone could hide a new claim replacing a filled order.
+        if before != await self._reservations(symbol, now):
+            raise LevelPlanRefused("sellable_unproven")
+        return position, max(0, position - sum(before.values()) - protected)
+
+    async def _reservations(
+        self, symbol: str, now: datetime
+    ) -> dict[tuple[str, int | str], int]:
+        try:
+            return await self._read_reservations(symbol, now)
+        except Exception as exc:  # noqa: BLE001 - unknown reservations refuse issuance
+            raise LevelPlanRefused("sellable_unproven") from exc
+
+    async def _read_reservations(
+        self, symbol: str, now: datetime
+    ) -> dict[tuple[str, int | str], int]:
         child = ExecutionChildRequest
         intent = ExecutionIntent
-        quantities = await session.scalars(
-            select(child.quantity)
-            .join(intent, child.intent_id == intent.id)
-            .where(
-                intent.account == "kis_mock",
-                intent.side == "sell",
-                intent.symbol == symbol,
-                child.action.in_(("submit", "amend")),
-                child.state.in_(("sending", "uncertain")),
-            )
-        )
-        return sum(_whole_shares(quantity) for quantity in quantities)
-
-    async def open_sells(self, session: AsyncSession, symbol: str) -> int:
         ledger = KISMockOrderLedger
-        orders = await session.scalars(
-            select(ledger).where(
-                ledger.symbol == symbol,
-                ledger.side == "sell",
-                ledger.instrument_type == "equity_kr",
-                ledger.lifecycle_state.not_in(
-                    ("planned", "previewed", "failed", "reconciled", "expired")
-                ),
-            )
-        )
-        remaining = 0
+        today = now.astimezone(KST).date()
+        async with self._session_factory() as session:
+            # Read claims first so a transition to the ledger remains covered.
+            claims = (
+                await session.scalars(
+                    select(child)
+                    .join(intent, child.intent_id == intent.id)
+                    .where(
+                        intent.account == "kis_mock",
+                        intent.side == "sell",
+                        intent.symbol == symbol,
+                        child.action.in_(("submit", "amend")),
+                        child.state.in_(("sending", "uncertain", "accepted")),
+                    )
+                )
+            ).all()
+            orders = (
+                await session.scalars(
+                    select(ledger).where(
+                        ledger.symbol == symbol,
+                        ledger.side == "sell",
+                        ledger.instrument_type == "equity_kr",
+                        ledger.lifecycle_state.not_in(
+                            ("planned", "previewed", "failed")
+                        ),
+                    )
+                )
+            ).all()
+
+        reservations: dict[tuple[str, int | str], int] = {}
+        linked_orders: dict[str, set[str]] = {}
         for order in orders:
-            detail = order.last_reconcile_detail
-            if detail is None:
-                detail = {}
-            if not isinstance(detail, dict):
-                raise ValueError("invalid KIS mock order evidence")
-            if ledger_row_settled(order.lifecycle_state, detail):
-                continue
+            if order.trade_date.astimezone(KST).date() < today:
+                continue  # A KR mock DAY order cannot carry into a later KST date.
+            reservations["ledger", order.id] = self._order_remaining(order)
+            if order.correlation_id and order.order_no:
+                linked_orders.setdefault(order.correlation_id, set()).add(
+                    order.order_no
+                )
+
+        for claim in claims:
+            # An unresolved send may still reach the broker. An acknowledged or
+            # uncertain DAY order from an earlier date can no longer be working.
             if (
-                order.lifecycle_state == "fill"
-                and detail.get("reason_code") == "fill_detected"
+                claim.state != "sending"
+                and (claim.finished_at or claim.created_at).astimezone(KST).date()
+                < today
             ):
                 continue
-            quantity = _whole_shares(order.quantity)
-            # A fill row without a full-fill marker needs an observed cumulative fill.
-            default_filled = None if order.lifecycle_state == "fill" else 0
-            filled = _whole_shares(detail.get("attributed_fill_qty", default_filled))
-            if filled > quantity:
-                raise ValueError("KIS mock fill exceeds order quantity")
-            remaining += quantity - filled
-        return remaining
+            if (
+                claim.action == "amend"
+                and claim.state == "uncertain"
+                and claim.broker_order_id is None
+                and (claim.result or {}).get("error_code")
+                == "kis_mock_modify_unavailable"
+            ):
+                continue
+            linked = linked_orders.get(order_correlation_id(claim.idempotency_key))
+            covered = linked and (
+                claim.broker_order_id is None or claim.broker_order_id in linked
+            )
+            reservations["claim", claim.idempotency_key] = (
+                0 if covered else _whole_shares(claim.quantity)
+            )
+        return reservations
+
+    @staticmethod
+    def _order_remaining(order: KISMockOrderLedger) -> int:
+        detail = order.last_reconcile_detail
+        if detail is None:
+            detail = {}
+        if not isinstance(detail, dict):
+            raise ValueError("invalid KIS mock order evidence")
+        if ledger_row_settled(order.lifecycle_state, detail) or (
+            order.lifecycle_state == "fill"
+            and detail.get("reason_code") == "fill_detected"
+        ):
+            return 0
+        quantity = _whole_shares(order.quantity)
+        raw_filled = detail.get("attributed_fill_qty")
+        if raw_filled is None and order.lifecycle_state != "fill":
+            # Null is an unobserved fill; the whole possibly-open order is reserved.
+            return quantity
+        filled = _whole_shares(raw_filled)
+        if filled > quantity:
+            raise ValueError("KIS mock fill exceeds order quantity")
+        return quantity - filled
 
     async def protected_quantity(self, symbol: str, position: int) -> Decimal:
         from app.services.protected_quantity_service import headroom_for_observation
