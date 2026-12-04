@@ -22,13 +22,17 @@ version check, the call into :func:`issue_level_plan_intents` and the answer.
   ``refused / session_closed`` or ``calendar_unknown``: nothing is issued.
 * **The account is the server's.** The body cannot name one. The account is chosen
   from the stored plan row: a row whose ``account_type`` is ``live`` is issued for
-  ``kis_live`` (hk 8352, when the route carries live dependencies), every other row
-  for ``kis_mock`` exactly as before. The reference is derived from the configured
-  account of that kind, and an unconfigured account is
+  ``kis_live`` (hk 8352, when the route carries live dependencies) or, when its
+  market is ``us`` and the route carries the Toss dependencies, for ``toss_live``
+  (hk 8354); every other row for ``kis_mock`` exactly as before. The reference is
+  derived from the configured account of that kind, and an unconfigured account is
   ``refused / account_unassigned``. The ``kis_live`` path is the hk 8274 issuer
   unchanged: it issues only for a strategy the registry shows ``live`` for ``kr``,
   funds from the live account's orderable cash, never cancels a live order, and
-  refuses with the same closed codes.
+  refuses with the same closed codes. The ``toss_live`` path is that issuer's US
+  shape: registry market ``us``, the broker's cash in whole USD cents, the XNYS
+  regular session as the expiry bound, whole shares, and settlement only on
+  terminal Toss order detail that still equals the execution ledger.
 
 Nothing here sends an order. The issuer's one broker-facing act is the cancel it
 hands to the gateway for an order of its own that is still working.

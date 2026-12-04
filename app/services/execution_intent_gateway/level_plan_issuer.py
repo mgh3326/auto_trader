@@ -12,7 +12,10 @@ copy of the plan row; the row stays the source.
   issued before a newer version arrived still cannot send.
 * **Refused rows.** Anything that is not an active, v2-complete, mock, KRX
   regular-session buy with whole-won prices and a whole quantity is refused with
-  a closed code (:data:`REFUSAL_CODES`); nothing is stored.
+  a closed code (:data:`REFUSAL_CODES`); nothing is stored. The live accounts take
+  the same checks in their own shape (:class:`Scope`): ``kis_live`` keeps KRX and
+  whole won (hk 8274/8219), ``toss_live`` (hk 8354) reads the US regular session at
+  ``US`` with the plan's USD prices in whole cents and whole shares.
 * **An existing order is read before it is touched.** Earlier v3 intents of the
   same (account, symbol, venue) are reconciled from the E1 journal and the
   kis_mock ledger (``query.build_reconciliation``). Unknown → nothing issued,
