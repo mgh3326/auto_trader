@@ -21,6 +21,7 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -34,6 +35,7 @@ from app.services.brokers.alpaca.exceptions import (
 from app.services.brokers.alpaca.schemas import Order, OrderRequest
 from app.services.level_plan_mock_executor.adapter import VenueRules
 from app.services.level_plan_mock_executor.constants import VENUE_ALPACA_PAPER
+from app.services.level_plan_mock_executor.entry_ab import BAR_LENGTH, Bar
 from app.services.level_plan_mock_executor.journal import leg_of_client_order_id
 from app.services.level_plans import trigger_rules
 from app.services.market_events.session_calendar import regular_session_bounds
@@ -150,6 +152,32 @@ def _timestamp(value: object) -> datetime:
     if parsed.utcoffset() is None:
         raise ValueError("quote timestamp has no timezone")
     return parsed
+
+
+def _rfc3339(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _bar(raw: Any) -> Bar:
+    start = _timestamp(raw["t"])
+    if start.second or start.microsecond or start.minute % 5:
+        raise ValueError("bar start is not on a 5-minute boundary")
+    high, low, close = (positive(raw[key]) for key in ("h", "l", "c"))
+    if not low <= close <= high:
+        raise ValueError("bar prices are inconsistent")
+    return Bar(start, high, low, close)
+
+
+def _resting_target_above(
+    order: Order, price: Decimal, sibling_targets: frozenset[str]
+) -> bool:
+    """A journaled sibling-style target strictly above this buy limit (hk 8466)."""
+    return (
+        order.client_order_id in sibling_targets
+        and order.type == "limit"
+        and order.limit_price is not None
+        and order.limit_price > price
+    )
 
 
 def _in_quote_window(at: datetime) -> bool:
@@ -275,6 +303,39 @@ class AlpacaPaperLimitAdapter:
             self._authorized.pop(symbol, None)
         return quote
 
+    async def bars_5m(
+        self, symbol: str, *, start: datetime, end: datetime
+    ) -> list[Bar]:
+        """IEX 5-minute bars starting in ``[start, end]``, oldest first.
+
+        A partial page, an unaligned or disordered bar is an error: no signal may
+        be read from an incomplete session.
+        """
+        response = await self.data.get(
+            f"/v2/stocks/{symbol}/bars",
+            params={
+                "timeframe": f"{int(BAR_LENGTH.total_seconds() // 60)}Min",
+                "feed": QUOTE_FEED,
+                "adjustment": "raw",
+                "start": _rfc3339(start),
+                "end": _rfc3339(end),
+                "limit": 1000,
+            },
+        )
+        response.raise_for_status()
+        body = json.loads(response.text, parse_float=Decimal)
+        if body.get("symbol") != symbol:
+            raise ValueError("bars symbol mismatch")
+        if body.get("next_page_token"):
+            raise ValueError("bars page is incomplete")
+        bars = [_bar(raw) for raw in body.get("bars") or []]
+        starts = [bar.start for bar in bars]
+        if any(later <= earlier for earlier, later in pairwise(starts)):
+            raise ValueError("bars are not strictly ordered")
+        if any(not start <= value <= end for value in starts):
+            raise ValueError("bar outside the requested window")
+        return bars
+
     async def free_balance(self, asset: str) -> Decimal:
         """Buying power for ``CASH_USD``. Share counts are never read from the account:
         the executor sizes and exits only from its own journaled fills (ESC 742990)."""
@@ -303,13 +364,24 @@ class AlpacaPaperLimitAdapter:
         return None
 
     async def send_preflight(
-        self, symbol: str, side: str, qty: Decimal, price: Decimal, client_order_id: str
+        self,
+        symbol: str,
+        side: str,
+        qty: Decimal,
+        price: Decimal,
+        client_order_id: str,
+        *,
+        sibling_targets: frozenset[str] = frozenset(),
     ) -> str | None:
         """Typed no-POST refusal reason; ``None`` when the order may be sent.
 
         Targets are not quote-driven (they follow a proven fill), rest ``gtc`` and
         may be sent in any session; entries and stops need the authorizing quote,
         which is re-checked last, after every round trip below.
+
+        ``sibling_targets`` are client ids the entry A/B journal proves to be the
+        other entry style's targets; only such a resting sell priced strictly above
+        this buy does not trip the netting guard (design decision hk 8466).
         """
         try:
             require_enabled()
@@ -348,7 +420,10 @@ class AlpacaPaperLimitAdapter:
         if side == "buy":
             # Netting guard: a resting opposite-side order (another executor's short)
             # would be covered by this buy. Shares are never read from the account.
-            if await self._opposite_open_orders(symbol, side):
+            if any(
+                not _resting_target_above(order, price, sibling_targets)
+                for order in await self._opposite_open_orders(symbol, side)
+            ):
                 return "opposite_open_order"
             if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"

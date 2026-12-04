@@ -24,6 +24,7 @@ from app.services.level_plan_mock_executor import core
 from app.services.level_plan_mock_executor.adapter import VenueAdapter, VenueRules
 from app.services.level_plan_mock_executor.constants import (
     ARMS,
+    ENTRY_STYLES,
     FULL_SCORE,
     LOCKED_LIMITS,
     PLAN_ACCOUNT_KIS_MOCK,
@@ -304,7 +305,8 @@ class Executor:
         binance = self.adapter.venue == VENUE_BINANCE_SPOT_DEMO and self.arm is None
         if not binance and self.arm != FULL_SCORE:
             return []
-        current_labels = {None} if binance else set(ARMS)
+        # the entry A/B books (hk 8466) are run only by their own mode
+        current_labels = {None, *ENTRY_STYLES} if binance else {*ARMS, *ENTRY_STYLES}
         labels = {
             row.meta.get("arm")
             for row in rows
@@ -666,11 +668,7 @@ class Executor:
             ),
             self._cid(plan, action.leg, action.seq),
         )
-        style = (
-            core.order_style(plan.market, plan.symbol, plan.version)
-            if self.adapter.venue == VENUE_ALPACA_PAPER and action.leg == "entry"
-            else None
-        )
+        style = self._entry_style(plan, action.leg)
         row = None if self.dry_run else await self.recorder.get(cid)
         try:
             if row is not None and (
@@ -680,7 +678,7 @@ class Executor:
                 raise ValueError("journal_row_other_account")
             if row is None:
                 price, qty = await self._order_shape(plan, action)
-            elif style == "marketable":
+            elif self._reprices(style):
                 rules = await self._venue_rules(plan.symbol)
                 price, qty = rules.price_down(action.price), row.qty
             else:
@@ -805,6 +803,20 @@ class Executor:
         self._note(plan, action.leg, "placed", status=_leg_status(evidence), **note)
         return True
 
+    def _entry_style(self, plan: core.PlanView, leg: str) -> str | None:
+        """How an entry is priced (journaled as ``order_style``); ``None`` otherwise."""
+        if self.adapter.venue != VENUE_ALPACA_PAPER or leg != "entry":
+            return None
+        return core.order_style(plan.market, plan.symbol, plan.version)
+
+    def _reprices(self, style: str | None) -> bool:
+        """Whether a never-sent row takes the send-time price, not its own."""
+        return style == "marketable"
+
+    async def _preflight_options(self, plan: core.PlanView, side: str) -> dict:
+        """Extra inputs of the venue's ``send_preflight`` (none by default)."""
+        return {}
+
     async def _preflight(
         self,
         plan: core.PlanView,
@@ -817,7 +829,8 @@ class Executor:
         hook = getattr(self.adapter, "send_preflight", None)
         if hook is not None:
             try:
-                return await hook(plan.symbol, side, qty, price, cid)
+                options = await self._preflight_options(plan, side)
+                return await hook(plan.symbol, side, qty, price, cid, **options)
             except Exception as exc:
                 code = abort_status(exc)
                 if code is not None:
