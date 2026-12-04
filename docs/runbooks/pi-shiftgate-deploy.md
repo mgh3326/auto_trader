@@ -178,6 +178,8 @@ docker rm at-api at-mcp
 
 단계가 실패하면 거기서 멈추고 `shiftgate status` 와 컨테이너 표를 출력하며 `deployed-digest` 는 그대로다. **같은 명령을 다시 실행하면 이어진다**: 이미 그 digest 인 서비스·싱글턴은 건너뛰므로 보관된 이전 색 컨테이너와 `deployed-digest.previous` 가 보존되고(shiftgate 는 같은 digest 라도 비활성 색을 지우고 다시 만들기 때문에 건너뛰지 않으면 롤백 대상을 잃는다), 모두 확인된 뒤에만 마커가 갱신된다. 이미 전부 그 digest 이고 마커도 같으면 아무것도 하지 않는다. exit 3 이면 `shiftgate recover <service>` 를 먼저 한다(§5). `--allow-unverified REASON` 은 CI 증거만 면제하는 기록되는 우회이며 이미지 digest 고정은 그대로다:
 
+`AT_DESKTOP_SSH_HOST`를 설정하면 전진 배포가 Pi의 `deployed-digest`를 옮긴 직후 같은 digest를 SSH로 데스크톱에 전달한다. 완료된 `--rollback`도 Pi 마커를 옮긴 다음 동기화한다. SSH 단계는 최대 300초이며, 데스크톱은 먼저 digest 이미지를 pull하고 `~/at-run/deployed-digest`를 임시 파일에서 원자적으로 교체한다. 동기화 실패는 `desktop: <reason>`과 `/root/at-run/desktop-sync-status.json`(또는 `AT_RUN_DIR` 아래)의 digest, `ok`/`failed`, UTC 시각에 남지만 Pi 배포 성공이나 롤백을 실패로 바꾸지 않는다. 호스트 변수가 없으면 SSH를 호출하지 않으며, 실패한 경우 기존 데스크톱 타이머가 계속 대체 수단이다.
+
 ```bash
 /root/at-run/shiftgate-pi/deploy.sh --allow-unverified "<이유>" main
 ```
