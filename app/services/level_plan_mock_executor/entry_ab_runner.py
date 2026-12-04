@@ -18,6 +18,7 @@ from typing import Any
 from app.services.level_plan_mock_executor import core, entry_ab
 from app.services.level_plan_mock_executor.alpaca_adapter import ET
 from app.services.level_plan_mock_executor.constants import (
+    BAR_RETEST,
     ENTRY_AB_SYMBOLS,
     ENTRY_STYLES,
     LOCKED_LIMITS,
@@ -196,7 +197,7 @@ class EntryStyleBook(Executor):
         date = day.isoformat()
         if date in watches:
             watch = entry_ab.Watch.from_dict(watches[date])
-            entry_ab.resume(watch, now)
+            entry_ab.resume(watch, now)  # also after the close: gaps are replay
         else:
             watch = entry_ab.open_watch(date, open_, close, now)
 
@@ -212,10 +213,13 @@ class EntryStyleBook(Executor):
 
         if now >= close:
             if watch.not_fired is None and not watch.signals:
+                # the last bars of the session complete only after its close
                 bars = await self._bars(origin.symbol, open_, now)
                 if bars is not None:
                     done = entry_ab.completed_bars(bars, watch, now)
                     entry_ab.record_replay(self.arm, watch, line, done)
+                    if self.arm == BAR_RETEST:
+                        entry_ab.note_closes(watch, line, done)
                 entry_ab.close_watch(self.arm, watch, now)
                 await save()
             return self._hold(origin, watch.not_fired or "session_closed")
@@ -361,8 +365,6 @@ async def run_entry_ab(
             book.report.plans_read = len(plans)
             book.report.batch_id = None if batch is None else batch.get("batch_id")
         await _manage_exits(books, await first._journal_rows(), latest)
-        for book in books:
-            await book.close_watches()
         missing, sent = [], []
         for symbol in ENTRY_AB_SYMBOLS:
             plan = next((plan for plan in plans if plan.symbol == symbol), None)
@@ -377,6 +379,9 @@ async def run_entry_ab(
                     plan,
                 ):
                     sent.append((book, plan))
+        # sessions no evaluation closed (a superseded version, a missing plan)
+        for book in books:
+            await book.close_watches()
         # targets only after both styles decided on this pass
         for book, plan in sent:
             await book._guarded(

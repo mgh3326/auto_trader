@@ -43,6 +43,7 @@ __all__ = [
     "Watch",
     "close_watch",
     "completed_bars",
+    "note_closes",
     "not_fired_reason",
     "observe",
     "open_watch",
@@ -121,6 +122,9 @@ class Watch:
     first_run_at: datetime
     watch_since: datetime
     last_run_at: datetime
+    #: Last pass of the previous watch after a restart: bars that pass could not
+    #: yet see, up to ``watch_since``, completed unwatched (``None``: first watch).
+    unseen_after: datetime | None = None
     in_window_runs: int = 0
     fresh_quotes: int = 0
     stale_quotes: int = 0
@@ -147,6 +151,7 @@ class Watch:
             "first_run_at": self.first_run_at.isoformat(),
             "watch_since": self.watch_since.isoformat(),
             "last_run_at": self.last_run_at.isoformat(),
+            "unseen_after": _iso(self.unseen_after),
             "in_window_runs": self.in_window_runs,
             "fresh_quotes": self.fresh_quotes,
             "stale_quotes": self.stale_quotes,
@@ -172,6 +177,7 @@ class Watch:
             first_run_at=datetime.fromisoformat(data["first_run_at"]),
             watch_since=datetime.fromisoformat(data["watch_since"]),
             last_run_at=datetime.fromisoformat(data["last_run_at"]),
+            unseen_after=_dt(data.get("unseen_after")),
             in_window_runs=int(data["in_window_runs"]),
             fresh_quotes=int(data["fresh_quotes"]),
             stale_quotes=int(data["stale_quotes"]),
@@ -196,6 +202,7 @@ def open_watch(date: str, open_: datetime, close: datetime, now: datetime) -> Wa
 def resume(watch: Watch, now: datetime) -> None:
     """A later pass; a long silence starts a new watch and drops the baseline."""
     if now - watch.last_run_at > MAX_WATCH_GAP:
+        watch.unseen_after = watch.last_run_at
         watch.watch_since = now
         watch.last_ask = None
         watch.last_ask_at = None
@@ -241,10 +248,11 @@ def _add_replay(watch: Watch, at: datetime, basis: str) -> None:
 
 
 def record_replay(style: str, watch: Watch, line: Decimal, bars: list[Bar]) -> None:
-    """Signals that completed before the watch began (bar evidence, never sent)."""
+    """Signals that completed unwatched, before the watch began (never sent)."""
     previous: Bar | None = None
     for bar in bars:
-        if bar.end <= watch.watch_since:
+        unseen = watch.unseen_after is None or bar.end + BAR_SETTLE > watch.unseen_after
+        if bar.end <= watch.watch_since and unseen:
             if style == BAR_RETEST and bar.close > line:
                 _add_replay(watch, bar.end, "bar_close_above_before_watch")
             elif (
@@ -254,6 +262,17 @@ def record_replay(style: str, watch: Watch, line: Decimal, bars: list[Bar]) -> N
             ):
                 _add_replay(watch, bar.end, "bar_cross_before_watch")
         previous = bar
+
+
+def note_closes(watch: Watch, line: Decimal, bars: list[Bar]) -> None:
+    """Remember the bars that closed above the line while being watched."""
+    for bar in bars:
+        if (
+            bar.end > watch.watch_since
+            and bar.close > line
+            and bar.end not in watch.closes_above
+        ):
+            watch.closes_above.append(bar.end)
 
 
 def observe(
@@ -311,10 +330,7 @@ def _observe_retest(
     quote: trigger_rules.Quote | None,
     bars: list[Bar],
 ) -> Signal | None:
-    for bar in bars:
-        if bar.end > watch.watch_since and bar.close > line:
-            if bar.end not in watch.closes_above:
-                watch.closes_above.append(bar.end)
+    note_closes(watch, line, bars)
     used = {item.get("bar_end") for item in watch.signals}
 
     def window(at: datetime) -> datetime | None:
