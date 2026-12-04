@@ -275,6 +275,25 @@ def test_a_toss_row_issues_a_toss_live_us_intent_in_whole_cents() -> None:
     assert snapshot.level_plan_leg is None and snapshot.level_plan_delivery is None
 
 
+def test_a_fractional_quantity_is_refused() -> None:
+    # US shares are whole. A plan asking for 7.5 is refused, never rounded down
+    # into a smaller order than the plan's numbers.
+    with pytest.raises(LevelPlanRefused) as refused:
+        check_row(
+            toss_row(quantity=Decimal("7.5")), now=NOW_TOSS, account="toss_live"
+        )
+    assert refused.value.code == "quantity_not_whole"
+
+
+@pytest.mark.asyncio
+async def test_a_fractional_quantity_in_the_route_is_refused() -> None:
+    harness = Harness(toss_row(quantity=Decimal("7.5")))
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue()
+    assert refused.value.code == "quantity_not_whole"
+    assert harness.writer.stored == [] and harness.cash.reads == 0
+
+
 def test_a_sub_cent_price_is_refused_not_rounded() -> None:
     # $149.505 cannot be a whole cent: refuse, never round down into a cheaper order.
     with pytest.raises(LevelPlanRefused) as refused:

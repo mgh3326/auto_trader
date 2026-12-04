@@ -158,6 +158,63 @@ def test_one_share_exception_has_a_hard_per_share_ceiling():
     assert not accepts({**one, "limit_price_krw": 1_500_001})
 
 
+def toss_row(**changes):
+    """One live Toss US regular-session buy in whole USD cents."""
+    values = {
+        "account": "toss_live",
+        "venue": "us",
+        "plan_venue": "US",
+        "plan_session": "us_regular",
+        "max_quantity": 7,
+        "limit_price_krw": 14_950,
+        "max_notional_krw": 7 * 14_950,
+        "max_position_after": 7,
+        "invalidation_price_krw": 14_100,
+    }
+    values.update(changes)
+    return live_row(**values)
+
+
+def test_a_toss_live_us_buy_is_admitted_and_other_shapes_are_refused():
+    assert accepts(toss_row())
+    # Anything but the one US regular-session buy shape is refused.
+    for changes in (
+        {"venue": "krx", "plan_venue": "KRX", "plan_session": "krx_regular"},
+        {"plan_session": "us_pre"},
+        {"plan_venue": "KRX"},
+        {"level_plan_side": "reduce"},
+        {"level_plan_leg": "target"},
+        {"invalidation_price_krw": None},
+        {"invalidation_price_krw": 20_000},
+        {"min_position_after": 1},
+        {"max_notional_krw": 1},
+    ):
+        assert not accepts(toss_row(**changes)), changes
+
+
+def test_the_downgrade_refuses_while_a_toss_intent_exists():
+    assert "refusing downgrade with Toss live intents" in TOSS.DOWNGRADE_GUARD
+    assert "LOCK TABLE review.execution_child_requests, review.execution_intents" in (
+        TOSS.DOWNGRADE_GUARD
+    )
+
+
+def test_the_toss_upgrade_swaps_only_checks_and_the_guard():
+    joined = "\n".join((*TOSS.ALTER_DDL, *TOSS.GUARD_DDL))
+    for forbidden in (
+        "CREATE TABLE",
+        "ADD COLUMN",
+        "DROP COLUMN",
+        "DROP TABLE",
+        "GRANT ",
+        "CREATE SEQUENCE",
+    ):
+        assert forbidden not in joined
+    assert joined.count("ALTER TABLE review.execution_intents DROP CONSTRAINT") == 2
+    assert joined.count("ALTER TABLE review.execution_intents ADD CONSTRAINT") == 2
+    assert joined.count("CREATE OR REPLACE FUNCTION") == 1
+
+
 def test_child_guard_keeps_new_not_sent_reasons_account_scoped():
     # hk 8354 widens the guard's closed list to the Toss live gate; the newest
     # migration (and so the deployed DB) is what the code must agree with.
