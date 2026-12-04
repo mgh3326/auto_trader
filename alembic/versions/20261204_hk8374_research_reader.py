@@ -212,6 +212,95 @@ def _effective_login_holders(*, exclude_reader_login: bool) -> str:
     """
 
 
+def _unexpected_reader_acl() -> str:
+    table_values = ", ".join(
+        f"('{table.split('.', 1)[0]}', '{table.split('.', 1)[1]}')" for table in TABLES
+    )
+    reader_oid = f"(SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}')"
+    return f"""
+        EXISTS (
+            SELECT 1 FROM (
+                SELECT acl.grantee
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl
+                WHERE acl.grantee = {reader_oid}
+                  AND NOT (
+                      c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                      AND (n.nspname, c.relname) IN (VALUES {table_values})
+                      AND acl.privilege_type = 'SELECT'
+                      AND NOT acl.is_grantable
+                  )
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_attribute a
+                CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_namespace n
+                CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) acl
+                WHERE acl.grantee = {reader_oid}
+                  AND NOT (
+                      n.nspname IN ('public', 'research', 'review')
+                      AND acl.privilege_type = 'USAGE'
+                      AND NOT acl.is_grantable
+                  )
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_proc p
+                CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_default_acl d
+                CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_database d
+                CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_type t
+                CROSS JOIN LATERAL pg_catalog.aclexplode(t.typacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_language l
+                CROSS JOIN LATERAL pg_catalog.aclexplode(l.lanacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_largeobject_metadata l
+                CROSS JOIN LATERAL pg_catalog.aclexplode(l.lomacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_foreign_data_wrapper f
+                CROSS JOIN LATERAL pg_catalog.aclexplode(f.fdwacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_foreign_server s
+                CROSS JOIN LATERAL pg_catalog.aclexplode(s.srvacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_tablespace t
+                CROSS JOIN LATERAL pg_catalog.aclexplode(t.spcacl) acl
+                WHERE acl.grantee = {reader_oid}
+                UNION ALL
+                SELECT acl.grantee
+                FROM pg_catalog.pg_parameter_acl p
+                CROSS JOIN LATERAL pg_catalog.aclexplode(p.paracl) acl
+                WHERE acl.grantee = {reader_oid}
+            ) existing_acl
+        )
+    """
+
+
 def _acl(*, grant: bool) -> None:
     if grant:
         role_bootstrap = f"""
@@ -238,6 +327,9 @@ def _acl(*, grant: bool) -> None:
                        OR rolcreaterole OR rolreplication OR rolbypassrls)
             ) THEN
                 RAISE EXCEPTION '{ROLE} must be a NOLOGIN NOINHERIT unprivileged group';
+            END IF;
+            IF {_unexpected_reader_acl()} THEN
+                RAISE EXCEPTION '{ROLE} has pre-existing ACLs outside the approved read-only set';
             END IF;
             IF EXISTS (
                 SELECT 1 FROM pg_catalog.pg_auth_members m

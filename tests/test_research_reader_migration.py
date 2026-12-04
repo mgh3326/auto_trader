@@ -50,6 +50,17 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(
     assert "login.oid = membership.member" in upgrade_flat
     assert "reader.rolname <> 'at_research_reader'" in upgrade_flat
     assert "research_reader_login must not inherit or SET another role" in upgrade
+    assert "pg_catalog.aclexplode(c.relacl)" in upgrade
+    assert "pg_catalog.aclexplode(a.attacl)" in upgrade
+    assert "pg_catalog.aclexplode(p.proacl)" in upgrade
+    assert "pg_catalog.aclexplode(d.defaclacl)" in upgrade
+    assert "c.relkind IN ('r', 'p', 'v', 'm', 'f')" in upgrade
+    assert "acl.privilege_type = 'SELECT'" in upgrade
+    assert "NOT acl.is_grantable" in upgrade
+    assert "has pre-existing ACLs outside the approved read-only set" in upgrade
+    assert upgrade_flat.index("has pre-existing ACLs outside") < upgrade_flat.index(
+        "GRANT USAGE ON SCHEMA"
+    )
     assert upgrade_flat.index(
         "research_reader_login must not inherit or SET another role"
     ) < upgrade_flat.index("GRANT USAGE ON SCHEMA")
