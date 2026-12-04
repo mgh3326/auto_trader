@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, literal, or_, select
+from sqlalchemy import and_, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order_proposals import OrderProposal, OrderProposalRung
@@ -94,8 +94,35 @@ class TossLedgerIdempotencyConflict(Exception):
         )
 
 
+#: The transient markers an unproven broker-detail identity leaves behind
+#: (hk 8354). Cleared when a proven terminal commit replaces them; any other error
+#: text is preserved untouched.
+_UNPROVEN_IDENTITY_MARKERS = frozenset(
+    {
+        "evidence_order_id_mismatch",
+        "evidence_order_id_missing",
+        "evidence_order_id_mismatch_reopened",
+    }
+)
+
+
+def _is_unproven_identity_marker(error: Any) -> bool:
+    return isinstance(error, dict) and error.get("type") in _UNPROVEN_IDENTITY_MARKERS
+
+
 #: The statuses a reconcile pass still selects (mirrors ``list_open``).
 _OPEN_LEDGER_STATUSES = ("accepted", "pending", "partial")
+
+
+def _snapshot_order_expr():
+    """The stored snapshot's ``orderId``, blank normalized to NULL.
+
+    ``IS DISTINCT FROM`` then makes a blank id a mismatch and a missing key a
+    mismatch, in SQL, so a repair scan's ``LIMIT`` bounds candidates.
+    """
+    return func.nullif(
+        func.btrim(TossLiveOrderLedger.raw_response["orderId"].astext), ""
+    )
 
 
 class TossLiveOrderLedgerService:
@@ -371,10 +398,32 @@ class TossLiveOrderLedgerService:
             self._db.expunge(row)
         return candidates, anomalies
 
+    async def linked_rung_terminal_state(
+        self, row: TossLiveOrderLedger
+    ) -> str | None:
+        """The linked proposal rung's state when a *closed* rung owns this order.
+
+        Only a state outside ``_PROPOSAL_EVIDENCE_ACCEPTING_STATES`` means a prior
+        pass already projected a terminal outcome onto the rung (``cancelled``,
+        ``expired``, ``filled``, ``rejected``). ``None`` = no linked rung, or the
+        rung is still accepting evidence.
+        """
+        state, _reason = await self._terminal_rung_row(row)
+        if state is None or state in _PROPOSAL_EVIDENCE_ACCEPTING_STATES:
+            return None
+        return state
+
     async def _terminal_projection_match(
         self, row: TossLiveOrderLedger
     ) -> tuple[bool, str | None]:
-        """Accept only one broker/correlation-consistent rung for repair.
+        """Whether the linked rung still accepts evidence (repair candidates)."""
+        state, reason = await self._terminal_rung_row(row)
+        return state in _PROPOSAL_EVIDENCE_ACCEPTING_STATES, reason
+
+    async def _terminal_rung_row(
+        self, row: TossLiveOrderLedger
+    ) -> tuple[str | None, str | None]:
+        """The single broker/correlation-consistent rung for this order.
 
         A terminal ledger row may be linked to legacy duplicated correlations.
         Projection repair must never pick an arbitrary rung: a present evidence
@@ -440,9 +489,7 @@ class TossLiveOrderLedgerService:
         if len(intersection) > 1:
             return False, "proposal_evidence_ambiguous"
         rung_id = next(iter(intersection))
-        return next(match.state for match in matches if match.id == rung_id) in (
-            _PROPOSAL_EVIDENCE_ACCEPTING_STATES
-        ), None
+        return next(match.state for match in matches if match.id == rung_id), None
 
     async def update_reconcile_outcome(
         self,
@@ -509,6 +556,18 @@ class TossLiveOrderLedgerService:
 
         if raw_response is not None:
             row.raw_response = raw_response
+        # hk 8354: a proven terminal commit ends the identity problem it replaced.
+        # ``last_reconcile_error`` gates the order-proposals interlock
+        # (``_is_normal_toss_full_fill_reconciled`` rejects any non-NULL error), so a
+        # stale mismatch marker would freeze auto submission for the whole session.
+        # Only *these* markers are cleared, and the repair history is preserved
+        # under its own key.
+        if _is_unproven_identity_marker(row.last_reconcile_error):
+            history = dict(row.last_reconcile_error or {})
+            row.last_reconcile_error = None
+            prior = dict(raw_response or row.raw_response or {})
+            prior.setdefault("_identity_repair", {})["cleared_marker"] = history
+            row.raw_response = prior
         row.reconciled_at = datetime.now(UTC)
         await self._db.commit()
 
@@ -561,6 +620,9 @@ class TossLiveOrderLedgerService:
         those rows so an operator-directed refresh can clear them; it never
         writes.
         """
+        # 🔴 The identity test is SQL, so ``limit`` bounds *candidates*, not the
+        # newest 100 rows: a mismatched row 101 behind 100 matching ones would
+        # otherwise be invisible to every run.
         stmt = (
             select(TossLiveOrderLedger)
             .where(
@@ -569,6 +631,10 @@ class TossLiveOrderLedgerService:
                 # A row still open is refetched by the next pass anyway; only a
                 # closed row needs the lever.
                 TossLiveOrderLedger.status.not_in(_OPEN_LEDGER_STATUSES),
+                # Blank or different snapshot id: identity is not proven.
+                _snapshot_order_expr().is_distinct_from(
+                    func.btrim(TossLiveOrderLedger.broker_order_id)
+                ),
             )
             .order_by(TossLiveOrderLedger.id.asc())
             .limit(limit)
@@ -584,9 +650,52 @@ class TossLiveOrderLedgerService:
                 continue
             if str(fetched).strip() != str(row.broker_order_id).strip():
                 mismatched.append(row)
+            elif not str(fetched).strip():
+                mismatched.append(row)
         for row in mismatched:
             self._db.expunge(row)
         return mismatched
+
+    async def mismatched_rows_with_linked_rung(
+        self, *, ledger_ids: Sequence[int]
+    ) -> list[dict[str, Any]]:
+        """Which of these mismatched rows already closed a proposal rung (hk 8354).
+
+        A pre-hk-8354 pass projected a terminal cancellation onto the linked rung
+        before committing the ledger row, so reopening only the ledger row can leave
+        the rung wrongly cancelled: when the refetched detail shows a fill, the rung
+        correction is rejected and the fill interlock is never recorded. These rows
+        are **reported**, not repaired — the operator decides (fail closed).
+        """
+        wanted = [int(i) for i in ledger_ids]
+        if not wanted:
+            return []
+        rows = list(
+            (
+                await self._db.execute(
+                    select(TossLiveOrderLedger).where(
+                        TossLiveOrderLedger.id.in_(wanted)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        surfaced: list[dict[str, Any]] = []
+        for row in rows:
+            state = await self.linked_rung_terminal_state(row)
+            if state is not None:
+                surfaced.append(
+                    {
+                        "ledger_id": row.id,
+                        "order_id": row.broker_order_id,
+                        "symbol": row.symbol,
+                        "reason": "linked_rung_terminal",
+                        "rung_state": state,
+                    }
+                )
+            self._db.expunge(row)
+        return surfaced
 
     async def reopen_mismatched_evidence_rows(
         self, *, ledger_ids: Sequence[int]

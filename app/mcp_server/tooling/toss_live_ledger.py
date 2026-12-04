@@ -513,15 +513,27 @@ async def _reconcile_one_toss_row(
     # retryable failure: record it and leave the row open.
     fetched_order_id = _evidence_order_id(evidence)
     expected_order_id = str(row.broker_order_id or "").strip()
-    # Only a detail that *names a different* order is a mismatch: an id the
-    # broker did not send cannot be judged here (the settlement read refuses it
-    # separately because identity is not proven).
-    if fetched_order_id and fetched_order_id != expected_order_id:
+    # 🔴 Identity must be **proven** before broker evidence may change this row's
+    # status or book a fill: the detail has to name exactly this row's order id.
+    # An empty/whitespace id is not proof either — the GET parser stores
+    # ``str(row["orderId"])`` unvalidated, so a CANCELED/FILLED detail with a blank
+    # id would otherwise close A (and no later pass re-selects a closed row) or book
+    # a fill against it. Both mismatch and unprovable identity are transient,
+    # retryable failures that leave the row open.
+    if fetched_order_id != expected_order_id:
         base["verdict"] = "anomaly"
         base["local_status"] = row.status
         base["action"] = "noop_order_id_mismatch"
-        base["reason_code"] = "evidence_order_id_mismatch"
-        base["reason"] = "broker detail names a different order"
+        base["reason_code"] = (
+            "evidence_order_id_mismatch"
+            if fetched_order_id
+            else "evidence_order_id_missing"
+        )
+        base["reason"] = (
+            "broker detail names a different order"
+            if fetched_order_id
+            else "broker detail names no order"
+        )
         base["requires_manual_review"] = False
         if not dry_run:
             async with _order_session_factory()() as db:

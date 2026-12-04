@@ -84,16 +84,29 @@ async def _refresh_mismatched_evidence(*, apply: bool) -> int:
             }
             for row in rows
         ]
-        reopened = 0
-        if apply and rows:
-            reopened = await service.reopen_mismatched_evidence_rows(
+        # hk 8354: a row whose wrong snapshot already closed its proposal rung is
+        # not reopened — the rung would stay cancelled while the ledger refetches a
+        # fill, and the correction is rejected. Surface it for a person instead.
+        needs_person = (
+            await service.mismatched_rows_with_linked_rung(
                 ledger_ids=[row["ledger_id"] for row in found]
+            )
+            if rows
+            else []
+        )
+        blocked = {item["ledger_id"] for item in needs_person}
+        reopenable = [row for row in found if row["ledger_id"] not in blocked]
+        reopened = 0
+        if apply and reopenable:
+            reopened = await service.reopen_mismatched_evidence_rows(
+                ledger_ids=[row["ledger_id"] for row in reopenable]
             )
     print(
         json.dumps(
             {
                 "preview": not apply,
                 "mismatched": found,
+                "needs_manual_rung_recovery": needs_person,
                 "reopened": reopened,
                 "next": "run the reconcile again so the refetch lands",
             },
@@ -101,23 +114,42 @@ async def _refresh_mismatched_evidence(*, apply: bool) -> int:
             indent=2,
         )
     )
+    if needs_person:
+        print(
+            "WARNING: a mismatched row already closed its proposal rung; "
+            "manual recovery is required"
+        )
+        return 3
     if found and not apply:
         print("WARNING: rows need --apply to be reopened")
         return 3
     return 0
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI shape.
+
+    ``--apply`` is deliberately **not** in the scope group: it is the only way to
+    write, and the documented repair is ``--refresh-mismatched-evidence --apply``.
+    The two scopes stay mutually exclusive.
+    """
     parser = argparse.ArgumentParser(description="Toss live order reconciliation")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--apply", action="store_true")
-    group.add_argument("--apply-terminal-only", action="store_true")
-    group.add_argument(
+    parser.add_argument(
+        "--apply", action="store_true", help="write (with a scope flag below)"
+    )
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--apply-terminal-only", action="store_true")
+    scope.add_argument(
         "--refresh-mismatched-evidence",
         action="store_true",
-        help="hk 8354: reopen rows closed with another order's detail (preview unless --apply)",
+        help="hk 8354: reopen rows closed with an unproven order's detail "
+        "(preview unless --apply)",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
     if args.refresh_mismatched_evidence:
         if args.apply and not (
             settings.TOSS_LIVE_AUTO_RECONCILE_ENABLED
