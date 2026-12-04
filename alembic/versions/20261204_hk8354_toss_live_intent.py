@@ -1,7 +1,7 @@
 """Admit Toss US live level-plan intents without changing legacy shapes (hk 8354).
 
 Revision ID: 20261204_hk8354_toss_live_intent
-Revises: 20261204_hk8385_dp
+Revises: 20261204_hk8394_mdata_holdings
 
 A US regular-session level plan whose plan strategy is ``live`` for market ``us``
 in the registry is issued as a live E1 v3 intent for the Toss live account. The
@@ -38,7 +38,7 @@ from typing import Any
 from alembic import op
 
 revision: str = "20261204_hk8354_toss_live_intent"
-down_revision: str | None = "20261204_hk8385_dp"
+down_revision: str | None = "20261204_hk8394_mdata_holdings"
 branch_labels: str | None = None
 depends_on: str | None = None
 

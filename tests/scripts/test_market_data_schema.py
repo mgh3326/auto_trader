@@ -142,6 +142,42 @@ def test_market_events_writer_grants_and_downgrade(monkeypatch):
     )
 
 
+def test_upbit_minute_holdings_snapshot_grant_is_table_scoped(monkeypatch):
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    migration = directory.get_revision("20261204_hk8394_mdata_holdings").module
+    upgrade = offline_sql(migration)
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "upgrade", migration.downgrade)
+        downgrade = offline_sql(migration)
+
+    schema_grant = "GRANT USAGE ON SCHEMA review TO at_marketdata_writer;"
+    table_grant = (
+        "GRANT SELECT ON TABLE review.account_value_snapshots TO at_marketdata_writer;"
+    )
+    schema_revoke = "REVOKE USAGE ON SCHEMA review FROM at_marketdata_writer;"
+    table_revoke = "REVOKE SELECT ON TABLE review.account_value_snapshots FROM at_marketdata_writer;"
+    assert upgrade.count(schema_grant) == 1
+    assert upgrade.count(table_grant) == 1
+    assert downgrade.count(schema_revoke) == 1
+    assert downgrade.count(table_revoke) == 1
+    role_guard = "rolname = 'at_marketdata_writer'"
+    assert role_guard in upgrade
+    assert (
+        upgrade.index(role_guard)
+        < upgrade.index(schema_grant)
+        < upgrade.index(table_grant)
+    )
+    assert downgrade.index(role_guard) < min(
+        downgrade.index(table_revoke), downgrade.index(schema_revoke)
+    )
+    assert (
+        "RAISE WARNING 'Market-data grants skipped: at_marketdata_writer is absent'"
+        in upgrade
+    )
+    assert "CREATE ROLE" not in upgrade
+    assert "ALTER DEFAULT PRIVILEGES" not in upgrade
+
+
 def test_market_events_export_contains_dart_columns():
     table = build_snapshot()[MARKET_EVENTS_TABLE]
     columns = table["columns"]

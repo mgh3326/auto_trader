@@ -27,6 +27,7 @@ from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import previous_trading_session
 from app.services.research_candles import minute_requests as requests
 from app.services.research_candles import session_minutes_collector as collector
+from app.services.research_candles.session_coverage import RUN_CADENCE
 from app.services.research_candles.session_segment import NXT_AFTER_OPEN_KST
 from app.services.us_symbol_universe_service import get_us_exchange_by_symbol
 
@@ -174,6 +175,7 @@ async def _read_range(
     observed: datetime,
     minutes: int,
     latest: bool = False,
+    expected_end: datetime | None = None,
 ) -> MinuteRead:
     wire_key = MinuteReadKey(
         market=key.market, symbol=key.symbol, venue=key.venue, session=key.session
@@ -181,7 +183,7 @@ async def _read_range(
     rows = await _rows(db, key, start, end, latest=latest)
     expected = {
         start + offset * collector.BAR
-        for offset in range((end - start) // collector.BAR)
+        for offset in range((min(end, expected_end or end) - start) // collector.BAR)
     }
     missing = expected.difference(row["time_utc"] for row in rows)
     current_day = day == key.trading_date(observed)
@@ -331,20 +333,48 @@ async def read_latest_minutes(
     window: tuple[datetime, datetime],
 ) -> LatestMinutes:
     opens, closes = window
-    closed_end = (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0)
-    end = max(opens, min(closes, closed_end))
+    # Include current and collector-lag minutes in the read horizon. Only gaps
+    # inside the latest completed collector coverage are due for read-through.
+    horizon_end = max(
+        opens,
+        min(closes, observed.replace(second=0, microsecond=0) + collector.BAR),
+    )
+    latest_complete_end = max(
+        opens,
+        min(
+            horizon_end,
+            (observed - collector.CLOSE_GRACE).replace(second=0, microsecond=0),
+        ),
+    )
+    cadence_minutes = int(RUN_CADENCE.total_seconds() // 60)
+    run_start = observed
+    run_start = run_start.replace(
+        minute=run_start.minute - run_start.minute % cadence_minutes,
+        second=0,
+        microsecond=0,
+    )
+    collector_expected_end = max(
+        opens,
+        min(
+            latest_complete_end,
+            (run_start - collector.CLOSE_GRACE).replace(second=0, microsecond=0),
+        ),
+    )
+    start = max(opens, latest_complete_end - count * collector.BAR)
+    pending_minutes = max(0, (horizon_end - collector_expected_end) // collector.BAR)
     result = await _read_range(
         db,
         key,
         day=key.trading_date(observed),
-        start=max(opens, end - count * collector.BAR),
-        end=end,
+        start=start,
+        end=horizon_end,
         observed=observed,
         minutes=1,
         latest=True,
+        expected_end=collector_expected_end,
     )
     assert result.latest is not None
-    return result.latest
+    return result.latest.model_copy(update={"pending_minutes": pending_minutes})
 
 
 async def read_minute_chart(

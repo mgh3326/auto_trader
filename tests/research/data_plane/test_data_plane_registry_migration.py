@@ -29,10 +29,7 @@ def test_data_plane_registry_migration_is_insert_only_and_refuses_data_loss():
     script = ScriptDirectory.from_config(
         Config(str(MIGRATION.parents[2] / "alembic.ini"))
     )
-    assert any(
-        row.revision == revision.group(1)
-        for row in script.iterate_revisions("heads", "base")
-    )
+    assert script.get_heads() == ["20261204_hk8354_toss_live_intent"]
     assert script.get_revision(revision.group(1)).down_revision == (
         "20261204_hk8274_final_fill"
     )
