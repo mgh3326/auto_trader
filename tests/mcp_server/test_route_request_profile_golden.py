@@ -120,6 +120,30 @@ _1040_TOOL = "toss_get_orderable_cash"
 _1040_MARKETS = ("kr", "us")
 
 
+def _mask_policy_hash(
+    responses: dict[str, dict[str, dict[str, Any]]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Replace every trading-policy ``content_hash`` with a fixed marker.
+
+    The hash changes with every reviewed edit of config/trading_policy.yaml and
+    is pinned by the policy tests themselves; it is not route behaviour. Without
+    this the golden broke on every policy edit (hk 8464 turned main red)."""
+
+    def mask(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: "<policy-hash>" if key == "content_hash" else mask(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [mask(item) for item in value]
+        return value
+
+    return {
+        profile: {case: mask(response) for case, response in cases.items()}
+        for profile, cases in responses.items()
+    }
+
 def _undo_1040(
     responses: dict[str, dict[str, dict[str, Any]]],
 ) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, set[str]]]:
@@ -238,7 +262,7 @@ def test_route_request_is_byte_identical_to_main(
     else:
         assert _6664_TOOLS | _7203_TOOLS <= kr_tools_seen_on_default
         assert not _7356_TOOLS & kr_tools_seen_on_default
-    undone = _undo_6664(undone)
+    undone = _mask_policy_hash(_undo_6664(undone))
     # hk 1040: no kr/us route on any profile still blocks the tool, and at
     # least one moved; with the move undone every byte (crypto included) must
     # still be main's.
@@ -276,7 +300,7 @@ def test_regenerate_golden(monkeypatch: pytest.MonkeyPatch) -> None:
         responses = collect_route_responses(monkeypatch, gates_enabled=gates_enabled)
         undone, _moved = _undo_1040(responses)
         # Same transforms the byte-identity test applies (hk 1040, 3717, 6664).
-        golden[key] = _digests(_undo_6664(_undo_3717(undone)))
+        golden[key] = _digests(_mask_policy_hash(_undo_6664(_undo_3717(undone))))
     GOLDEN_PATH.write_text(
         json.dumps(golden, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
