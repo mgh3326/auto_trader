@@ -650,6 +650,10 @@ DEFAULT_INTRADAY_BUDGET = 40
 DEFAULT_SCREENER_BUDGET = 60
 DEFAULT_SCORING_TOP_N = 30
 DEFAULT_SCORING_BUDGET = 60
+#: hk 8438: plan symbols arrive in priority order (``level_plan_priority``), so a
+#: reduce plan is never cut in favour of an alphabetically earlier buy. The budget
+#: itself stays 20: the default view's tier report pins it (golden), and changing it
+#: would change the default view. The tape view's own default limit is 40.
 DEFAULT_LEVEL_PLANS_BUDGET = 20
 #: hk 6554: US movers below this dollar volume rank after the ones at or above it
 #: (a bucket, not an exclusion). A default, to be re-checked on real dry-run data.
@@ -1264,23 +1268,180 @@ async def build_targets(
     )
 
 
+#: hk 8438: side order of active level-plan rows. A ``reduce`` row is a held
+#: position, so it outranks every ``buy`` row; an unknown side ranks last.
+PLAN_SIDE_ORDER = {"reduce": 0, "buy": 1}
+_UNRANKED = 10**9
+
+
+def level_plan_priority(plans: Iterable[object], market: Market) -> list[str]:
+    """Order active level-plan rows for the tiered selection (hk 8438).
+
+    Reduce rows (held positions) first, then buy rows; within a side the scoring
+    rank ascending, unranked last; the symbol breaks ties. A symbol that appears
+    in more than one row keeps its best position. Rows that are not active are
+    ignored. Pure: no database, no clock.
+    """
+    best: dict[str, tuple[int, int, str]] = {}
+    for plan in plans:
+        if not isinstance(plan, Mapping) or plan.get("state") != "active":
+            continue
+        symbol = normalize_symbol(market, plan.get("symbol"))
+        if not symbol:
+            continue
+        side = PLAN_SIDE_ORDER.get(str(plan.get("side") or ""), len(PLAN_SIDE_ORDER))
+        rank = plan.get("scoring_rank")
+        if not (isinstance(rank, int) and not isinstance(rank, bool) and rank >= 1):
+            rank = _UNRANKED
+        key = (side, rank, symbol)
+        if symbol not in best or key < best[symbol]:
+            best[symbol] = key
+    return [symbol for _, _, symbol in sorted(best.values())]
+
+
 async def level_plan_symbols(session: AsyncSession, market: Market) -> list[str]:
-    """Read active symbols from the latest level-plan batches for this market."""
+    """Active symbols of the latest level-plan batches, in plan priority (hk 8438)."""
     from app.services.level_plans.service import read_current_v2
 
     plan_markets = ("kr", "kr_nxt") if market == "kr" else ("us", "us_day")
-    symbols: set[str] = set()
+    plans: list[Mapping[str, Any]] = []
     for plan_market in plan_markets:
         current = await read_current_v2(session, plan_market, state="active")
         if current is None:
             continue
-        for plan in current.get("plans", ()):
-            if not isinstance(plan, Mapping) or plan.get("state") != "active":
-                continue
-            symbol = normalize_symbol(market, plan.get("symbol"))
-            if symbol:
-                symbols.add(symbol)
-    return sorted(symbols)
+        plans.extend(
+            plan for plan in current.get("plans", ()) if isinstance(plan, Mapping)
+        )
+    return level_plan_priority(plans, market)
+
+
+#: hk 8438 tape view: origins in priority order. A KIS book tape is filled from
+#: this ranked list. Unlike ``build_targets`` there is no tier budget: the caller
+#: cuts the list at its own limit. The default view is unaffected.
+TAPE_ORIGIN_ORDER = ("level_plans", "held", "fixed_list", "candidate_scoring")
+
+
+def tape_priority(
+    market: Market,
+    *,
+    level_plans: Iterable[object],
+    held: Iterable[object],
+    fixed: Iterable[object],
+    scoring: Iterable[object],
+) -> list[tuple[str, str]]:
+    """``(symbol, origin)`` in tape order, each symbol once (hk 8438).
+
+    Order: level plans (reduce before buy, see ``level_plan_priority``), held
+    symbols, the fixed list, then the scoring top. A symbol keeps the first origin
+    that names it. Pure.
+    """
+    groups: tuple[tuple[str, Iterable[object]], ...] = (
+        ("level_plans", level_plans),
+        ("held", held),
+        ("fixed_list", fixed),
+        ("candidate_scoring", scoring),
+    )
+    seen: set[str] = set()
+    ordered: list[tuple[str, str]] = []
+    for origin, values in groups:
+        for raw in values:
+            symbol = normalize_symbol(market, raw)
+            if symbol and symbol not in seen:
+                seen.add(symbol)
+                ordered.append((symbol, origin))
+    return ordered
+
+
+@dataclass(frozen=True, slots=True)
+class TapeSet:
+    #: ``(symbol, origin)`` in tape order, no repeats (all of them, uncut).
+    entries: list[tuple[str, str]]
+    #: KR only: NXT-eligible symbols, the same lookup the collector uses.
+    #: None when not read (US, or the lookup failed).
+    nxt_eligible: set[str] | None
+    errors: list[dict[str, str]]
+    scoring_reason: str | None
+
+
+async def tape_targets(
+    *,
+    market: Market,
+    session: AsyncSession,
+    kis: KisMinuteReader,
+    user_id: int,
+    fixed_symbols_raw: str | None,
+    now: datetime,
+    scoring_top_n: int = DEFAULT_SCORING_TOP_N,
+) -> TapeSet:
+    """The tape view's ranked symbol list (hk 8438). SELECT and holdings reads only.
+
+    Reads the same sources as ``build_targets`` for the four tape origins. It does
+    not read the screener, the movers or the pick log, so it never pays for them.
+    A failing origin is reported in ``errors`` and the others still count.
+    """
+    from app.models.manual_holdings import MarketType
+    from app.services.manual_holdings_service import ManualHoldingsService
+
+    errors: list[dict[str, str]] = []
+    held: list[object] = []
+    try:
+        if market == "kr":
+            stocks = await kis.fetch_my_stocks()
+            held.extend(item.get("pdno") for item in stocks)
+        else:
+            stocks = await kis.fetch_my_us_stocks()
+            held.extend(item.get("ovrs_pdno") for item in stocks)
+    except Exception as exc:  # noqa: BLE001 - other origins still count
+        errors.append({"origin": "kis_holdings", "error_class": type(exc).__name__})
+    try:
+        manual = await ManualHoldingsService(session).get_holdings_by_user(
+            user_id=user_id,
+            market_type=MarketType.KR if market == "kr" else MarketType.US,
+        )
+        held.extend(getattr(h, "ticker", None) for h in manual)
+    except Exception as exc:  # noqa: BLE001
+        await session.rollback()
+        errors.append({"origin": "manual_holdings", "error_class": type(exc).__name__})
+
+    fixed = parse_symbol_list(market, fixed_symbols_raw)
+    try:
+        level_plans = await level_plan_symbols(session, market)
+    except Exception as exc:  # noqa: BLE001
+        await session.rollback()
+        level_plans = []
+        errors.append({"origin": "level_plans", "error_class": type(exc).__name__})
+
+    scoring: list[str] = []
+    scoring_reason: str | None = None
+    try:
+        scoring, scoring_reason = await candidate_scoring_symbols(
+            session=session, market=market, now=now, top_n=scoring_top_n
+        )
+    except Exception as exc:  # noqa: BLE001
+        await session.rollback()
+        scoring_reason = "source_unavailable"
+        errors.append(
+            {"origin": "candidate_scoring", "error_class": type(exc).__name__}
+        )
+
+    entries = tape_priority(
+        market, level_plans=level_plans, held=held, fixed=fixed, scoring=scoring
+    )
+    nxt: set[str] | None = None
+    if market == "kr":
+        try:
+            nxt = await load_nxt_eligible(session, [symbol for symbol, _ in entries])
+        except Exception as exc:  # noqa: BLE001
+            await session.rollback()
+            errors.append(
+                {"origin": "nxt_eligibility", "error_class": type(exc).__name__}
+            )
+    return TapeSet(
+        entries=entries,
+        nxt_eligible=nxt,
+        errors=errors,
+        scoring_reason=scoring_reason,
+    )
 
 
 async def candidate_scoring_symbols(

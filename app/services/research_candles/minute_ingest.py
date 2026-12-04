@@ -57,6 +57,7 @@ from app.services.research_candles.session_minutes_collector import (
     build_targets,
     is_closed,
     normalize_symbol,
+    tape_targets,
     targets_report,
 )
 from app.services.research_candles.session_segment import (
@@ -563,6 +564,51 @@ async def build_targets_payload(
     return payload
 
 
+async def build_tape_payload(
+    *,
+    market: Market,
+    session: AsyncSession,
+    kis: KisMinuteReader,
+    user_id: int,
+    fixed_symbols_raw: str | None,
+    now: datetime,
+    scoring_top_n: int,
+) -> dict[str, object]:
+    """The uncut tape ranking (hk 8438), read-only.
+
+    Every symbol in tape order with its origin and, for KR, whether it is
+    NXT-eligible (the same lookup the collector uses; None where not read). The
+    caller cuts the list at its own limit, so one cached payload serves any limit.
+    """
+    tape = await tape_targets(
+        market=market,
+        session=session,
+        kis=kis,
+        user_id=user_id,
+        fixed_symbols_raw=fixed_symbols_raw,
+        now=now,
+        scoring_top_n=scoring_top_n,
+    )
+
+    def _nxt(symbol: str) -> bool | None:
+        if market != "kr" or tape.nxt_eligible is None:
+            return None
+        return symbol in tape.nxt_eligible
+
+    return {
+        "market": market,
+        "view": "tape",
+        "generated_at": now.isoformat(),
+        "tape": [
+            {"symbol": symbol, "origin": origin, "nxt_eligible": _nxt(symbol)}
+            for symbol, origin in tape.entries
+        ],
+        "tape_total": len(tape.entries),
+        "candidate_scoring_reason": tape.scoring_reason,
+        "errors": [dict(item) for item in tape.errors],
+    }
+
+
 __all__ = [
     "BATCH_ID_PATTERN",
     "BATCH_PREFIX",
@@ -573,6 +619,7 @@ __all__ = [
     "SOURCES_BY_MARKET",
     "VENUES_BY_MARKET",
     "build_batch_id",
+    "build_tape_payload",
     "build_targets_payload",
     "decide_bar",
     "decide_futures_bar",

@@ -223,7 +223,7 @@ def test_unused_budget_carries_to_the_next_tier() -> None:
                 ],
                 "kr_nxt": [{"symbol": "041510", "state": "active", "side": "reduce"}],
             },
-            ["005930", "041510"],
+            ["041510", "005930"],
         ),
         (
             "us",
@@ -232,7 +232,7 @@ def test_unused_budget_carries_to_the_next_tier() -> None:
                 "us": [{"symbol": "BRK.B", "state": "active", "side": "buy"}],
                 "us_day": [{"symbol": "NVDA", "state": "active", "side": "reduce"}],
             },
-            ["BRK.B", "NVDA"],
+            ["NVDA", "BRK.B"],
         ),
     ],
 )
