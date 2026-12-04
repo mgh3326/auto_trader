@@ -650,8 +650,8 @@ components:
             sell board.'
         add_on_evidence:
           type: [object, 'null']
-          description: 'Buy board add_on rows only (hk 8079/8080), as stored; fields
-            are described in the market-data contract. Absent on every other row.'
+          description: 'Buy board add_on rows only (hk 8079/8080), as stored. Absent
+            on every other row.'
         add_on_plan:
           anyOf:
           - $ref: '#/components/schemas/AddOnPlan'

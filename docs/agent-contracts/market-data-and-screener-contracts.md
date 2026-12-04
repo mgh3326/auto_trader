@@ -3485,8 +3485,9 @@ Binance and new-entry rows carry none. The candidate-scoring v1 read API serves
   hk 8080 sizing stays as it is and is not the quantity here. A missing plan is
   `no_add_on_plan`; unusable levels are `plan_levels_unknown`.
 - **Account effect**, per account holding the coin. The mark is the run's daily
-  close. KRW cash (balance plus locked) comes from the same holdings observation;
-  it is null as `cash_unknown` (missing, invalid or duplicated) or `cash_stale`
+  close. KRW cash (balance plus locked) comes from the same holdings observation.
+  Cash locked by open buy orders is therefore counted and open orders are not
+  subtracted. It is null as `cash_unknown` (missing, invalid or duplicated) or `cash_stale`
   (older than two days). One unpriced holding makes both weights null as
   `holding_price_missing`, listed in `unpriced_holdings`. Cost is the Upbit
   round-trip 15 bp, applied in full. `cash_after = cash - qty*entry*(1+cost)`; a
@@ -3507,7 +3508,8 @@ Binance and new-entry rows carry none. The candidate-scoring v1 read API serves
   `level_plan_buy`) beside the exit side: `sell_board_reduce` (the same run's
   ranked sell row with `reduce_basis` above 1/2; every holding is on that board,
   so membership alone is no signal), `mechanical_loss_cut` (the latest recorded
-  shadow or live decision before the cutoff whose stop is above the run price) and
+  shadow or live decision before the cutoff whose stop is above the run price;
+  the lot it was recorded for is not matched) and
   `plan_stop_breached` (the stored best bid at or below the live buy plan's higher
   of stop and invalidation, or the live reduce plan's level; a stale or
   unavailable book gives no bid). A run price already at or below a plan level
