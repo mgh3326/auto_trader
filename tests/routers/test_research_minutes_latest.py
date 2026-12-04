@@ -93,11 +93,15 @@ async def test_stored_complete(http_read):
     assert db.commits == 0 and not redis.records
 
 
-async def test_current_minute_is_pending_without_request_or_provider_call(http_read):
+async def test_current_minute_is_pending_without_request_or_provider_call(
+    http_read, monkeypatch
+):
     read, db, redis, candles, _ = http_read
-    db.seed(0)
-    db.seed(1)
-    db.seed(2)
+    observed = OPEN + 14 * MINUTE + timedelta(seconds=11)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    monkeypatch.setattr(minute_read_through, "RUN_CADENCE", timedelta(minutes=5))
+    for offset in range(11, 14):
+        db.seed(offset)
 
     minutes = (await read()).json()["minute_read"]
 
@@ -106,7 +110,8 @@ async def test_current_minute_is_pending_without_request_or_provider_call(http_r
         "complete",
         0,
     )
-    assert minutes["pending_minutes"] == 1
+    assert minutes["pending_minutes"] == 6
+    assert len(minutes["bars"]) == 3
     assert minutes["provider_calls"] == 0
     assert not redis.records
     candles.inquire_minute_chart.assert_not_awaited()
@@ -116,15 +121,27 @@ async def test_minute_becomes_due_at_close_plus_ten_seconds(http_read, monkeypat
     read, db, redis, candles, _ = http_read
     observed = OPEN + 4 * MINUTE + timedelta(seconds=10)
     monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    monkeypatch.setattr(minute_read_through, "RUN_CADENCE", timedelta(minutes=1))
     db.seed(1)
     db.seed(2)
     candles.inquire_minute_chart.return_value = pd.DataFrame()
 
     minutes = (await read()).json()["minute_read"]
 
+    assert minutes["status"] == "ok"
+    assert minutes["missing_minutes"] == 0
+    assert minutes["pending_minutes"] == 2
+    assert not minutes["request_id"]
+    assert minutes["provider_calls"] == 0
+    assert not redis.records
+    candles.inquire_minute_chart.assert_not_awaited()
+
+    observed = OPEN + 5 * MINUTE + timedelta(seconds=10)
+    monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    candles.inquire_minute_chart.return_value = pd.DataFrame()
+    minutes = (await read()).json()["minute_read"]
     assert minutes["status"] == "partial"
     assert minutes["missing_minutes"] == 1
-    assert minutes["pending_minutes"] == 1
     assert minutes["request_id"]
     assert minutes["provider_calls"] == 1
     assert len(redis.records) == 1
@@ -135,6 +152,7 @@ async def test_old_real_gap_still_queues_and_reads_provider(http_read, monkeypat
     read, db, redis, candles, _ = http_read
     observed = OPEN + 12 * MINUTE + timedelta(seconds=11)
     monkeypatch.setattr(latest, "datetime", Mock(now=Mock(return_value=observed)))
+    monkeypatch.setattr(minute_read_through, "RUN_CADENCE", timedelta(minutes=5))
     for offset in range(1, 12):
         db.seed(offset)
     candles.inquire_minute_chart.return_value = pd.DataFrame()
@@ -146,7 +164,7 @@ async def test_old_real_gap_still_queues_and_reads_provider(http_read, monkeypat
         "partial",
         1,
     )
-    assert minutes["pending_minutes"] == 1
+    assert minutes["pending_minutes"] == 4
     assert minutes["request_id"]
     assert minutes["provider_calls"] == 1
     assert len(redis.records) == 1
@@ -360,15 +378,17 @@ async def test_csat_regular_session_uses_adjusted_bounds(http_read, monkeypatch)
     candles.inquire_minute_chart.return_value = frame
     quote.inquire_minute_chart.return_value = frame
     after = (await read(minutes=1)).json()
-    assert after["minute_read"]["request_id"]
+    assert after["minute_read"]["request_id"] is None
+    assert after["minute_read"]["pending_minutes"] == 2
     assert after["quote"]["status"] == "ok"
     assert after["minute_read"]["status"] == "ok"
-    assert after["minute_read"]["bars"][0]["market_time"] == "2026-11-19T07:09:00Z"
-    assert next(iter(db.rows.values()))["session_segment"] == "KRX_REGULAR"
+    assert after["minute_read"]["bars"] == []
+    candles.inquire_minute_chart.assert_not_awaited()
+    assert not db.rows and not redis.records
     still_regular = (await read(minutes=1, session="KRX_AFTER")).json()
     assert still_regular["minute_read"]["status"] == "session_closed"
     assert still_regular["provider_calls"] == 0
-    assert len(redis.records) == 1
+    assert not redis.records
 
 
 @pytest.mark.parametrize("stored_count", [1, 3])

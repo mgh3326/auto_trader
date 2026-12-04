@@ -101,6 +101,9 @@ def dependencies(monkeypatch):
 
     monkeypatch.setattr(settings, "RESEARCH_MINUTES_INGEST_ENABLED", True)
     monkeypatch.setattr(kis_p2_active, "pilot_active", AsyncMock(return_value=False))
+    # Most read-through tests model a collector that has had a chance to run
+    # each minute; cadence lag has dedicated five-minute cases in the router tests.
+    monkeypatch.setattr(reader, "RUN_CADENCE", timedelta(minutes=1))
     db, redis = MemorySession(), MemoryRedis()
 
     @asynccontextmanager
