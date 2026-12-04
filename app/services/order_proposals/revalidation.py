@@ -378,6 +378,7 @@ class ApprovalWindowPreSendGate:
         expected_policy_stamp: str,
         now_fn: Clock,
         require_regular_session: bool = False,
+        require_regular_evidence: bool = False,
     ) -> None:
         self._group = group
         self._rung = rung
@@ -385,6 +386,7 @@ class ApprovalWindowPreSendGate:
         self._expected_policy_stamp = expected_policy_stamp
         self._now_fn = now_fn
         self._require_regular_session = require_regular_session
+        self._require_regular_evidence = require_regular_evidence
         self.blocked_decision: ApprovalWindowDecision | None = None
 
     async def __call__(self) -> None:
@@ -407,10 +409,30 @@ class ApprovalWindowPreSendGate:
                 code=ApprovalWindowCode.DEFER_SESSION_CLOSED,
                 detail="mechanical_loss_cut_session_closed",
             )
+        if (
+            decision.allowed
+            and self._require_regular_evidence
+            and (
+                decision.evidence is None
+                or decision.evidence.current_session != "regular"
+            )
+        ):
+            # hk 8464: the Toss US auto lane sends only in the regular session
+            # the window itself classified at this instant (pre/post are
+            # operator cards), so a regular -> post roll refuses here.
+            decision = replace(
+                decision,
+                code=ApprovalWindowCode.DEFER_SESSION_CLOSED,
+                detail="toss_us_auto_regular_session_only",
+            )
         if decision.allowed:
             return
         self.blocked_decision = decision
         raise PreSendFreshnessError((f"approval_window:{decision.code.value}",))
+
+
+def _toss_us_auto(group: Any) -> bool:
+    return group.account_mode == "toss_live" and group.market == "equity_us"
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -1857,6 +1879,14 @@ async def _revalidate_place_rung(
         # The classifier checked this too, but the send can land after the close.
         require_regular_session=(
             eligibility_gate is not None and group.exit_intent == "loss_cut"
+        ),
+        # hk 8464: the Toss US auto lane is regular-session only (pre/post are
+        # operator cards). A protective exit's ``exempt`` evidence never takes
+        # the auto lane (the classifier refuses exit intents).
+        require_regular_evidence=(
+            eligibility_gate is not None
+            and group.exit_intent is None
+            and _toss_us_auto(group)
         ),
     )
 
