@@ -272,9 +272,7 @@ def test_only_mock_family_modules_are_imported(path):
             module.startswith(OWN_PREFIX)
             or module in ALLOWED_MODULES
             or module in LAZY_MODULES
-        ), (
-            f"{path.name} imports unapproved dependency {module!r}"
-        )
+        ), f"{path.name} imports unapproved dependency {module!r}"
 
 
 def test_import_closure_loads_no_live_broker_or_order_module():

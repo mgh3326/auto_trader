@@ -127,7 +127,9 @@ def _blank(value: object) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
-def _levels(output: dict[str, Any], prefix: str) -> tuple[list[tuple[Decimal, Decimal]], bool]:
+def _levels(
+    output: dict[str, Any], prefix: str
+) -> tuple[list[tuple[Decimal, Decimal]], bool]:
     """Resting levels and whether any occupied level is malformed.
 
     The same rule as the mandate quote reader: an unoccupied level (blank or
@@ -187,7 +189,9 @@ def book_time(
 
 def parse_kis_book(output1: dict[str, Any], received_at: datetime) -> KisBook:
     """Best bid/ask and the broker book time of one KRX orderbook reply."""
-    observed = book_time(output1.get("aspr_acpt_hour"), output1.get("stck_bsop_date"), received_at)
+    observed = book_time(
+        output1.get("aspr_acpt_hour"), output1.get("stck_bsop_date"), received_at
+    )
     asks, ask_bad = _levels(output1, "ask")
     bids, bid_bad = _levels(output1, "bid")
     if ask_bad or bid_bad:
@@ -269,7 +273,9 @@ class KisMockLimitAdapter:
         place: Callable[..., Awaitable[dict[str, Any]]],
         cancel: Callable[..., Awaitable[dict[str, Any]]],
         read_order: Callable[[str], Awaitable[MockOrderRow | None]],
-        read_filled: Callable[[MockOrderRow], Awaitable[tuple[Decimal, Decimal | None]]],
+        read_filled: Callable[
+            [MockOrderRow], Awaitable[tuple[Decimal, Decimal | None]]
+        ],
         gates: Callable[[], None],
         clock: Callable[[], datetime] | None = None,
         aclose: Callable[[], Awaitable[None]] | None = None,
@@ -534,16 +540,20 @@ async def read_mock_order(client_order_id: str) -> MockOrderRow | None:
 
     async with AsyncSessionLocal() as db:
         row = (
-            await db.execute(
-                select(KISMockOrderLedger)
-                .where(
-                    KISMockOrderLedger.account_mode == "kis_mock",
-                    KISMockOrderLedger.correlation_id == client_order_id,
+            (
+                await db.execute(
+                    select(KISMockOrderLedger)
+                    .where(
+                        KISMockOrderLedger.account_mode == "kis_mock",
+                        KISMockOrderLedger.correlation_id == client_order_id,
+                    )
+                    .order_by(KISMockOrderLedger.id.desc())
+                    .limit(1)
                 )
-                .order_by(KISMockOrderLedger.id.desc())
-                .limit(1)
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
     if row is None or not row.order_no:
         return None
     return MockOrderRow(
@@ -575,7 +585,9 @@ async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None
                 select(
                     func.coalesce(func.sum(ExecutionLedger.filled_qty), 0),
                     func.coalesce(
-                        func.sum(ExecutionLedger.filled_qty * ExecutionLedger.filled_price),
+                        func.sum(
+                            ExecutionLedger.filled_qty * ExecutionLedger.filled_price
+                        ),
                         0,
                     ),
                 ).where(
@@ -637,7 +649,9 @@ def mock_account_ref() -> str:
     return reference
 
 
-async def build_kis_mock_adapter(*, confirm: bool, read_only: bool) -> KisMockLimitAdapter:
+async def build_kis_mock_adapter(
+    *, confirm: bool, read_only: bool
+) -> KisMockLimitAdapter:
     """Gated adapter: the KIS mock config gate refuses before any network access.
 
     The gate is required for a dry run too, like the other two venues.

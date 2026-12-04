@@ -341,6 +341,14 @@ EXEMPT_READERS: dict[tuple[str, str], str] = {
         "(not_live), so no phantom can seed the filter-dropped mutant; the filter "
         "is still ANDed"
     ),
+    (
+        "app/services/level_plan_mock_executor/kis_adapter.py",
+        "read_mock_filled",
+    ): (
+        "reads only broker='kis', account_mode='mock' rows, which the quarantine "
+        "tool refuses (not_live), so no phantom can seed the filter-dropped "
+        "mutant; the filter is still ANDed"
+    ),
     ("app/services/execution_ledger/repository.py", "rows_by_ids"): (
         "the quarantine tool's exact-id read must see a quarantined row to "
         "answer already_quarantined"

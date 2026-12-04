@@ -25,8 +25,10 @@ def _script():
 
 
 def test_the_cli_accepts_the_kis_mock_venue():
-    parsed = _script().build_parser().parse_args(
-        ["--venue", VENUE_KIS_MOCK, "--once", "--confirm"]
+    parsed = (
+        _script()
+        .build_parser()
+        .parse_args(["--venue", VENUE_KIS_MOCK, "--once", "--confirm"])
     )
     assert (parsed.venue, parsed.confirm, parsed.once) == (VENUE_KIS_MOCK, True, True)
 
@@ -85,7 +87,5 @@ async def test_the_loop_exits_when_the_gate_is_off(monkeypatch):
 def test_a_gate_refusal_is_exit_2_for_the_kis_mock_venue(monkeypatch, capsys):
     script = _script()
     monkeypatch.delenv(GATE_ENV, raising=False)
-    assert (
-        script.main(["--venue", VENUE_KIS_MOCK, "--once", "--confirm"]) == 2
-    )
+    assert script.main(["--venue", VENUE_KIS_MOCK, "--once", "--confirm"]) == 2
     assert json.loads(capsys.readouterr().out)["error"] == "ValueError"

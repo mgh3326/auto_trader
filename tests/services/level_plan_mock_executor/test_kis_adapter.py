@@ -240,7 +240,9 @@ async def test_a_fresh_krx_quote_authorizes_a_buy():
     adapter = venue.adapter()
     quote = await adapter.quote("005930")
     assert quote.observed_at == NOW - timedelta(seconds=1)
-    assert await adapter.send_preflight("005930", "buy", D("3"), D("70000"), "cid") is None
+    assert (
+        await adapter.send_preflight("005930", "buy", D("3"), D("70000"), "cid") is None
+    )
 
 
 @pytest.mark.asyncio

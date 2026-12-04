@@ -82,9 +82,7 @@ async def run(
         )
         read_plans = read_us_plans
     elif venue == VENUE_KIS_MOCK:
-        adapter = await build_kis_mock_adapter(
-            confirm=confirm, read_only=not confirm
-        )
+        adapter = await build_kis_mock_adapter(confirm=confirm, read_only=not confirm)
         read_plans = read_kis_mock_plans
     elif venue == VENUE_BINANCE_SPOT_DEMO:
         if arm == PRICE_ONLY:

@@ -37,7 +37,6 @@ from app.services.level_plan_mock_executor.constants import (
     assert_limits_locked,
     require_executor_enabled,
 )
-from app.services.level_plan_mock_executor.kis_adapter import KisMockOrderNotFound
 from app.services.level_plan_mock_executor.journal import (
     build_episodes,
     client_order_id,
@@ -46,6 +45,7 @@ from app.services.level_plan_mock_executor.journal import (
     strategy_for,
     validate_arm,
 )
+from app.services.level_plan_mock_executor.kis_adapter import KisMockOrderNotFound
 from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 

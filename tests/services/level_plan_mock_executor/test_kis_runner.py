@@ -21,7 +21,7 @@ from tests.services.level_plan_mock_executor.helpers import (
     batch_payload,
     plan,
 )
-from tests.services.level_plan_mock_executor.test_kis_adapter import KisVenue, NOW
+from tests.services.level_plan_mock_executor.test_kis_adapter import NOW, KisVenue
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -66,7 +66,9 @@ def kr_batch(*plans, batch_id=9):
     }
 
 
-def executor(venue: KisVenue, recorder: FakeRecorder, batch, *, arm=None, now=NOW) -> Executor:
+def executor(
+    venue: KisVenue, recorder: FakeRecorder, batch, *, arm=None, now=NOW
+) -> Executor:
     async def read_plans():
         return batch
 
@@ -249,6 +251,27 @@ async def test_both_arms_run_from_one_batch(monkeypatch):
     }
     assert len({sent["client_order_id"] for sent in venue.sent}) == 2
     assert {row.strategy_id for row in rows(recorder)} == strategies
+
+
+def test_the_mock_plan_reader_is_scoped_to_the_mock_account():
+    from app.services.level_plan_mock_executor import runner as plan_runner
+    from app.services.level_plans import service
+
+    sql = str(service._ACCOUNT_BATCH)
+    assert "params ->> 'account' = :account" in sql
+    assert "live_batch_predicate" not in sql
+    assert (plan_runner.PLAN_MARKET_KR, plan_runner.PLAN_ACCOUNT_KIS_MOCK) == (
+        "kr",
+        "kis_mock",
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_mock_plan_reader_refuses_a_blank_account():
+    from app.services.level_plans.service import read_account_v2
+
+    with pytest.raises(ValueError, match="account required"):
+        await read_account_v2(None, "kr", "")
 
 
 def test_the_strategy_label_is_shared_between_journal_and_attribution():
