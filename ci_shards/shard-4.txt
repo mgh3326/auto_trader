@@ -55,6 +55,9 @@ tests/research/crypto_corpus/test_policy_loader.py
 tests/research/data_plane/test_data_plane_guards.py
 tests/research/data_plane/test_data_plane_health.py
 tests/research/data_plane/test_data_plane_input_guards.py
+tests/research/data_plane/test_data_plane_registry.py
+tests/research/data_plane/test_data_plane_registry_db.py
+tests/research/data_plane/test_data_plane_registry_migration.py
 tests/research/dfc_v22_research_min/test_a2_contract_transcription.py
 tests/research/eval_contract/test_eval_contract_kr_d3.py
 tests/research/eval_contract/test_eval_contract_types.py

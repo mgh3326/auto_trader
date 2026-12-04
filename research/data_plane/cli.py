@@ -18,12 +18,15 @@ apply to the market. ``acknowledge-gap`` exits 0 when the day is acknowledged
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from research.data_plane_registry_db import insert_partitions
 from research.us_universe.store import code_commit
 
 from .acknowledgements import (
@@ -68,6 +71,7 @@ from .health import (
     ping_url,
 )
 from .public_http import make_public_fetch
+from .registry import register_root
 from .store import partition_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -220,6 +224,17 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"who records it, at most {ACTOR_MAX} characters",
     )
     a.add_argument("--now", type=_iso_now, help=argparse.SUPPRESS)
+
+    r = sub.add_parser(
+        "register",
+        help="manifest.jsonl을 검증하고 데이터 파티션 레지스트리에 등록",
+    )
+    r.add_argument("--root", type=Path, required=True, help="데이터 파티션 루트")
+    r.add_argument(
+        "--commit",
+        action="store_true",
+        help="유효한 파티션을 DATABASE_URL의 레지스트리에 등록 (기본값: 미리보기)",
+    )
     return parser
 
 
@@ -314,8 +329,48 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _register(args: argparse.Namespace) -> int:
+    if args.commit:
+        database_url = os.environ.get("DATABASE_URL")
+        if not database_url:
+            print(
+                "등록 실패: DATABASE_URL 환경 변수가 설정되지 않았습니다",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            report = register_root(
+                args.root,
+                commit=True,
+                insert=lambda rows: asyncio.run(insert_partitions(rows, database_url)),
+            )
+        except OSError as exc:
+            print(f"등록을 읽지 못했습니다: {type(exc).__name__}", file=sys.stderr)
+            return 2
+        except Exception as exc:  # database errors may contain the connection URL
+            print(f"등록 실패: {type(exc).__name__}", file=sys.stderr)
+            return 2
+    else:
+        try:
+            report = register_root(args.root)
+        except OSError as exc:
+            print(f"등록을 읽지 못했습니다: {type(exc).__name__}", file=sys.stderr)
+            return 2
+
+    mode = "등록" if args.commit else "미리보기"
+    print(
+        f"{mode}: 유효 {len(report.valid)}개, 신규 등록 {report.inserted}개, "
+        f"거부 {len(report.failures)}개"
+    )
+    for failure in report.failures:
+        print(f"등록 거부: {failure.partition} 사유={failure.reason}", file=sys.stderr)
+    return 1 if report.failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "register":
+        return _register(args)
     if args.command == "collect":
         now = datetime.now(UTC)
         day = args.date or local_today(args.market, now)
