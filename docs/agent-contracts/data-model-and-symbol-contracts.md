@@ -13,6 +13,22 @@
 
 ## 기준 원문 계약
 
+### 데스크톱 연구 읽기 역할 (hk 8374)
+
+마이그레이션 `20261204_hk8374_rr`은 `at_research_reader`를 조건부로 생성하는
+`NOLOGIN NOINHERIT` 그룹 역할이다. 실행 주체가 역할을 만들 수 없고 그룹이 없으면
+경고를 남기고 권한 적용을 건너뛴다. 그룹은 `public`, `research`, `review`에 USAGE,
+현재 모든 테이블에 SELECT를 받는다. `at_migration_owner` 역할이 있을 때는 그 역할이
+해당 스키마에서 새로 만드는 테이블에도 SELECT 기본 권한을 설정한다. 쓰기, 시퀀스,
+함수 EXECUTE 권한은 부여하지 않는다.
+
+DB 관리자는 전용 `research_reader_login`을 만들고 `default_transaction_read_only=on`,
+`statement_timeout=120s`를 설정한 뒤 `at_research_reader`만 `INHERIT TRUE`,
+`SET FALSE`, `ADMIN FALSE` 멤버십으로 부여한다. 로그인 정보는 레포 밖에서 관리한다.
+다운그레이드는 로그인 역할이 그룹의 멤버이면 거부하고, 멤버가 없으면 ACL과 기본 권한을
+회수한 뒤 그룹 역할을 삭제한다. 데스크톱 SSH 터널과 추후 제한 LAN 접속 절차는
+[`research-reader` 런북](../runbooks/research-reader.md)에 있다.
+
 ### 데이터베이스 정규화 구조
 
 **주식 정보와 분석 결과 분리:**

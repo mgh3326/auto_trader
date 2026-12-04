@@ -633,6 +633,7 @@ tests/test_quote_parity_shadow_probe.py
 tests/test_redis_token_manager.py
 tests/test_research_backtest_parser.py
 tests/test_research_gate_service.py
+tests/test_research_reader_migration.py
 tests/test_research_reports_copyright_guardrails.py
 tests/test_research_reports_ingest_job.py
 tests/test_research_reports_router.py
