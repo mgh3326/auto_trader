@@ -144,6 +144,7 @@ def _mask_policy_hash(
         for profile, cases in responses.items()
     }
 
+
 def _undo_1040(
     responses: dict[str, dict[str, dict[str, Any]]],
 ) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, set[str]]]:
