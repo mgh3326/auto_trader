@@ -163,9 +163,7 @@ async def test_session_cookie_does_not_substitute(configured, core):
     assert response.status_code == 401 and opened == []
 
 
-async def test_approve_reaches_shared_core_once_and_replay_is_refused(
-    configured, core
-):
+async def test_approve_reaches_shared_core_once_and_replay_is_refused(configured, core):
     calls, state = core
     group = state["group"] = _group()
     db = FakeDb(group)
