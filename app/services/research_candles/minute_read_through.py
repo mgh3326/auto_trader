@@ -42,10 +42,9 @@ _SESSIONS = {
 _STATES = {
     "queued": "accepted",
     "collecting": "running",
+    "filled": "complete",
     "unsupported": "failed",
     "expired": "failed",
-    # hk 8113 can reach the session start despite sparse provider bars.
-    "filled": "failed",
 }
 
 
@@ -190,10 +189,36 @@ async def _read_range(
     provider_calls = 0
     provider_error = None
     request_state = None
+    request_id = None
+    request_created = False
     if eligible:
         await db.rollback()  # Release the read transaction before network calls.
     if (
+        current_day
+        and settings.RESEARCH_MINUTES_INGEST_ENABLED
+        and settings.SESSION_MINUTES_BUDGET_ON_DEMAND > 0
+    ):
+        try:
+            async with requests.redis_client() as redis:
+                store = requests.RequestStore(redis)
+                existing = await store.get(key)
+                if existing.state in {"queued", "collecting"}:
+                    queued = requests.RequestSubmission(existing, created=False)
+                elif eligible:
+                    queued = await store.submit(
+                        key, observed, eligible=True, newest_missing=max(missing)
+                    )
+                else:
+                    queued = requests.RequestSubmission(existing, created=False)
+            if queued.status.state != "expired":
+                request_state = queued.status.state
+                request_id = queued.status.request_id
+                request_created = queued.created
+        except RedisError:
+            pass  # Preserve the provider read when the queue is unavailable.
+    if (
         eligible
+        and not (request_state in {"queued", "collecting"} and not request_created)
         and (max(missing) - min(missing)) // collector.BAR < 200
         and not await kis_p2_active.pilot_active()
     ):
@@ -225,9 +250,13 @@ async def _read_range(
             and start <= bar.time_utc < end
         ]
         if bars:
-            batch_id = collector.new_batch_id(key.market, received)
-            if not current_day:
-                batch_id = f"backfill-{batch_id}"
+            stamp = received.strftime("%Y%m%dT%H%M%SZ")
+            if request_id:
+                batch_id = f"ondemand-{request_id}-{stamp}"
+            elif not current_day:
+                batch_id = f"backfill-readthrough-{key.market}-{stamp}"
+            else:
+                batch_id = f"readthrough-{key.market}-{stamp}"
             await collector.SqlMinuteWriter(db, key.market).insert(
                 bars,
                 batch_id=batch_id,
@@ -243,29 +272,14 @@ async def _read_range(
         missing_minutes=len(missing),
         providers=providers,
     )
-    if (
-        current_day
-        and eligible
-        and missing
-        and settings.RESEARCH_MINUTES_INGEST_ENABLED
-        and settings.SESSION_MINUTES_BUDGET_ON_DEMAND > 0
-    ):
-        try:
-            async with requests.redis_client() as redis:
-                queued = await requests.RequestStore(redis).submit(
-                    key, observed, eligible=True, newest_missing=max(missing)
-                )
-        except RedisError:
-            pass  # Preserve the partial stored range even when queueing fails.
-        else:
-            request_state = queued.state
-            status = MinuteReadStatus(
-                state=_STATES[queued.state],
-                key=wire_key,
-                request_id=key.storage_key,
-                missing_minutes=len(missing),
-                providers=providers,
-            )
+    if request_state is not None:
+        status = MinuteReadStatus(
+            state=_STATES[request_state],
+            key=wire_key,
+            request_id=request_id,
+            missing_minutes=len(missing),
+            providers=providers,
+        )
     if latest:
         return MinuteRead(
             pd.DataFrame(),
@@ -300,7 +314,7 @@ async def _read_range(
                 missing_minutes=len(missing),
                 remaining_start=min(missing) if missing else None,
                 remaining_end=max(missing) + collector.BAR if missing else None,
-                request_id=status.request_id,
+                request_id=request_id or status.request_id,
                 request_state=request_state,
                 provider_calls=provider_calls,
             ),

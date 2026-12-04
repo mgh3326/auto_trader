@@ -183,6 +183,8 @@ def test_backfill_batches_are_recognised() -> None:
     assert cov.is_backfill_batch("promote-20261124T010101-KIS-KRX")
     assert cov.is_backfill_batch("session-minutes-backfill-kr-1")
     assert not cov.is_backfill_batch("session-minutes-kr-20261124T010101Z-ab12cd34")
+    assert not cov.is_backfill_batch("ondemand-request-1-20261202T000000Z")
+    assert not cov.is_backfill_batch("readthrough-kr-20261202T000000Z")
     assert cov.BACKFILL_BATCH_LIKE == ("%backfill%", "promote-%")
 
 
