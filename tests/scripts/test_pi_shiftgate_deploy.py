@@ -7,6 +7,7 @@ shiftgate f8a11c6 의 internal/config/config.go validate 를 테스트 안에 �
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import shlex
@@ -798,15 +799,15 @@ def test_desktop_sync_runs_after_forward_marker_and_records_success(
 ) -> None:
     result = deploy(deploy_env, "main", AT_DESKTOP_SSH_HOST="desktop.example")
     assert result.returncode == 0, result.stderr
-    assert deploy_env["ssh_calls"].read_text().startswith(
-        f"desktop.example docker pull -q {REF_B} && "
+    assert (
+        deploy_env["ssh_calls"]
+        .read_text()
+        .startswith(f"desktop.example docker pull -q '{REF_B}' && ")
     )
     assert (deploy_env["tmp"] / "marker-at-ssh").read_text().strip() == REF_B
-    status = __import__("json").loads(
-        (deploy_env["run"] / "desktop-sync-status.json").read_text()
-    )
+    status = json.loads((deploy_env["run"] / "desktop-sync-status.json").read_text())
     assert status["digest"] == REF_B and status["status"] == "ok"
-    assert re.fullmatch(r"\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ", status["time"])
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", status["time"])
 
 
 def test_desktop_sync_failure_does_not_fail_forward_deploy(
@@ -819,24 +820,26 @@ def test_desktop_sync_failure_does_not_fail_forward_deploy(
         FAKE_SSH_RC="23",
     )
     assert result.returncode == 0, result.stderr
-    assert "desktop: ssh failed (exit 23)" in result.stderr
+    assert "desktop: SSH failed (exit 23)" in result.stderr
     assert marker(deploy_env) == REF_B
-    status = __import__("json").loads(
-        (deploy_env["run"] / "desktop-sync-status.json").read_text()
-    )
+    status = json.loads((deploy_env["run"] / "desktop-sync-status.json").read_text())
     assert status["digest"] == REF_B and status["status"] == "failed"
 
 
 def test_completed_rollback_syncs_the_new_marker_to_desktop(deploy_env: dict) -> None:
-    set_fleet(deploy_env, api=(DIGEST_B, DIGEST_A), mcp=(DIGEST_B, DIGEST_A),
-              singletons=REF_B, marker=REF_B, previous_marker=REF_A)
+    set_fleet(
+        deploy_env,
+        api=(DIGEST_B, DIGEST_A),
+        mcp=(DIGEST_B, DIGEST_A),
+        singletons=REF_B,
+        marker=REF_B,
+        previous_marker=REF_A,
+    )
     result = deploy(deploy_env, "--rollback", AT_DESKTOP_SSH_HOST="desktop.example")
     assert result.returncode == 0, result.stderr
     assert marker(deploy_env) == REF_A
     assert (deploy_env["tmp"] / "marker-at-ssh").read_text().strip() == REF_A
-    status = __import__("json").loads(
-        (deploy_env["run"] / "desktop-sync-status.json").read_text()
-    )
+    status = json.loads((deploy_env["run"] / "desktop-sync-status.json").read_text())
     assert status["digest"] == REF_A and status["status"] == "ok"
 
 
