@@ -52,8 +52,10 @@ def downgrade() -> None:
         $$;
         """
     )
-    op.execute(
-        "ALTER TABLE review.order_proposals DROP CONSTRAINT "
-        "order_proposals_approval_channel"
+    op.drop_constraint(
+        "order_proposals_approval_channel",
+        "order_proposals",
+        schema="review",
+        type_="check",
     )
-    op.execute("ALTER TABLE review.order_proposals DROP COLUMN approval_channel")
+    op.drop_column("order_proposals", "approval_channel", schema="review")

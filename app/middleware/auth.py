@@ -276,14 +276,15 @@ class AuthMiddleware:
         }
         # The board token must differ from every other configured token so no
         # other credential can approve an order.
-        other_tokens = {
-            value
-            for name in type(settings).model_fields
-            if name.upper().endswith("TOKEN")
-            and name != "ORDER_APPROVAL_BOARD_TOKEN"
-            and isinstance(value := getattr(settings, name, None), str)
-            and value
-        }
+        other_tokens: set[str] = set()
+        for name in type(settings).model_fields:
+            if not name.upper().endswith("TOKEN"):
+                continue
+            if name == "ORDER_APPROVAL_BOARD_TOKEN":
+                continue
+            value = getattr(settings, name, None)
+            if isinstance(value, str) and value:
+                other_tokens.add(value)
         if not expected.strip() or expected in other_tokens or not allowed:
             return JSONResponse(
                 status_code=403,
