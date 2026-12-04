@@ -141,7 +141,7 @@ async def test_impl_uses_batch_source_and_echoes_window(db_session):
             tax=None,
             fee_total=Decimal("0"),
             settlement_date=None,
-            raw_order={"status": "PENDING"},
+            raw_order={"status": "PENDING", "orderId": "ord-kr-buy"},
             reason="pending",
         )
     )
@@ -181,7 +181,7 @@ async def test_impl_batch_build_failure_falls_back_per_row(db_session):
         tax=None,
         fee_total=Decimal("0"),
         settlement_date=None,
-        raw_order={"status": "PENDING"},
+        raw_order={"status": "PENDING", "orderId": "ord-kr-buy"},
         reason="pending",
     )
 
@@ -270,7 +270,7 @@ async def test_batch_build_failure_is_surfaced_and_captured(db_session):
         tax=None,
         fee_total=Decimal("0"),
         settlement_date=None,
-        raw_order={"status": "PENDING"},
+        raw_order={"status": "PENDING", "orderId": "ord-kr-buy"},
         reason="pending",
     )
 

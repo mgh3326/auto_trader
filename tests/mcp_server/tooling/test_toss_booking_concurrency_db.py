@@ -145,7 +145,7 @@ async def _pass(
         tax=Decimal("50"),
         fee_total=Decimal("150"),
         settlement_date=None,
-        raw_order={"status": "FILLED"},
+        raw_order={"status": "FILLED", "orderId": row.broker_order_id},
         reason="test",
     )
     source = SimpleNamespace(evidence_for=AsyncMock(return_value=evidence))

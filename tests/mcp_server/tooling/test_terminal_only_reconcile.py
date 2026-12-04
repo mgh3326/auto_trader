@@ -94,6 +94,7 @@ async def test_terminal_scope_matches_full_except_fill_booking(broker, case, boo
             "filled": "FILLED",
         }[case]
         order = SimpleNamespace(
+            order_id="order",
             status=status,
             execution={"filledQuantity": "1", "averageFilledPrice": "10"}
             if books
@@ -155,6 +156,7 @@ async def test_terminal_scope_never_books_fill(broker, partial):
             )
     else:
         order = SimpleNamespace(
+            order_id="order",
             status="CANCELED" if partial else "FILLED",
             execution={"filledQuantity": "1", "averageFilledPrice": "10"},
         )
@@ -287,7 +289,9 @@ async def test_both_scopes_share_prepasses_and_scan_limit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_replaced_order_projects_same_rung_in_both_scopes():
-    order = SimpleNamespace(status="REPLACED", execution={"filledQuantity": "0"})
+    order = SimpleNamespace(
+        order_id="order", status="REPLACED", execution={"filledQuantity": "0"}
+    )
     source = SimpleNamespace(
         evidence_for=AsyncMock(return_value=classify_toss_order_evidence(order))
     )
