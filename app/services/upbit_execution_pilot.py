@@ -768,6 +768,21 @@ async def _run_once(
             logger.warning(
                 "upbit_p1_abort_terminal_failed key=%s attempt=%d", key, attempt + 1
             )
+            # Idempotent: a write that committed before its error is not repeated.
+            try:
+                existing = next(
+                    (
+                        row
+                        for row in await journal.events()
+                        if row.get("kind") == "terminal" and row.get("key") == key
+                    ),
+                    None,
+                )
+            except Exception:  # noqa: BLE001 - an unreadable journal is retried.
+                existing = None
+            if existing is not None:
+                event = existing
+                break
         if cancelled:
             raise asyncio.CancelledError
         return event

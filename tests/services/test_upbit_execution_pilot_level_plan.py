@@ -651,3 +651,48 @@ async def test_one_failed_abort_write_is_retried_inside_the_hook(live_env, monke
     )
     assert seen == [pilot.ABORTED_AFTER_MARKER]
     assert result["state"] == pilot.ABORTED_AFTER_MARKER
+
+
+@pytest.mark.asyncio
+async def test_abort_write_that_committed_before_its_error_is_not_repeated(
+    live_env, monkeypatch
+):
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        try:
+            await kwargs["pre_send_hook"]()
+        except Exception:
+            return {"success": False}
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original = journal.append
+    terminals = []
+
+    async def append(kind, *, at, **fields):
+        event = await original(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        if kind == "terminal":
+            terminals.append(event)
+            if len(terminals) == 1:
+                raise ConnectionError  # committed, then the connection dropped
+        return event
+
+    journal.append = append
+    result = await pilot.run_once(
+        journal,
+        account="account",
+        confirm=True,
+        level_plan_id=77,
+        plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+    )
+    assert len(terminals) == 1
+    assert result["state"] == pilot.ABORTED_AFTER_MARKER
