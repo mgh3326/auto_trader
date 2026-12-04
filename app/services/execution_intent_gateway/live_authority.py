@@ -8,12 +8,16 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 KIS_LIVE_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED"
+#: hk 8354: the Toss live US switch. The forwarder (hk 8243) reads the same name,
+#: and so does the store, so an intent is never held while no path can send it.
+TOSS_LIVE_US_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED"
 LIVE_NOT_SENT_REASONS = frozenset(
     {
         "account_mismatch",
         "authorization_expired",
         "broker_rejected",
         "kis_live_disabled",
+        "toss_live_us_disabled",
         "lower_guard_refused",
         "session_closed",
         "stage_one_cap_exceeded",
@@ -28,6 +32,11 @@ LIVE_NOT_SENT_REASONS = frozenset(
 def kis_live_enabled(environment: Mapping[str, str]) -> bool:
     """The account switch is off unless its value is exactly ``true``."""
     return environment.get(KIS_LIVE_ENABLED_ENV) == "true"
+
+
+def toss_live_us_enabled(environment: Mapping[str, str]) -> bool:
+    """The Toss live US switch: exactly ``true``, off otherwise (hk 8354)."""
+    return environment.get(TOSS_LIVE_US_ENABLED_ENV) == "true"
 
 
 async def arm_transaction_timeouts(

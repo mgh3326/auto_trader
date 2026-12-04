@@ -35,6 +35,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol
 
 from sqlalchemy import text
@@ -260,6 +261,68 @@ class KisLiveCashReader:
             raise CashUnknown("cash_read_failed") from exc
         raw = summary.get("raw") if isinstance(summary, dict) else None
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
+
+
+class TossLiveCashReader:
+    """hk 8354: the Toss live US account's orderable cash, in whole USD cents.
+
+    The Toss ``GET /api/v1/buying-power?currency=USD`` answer is the broker's own
+    ``cashBuyingPower``. The read is the account's unit: whole cents, the unit the
+    Toss intent's ``*_krw`` fields carry, so no rounding happens at either end. A
+    missing field, a non-finite or negative value, or a sub-cent amount is unknown,
+    never 0 (:class:`CashUnknown`).
+    """
+
+    CURRENCY: Final = "USD"
+
+    def __init__(
+        self,
+        *,
+        client: Any | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._client = client
+        self._clock = clock
+
+    async def read(self) -> CashRead:
+        try:
+            client = self._client
+            if client is None:
+                from app.services.brokers.toss.client import TossReadClient
+
+                client = TossReadClient.from_settings()
+            power = await client.buying_power(currency=self.CURRENCY)
+        except Exception as exc:  # noqa: BLE001 - any failed read is "unknown"
+            logger.warning(
+                "toss_live orderable USD cash read failed: error_class=%s",
+                type(exc).__name__,
+            )
+            raise CashUnknown("cash_read_failed") from exc
+        return CashRead(
+            orderable_krw=parse_cents(power.cash_buying_power),
+            read_at=self._clock(),
+        )
+
+
+def parse_cents(value: Any) -> int:
+    """``value`` as whole USD cents; anything that is not one is unknown.
+
+    A sub-cent balance cannot be spent as a whole-cent order, but it is also not a
+    value this reader may round: it is refused as ``cash_value_invalid``.
+    """
+    try:
+        amount = Decimal(value)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise CashUnknown("cash_value_invalid") from exc
+    scaled = amount * 100
+    if (
+        not amount.is_finite()
+        or amount < 0
+        or not scaled.is_finite()
+        or scaled != scaled.to_integral_value()
+    ):
+        raise CashUnknown("cash_value_invalid")
+    return int(scaled)
 
 
 def _params(entry: FundingEntry) -> dict[str, Any]:

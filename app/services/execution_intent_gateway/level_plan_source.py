@@ -31,8 +31,9 @@ from app.services.execution_intent_gateway.store import (
     _intent_snapshot,
 )
 
-#: The only level plan market an E1 v3 intent can bind (kis_mock on KRX).
-MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr"}
+#: The level plan markets an E1 v3 intent can bind, by the plan venue it stores.
+#: ``US`` is the Toss live regular session (hk 8354).
+MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr", "US": "us"}
 
 _PLAN = text(
     """
@@ -308,6 +309,45 @@ class SqlLiveFacts:
             await session.execute(text("SET TRANSACTION READ ONLY"))
             try:
                 return await read_live_settlement(session, roots)
+            finally:
+                await session.rollback()
+
+
+class SqlTossFacts:
+    """hk 8354: the registry stage and the Toss settlement, read from the DB.
+
+    The settlement is the reconciled ``review.toss_live_order_ledger`` terminal
+    order detail agreeing with ``execution_ledger_in_effect``
+    (:func:`toss_live_final_fill.read_toss_settlement`). Each read is its own READ
+    ONLY transaction.
+    """
+
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def strategy_live(self, strategy: str, *, market: str) -> bool:
+        from app.services.execution_intent_gateway.live_authority import (
+            SqlStrategyReader,
+            check_live_strategy,
+        )
+
+        async with self._session_factory() as session:
+            try:
+                return await check_live_strategy(
+                    SqlStrategyReader(session), strategy=strategy, market=market
+                )
+            finally:
+                await session.rollback()
+
+    async def settled(self, orders: Mapping[str, str]) -> Mapping[str, Any]:
+        from app.services.execution_intent_gateway.toss_live_final_fill import (
+            read_toss_settlement,
+        )
+
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            try:
+                return await read_toss_settlement(session, orders)
             finally:
                 await session.rollback()
 

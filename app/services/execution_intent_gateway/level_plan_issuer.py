@@ -84,6 +84,7 @@ from app.schemas.execution_intent import (
     LevelPlanReduceIntentV3,
     LiveKisLevelPlanIntentV3,
     SubmitChild,
+    TossLiveLevelPlanIntentV3,
 )
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
@@ -153,8 +154,21 @@ ACCOUNT_TYPE: Final = "mock"
 #: hk 8274: the accounts an intent can be issued for, and the plan row
 #: ``account_type`` each binds. ``kis_live`` is KRX regular session only (NXT is
 #: hk 8288); its strategy must be ``live`` for market ``kr`` in the registry.
-ACCOUNTS: Final[Mapping[str, str]] = {"kis_mock": "mock", "kis_live": "live"}
+ACCOUNTS: Final[Mapping[str, str]] = {
+    "kis_mock": "mock",
+    "kis_live": "live",
+    # hk 8354: the Toss live US regular session. Same level plan binding, whole
+    # USD cents in the ``*_krw`` fields, its strategy ``live`` for market ``us``.
+    "toss_live": "live",
+}
 LIVE_ACCOUNT: Final = "kis_live"
+TOSS_LIVE_ACCOUNT: Final = "toss_live"
+#: The accounts whose orders are real: they settle by their own rule (the KIS final
+#: fill, the Toss order detail), never by the mock ledger, and the issuer never
+#: cancels their orders.
+LIVE_ACCOUNTS: Final[frozenset[str]] = frozenset({LIVE_ACCOUNT, TOSS_LIVE_ACCOUNT})
+#: The registry market a live account's strategy must be ``live`` for.
+REGISTRY_MARKET: Final[Mapping[str, str]] = {"kis_live": "kr", "toss_live": "us"}
 SIDE: Final = "buy"
 HORIZON: Final = "short"
 #: The one buy rule this issuer acts on (hk 8003, ``trigger_rules``): the trigger
@@ -243,6 +257,12 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         # hk 8353: the gateway store will not hold a live intent while the E1 KIS
         # live gate is off (``kis_live_disabled``). A closed answer, nothing stored.
         "kis_live_disabled",
+        # hk 8354 (toss_live): the row's or the request's market is not the US
+        # regular session, or the row's symbol is not a US ticker; the intent's own
+        # numbers cannot be expressed (a sub-cent US tick is not a whole cent), or
+        # the Toss live path is off at the store (``toss_live_us_disabled``).
+        "toss_live_us_disabled",
+        "price_not_whole_cent",
     }
 )
 
@@ -256,7 +276,7 @@ def _not_storable(exc: IntentNotStorable) -> LevelPlanRefused:
     invalid intent. Nothing was stored in any case.
     """
     reason = str(exc)
-    if reason in ("kis_live_disabled", "strategy_not_live"):
+    if reason in ("kis_live_disabled", "toss_live_us_disabled", "strategy_not_live"):
         return LevelPlanRefused(reason)
     return LevelPlanRefused("intent_invalid", {"reason": reason})
 
@@ -370,25 +390,88 @@ class ParsedRow:
     scoring_run_id: UUID
 
 
-def _whole(value: Decimal | None, code: str) -> int:
+def _whole(value: Decimal | None, code: str, *, scale: int = 1) -> int:
+    """``value`` in whole units of the account's unit (``scale`` of them each).
+
+    The KR accounts count whole won (``scale`` 1); the Toss account counts whole USD
+    cents (``scale`` 100), because a tick below one cent (sub-dollar US names) cannot
+    be expressed in the intent's integer columns and is refused, never rounded.
+    """
     if value is None:
         raise LevelPlanRefused(code)
     try:
         number = Decimal(value)
     except (InvalidOperation, ValueError) as exc:
         raise LevelPlanRefused(code) from exc
-    if not number.is_finite() or number < 1 or number != number.to_integral_value():
+    if not number.is_finite() or number <= 0:
         raise LevelPlanRefused(code)
-    return int(number)
+    scaled = number * scale
+    if scaled != scaled.to_integral_value():
+        raise LevelPlanRefused(code)
+    if scaled < 1:
+        raise LevelPlanRefused(code)
+    return int(scaled)
 
 
 def _check_account_type(row: LevelPlanRow, account: str) -> None:
-    if account == LIVE_ACCOUNT:
-        if row.account_type != ACCOUNTS[LIVE_ACCOUNT] or row.mock_only:
+    if account in LIVE_ACCOUNTS:
+        if row.account_type != ACCOUNTS[account] or row.mock_only:
             raise LevelPlanRefused("account_type_not_live")
         return
     if row.account_type != ACCOUNT_TYPE or not row.mock_only:
         raise LevelPlanRefused("account_type_not_mock")
+
+
+@dataclass(frozen=True, slots=True)
+class Scope:
+    """What one account's plans look like, and the unit its numbers are in.
+
+    The KR path is whole won; the Toss path is whole **USD cents** in the same
+    ``*_krw`` fields and columns (hk 8354: the columns are shared, the unit is the
+    account's). ``scale`` converts a plan price to the intent unit.
+    """
+
+    market: str
+    plan_venue: str
+    plan_session: str
+    intent_venue: str
+    symbol: re.Pattern[str]
+    scale: int
+    #: The refusal a price that is not whole in that unit gets.
+    price_code: str
+    #: The calendar market whose regular session bounds the intent's day.
+    calendar_market: str
+    #: The timezone of the issue day: the day an intent is minted for.
+    day_zone: str
+
+
+_US_SYMBOL: Final = re.compile(r"^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$")
+_KR_SCOPE: Final = Scope(
+    market=MARKET,
+    plan_venue=VENUE,
+    plan_session=SESSION,
+    intent_venue="krx",
+    symbol=_KRX_SYMBOL,
+    scale=1,
+    price_code="price_not_whole_krw",
+    calendar_market="kr",
+    day_zone="Asia/Seoul",
+)
+_TOSS_SCOPE: Final = Scope(
+    market="us",
+    plan_venue="US",
+    plan_session="us_regular",
+    intent_venue="us",
+    symbol=_US_SYMBOL,
+    scale=100,
+    price_code="price_not_whole_cent",
+    calendar_market="us",
+    day_zone="America/New_York",
+)
+
+
+def scope_for(account: str) -> Scope:
+    return _TOSS_SCOPE if account == TOSS_LIVE_ACCOUNT else _KR_SCOPE
 
 
 def check_row(
@@ -418,11 +501,12 @@ def check_row(
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
     _check_account_type(row, account)
-    if row.market != MARKET:
+    scope = scope_for(account)
+    if row.market != scope.market:
         raise LevelPlanRefused("market_not_supported")
-    if row.venue != VENUE:
+    if row.venue != scope.plan_venue:
         raise LevelPlanRefused("venue_not_supported")
-    if row.session != SESSION:
+    if row.session != scope.plan_session:
         raise LevelPlanRefused("session_not_supported")
     if row.side != SIDE:
         raise LevelPlanRefused("side_not_supported")
@@ -432,12 +516,12 @@ def check_row(
         raise LevelPlanRefused("trigger_not_supported")
     if row.price_method != PRICE_METHOD:
         raise LevelPlanRefused("price_method_not_supported")
-    if not _KRX_SYMBOL.fullmatch(row.symbol):
+    if not scope.symbol.fullmatch(row.symbol):
         raise LevelPlanRefused("symbol_invalid")
 
-    limit = _whole(row.price_lower, "price_not_whole_krw")
-    ceiling = _whole(row.price_upper, "price_not_whole_krw")
-    invalidation = _whole(row.invalidation_price, "price_not_whole_krw")
+    limit = _whole(row.price_lower, scope.price_code, scale=scope.scale)
+    ceiling = _whole(row.price_upper, scope.price_code, scale=scope.scale)
+    invalidation = _whole(row.invalidation_price, scope.price_code, scale=scope.scale)
     if ceiling < limit:
         raise LevelPlanRefused("price_zone_invalid")
     if invalidation >= limit:
@@ -467,7 +551,7 @@ def build_level_plan_intent(
     issue_day: date,
     session_close: datetime,
     account: str = "kis_mock",
-) -> LevelPlanIntentV3 | LiveKisLevelPlanIntentV3:
+) -> LevelPlanIntentV3 | LiveKisLevelPlanIntentV3 | TossLiveLevelPlanIntentV3:
     """Pure: the intent for a checked row. Nothing here reads a clock."""
     if prior_filled_quantity < 0:
         raise LevelPlanRefused("prior_fills_invalid")
@@ -486,7 +570,13 @@ def build_level_plan_intent(
     # store refuses more than 24 hours.
     expires_at = min(parsed.valid_until, session_close)
     rule_version = row.rule_version or ""
-    model = LiveKisLevelPlanIntentV3 if account == LIVE_ACCOUNT else LevelPlanIntentV3
+    scope = scope_for(account)
+    if account == TOSS_LIVE_ACCOUNT:
+        model: Any = TossLiveLevelPlanIntentV3
+    elif account == LIVE_ACCOUNT:
+        model = LiveKisLevelPlanIntentV3
+    else:
+        model = LevelPlanIntentV3
     try:
         return model.model_validate(
             {
@@ -496,7 +586,7 @@ def build_level_plan_intent(
                 ),
                 "strategy": f"{RULE_PREFIX}{rule_version}",
                 "account": account,
-                "venue": "krx",
+                "venue": scope.intent_venue,
                 "symbol": row.symbol,
                 "side": "buy",
                 "max_quantity": quantity,
@@ -575,8 +665,11 @@ def check_reduce_row(
 
     The same order as :func:`check_row`: what the row is, what it asks for, its
     numbers. A ``hold`` or ``watch`` row is not active, so it stops at the first check
-    and issues nothing.
+    and issues nothing. The Toss live path buys only (hk 8354): a reduce row is not
+    a shape it issues, and nothing of it is read.
     """
+    if account == TOSS_LIVE_ACCOUNT:
+        raise LevelPlanRefused("side_not_supported", {"side": row.side})
     if row.state != "active":
         raise LevelPlanRefused("row_not_active", {"reason_code": row.reason_code})
     v2 = (
@@ -989,6 +1082,37 @@ class LiveFacts(Protocol):
         ...
 
 
+class TossFacts(Protocol):
+    """hk 8354: what a ``toss_live`` issue reads besides the plan and the journal."""
+
+    async def strategy_live(self, strategy: str, *, market: str) -> bool:
+        """Whether the registry shows ``strategy`` at stage ``live`` for ``market``."""
+        ...
+
+    async def settled(self, orders: Mapping[str, str]) -> Mapping[str, object]:
+        """The order roots settled by terminal Toss order detail that still equals
+        the ledger (:func:`toss_live_final_fill.read_toss_settlement`), by the
+        Toss ``orderId`` each root recorded."""
+        ...
+
+
+def session_close_for(
+    account: str,
+    day: date,
+    given: Callable[[date], tuple[str, datetime | None]],
+) -> tuple[str, datetime | None]:
+    """The account's own session close for ``day``.
+
+    A live Toss intent is bounded by the XNYS regular session, not by the KRX one
+    the route's default reads: the two calendars disagree about holidays and about
+    the daily close. A caller that passed its own ``session_close`` (the tests, the
+    CLI) keeps it for every account, so the parameter stays the single seam.
+    """
+    if account == TOSS_LIVE_ACCOUNT and given is krx_session_close:
+        return us_session_close(day)
+    return given(day)
+
+
 class EvidenceReader(Protocol):
     async def read(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
@@ -998,7 +1122,12 @@ class EvidenceReader(Protocol):
 class IntentWriter(Protocol):
     async def store_intent(
         self,
-        intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3,
+        intent: (
+            LevelPlanIntentV3
+            | LevelPlanReduceIntentV3
+            | LiveKisLevelPlanIntentV3
+            | TossLiveLevelPlanIntentV3
+        ),
         *,
         now: datetime,
     ) -> None: ...
@@ -1091,31 +1220,55 @@ def kis_live_account_ref() -> str | None:
         return None
 
 
-def krx_session_close(day: date) -> tuple[str, datetime | None]:
-    """``("open", close)`` for an XKRX session, else ``("closed"|"unknown", None)``."""
+def session_close(market: str, day: date) -> tuple[str, datetime | None]:
+    """``("open", close)`` for a regular session, else ``("closed"|"unknown", None)``.
+
+    ``market`` is the calendar's: ``kr`` (XKRX) or ``us`` (XNYS, early closes
+    honored). The close is UTC.
+    """
     from app.services.market_events.session_calendar import (
         regular_session_bounds,
         trading_session_status,
     )
 
-    status = trading_session_status("kr", day)
+    status = trading_session_status(market, day)
     if status != "open":
         return status, None
-    bounds = regular_session_bounds("kr", day)
+    bounds = regular_session_bounds(market, day)
     return ("open", None) if bounds is None else ("open", bounds[1])
+
+
+def session_open(market: str, day: date) -> datetime | None:
+    """The regular session's open on ``day`` (UTC); ``None`` when it is not a session."""
+    from app.services.market_events.session_calendar import (
+        regular_session_bounds,
+        trading_session_status,
+    )
+
+    if trading_session_status(market, day) != "open":
+        return None
+    bounds = regular_session_bounds(market, day)
+    return None if bounds is None else bounds[0]
+
+
+def krx_session_close(day: date) -> tuple[str, datetime | None]:
+    """``("open", close)`` for an XKRX session, else ``("closed"|"unknown", None)``."""
+    return session_close("kr", day)
 
 
 def krx_session_open(day: date) -> datetime | None:
     """The regular session's open on ``day``; ``None`` when it is not a session day."""
-    from app.services.market_events.session_calendar import (
-        regular_session_bounds,
-        trading_session_status,
-    )
+    return session_open("kr", day)
 
-    if trading_session_status("kr", day) != "open":
-        return None
-    bounds = regular_session_bounds("kr", day)
-    return None if bounds is None else bounds[0]
+
+def us_session_close(day: date) -> tuple[str, datetime | None]:
+    """``("open", close)`` for an XNYS regular session (hk 8354)."""
+    return session_close("us", day)
+
+
+def us_session_open(day: date) -> datetime | None:
+    """The XNYS regular session's open on ``day`` (hk 8354)."""
+    return session_open("us", day)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1125,7 +1278,12 @@ class Prepared:
     request: IssueRequest
     row: LevelPlanRow
     account_ref: str
-    intent: LevelPlanIntentV3 | LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3
+    intent: (
+        LevelPlanIntentV3
+        | LevelPlanReduceIntentV3
+        | LiveKisLevelPlanIntentV3
+        | TossLiveLevelPlanIntentV3
+    )
     prior_filled_quantity: int
     #: A reduce only: the price its order is sent at.
     order_price: int | None = None
@@ -1141,6 +1299,7 @@ async def _prepare(
     session_close: Callable[[date], tuple[str, datetime | None]],
     session_open: Callable[[date], datetime | None] = krx_session_open,
     live: LiveFacts | None = None,
+    toss: TossFacts | None = None,
 ) -> Prepared | IssueResult:
     """Everything an issue checks before it needs the account's cash.
 
@@ -1183,20 +1342,26 @@ async def _prepare(
     if not account_ref or not _ACCOUNT_REF.fullmatch(account_ref):
         raise LevelPlanRefused("account_unassigned")
 
-    if account == LIVE_ACCOUNT:
-        # hk 8274: only a strategy the registry shows ``live`` for ``kr``. Read
-        # here, under the account lock, before anything is read or cancelled; the
-        # gateway reads it again at reservation and holds it through the send.
-        if live is None:
+    facts: LiveFacts | TossFacts | None = None
+    if account in LIVE_ACCOUNTS:
+        # hk 8274/8354: only a strategy the registry shows ``live`` for the
+        # account's market (``kr`` for KIS, ``us`` for Toss). Read here, under the
+        # account lock, before anything is read or cancelled; the gateway reads it
+        # again at reservation and holds it through the send.
+        facts = toss if account == TOSS_LIVE_ACCOUNT else live
+        if facts is None:
             raise LevelPlanRefused("strategy_unavailable")
+        market = REGISTRY_MARKET[account]
         strategy = f"{RULE_PREFIX}{row.rule_version or ''}"
         try:
-            is_live = await live.strategy_live(strategy, market=MARKET)
+            is_live = await facts.strategy_live(strategy, market=market)
         except Exception as exc:  # noqa: BLE001 - unreadable authority fails closed
             logger.warning("strategy read failed: error_class=%s", type(exc).__name__)
             raise LevelPlanRefused("strategy_unavailable") from exc
         if not is_live:
-            raise LevelPlanRefused("strategy_not_live", {"strategy": strategy})
+            raise LevelPlanRefused(
+                "strategy_not_live", {"strategy": strategy, "market": market}
+            )
 
     delivery: str | None = None
     leg: str | None = None
@@ -1207,8 +1372,9 @@ async def _prepare(
         delivery, leg = check_delivery(request)
         sellable = check_sellable(request.position, request.sellable)
 
-    issue_day = now.astimezone(_KST).date()
-    status, close = session_close(issue_day)
+    scope = scope_for(account)
+    issue_day = now.astimezone(ZoneInfo(scope.day_zone)).date()
+    status, close = session_close_for(account, issue_day, session_close)
     if status == "unknown":
         raise LevelPlanRefused("calendar_unknown")
     if close is None or now >= close:
@@ -1301,7 +1467,7 @@ async def _prepare(
     others = await source.other_intents(
         account_ref=account_ref,
         symbol=row.symbol,
-        venue=row.venue or VENUE,
+        venue=row.venue or scope.plan_venue,
         exclude=intent_id,
     )
     if reduce:
@@ -1320,7 +1486,9 @@ async def _prepare(
                         "intent_id": str(other.intent.intent_id),
                     },
                 )
-    if request.account == LIVE_ACCOUNT:
+    if request.account == TOSS_LIVE_ACCOUNT:
+        prior_filled = await _toss_prior_filled(toss, others, row=row, reduce=reduce)
+    elif request.account == LIVE_ACCOUNT:
         prior_filled = await _live_prior_filled(live, others, row=row, reduce=reduce)
     else:
         prior_filled = await _mock_prior_filled(
@@ -1536,6 +1704,66 @@ async def _live_prior_filled(
     return filled
 
 
+async def _toss_prior_filled(
+    toss: TossFacts | None,
+    others: Sequence[PriorIntent],
+    *,
+    row: LevelPlanRow,
+    reduce: bool,
+) -> int:
+    """hk 8354: the earlier toss_live orders on the symbol, by terminal detail only.
+
+    Every order root of every earlier live intent must be settled: terminal Toss
+    order detail (``FILLED``/``CANCELED``/``REJECTED`` with ``filledQuantity``)
+    agreeing with ``execution_ledger_in_effect``. An ACK with an empty ledger is an
+    order that may still fill, so it refuses the issue (``prior_intent_unsettled``)
+    and is never read as zero. This issuer never cancels a live order. The fills of
+    the same lineage and side, as the facts give them, reduce the new quantity.
+    """
+    from app.services.execution_intent_gateway.kis_live_final_fill import (
+        live_intent_unsettled,
+        live_order_roots,
+    )
+    from app.services.execution_intent_gateway.toss_live_final_fill import (
+        toss_order_ids_of,
+    )
+
+    side = "sell" if reduce else "buy"
+    unsettled: list[str] = []
+    filled = 0
+    for other in others:
+        children = tuple(
+            child for child in other.children if child.state not in NEVER_SENT_STATES
+        )
+        if not children:
+            continue
+        roots = sorted(live_order_roots(children))
+        if toss is None:
+            raise LevelPlanRefused(
+                "prior_order_status_unknown", {"reason": "toss_facts_unavailable"}
+            )
+        try:
+            settled = await toss.settled(toss_order_ids_of(children, roots))
+        except Exception as exc:  # noqa: BLE001 - unreadable is not settled
+            logger.warning("toss settlement read failed: %s", type(exc).__name__)
+            raise LevelPlanRefused(
+                "prior_order_status_unknown", {"reason": "settlement_unreadable"}
+            ) from exc
+        if live_intent_unsettled(children, settled):
+            unsettled.append(str(other.intent.intent_id))
+            continue
+        same_lineage = other.intent.level_plan_id is not None and (
+            other.intent.plan_version == row.plan_version
+            if reduce
+            else other.batch_session_date == row.session_date
+        )
+        if same_lineage and other.intent.side == side:
+            filled += sum(settled[root].final_filled_qty for root in roots)
+    if unsettled:
+        raise LevelPlanRefused("prior_intent_unsettled", {"intents": unsettled})
+    return filled
+
+
 @dataclass(frozen=True, slots=True)
 class BatchEntry:
     """The outcome of one request of a round: an issue, or the refusal."""
@@ -1552,6 +1780,7 @@ async def reserved_for_account(
     now: datetime,
     account: str = "kis_mock",
     live: LiveFacts | None = None,
+    toss: TossFacts | None = None,
 ) -> ReservedBook:
     """What every earlier buy intent of the mock account still holds.
 
@@ -1585,13 +1814,17 @@ async def reserved_for_account(
         return newest is not None and newest > intent.plan_version
 
     held = []
-    if account == LIVE_ACCOUNT:
+    if account in LIVE_ACCOUNTS:
+        settle = _settler(account, "live_facts_unavailable", live=live, toss=toss)
         for prior in await source.account_buy_intents(
             since=now - RESERVATION_LOOKBACK, account=account
         ):
             held.append(
                 await _held_live(
-                    live, prior, now=now, superseded=await superseded(prior.intent)
+                    prior,
+                    now=now,
+                    superseded=await superseded(prior.intent),
+                    settle=settle,
                 )
             )
         return reserved_book(held)
@@ -1612,20 +1845,61 @@ async def reserved_for_account(
     return reserved_book(held)
 
 
-async def _held_live(
-    live: LiveFacts | None, prior: PriorIntent, *, now: datetime, superseded: bool
-) -> Held:
-    """What an earlier live buy intent still holds (hk 8274). Unknown stays held.
+def _settler(
+    account: str,
+    unavailable: str,
+    *,
+    live: LiveFacts | None,
+    toss: TossFacts | None,
+) -> Callable[[Sequence[ChildSnapshot]], Awaitable[Mapping[str, Any]]]:
+    """One live account's settled-roots read, by that account's own rule.
 
-    The unsent remainder is the mock rule's (``held_notional`` with no orders). An
-    order counts at its full notional until its root is settled by rule A; a fill
-    is not consumed (the broker's orderable cash may already net it, so this can
-    only hold more, never less).
+    A KIS order settles on its recorded final fill, a Toss order on terminal Toss
+    order detail; both must still equal ``execution_ledger_in_effect``.
     """
     from app.services.execution_intent_gateway.kis_live_final_fill import (
         live_order_roots,
     )
 
+    if account == TOSS_LIVE_ACCOUNT:
+        from app.services.execution_intent_gateway.toss_live_final_fill import (
+            toss_order_ids_of,
+        )
+
+        if toss is None:
+            raise LevelPlanRefused(
+                "prior_order_status_unknown", {"reason": unavailable}
+            )
+
+        async def settle(children: Sequence[ChildSnapshot]) -> Mapping[str, Any]:
+            return await toss.settled(
+                toss_order_ids_of(children, live_order_roots(children))
+            )
+
+        return settle
+    if live is None:
+        raise LevelPlanRefused("prior_order_status_unknown", {"reason": unavailable})
+
+    async def settle(children: Sequence[ChildSnapshot]) -> Mapping[str, Any]:
+        return await live.settled(sorted(live_order_roots(children)))
+
+    return settle
+
+
+async def _held_live(
+    prior: PriorIntent,
+    *,
+    now: datetime,
+    superseded: bool,
+    settle: Callable[[Sequence[ChildSnapshot]], Awaitable[Mapping[str, Any]]],
+) -> Held:
+    """What an earlier live buy intent still holds (hk 8274/8354). Unknown holds.
+
+    The unsent remainder is the mock rule's (``held_notional`` with no orders). An
+    order counts at its full notional until its root is settled; a fill is not
+    consumed (the broker's orderable cash may already net it, so this can only hold
+    more, never less).
+    """
     base = held_notional(
         prior.intent,
         prior.children,
@@ -1636,15 +1910,17 @@ async def _held_live(
     if prior.intent.side != "buy":
         return base
     sent = tuple(c for c in prior.children if c.state not in NEVER_SENT_STATES)
+    from app.services.execution_intent_gateway.kis_live_final_fill import (
+        live_order_roots,
+    )
+
     roots = sorted(live_order_roots(sent))
     if not roots:
         return base
-    if live is None:
-        raise LevelPlanRefused(
-            "prior_order_status_unknown", {"reason": "live_facts_unavailable"}
-        )
     try:
-        settled = await live.settled(roots)
+        settled = await settle(sent)
+    except LevelPlanRefused:
+        raise
     except Exception as exc:  # noqa: BLE001 - unreadable is not zero
         raise LevelPlanRefused(
             "prior_order_status_unknown", {"reason": "settlement_unreadable"}
@@ -1706,6 +1982,7 @@ async def _fund_round(
     *,
     now: datetime,
     live: LiveFacts | None = None,
+    toss: TossFacts | None = None,
 ) -> tuple[dict[int, BatchEntry], list[FundingEntry]]:
     """Fund the prepared plans of one account from its orderable cash, in rank order.
 
@@ -1734,7 +2011,7 @@ async def _fund_round(
         try:
             reserved = (
                 await reserved_for_account(
-                    source, evidence, now=now, account=account, live=live
+                    source, evidence, now=now, account=account, live=live, toss=toss
                 )
             ).total_krw
         except LevelPlanRefused:
@@ -1955,6 +2232,7 @@ async def issue_level_plan_intents(
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
     session_open: Callable[[date], datetime | None] = krx_session_open,
     live: LiveFacts | None = None,
+    toss: TossFacts | None = None,
 ) -> list[BatchEntry]:
     """Issue the intents of plans that triggered together, funded in rank order.
 
@@ -2019,6 +2297,7 @@ async def issue_level_plan_intents(
                     session_close=session_close,
                     session_open=session_open,
                     live=live,
+                    toss=toss,
                 )
             except LevelPlanRefused as refused:
                 entries[index] = BatchEntry(request, refusal=refused)
@@ -2063,7 +2342,15 @@ async def issue_level_plan_intents(
             if not pending:
                 continue
             results, records = await _fund_round(
-                source, evidence, writer, funding, lease, pending, now=now, live=live
+                source,
+                evidence,
+                writer,
+                funding,
+                lease,
+                pending,
+                now=now,
+                live=live,
+                toss=toss,
             )
             entries.update(results)
             if funding.recorder is not None:
@@ -2092,6 +2379,7 @@ async def issue_level_plan_intent(
     session_close: Callable[[date], tuple[str, datetime | None]] = krx_session_close,
     session_open: Callable[[date], datetime | None] = krx_session_open,
     live: LiveFacts | None = None,
+    toss: TossFacts | None = None,
 ) -> IssueResult:
     """Read the plan version, check the orders it would replace, fund and store it.
 
@@ -2110,6 +2398,7 @@ async def issue_level_plan_intent(
         session_close=session_close,
         session_open=session_open,
         live=live,
+        toss=toss,
     )
     if entry.refusal is not None:
         raise entry.refusal
@@ -2148,9 +2437,13 @@ __all__ = [
     "kis_mock_account_ref",
     "krx_session_close",
     "krx_session_open",
+    "session_close",
+    "session_open",
     "level_plan_intent_id",
     "reduce_intent_id",
     "reserved_for_account",
     "submit_key",
     "trigger_child",
+    "us_session_close",
+    "us_session_open",
 ]

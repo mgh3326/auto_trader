@@ -303,6 +303,23 @@ class SqlPlanFacts:
                 if live_intent_unsettled(children, settled):
                     return True
                 continue
+            if intent.account == "toss_live":
+                from app.services.execution_intent_gateway.kis_live_final_fill import (
+                    live_intent_unsettled,
+                    live_order_roots,
+                )
+                from app.services.execution_intent_gateway.toss_live_final_fill import (
+                    read_toss_settlement,
+                    toss_order_ids_of,
+                )
+
+                roots = live_order_roots(children)
+                settled = await read_toss_settlement(
+                    session, toss_order_ids_of(children, roots)
+                )
+                if live_intent_unsettled(children, settled):
+                    return True
+                continue
             roots = order_roots(children)
             terminal = await self._settlement.terminal(session, roots)
             if intent_unsettled(children, terminal):

@@ -107,6 +107,8 @@ LIVE_NOT_SENT_REASONS = (
     "strategy_not_live",
     "strategy_unavailable",
     "submissions_killed",
+    # hk 8354: the Toss live path's own gate, in the account's own closed list.
+    "toss_live_us_disabled",
     "venue_unavailable",
 )
 

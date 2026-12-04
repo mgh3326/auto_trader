@@ -105,6 +105,18 @@ def _hk8219_alters(table: str) -> str:
     )
 
 
+def _hk8354_alters(table: str) -> str:
+    """What hk 8354 changes for Toss live level-plan bindings."""
+    path = MIGRATION.with_name("20261204_hk8354_toss_live_intent.py")
+    spec = importlib.util.spec_from_file_location("hk8354_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return "\n".join(
+        statement for statement in module.ALTER_DDL if f"review.{table} " in statement
+    )
+
+
 def _render_upgrade() -> str:
     module = _load_migration()
     buffer = io.StringIO()
@@ -212,6 +224,7 @@ def test_migration_columns_and_checks_match_the_model(model: type) -> None:
         + _hk8004_alters(table.name)
         + _hk8063_alters(table.name)
         + _hk8219_alters(table.name)
+        + _hk8354_alters(table.name)
     )
     for column in table.columns:
         assert f"{column.name} " in block, column.name

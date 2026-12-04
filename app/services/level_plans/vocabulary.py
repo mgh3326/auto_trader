@@ -53,9 +53,10 @@ QUOTE_CURRENCY: Final[dict[str, str]] = {
     "binance": "USDT",
 }
 
-#: The operator watchlist (hk 7454) names fewer markets than plans do. ``kr_nxt``
-#: shares the ``kr`` row; ``us`` has no registry market yet, so a US regular
-#: plan is ``mock_only`` while the registry exists (documented in the contract).
+#: The operator watchlist (hk 7454) and the strategy registry name fewer markets
+#: than plans do. ``kr_nxt`` shares the ``kr`` row; ``us`` keeps its own row, and a
+#: US regular plan is live-eligible only when its plan strategy is ``live`` there
+#: (:data:`REGISTRY_LIVE_MARKETS`, hk 8354).
 WATCHLIST_MARKET: Final[dict[str, str]] = {
     "kr": "kr",
     "kr_nxt": "kr",
