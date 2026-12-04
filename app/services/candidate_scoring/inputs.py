@@ -71,7 +71,7 @@ _MOMENTUM = text("""
 """)
 _HOLDINGS = text("""
     WITH eligible AS (
-        SELECT id, account, market, holdings,
+        SELECT id, account, market, holdings, cash,
                CASE WHEN holdings = '[]'::jsonb
                     THEN reasons || '["holdings_completeness_unknown"]'::jsonb
                     ELSE reasons END AS reasons,
@@ -81,7 +81,7 @@ _HOLDINGS = text("""
           AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
                    THEN pg_xact_commit_timestamp(xmin) < :cutoff ELSE false END
         UNION ALL
-        SELECT s.id, s.account, s.market, s.holdings, s.reasons,
+        SELECT s.id, s.account, s.market, s.holdings, s.cash, s.reasons,
                s.observed_at, 1 AS priority
         FROM review.candidate_scoring_holdings AS s
         JOIN review.candidate_scoring_holdings_publications AS p
@@ -93,7 +93,7 @@ _HOLDINGS = text("""
         ) OVER (PARTITION BY account, market) AS last_good_snapshot_at
         FROM eligible
     )
-    SELECT DISTINCT ON (account, market) account, market, holdings, reasons,
+    SELECT DISTINCT ON (account, market) account, market, holdings, cash, reasons,
                                          observed_at, last_good_snapshot_at
     FROM series
     ORDER BY account, market, observed_at DESC, priority DESC, id DESC
@@ -296,6 +296,8 @@ def _active_holdings(
                     and _positive_quantity(holding.get("quantity"))
                 },
                 identity=row["account"],
+                cash=row.get("cash") or {},
+                reasons=tuple(row["reasons"]),
             )
         accounts[ref] = {
             "state": state,
