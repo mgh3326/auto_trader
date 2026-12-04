@@ -34,16 +34,6 @@ from app.services.execution_intent_gateway.live_authority import (
     kis_live_enabled,
     kis_live_nxt_enabled,
 )
-from app.services.kis_live_p2_dispatch import GATE as P2_GATE
-from app.services.kis_live_p2_journal import (
-    E1_ORIGIN,
-    PilotJournalBlocked,
-    check_envelope,
-    claim_origin,
-    group_order_events,
-    payload_quantity,
-)
-from app.services.kis_live_p2_limits import P2_PRICE_CAP, p2_order_quantity
 from app.services.kis_mock_runner.control import KillMode, read_effective_kill_switch
 
 if TYPE_CHECKING:
@@ -54,6 +44,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NXT_SESSIONS = ("nxt_pre", "nxt_after")
+#: ``app.services.kis_live_p2_dispatch.GATE``; the package keeps P2 modules out of
+#: its module-level imports, so the name is repeated (a test keeps them equal).
+P2_GATE = "KIS_LIVE_P2_NXT_ENABLED"
+E1_ORIGIN = "e1"
 #: Pilot claim codes that prove the claim (and so the send) never happened. A
 #: duplicate claim of the same signal is deliberately absent: its first send may
 #: have happened, so it is never a proof of "not sent".
@@ -107,6 +101,12 @@ def e1_open_entry(
     events: tuple[Any, ...], *, symbol: str, strategy: str
 ) -> tuple[str, int, int] | None:
     """The one open e1-origin entry of this strategy and symbol, if exactly one."""
+    from app.services.kis_live_p2_journal import (
+        claim_origin,
+        group_order_events,
+        payload_quantity,
+    )
+
     entries: dict[str, tuple[str, int, int]] = {}
     exited: set[str] = set()
     for signal_id, group in group_order_events(events).items():
@@ -133,6 +133,9 @@ def e1_open_entry(
 async def submit_nxt(
     owner: KisLiveForwarder, intent: IntentSnapshot, request: SubmitChild
 ) -> ForwardResult:
+    from app.services.kis_live_p2_journal import PilotJournalBlocked, check_envelope
+    from app.services.kis_live_p2_limits import P2_PRICE_CAP, p2_order_quantity
+
     signal = signal_id_for(request.idempotency_key)
     refusal = _gates_on(owner.environment)
     if refusal:

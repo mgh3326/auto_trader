@@ -482,3 +482,6 @@ def test_reason_lists_agree_with_the_migration():
 
     assert tuple(module.NXT_NOT_SENT_REASONS) == KIS_LIVE_NXT_NOT_SENT_REASONS
     assert nxt.CLAIM_REFUSALS <= set(KIS_LIVE_NXT_NOT_SENT_REASONS)
+    from app.services.kis_live_p2_journal import E1_ORIGIN
+
+    assert nxt.P2_GATE == P2_GATE and nxt.E1_ORIGIN == E1_ORIGIN
