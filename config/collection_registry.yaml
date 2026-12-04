@@ -1,7 +1,15 @@
 # hk 8377. Each entry mirrors one installed Dagu job in the inventory.
 collectors:
   - job: at-account-value-snapshot.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.account_value_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 1
     cadence: ["CRON_TZ=UTC 40 22 * * *"]
     fresh_for_minutes: 2880
@@ -15,7 +23,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/order_validation.py:286"}
     usage_keys: {"strategy": ["account_value_snapshots"]}
   - job: at-batch1-crypto-insight.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.crypto_insight_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 64
     cadence: ["CRON_TZ=UTC 50 0 * * *"]
     fresh_for_minutes: 2880
@@ -26,7 +42,15 @@ collectors:
     consumers:
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/fundamentals/_crypto_regime.py:78"}
   - job: at-batch1-crypto-screener.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.invest_crypto_screener_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 104
     cadence: ["CRON_TZ=UTC 35 0 * * *"]
     fresh_for_minutes: 2880
@@ -39,7 +63,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/invest_crypto_screener_snapshots/repository.py:72"}
     usage_keys: {"mcp": ["invest_crypto_screener_snapshots"]}
   - job: at-batch1-dart-0700.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_sources", "public.market_event_values", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 143
     cadence: ["CRON_TZ=UTC 0 22 * * *"]
     fresh_for_minutes: 2880
@@ -55,7 +87,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
     usage_keys: {"strategy": ["market_events:dart"]}
   - job: at-batch1-dart-1830.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_sources", "public.market_event_values", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 183
     cadence: ["CRON_TZ=UTC 30 9 * * *"]
     fresh_for_minutes: 2880
@@ -71,7 +111,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
     usage_keys: {"strategy": ["market_events:dart"]}
   - job: at-batch1-kr-fundamentals.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.invest_kr_fundamentals_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 223
     cadence: ["CRON_TZ=UTC 20 9 * * *"]
     fresh_for_minutes: 2880
@@ -84,7 +132,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/foreigners_liquidity.py:38"}
     usage_keys: {"mcp": ["invest_kr_fundamentals_snapshots"]}
   - job: at-batch1-kr-investor-flow.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.investor_flow_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 262
     cadence: ["CRON_TZ=UTC 10 9 * * 1-5"]
     fresh_for_minutes: 2880
@@ -97,7 +153,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/invest_view_model/double_buy_screener.py:89"}
     usage_keys: {"strategy": ["investor_flow_snapshots"]}
   - job: at-batch1-market-events-daily.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_values", "public.market_event_sources", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 300
     cadence: ["CRON_TZ=UTC 41 6 * * *"]
     fresh_for_minutes: 2880
@@ -112,7 +176,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/event_direction.py:455,496"}
     usage_keys: {"strategy": ["market_events:finnhub"]}
   - job: at-batch1-toss-symbol-master.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.kr_symbol_universe", "public.us_symbol_universe", "public.market_valuation_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 346
     cadence: ["CRON_TZ=UTC 20 22 * * 0-4"]
     fresh_for_minutes: 2880
@@ -126,7 +198,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/level_plans/readers.py:344,361"}
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/screening/us.py:51"}
   - job: at-batch1-toss-warnings.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": ["public.kr_stock_warnings"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 391
     cadence: ["CRON_TZ=UTC 30 22 * * *"]
     fresh_for_minutes: 2880
@@ -136,7 +216,15 @@ collectors:
       - {"name": "public.kr_stock_warnings", "timestamp": null}
     consumers: []
   - job: at-batch1-us-fundamentals.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.financial_fundamentals_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 430
     cadence: ["CRON_TZ=UTC 0 0 * * 0"]
     fresh_for_minutes: 20160
@@ -147,7 +235,15 @@ collectors:
     consumers:
       - {"kind": "mcp", "evidence_path": "app/services/financial_fundamentals_snapshots/repository.py:204"}
   - job: at-batch1-us-valuation.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_valuation_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 470
     cadence: ["CRON_TZ=UTC 30 23 * * 1-5"]
     fresh_for_minutes: 2880
@@ -159,7 +255,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/invest_view_model/screener_service.py:2298,"}
     usage_keys: {"mcp": ["market_valuation_snapshots:us"]}
   - job: at-batch2-daily-candles-crypto.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.crypto_candles_1d"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 509
     cadence: ["CRON_TZ=UTC 0 0 * * *"]
     fresh_for_minutes: 2880
@@ -173,7 +277,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/retro_v1/daily_bars.py:26–41"}
     usage_keys: {"strategy": ["upbit_candles_1d"]}
   - job: at-batch2-daily-candles-kr.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.kr_candles_1d"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 532
     cadence: ["CRON_TZ=UTC 30 7 * * 1-5", "CRON_TZ=Asia/Seoul 10 7 * * 2-6"]
     fresh_for_minutes: 2880
@@ -187,7 +299,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/retro_v1/daily_bars.py:26–41"}
     usage_keys: {"strategy": ["kr_candles_1d"]}
   - job: at-batch2-daily-candles-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.us_candles_1d"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 558
     cadence: ["CRON_TZ=UTC 0 22 * * 1-5"]
     fresh_for_minutes: 2880
@@ -201,7 +321,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/retro_v1/daily_bars.py:26–41"}
     usage_keys: {"strategy": ["us_candles_1d"]}
   - job: at-batch2-execution-ledger-reconcile.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.execution_ledger", "review.execution_ledger_reconcile_runs"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 581
     cadence: ["CRON_TZ=UTC 15,45 * * * *"]
     fresh_for_minutes: 60
@@ -214,7 +342,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "scripts/reconcile_execution_ledger.py:1"}
       - {"kind": "mcp", "evidence_path": "internal/mcp/retro.go:330"}
   - job: at-batch2-kr-symbol-universe.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.kr_symbol_universe"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 613
     cadence: ["CRON_TZ=UTC 10 22 * * *"]
     fresh_for_minutes: 2880
@@ -228,7 +364,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/analysis_analyze.py:62"}
     usage_keys: {"strategy": ["kr_symbol_universe"]}
   - job: at-batch2-kr-valuation.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_valuation_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 636
     cadence: ["CRON_TZ=UTC 30 7 * * 1-5"]
     fresh_for_minutes: 2880
@@ -239,7 +383,15 @@ collectors:
     consumers:
       - {"kind": "mcp", "evidence_path": "app/services/invest_view_model/screener_service.py:2298,"}
   - job: at-batch2-order-proposal-night-sweep.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.order_proposals", "review.order_proposal_approval_events"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 660
     cadence: ["CRON_TZ=UTC 30 7 * * 1-5", "CRON_TZ=UTC 0 22 * * 0-4"]
     fresh_for_minutes: 2880
@@ -251,7 +403,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/order_proposal_night_sweep.py:1"}
   - job: at-batch2-upbit-symbol-universe.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.upbit_symbol_universe"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 684
     cadence: ["CRON_TZ=UTC 15 21 * * *"]
     fresh_for_minutes: 2880
@@ -263,7 +423,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/inputs.py:389"}
     usage_keys: {"strategy": ["upbit_symbol_universe"]}
   - job: at-batch2-us-symbol-universe.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.us_symbol_universe"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 707
     cadence: ["CRON_TZ=UTC 30 12 * * *"]
     fresh_for_minutes: 2880
@@ -276,7 +444,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/provisional.py:271"}
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/orders_modify_cancel.py:48"}
   - job: at-benzinga-calendars-intraday.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_values", "public.market_event_sources", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 730
     cadence: ["CRON_TZ=America/New_York */30 9-16 * * 1-5"]
     fresh_for_minutes: 60
@@ -292,7 +468,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/event_direction.py:435–465"}
     usage_keys: {"strategy": ["market_events:benzinga_calendars"]}
   - job: at-benzinga-calendars-premarket.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_values", "public.market_event_sources", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 763
     cadence: ["CRON_TZ=America/New_York 30 7 * * 1-5"]
     fresh_for_minutes: 2880
@@ -308,7 +492,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/event_direction.py:435–465"}
     usage_keys: {"strategy": ["market_events:benzinga_calendars"]}
   - job: at-benzinga-news-quantified-intraday.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": ["public.market_events", "public.market_event_ingestion_partitions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 798
     cadence: ["CRON_TZ=America/New_York */30 9-16 * * 1-5"]
     fresh_for_minutes: 60
@@ -321,7 +513,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/data_gaps.py:669"}
       - {"kind": "retro", "evidence_path": "app/services/benzinga_news_quantified/ingestion.py:243"}
   - job: at-benzinga-news-quantified-premarket.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": ["public.market_events", "public.market_event_ingestion_partitions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 822
     cadence: ["CRON_TZ=America/New_York 30 7 * * 1-5"]
     fresh_for_minutes: 2880
@@ -334,7 +534,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/data_gaps.py:669"}
       - {"kind": "retro", "evidence_path": "app/services/benzinga_news_quantified/ingestion.py:243"}
   - job: at-benzinga-short-interest.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": ["public.market_events"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 851
     cadence: ["CRON_TZ=America/New_York 0 8 * * 1-5"]
     fresh_for_minutes: 2880
@@ -344,7 +552,15 @@ collectors:
       - {"name": "public.market_events", "timestamp": "first_received_at"}
     consumers: []
   - job: at-binance-usdm-daily.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.crypto_instruments", "public.crypto_candles_1d"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 880
     cadence: ["CRON_TZ=Asia/Seoul 10 9 * * *"]
     fresh_for_minutes: 2880
@@ -358,7 +574,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "internal/dailycandle/store.go:119"}
     usage_keys: {"strategy": ["binance_candles_1d"]}
   - job: at-candidate-scoring-crypto.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.candidate_scoring_runs", "review.candidate_scoring_holdings", "review.candidate_scoring_holdings_publications", "public.level_plan_batches", "public.level_plans"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 895
     cadence: ["CRON_TZ=Asia/Seoul 17 */2 * * *"]
     fresh_for_minutes: 240
@@ -377,7 +601,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plans.go:23"}
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plan_at.go:86"}
   - job: at-candidate-scoring-kr.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.candidate_scoring_runs", "review.candidate_scoring_holdings", "review.candidate_scoring_holdings_publications", "public.level_plan_batches", "public.level_plans"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 928
     cadence: ["CRON_TZ=Asia/Seoul 52 7 * * 1-5", "CRON_TZ=Asia/Seoul 33 9,11,14 * * 1-5", "CRON_TZ=Asia/Seoul 47 15 * * 1-5", "CRON_TZ=Asia/Seoul 33 19 * * 1-5"]
     fresh_for_minutes: 240
@@ -396,7 +628,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plans.go:23"}
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plan_at.go:86"}
   - job: at-candidate-scoring-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.candidate_scoring_runs", "review.candidate_scoring_holdings", "review.candidate_scoring_holdings_publications", "public.level_plan_batches", "public.level_plans"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 959
     cadence: ["CRON_TZ=America/New_York 13 7 * * 1-5", "CRON_TZ=America/New_York 43 9,12,15 * * 1-5"]
     fresh_for_minutes: 360
@@ -415,7 +655,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plans.go:23"}
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plan_at.go:86"}
   - job: at-crypto-notices.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["public.market_events", "public.market_event_sources", "public.market_event_values", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 988
     cadence: ["*/5 * * * *"]
     fresh_for_minutes: 10
@@ -431,7 +679,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
     usage_keys: {"strategy": ["market_events:upbit_notice"]}
   - job: at-daily-plan-bundle.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.daily_plan_heads", "review.daily_plan_input_bundles"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1009
     cadence: ["CRON_TZ=Asia/Seoul 40 7 * * 1-5"]
     fresh_for_minutes: 2880
@@ -444,7 +700,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/level_plans/readers.py:116"}
     usage_keys: {"strategy": ["daily_plan_heads"]}
   - job: at-economic-calendar-hourly.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 1030
     cadence: ["CRON_TZ=Asia/Seoul 0 6-23 * * *"]
     fresh_for_minutes: 120
@@ -456,7 +720,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/market_events/query_service.py:263"}
       - {"kind": "retro", "evidence_path": "app/services/market_events/economic_calendar.py:730"}
   - job: at-fnguide-consensus.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.fnguide_snapshots", "public.fnguide_values", "public.fnguide_reports"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 1062
     cadence: ["CRON_TZ=Asia/Seoul 40 16 * * 1-5"]
     fresh_for_minutes: 2880
@@ -471,7 +743,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/fnguide_consensus/query.py:205"}
     usage_keys: {"strategy": ["fnguide_snapshots"]}
   - job: at-futures-minutes-day.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["research.kr_futures_candles_1m"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 1087
     cadence: ["CRON_TZ=Asia/Seoul 40-55/5 8 * * 1-5", "CRON_TZ=Asia/Seoul */5 9-14 * * 1-5", "CRON_TZ=Asia/Seoul 0-50/5 15 * * 1-5"]
     fresh_for_minutes: 10
@@ -483,7 +763,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/session_observation.py:172,189"}
       - {"kind": "retro", "evidence_path": "internal/kisfutures/lane.go:1"}
   - job: at-intraday-movers.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.invest_momentum_event_snapshots", "public.invest_momentum_event_runs"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 1112
     cadence: ["CRON_TZ=Asia/Seoul */5 9-14 * * 1-5", "CRON_TZ=Asia/Seoul 0,5,10,15,20,25 15 * * 1-5"]
     fresh_for_minutes: 10
@@ -496,7 +784,15 @@ collectors:
       - {"kind": "board", "evidence_path": "internal/board/movers.go:510"}
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/inputs.py:62"}
   - job: at-kis-ksd-dividends.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 1137
     cadence: ["CRON_TZ=UTC 15 21 * * *"]
     fresh_for_minutes: 2880
@@ -507,7 +803,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
   - job: at-kr-market-daily.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.kr_market_investor_net", "public.kr_market_investor_net_revisions", "public.kr_market_investor_intraday"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 1153
     cadence: ["CRON_TZ=Asia/Seoul 40 15 * * 1-5", "CRON_TZ=Asia/Seoul 30 18 * * 1-5"]
     fresh_for_minutes: 2880
@@ -520,7 +824,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "app/services/kr_market_daily/reader.py:88,175,186"}
   - job: at-kr-news-timing.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["public.news_articles", "public.news_article_related_symbols"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1175
     cadence: ["CRON_TZ=Asia/Seoul */5 7-19 * * 1-5", "CRON_TZ=Asia/Seoul 0 20 * * 1-5"]
     fresh_for_minutes: 10
@@ -535,7 +847,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/kr_news_collector.py:306"}
     usage_keys: {"strategy": ["news_articles:kr"]}
   - job: at-kr-session-probe.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1198
     cadence: ["CRON_TZ=Asia/Seoul 55 7 30 11 *", "CRON_TZ=Asia/Seoul 15 15 30 11 *", "CRON_TZ=Asia/Seoul 55 19 30 11 *"]
     fresh_for_minutes: 2880
@@ -545,27 +865,59 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-kr-swing-label.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["research.kr_swing_signals", "research.kr_swing_sessions", "research.kr_swing_entries", "research.kr_swing_outcomes"], "files": [], "reason": null}
+    canonical: db
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 1219
     cadence: ["CRON_TZ=Asia/Seoul 45 8 * * *"]
     fresh_for_minutes: 2880
     verdict: KEEP
     outputs: "research.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
-    tables: []
+    tables:
+      - {"name": "research.kr_swing_signals", "timestamp": "recorded_at"}
+      - {"name": "research.kr_swing_sessions", "timestamp": "recorded_at"}
+      - {"name": "research.kr_swing_entries", "timestamp": "decided_at"}
+      - {"name": "research.kr_swing_outcomes", "timestamp": "recorded_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/swing.go:58,92"}
   - job: at-kr-swing-record.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["research.kr_swing_signals", "research.kr_swing_sessions", "research.kr_swing_entries", "research.kr_swing_outcomes"], "files": [], "reason": null}
+    canonical: db
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 1241
     cadence: ["CRON_TZ=Asia/Seoul 30 9 * * 1-5"]
     fresh_for_minutes: 2880
     verdict: KEEP
     outputs: "research.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
-    tables: []
+    tables:
+      - {"name": "research.kr_swing_signals", "timestamp": "recorded_at"}
+      - {"name": "research.kr_swing_sessions", "timestamp": "recorded_at"}
+      - {"name": "research.kr_swing_entries", "timestamp": "decided_at"}
+      - {"name": "research.kr_swing_outcomes", "timestamp": "recorded_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/swing.go:58,92"}
   - job: at-kr-trading-flags-daily.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.kr_symbol_trading_flags"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1264
     cadence: ["CRON_TZ=Asia/Seoul 0 7 * * 1-5"]
     fresh_for_minutes: 2880
@@ -577,7 +929,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/level_plans/readers.py:257"}
     usage_keys: {"strategy": ["kr_symbol_trading_flags"]}
   - job: at-kr-trading-flags-intraday.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.kr_symbol_trading_flags"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1287
     cadence: ["CRON_TZ=Asia/Seoul */10 9-15 * * 1-5"]
     fresh_for_minutes: 20
@@ -589,7 +949,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/level_plans/readers.py:257"}
     usage_keys: {"strategy": ["kr_symbol_trading_flags"]}
   - job: at-krx-official-daily.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.krx_official_daily"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1311
     cadence: ["CRON_TZ=Asia/Seoul 30 8 * * 2-6"]
     fresh_for_minutes: 2880
@@ -600,7 +968,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/provisional.py:264"}
   - job: at-level-plan-mock-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1333
     cadence: ["CRON_TZ=America/New_York * 4-19 * * 1-5"]
     fresh_for_minutes: 2
@@ -611,7 +987,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "scripts/level_plan_mock_executor.py:1"}
       - {"kind": "strategy", "evidence_path": "app/services/level_plans/readers.py:805–861"}
   - job: at-level-plan-mock.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1370
     cadence: ["CRON_TZ=UTC * * * * *"]
     fresh_for_minutes: 2
@@ -622,7 +1006,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "scripts/level_plan_mock_executor.py:1"}
       - {"kind": "strategy", "evidence_path": "app/services/level_plans/readers.py:805–861"}
   - job: at-level-plans-binance.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.level_plan_batches", "public.level_plans"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1388
     cadence: ["CRON_TZ=UTC 23 */2 * * *"]
     fresh_for_minutes: 240
@@ -635,7 +1027,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plans.go:23"}
       - {"kind": "strategy", "evidence_path": "internal/stratruncmd/level_plan_at.go:86"}
   - job: at-mock-kr-exit-1515.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1403
     cadence: ["CRON_TZ=Asia/Seoul 15 15 30 11 *"]
     fresh_for_minutes: 2880
@@ -645,7 +1045,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "app/services/level_plans/readers.py:805"}
   - job: at-movers-dump-kr-0915.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1417
     cadence: ["CRON_TZ=Asia/Seoul 17 9 30 11 *"]
     fresh_for_minutes: 2880
@@ -655,7 +1063,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-movers-dump-us-1835.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1431
     cadence: ["CRON_TZ=Asia/Seoul 37 18 30 11 *"]
     fresh_for_minutes: 2880
@@ -665,7 +1081,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-naver-capture-breadth.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1445
     cadence: ["CRON_TZ=Asia/Seoul */5 8-19 * * 1-5"]
     fresh_for_minutes: 10
@@ -674,7 +1098,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-naver-capture-daily-close.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1457
     cadence: ["CRON_TZ=Asia/Seoul 30 18 * * 1-5"]
     fresh_for_minutes: 2880
@@ -683,7 +1115,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-naver-capture-daily-next.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1469
     cadence: ["CRON_TZ=Asia/Seoul 0 8 * * 2-6"]
     fresh_for_minutes: 2880
@@ -692,7 +1132,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-naver-capture-flow.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1485
     cadence: ["CRON_TZ=Asia/Seoul */30 8-20 * * 1-5"]
     fresh_for_minutes: 60
@@ -701,7 +1149,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-naver-disclosures.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["public.market_events"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1499
     cadence: ["CRON_TZ=Asia/Seoul 30,35,40,45,50,55 7 * * 1-5", "CRON_TZ=Asia/Seoul */5 8-19 * * 1-5", "CRON_TZ=Asia/Seoul 0 20 * * 1-5"]
     fresh_for_minutes: 10
@@ -714,7 +1170,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
     usage_keys: {"strategy": ["market_events:naver_disclosure"]}
   - job: at-naver-research.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.research_reports"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1522
     cadence: ["CRON_TZ=Asia/Seoul */30 7-19 * * *", "CRON_TZ=Asia/Seoul 0 20 * * *"]
     fresh_for_minutes: 60
@@ -725,7 +1189,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/event_direction.py:473,789"}
   - job: at-news-shadow.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": ["<out-dir>/"], "reason": null}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1536
     cadence: ["CRON_TZ=America/New_York */30 4-19 * * 1-5"]
     fresh_for_minutes: 60
@@ -735,7 +1207,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "scripts/benzinga_news_shadow.py:1114"}
   - job: at-perp-xvenue-snapshot.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1560
     cadence: ["5 * * * *"]
     fresh_for_minutes: 120
@@ -745,7 +1225,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-pg-backup.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1579
     cadence: ["CRON_TZ=Asia/Seoul 30 4 * * *"]
     fresh_for_minutes: 2880
@@ -754,7 +1242,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pi-created-gc.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1601
     cadence: ["CRON_TZ=Asia/Seoul 30 5 * * *"]
     fresh_for_minutes: 2880
@@ -763,7 +1259,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pilot-live-p2-0755.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1624
     cadence: ["CRON_TZ=Asia/Seoul 55 7 30 11 *"]
     fresh_for_minutes: 2880
@@ -773,7 +1277,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/kis_live_p2_nxt.py:68,104"}
   - job: at-pilot-live-p2-after-1545.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1642
     cadence: ["CRON_TZ=Asia/Seoul 45 15 30 11 *"]
     fresh_for_minutes: 2880
@@ -783,7 +1295,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/kis_live_p2_nxt.py:68,104"}
   - job: at-pilot-live-p4-15m.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1660
     cadence: ["*/15 * * * *"]
     fresh_for_minutes: 30
@@ -793,7 +1313,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/binance_usdm_live_pilot.py:261,507"}
   - job: at-pilot-live-p6-1001.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1675
     cadence: ["CRON_TZ=Asia/Seoul 1 10 30 11 *"]
     fresh_for_minutes: 2880
@@ -803,7 +1331,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/kis_us_daymarket_pilot.py:16"}
   - job: at-pilot-live-p6-qqq-smh.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1689
     cadence: ["CRON_TZ=Asia/Seoul 32 15 30 11 *"]
     fresh_for_minutes: 2880
@@ -813,7 +1349,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "scripts/kis_us_daymarket_pilot.py:16"}
   - job: at-pilot-precheck-p2-0750.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1707
     cadence: ["CRON_TZ=Asia/Seoul 50 7 30 11 *"]
     fresh_for_minutes: 2880
@@ -823,7 +1367,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-pilot-precheck-p6-0950.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 1721
     cadence: ["CRON_TZ=Asia/Seoul 50 9 30 11 *"]
     fresh_for_minutes: 2880
@@ -833,7 +1385,15 @@ collectors:
     consumers:
       - {"kind": "strategy", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-pilot-report-0757.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1735
     cadence: ["CRON_TZ=Asia/Seoul 57 7 30 11 *"]
     fresh_for_minutes: 2880
@@ -842,7 +1402,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pilot-report-0850.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1749
     cadence: ["CRON_TZ=Asia/Seoul 50 8 30 11 *"]
     fresh_for_minutes: 2880
@@ -851,7 +1419,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pilot-report-1003.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1763
     cadence: ["CRON_TZ=Asia/Seoul 3 10 30 11 *"]
     fresh_for_minutes: 2880
@@ -860,7 +1436,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pilot-report-1735.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1777
     cadence: ["CRON_TZ=Asia/Seoul 35 17 30 11 *"]
     fresh_for_minutes: 2880
@@ -869,7 +1453,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pilot-report-2005.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1791
     cadence: ["CRON_TZ=Asia/Seoul 5 20 30 11 *"]
     fresh_for_minutes: 2880
@@ -878,7 +1470,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pilot-report-p4-daily.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1805
     cadence: ["CRON_TZ=Asia/Seoul 5 21 * * *"]
     fresh_for_minutes: 2880
@@ -887,7 +1487,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pilot-report-p4-first.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1819
     cadence: ["CRON_TZ=Asia/Seoul 3 8 30 11 *"]
     fresh_for_minutes: 2880
@@ -896,7 +1504,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pi-node-alive.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1833
     cadence: ["*/5 * * * *"]
     fresh_for_minutes: 10
@@ -905,7 +1521,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-pi-shiftgate-prune.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 1851
     cadence: ["CRON_TZ=Asia/Seoul 45 5 * * *"]
     fresh_for_minutes: 2880
@@ -914,7 +1538,15 @@ collectors:
     tables: []
     consumers: []
   - job: at-preopen-probe-cme.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1879
     cadence: ["CRON_TZ=Asia/Seoul 50 7 30 11 *"]
     fresh_for_minutes: 2880
@@ -924,7 +1556,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-preopen-probe-nxt.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1896
     cadence: ["CRON_TZ=Asia/Seoul 50 7 30 11 *"]
     fresh_for_minutes: 2880
@@ -934,7 +1574,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-preopen-probe-usday.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1913
     cadence: ["CRON_TZ=Asia/Seoul 50 9 30 11 *"]
     fresh_for_minutes: 2880
@@ -944,7 +1592,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "docs/research/collection-usage-inventory-2026-12-04.md#1-예약-작업별-사용처"}
   - job: at-rsi-5m.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["research.kr_rsi_5m"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1930
     cadence: ["CRON_TZ=Asia/Seoul 2-57/5 8-19 * * 1-5", "CRON_TZ=Asia/Seoul 2,7,12 20 * * 1-5"]
     fresh_for_minutes: 10
@@ -954,10 +1610,17 @@ collectors:
       - {"name": "research.kr_rsi_5m", "timestamp": "first_received_at"}
     consumers:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/provisional.py:140,394"}
-      - {"kind": "board", "evidence_path": "internal/board/live_rsi.go:51"}
     usage_keys: {"strategy": ["kr_rsi_5m"]}
   - job: at-saveticker-shadow.yaml
-    host: pi
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": ["<out-dir>/"], "reason": null}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 1955
     cadence: ["CRON_TZ=Asia/Seoul */3 7-23 * * *"]
     fresh_for_minutes: 6
@@ -967,7 +1630,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "scripts/benzinga_news_shadow.py:1114"}
   - job: at-scoring-holdings-kr.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.candidate_scoring_holdings", "review.candidate_scoring_holdings_publications"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1977
     cadence: ["CRON_TZ=UTC 15 22 * * *"]
     fresh_for_minutes: 2880
@@ -980,7 +1651,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/inputs.py:85"}
     usage_keys: {"strategy": ["candidate_scoring_holdings:kr"]}
   - job: at-scoring-holdings-upbit.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.candidate_scoring_holdings", "review.candidate_scoring_holdings_publications"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 1998
     cadence: ["CRON_TZ=UTC 35 23 * * *"]
     fresh_for_minutes: 2880
@@ -993,7 +1672,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/inputs.py:85"}
     usage_keys: {"strategy": ["candidate_scoring_holdings:upbit"]}
   - job: at-scoring-holdings-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.candidate_scoring_holdings", "review.candidate_scoring_holdings_publications"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 2013
     cadence: ["CRON_TZ=America/New_York 45 7 * * 1-5"]
     fresh_for_minutes: 2880
@@ -1006,7 +1693,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/inputs.py:85"}
     usage_keys: {"strategy": ["candidate_scoring_holdings:us"]}
   - job: at-session-minutes-kr.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["research.kr_candles_1m", "research.kr_auction_observations"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 2034
     cadence: ["CRON_TZ=Asia/Seoul */5 8-19 * * 1-5", "CRON_TZ=Asia/Seoul 0,5,10 20 * * 1-5"]
     fresh_for_minutes: 10
@@ -1023,7 +1718,15 @@ collectors:
     usage_keys: {"strategy": ["kr_candles_1m"]}
     request_market: kr
   - job: at-session-minutes-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["research.us_candles_1m"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 2058
     cadence: ["CRON_TZ=America/New_York */5 4-19 * * 1-5", "CRON_TZ=America/New_York */5 20-23 * * 0-5", "CRON_TZ=America/New_York */5 0-3 * * 1-6"]
     fresh_for_minutes: 10
@@ -1038,7 +1741,15 @@ collectors:
     usage_keys: {"strategy": ["us_candles_1m"]}
     request_market: us
   - job: at-snapshot-screener-kr.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.invest_screener_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 2086
     cadence: ["CRON_TZ=UTC 25 11 * * 1-5"]
     fresh_for_minutes: 2880
@@ -1051,7 +1762,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/screening/enrichment.py:30"}
     usage_keys: {"mcp": ["invest_screener_snapshots:kr"]}
   - job: at-snapshot-screener-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.invest_screener_snapshots"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 2115
     cadence: ["CRON_TZ=UTC 30 1 * * 2-6"]
     fresh_for_minutes: 2880
@@ -1064,7 +1783,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/mcp_server/tooling/screening/enrichment.py:30"}
     usage_keys: {"mcp": ["invest_screener_snapshots:us"]}
   - job: at-terminal-reconcile.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "strategy"
     inventory_line: 2143
     cadence: ["CRON_TZ=UTC 40 1,11 * * *"]
     fresh_for_minutes: 1200
@@ -1077,7 +1804,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "scripts/kis_us_auto_reconcile.py:1,"}
       - {"kind": "strategy", "evidence_path": "scripts/toss_live_auto_reconcile.py:1"}
   - job: at-toss-ai-signals.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.toss_ai_signals", "public.toss_ai_signal_news"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "mcp"
     inventory_line: 2190
     cadence: ["CRON_TZ=Asia/Seoul 7,22,37,52 * * * *"]
     fresh_for_minutes: 30
@@ -1092,7 +1827,15 @@ collectors:
       - {"kind": "mcp", "evidence_path": "app/services/toss_ai_signals/reader.py:123"}
     usage_keys: {"strategy": ["toss_ai_signals"]}
   - job: at-toss-fill-poll.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["review.toss_fill_poll_state"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 2214
     cadence: ["CRON_TZ=Asia/Seoul */5 9-23 * * 1", "CRON_TZ=Asia/Seoul */5 * * * 2-5", "CRON_TZ=Asia/Seoul */5 0-10 * * 6"]
     fresh_for_minutes: 10
@@ -1104,7 +1847,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "scripts/toss_fill_reconcile_poller.py:1"}
       - {"kind": "strategy", "evidence_path": "app/models/review.py:1076"}
   - job: at-toss-rankings-capture.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["research.toss_investor_ranking_snapshots", "research.toss_investor_ranking_rows"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 2257
     cadence: ["CRON_TZ=Asia/Seoul */10 8-20 * * 1-5"]
     fresh_for_minutes: 20
@@ -1117,7 +1868,15 @@ collectors:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/investor_flow.py:15,36"}
     usage_keys: {"strategy": ["toss_investor_ranking_snapshots"]}
   - job: at-upbit-1m.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.crypto_candles_1m"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 2271
     cadence: ["CRON_TZ=UTC * * * * *"]
     fresh_for_minutes: 2
@@ -1131,7 +1890,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "internal/chartstore/pg.go:11"}
     usage_keys: {"strategy": ["crypto_candles_1m"]}
   - job: at-upbit-exec-candidates-15m.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.upbit_exec_candidate_snapshots", "public.upbit_exec_candidate_rows"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 2292
     cadence: ["CRON_TZ=Asia/Seoul 7,22,37,52 * * * *"]
     fresh_for_minutes: 30
@@ -1143,7 +1910,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "app/services/upbit_exec_candidates/reader.py:101,108"}
   - job: at-upbit-exec-candidates.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["public.upbit_exec_candidate_snapshots", "public.upbit_exec_candidate_rows"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 2306
     cadence: ["CRON_TZ=Asia/Seoul 5,35 * * * *"]
     fresh_for_minutes: 60
@@ -1155,7 +1930,15 @@ collectors:
     consumers:
       - {"kind": "retro", "evidence_path": "app/services/upbit_exec_candidates/reader.py:101,108"}
   - job: at-upbit-intraday-shadow.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["research.upbit_shadow_candidates", "research.upbit_shadow_virtual_trades"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 2323
     cadence: ["CRON_TZ=Asia/Seoul 1,16,31,46 * * * *"]
     fresh_for_minutes: 30
@@ -1168,7 +1951,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "research/experiments/registry.json:235"}
       - {"kind": "retro", "evidence_path": "scripts/upbit_intraday_shadow.py:12"}
   - job: at-upbit-squeeze-shadow.yaml
-    host: pi
+    run_host: "desktop"
+    relocation: "desktop"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
+    output_location: {"tables": ["research.upbit_squeeze_shadow_bars", "research.upbit_squeeze_shadow_outcomes", "research.upbit_squeeze_shadow_source_checks"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 2346
     cadence: ["CRON_TZ=Asia/Seoul 1,16,31,46 * * * *"]
     fresh_for_minutes: 30
@@ -1182,7 +1973,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "research/experiments/registry.json:273"}
       - {"kind": "retro", "evidence_path": "app/services/upbit_squeeze_shadow/writer.py:13,28,40"}
   - job: at-us-intraday-movers.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.invest_momentum_event_snapshots", "public.invest_momentum_event_runs"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "board"
     inventory_line: 2367
     cadence: ["CRON_TZ=America/New_York */5 4-19 * * 1-5", "CRON_TZ=America/New_York 0,5,10 20 * * 1-5"]
     fresh_for_minutes: 10
@@ -1195,7 +1994,15 @@ collectors:
       - {"kind": "board", "evidence_path": "internal/board/movers.go:510"}
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/inputs.py:62"}
   - job: data-plane-crypto.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": ["<artifact-root>/<dataset>/crypto/date=YYYY-MM-DD/rows.jsonl.gz", "<artifact-root>/<dataset>/crypto/manifest.jsonl"], "reason": null}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 2395
     cadence: ["CRON_TZ=Asia/Seoul 20 9 * * *"]
     fresh_for_minutes: 2880
@@ -1206,7 +2013,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "research/data_plane/cli.py:116"}
       - {"kind": "retro", "evidence_path": "docs/research/data-plane-collector-inventory-2026-11-01.md:105"}
   - job: data-plane-kr.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": ["<artifact-root>/<dataset>/kr/date=YYYY-MM-DD/rows.jsonl.gz", "<artifact-root>/<dataset>/kr/manifest.jsonl"], "reason": null}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 2435
     cadence: ["CRON_TZ=Asia/Seoul 0 18 * * 1-5"]
     fresh_for_minutes: 2880
@@ -1217,7 +2032,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "research/data_plane/cli.py:116"}
       - {"kind": "retro", "evidence_path": "docs/research/data-plane-collector-inventory-2026-11-01.md:105"}
   - job: data-plane-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": ["<artifact-root>/<dataset>/us/date=YYYY-MM-DD/rows.jsonl.gz", "<artifact-root>/<dataset>/us/manifest.jsonl"], "reason": null}
+    canonical: "file"
+    daily_write_volume: {"value": null, "unit": "bytes/day", "reason": "file_volume_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "no"
+    read_verified: "unverified"
     inventory_line: 2479
     cadence: ["CRON_TZ=Asia/Seoul 0 8 * * 2-6"]
     fresh_for_minutes: 2880
@@ -1228,7 +2051,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "research/data_plane/cli.py:116"}
       - {"kind": "retro", "evidence_path": "docs/research/data-plane-collector-inventory-2026-11-01.md:105"}
   - job: gocache-trim-pi.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 2523
     cadence: ["CRON_TZ=Asia/Seoul 40 3 * * *"]
     fresh_for_minutes: 2880
@@ -1237,7 +2068,15 @@ collectors:
     tables: []
     consumers: []
   - job: official-events-crypto.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_sources", "public.market_event_values", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 2536
     cadence: ["CRON_TZ=Asia/Seoul 30 6 * * *"]
     fresh_for_minutes: 2880
@@ -1253,7 +2092,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
     usage_keys: {"strategy": ["market_events:upbit_notice"]}
   - job: official-events-kr-0700.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_sources", "public.market_event_values", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 2561
     cadence: ["CRON_TZ=Asia/Seoul 0 7 * * *"]
     fresh_for_minutes: 2880
@@ -1269,7 +2116,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
     usage_keys: {"strategy": ["market_events:dart"]}
   - job: official-events-kr-1830.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events", "public.market_event_sources", "public.market_event_values", "public.market_event_revisions"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "strategy"
     inventory_line: 2585
     cadence: ["CRON_TZ=Asia/Seoul 30 18 * * *"]
     fresh_for_minutes: 2880
@@ -1285,7 +2140,15 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
     usage_keys: {"strategy": ["market_events:dart"]}
   - job: official-events-us.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": ["public.market_events"], "files": [], "reason": null}
+    canonical: "db"
+    daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "yes"
+    read_verified: "unverified"
     inventory_line: 2609
     cadence: ["CRON_TZ=Asia/Seoul 30 7 * * *"]
     fresh_for_minutes: 2880
@@ -1297,11 +2160,70 @@ collectors:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/retro_symbol_events.py:894"}
       - {"kind": "retro", "evidence_path": "scripts/collect_sec_edgar.py:26"}
   - job: omp-login-sync-pi.yaml
-    host: pi
+    run_host: "pi"
+    relocation: "pi"
+    relocation_evidence: null
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
     inventory_line: 2639
     cadence: ["CRON_TZ=Asia/Seoul 17 */6 * * *"]
     fresh_for_minutes: 720
     verdict: KEEP
     outputs: "캐시·로그·호스트/동기화 상태 또는 관리 출력"
+    tables: []
+    consumers: []
+  - job: at-ats-toss-check.yaml
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
+    inventory_line: null
+    cadence: []
+    fresh_for_minutes: null
+    verdict: RETIRE-candidate
+    outputs: "출력 미확인"
+    tables: []
+    consumers: []
+  - job: at-tv-screener-kr-0915.yaml
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
+    inventory_line: null
+    cadence: []
+    fresh_for_minutes: null
+    verdict: RETIRE-candidate
+    outputs: "출력 미확인"
+    tables: []
+    consumers: []
+  - job: at-us-pre-screener-1835.yaml
+    run_host: "oci"
+    relocation: "retired"
+    relocation_evidence: "hk:doc/decision/2026-12-04/at-collection-retire-batch1"
+    output_location: {"tables": [], "files": [], "reason": "output_location_unverified"}
+    canonical: null
+    daily_write_volume: {"value": null, "unit": null, "reason": "output_location_unverified"}
+    retention: {"days": null, "reason": "retention_unverified"}
+    db_reflected: "n/a"
+    read_verified: "unverified"
+    inventory_line: null
+    cadence: []
+    fresh_for_minutes: null
+    verdict: RETIRE-candidate
+    outputs: "출력 미확인"
     tables: []
     consumers: []

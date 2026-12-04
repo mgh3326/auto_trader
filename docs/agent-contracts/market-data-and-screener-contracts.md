@@ -3503,3 +3503,11 @@ hk 8113 요청 통계는 KR·US별 현재 UTC 일의 신규 요청 키, 채워�
 시간의 5초 버킷 상한이며, 도입 전 기록이나 만료된 키를 소급 집계하지 않는다.
 응답은 제한 시간 내 SELECT와 Redis GET만 사용하고 각 조회 실패를 독립적인
 사유로 반환한다. 스케줄러 실행 횟수는 `null` 및 `scheduler_not_observed`다.
+
+레지스트리는 `run_host`, `output_location`, `canonical`, `daily_write_volume`,
+`retention`과 독립된 `relocation`·`db_reflected`·`read_verified`를 함께 반환한다.
+퇴역 작업의 `run_host`는 결정 문서의 마지막 호스트다. `db_reflected`는 확인된
+DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드·MCP·전략 읽기를
+나타낸다. 실제 관측 시각은 `last_use`가 나타낸다. DB 일일 쓰기량은 최근 24시간
+테이블별 수신 행 수의 합이며 공용 테이블의 다른 작성자가 포함될 수 있다.
+입력 위치·보존 기간·측정량이 미확인이면 null과 사유를 반환하며 파일은 조회하지 않는다.

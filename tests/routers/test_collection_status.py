@@ -40,13 +40,40 @@ def test_collection_registry_matches_inventory():
         )
 
     collectors = status.load_registry().collectors
-    assert len(collectors) == len(expected) == 108
+    assert len(collectors) == 111
+    assert len(expected) == 108
     assert {
-        c.job: (c.inventory_line, c.cadence, c.outputs, c.verdict) for c in collectors
+        c.job: (c.inventory_line, c.cadence, c.outputs, c.verdict)
+        for c in collectors
+        if c.inventory_line is not None
     } == expected
     for collector in collectors:
         assert set(collector.usage_keys) <= {c.kind for c in collector.consumers}
         assert len(set(collector.tables)) == len(collector.tables)
+        assert collector.output_location.tables == [
+            table.name for table in collector.tables
+        ]
+    assert {
+        c.job.removesuffix(".yaml") for c in collectors if c.relocation == "desktop"
+    } == {
+        "at-rsi-5m",
+        "at-upbit-intraday-shadow",
+        "at-upbit-squeeze-shadow",
+        "at-upbit-exec-candidates",
+        "at-naver-disclosures",
+        "at-kr-news-timing",
+        "at-crypto-notices",
+        "at-kr-swing-record",
+        "at-kr-swing-label",
+    }
+    retired = [c for c in collectors if c.relocation == "retired"]
+    assert len(retired) == 28
+    assert all(c.run_host == "oci" for c in retired)
+    assert {c.job for c in retired if c.inventory_line is None} == {
+        "at-ats-toss-check.yaml",
+        "at-tv-screener-kr-0915.yaml",
+        "at-us-pre-screener-1835.yaml",
+    }
 
 
 @pytest.mark.asyncio
@@ -166,3 +193,20 @@ async def test_collection_status_partial_response(monkeypatch):
         "reason": None,
     }
     assert us["on_demand"]["reason"] == "request_stats_unavailable"
+    assert rsi["run_host"] == rsi["relocation"] == "desktop"
+    assert rsi["canonical"] == "db" and rsi["db_reflected"] == "yes"
+    assert rsi["output_location"]["tables"] == ["research.kr_rsi_5m"]
+    assert rsi["read_verified"] == "strategy"
+    assert us["daily_write_volume"] == {"value": 0, "unit": "rows/day", "reason": None}
+    assert kr["daily_write_volume"]["reason"] == "table_volume_unverified"
+    assert warnings["relocation"] == "retired"
+    assert warnings["read_verified"] == "unverified"
+    file_job = collectors["data-plane-kr.yaml"]
+    assert file_job["canonical"] == "file" and file_job["db_reflected"] == "no"
+    assert file_job["output_location"]["files"]
+    assert file_job["daily_write_volume"] == {
+        "value": None,
+        "unit": "bytes/day",
+        "reason": "file_volume_unverified",
+    }
+    assert file_job["retention"] == {"days": None, "reason": "retention_unverified"}

@@ -31,16 +31,49 @@ class Consumer(BaseModel):
 class Table(BaseModel, frozen=True):
     name: str = Field(pattern=r"^(public|research|review)\.[a-z][a-z0-9_]*$")
     timestamp: (
-        Literal["first_received_at", "ingested_at", "created_at", "retrieved_at"] | None
+        Literal[
+            "first_received_at",
+            "ingested_at",
+            "created_at",
+            "retrieved_at",
+            "recorded_at",
+            "decided_at",
+        ]
+        | None
     )
+
+
+class OutputLocation(BaseModel):
+    tables: list[str]
+    files: list[str]
+    reason: str | None
+
+
+class DailyWriteVolume(BaseModel):
+    value: int | None = Field(ge=0)
+    unit: Literal["rows/day", "bytes/day"] | None
+    reason: str | None
+
+
+class Retention(BaseModel):
+    days: int | None = Field(gt=0)
+    reason: str | None
 
 
 class Collector(BaseModel):
     job: str
-    host: Literal["pi"]
-    inventory_line: int
+    run_host: Literal["pi", "desktop", "m1", "oci"]
+    relocation: Literal["pi", "desktop", "go", "retired"]
+    relocation_evidence: str | None
+    output_location: OutputLocation
+    canonical: Literal["db", "file"] | None
+    daily_write_volume: DailyWriteVolume
+    retention: Retention
+    db_reflected: Literal["yes", "no", "n/a"]
+    read_verified: Literal["board", "mcp", "strategy", "unverified"]
+    inventory_line: int | None
     cadence: list[str]
-    fresh_for_minutes: int = Field(gt=0)
+    fresh_for_minutes: int | None = Field(gt=0)
     verdict: Literal["KEEP", "ON-DEMAND", "RETIRE-candidate"]
     outputs: str
     tables: list[Table]
@@ -100,13 +133,15 @@ async def _table_metrics(table: Table, now: datetime):
         return None, "table_read_unavailable"
 
 
-def _table_status(table: Table, metrics, now: datetime, minutes: int) -> dict:
+def _table_status(table: Table, metrics, now: datetime, minutes: int | None) -> dict:
     row, reason = metrics
     latest = _utc(row.latest) if row and row.latest is not None else None
     if reason:
         freshness = "unverified"
     elif latest is None:
         freshness = "missing"
+    elif minutes is None:
+        freshness, reason = "unverified", "cadence_unverified"
     elif latest >= now - timedelta(minutes=minutes):
         freshness = "fresh"
     else:
@@ -119,6 +154,18 @@ def _table_status(table: Table, metrics, now: datetime, minutes: int) -> dict:
         "latest_at": latest,
         "rows_1d": row.rows_1d if row else None,
         "rows_7d": row.rows_7d if row else None,
+    }
+
+
+def _daily_write_volume(collector: Collector, table_metrics: list) -> dict:
+    if collector.canonical != "db":
+        return collector.daily_write_volume.model_dump()
+    rows = [row.rows_1d for row, _ in table_metrics if row is not None]
+    complete = bool(rows) and len(rows) == len(table_metrics)
+    return {
+        "value": sum(rows) if complete else None,
+        "unit": "rows/day",
+        "reason": None if complete else "table_volume_unverified",
     }
 
 
@@ -230,6 +277,11 @@ async def collection_status(now: datetime) -> dict:
             {
                 **collector.model_dump(
                     exclude={"tables", "usage_keys", "request_market"}
+                ),
+                "host": collector.run_host,
+                "daily_write_volume": _daily_write_volume(
+                    collector,
+                    [table_reads[table].result() for table in collector.tables],
                 ),
                 "tables": [
                     _table_status(
