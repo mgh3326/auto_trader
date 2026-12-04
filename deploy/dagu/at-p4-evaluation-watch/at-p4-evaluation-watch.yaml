@@ -1,0 +1,12 @@
+# Unregistered copy only; this repository does not install or schedule it.
+description: "P4 evaluation watch: alerts when a 4h-close or exit evaluation slot is missed (hk 8361)"
+schedule:
+  - "*/5 * * * *"
+max_active_runs: 1
+hist_retention_days: 14
+worker_selector:
+  host: pi
+steps:
+  - name: watch
+    command: install -d -o 10001 -g 10001 -m 0700 /root/at-run/p4_evaluation_watch && docker run --rm --init --network host --mount type=bind,source=/root/at-run/p4_evaluation_watch,target=/app/tmp --workdir /app --env-file /root/at-secrets/.env.api -e P4_EVALUATION_WATCH_ALERT_ENABLED=true "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.p4_evaluation_watch --state-file /app/tmp/state.json --database-url-env DATABASE_URL
+    timeout_sec: 60

@@ -171,8 +171,8 @@ def test_only_approved_operator_scripts_import_the_package() -> None:
     named operator CLIs, watcher and truth-gate scripts do (CT-5a). The P4 live
     pilot may share only pure strategy, sizing and constants; the demo live-pair
     CLI may import only the state service, to read TREND's symbols (hk 7643).
-    The read-only TradingView comparison (hk 7914) may share only those same
-    pure leaves — it never reaches the executor, client or state service."""
+    The read-only TradingView comparison (hk 7914) and the read-only P4
+    reconcile report (hk 8360) may share only those same pure leaves — it never reaches the executor, client or state service."""
     offenders: list[str] = []
     allowed_operator_scripts = {"compare_tradingview_signals.py"}
     for base in ("app", "scripts", "research"):
@@ -185,7 +185,12 @@ def test_only_approved_operator_scripts_import_the_package() -> None:
             ):
                 continue
             for module, _ in _imports(path):
-                if path == ROOT / "scripts/binance_usdm_live_pilot.py" and any(
+                if path in (
+                    ROOT / "scripts/binance_usdm_live_pilot.py",
+                    # hk 8360: the read-only P4 reconcile report recomputes the
+                    # entry signal with the same pure leaves.
+                    ROOT / "scripts/binance_p4_reconcile_report.py",
+                ) and any(
                     module == f"{PACKAGE_MODULE}.{leaf}"
                     or module.startswith(f"{PACKAGE_MODULE}.{leaf}.")
                     for leaf in ("constants", "sizing", "strategy")
