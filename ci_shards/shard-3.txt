@@ -245,6 +245,8 @@ tests/services/brokers/kis/test_live_p2_evidence.py
 tests/services/brokers/kis/test_live_p2_journal.py
 tests/services/brokers/kis/test_live_p2_level_plan.py
 tests/services/brokers/kis/test_live_p2_no_flag_golden.py
+tests/services/brokers/kis/test_live_p2_origin.py
+tests/services/brokers/kis/test_live_p2_origin_golden.py
 tests/services/brokers/kis/test_live_p2_recovery.py
 tests/services/brokers/kis/test_live_p2_resolve.py
 tests/services/brokers/kis/test_live_p2_runner.py
