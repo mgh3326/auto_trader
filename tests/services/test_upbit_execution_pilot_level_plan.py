@@ -759,3 +759,58 @@ async def test_cancellation_during_read_back_still_finishes_the_retry(
         await run
     last = (await original_events())[-1]
     assert (last["kind"], last["state"]) == ("terminal", pilot.ABORTED_AFTER_MARKER)
+
+
+@pytest.mark.asyncio
+async def test_blocked_abort_settlement_is_bounded_and_keeps_the_reservation(
+    live_env, monkeypatch
+):
+    import asyncio
+
+    from app.mcp_server.tooling import order_execution
+
+    current = [NOW]
+    monkeypatch.setattr(pilot, "now", lambda: current[0])
+    monkeypatch.setattr(pilot, "ABORT_SETTLE_DEADLINE", timedelta(seconds=0.05))
+
+    async def place(**kwargs):
+        if kwargs["dry_run"]:
+            return {"approval_hash": "synthetic-approval"}
+        await kwargs["pre_send_hook"]()
+        return {"broker_status": "accepted"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    journal = await _journal()
+    original_append, original_events = journal.append, journal.events
+    blocked = [False]
+
+    async def append(kind, *, at, **fields):
+        if kind == "terminal":
+            blocked[0] = True
+            raise ConnectionError
+        event = await original_append(kind, at=at, **fields)
+        if kind == "send_entered":
+            current[0] = NOW + timedelta(seconds=2)
+        return event
+
+    async def events():
+        if blocked[0]:
+            await asyncio.Event().wait()  # read-back blocked indefinitely
+        return await original_events()
+
+    journal.append, journal.events = append, events
+    run = asyncio.ensure_future(
+        pilot.run_once(
+            journal,
+            account="account",
+            confirm=True,
+            level_plan_id=77,
+            plan_loader=_loader(_plan(valid_until=NOW + timedelta(seconds=1))),
+        )
+    )
+    await asyncio.sleep(0.01)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run, 2)
+    kinds = [row["kind"] for row in await original_events()]
+    assert kinds[-2:] == ["claim", "send_entered"]  # reserved, never sent

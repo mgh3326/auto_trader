@@ -45,6 +45,9 @@ PLAN_MARKET = "upbit"
 #: hk 8442: the terminal state of a plan buy whose send marker committed but whose
 #: pre-send hook then refused (the plan expired), so the transport never started.
 ABORTED_AFTER_MARKER = "not_sent_after_marker"
+#: hk 8442: the whole post-marker terminal settlement (append, read-back, one
+#: retry) is bounded by this deadline; past it the leg stays reserved.
+ABORT_SETTLE_DEADLINE = timedelta(seconds=20)
 
 
 def plan_expired(pick: LevelPlanPick | None) -> bool:
@@ -746,10 +749,11 @@ async def _run_once(
     async def settle_abort_terminal() -> dict | None:
         """Write the no-send terminal and let it settle even under cancellation.
 
-        The whole bounded sequence (append, read-back, one retry) runs as one
-        shielded task; a cancellation that arrives meanwhile waits for all of it
-        to finish (under the runner lock) and is then re-raised. If both writes
-        fail the leg stays reserved (never sent, never resent) and is logged.
+        The whole sequence (append, read-back, one retry) runs as one shielded
+        task bounded by :data:`ABORT_SETTLE_DEADLINE`; a cancellation that arrives
+        meanwhile waits for it to finish or time out (under the runner lock) and is
+        then re-raised. If it cannot be proven by then, the leg stays reserved
+        (never sent, never resent) and is logged.
         """
 
         async def sequence() -> dict | None:
@@ -771,7 +775,18 @@ async def _run_once(
                     pass
             return None
 
-        task = asyncio.ensure_future(sequence())
+        async def bounded() -> dict | None:
+            try:
+                return await asyncio.wait_for(
+                    sequence(), ABORT_SETTLE_DEADLINE.total_seconds()
+                )
+            except TimeoutError:
+                # Not proven by the deadline: the leg stays reserved (never sent,
+                # never resent) and the runner lock is released.
+                logger.warning("upbit_p1_abort_terminal_deadline key=%s", key)
+                return None
+
+        task = asyncio.ensure_future(bounded())
         cancelled = False
         while not task.done():
             try:
