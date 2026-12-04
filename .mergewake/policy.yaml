@@ -41,6 +41,8 @@ blocking:
       - 'app/execution_intent_gateway_server.py'
       - 'app/schemas/execution_intent.py'
       - 'scripts/run_execution_intent_gateway.py'
+      - 'app/services/kis_live_p2*.py'
+      - 'scripts/kis_live_p2_nxt.py'
       - 'app/services/kis_trading_service.py'
       - 'app/services/nhplug_mock/**'
       - 'app/services/mock_strategy/**'
