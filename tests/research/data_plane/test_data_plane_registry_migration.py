@@ -39,4 +39,7 @@ def test_data_plane_registry_migration_is_insert_only_and_refuses_data_loss():
     assert "BEFORE TRUNCATE ON {TABLE}" in source
     assert "GRANT SELECT, INSERT ON {TABLE} TO at_app" in source
     assert "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app')" in source
-    assert "refusing to downgrade: research.data_plane_partitions contains records" in source
+    assert (
+        "refusing to downgrade: research.data_plane_partitions contains records"
+        in source
+    )
