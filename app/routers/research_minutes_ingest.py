@@ -346,14 +346,22 @@ def _tape_slice(payload: dict[str, Any], limit: int) -> dict[str, Any]:
     """The first ``limit`` tape rows of the cached ranking (hk 8438)."""
     tape = list(payload["tape"])
     head = tape[:limit]
-    return {
+    symbols = [row["symbol"] for row in head]
+    out: dict[str, Any] = {
         **payload,
         "tape": head,
-        "symbols": [row["symbol"] for row in head],
+        "symbols": symbols,
+        # hk 8443: the decoder Fillwire uses for the targets reader reads
+        # ``targeted_symbols`` (rank order, the same symbols as the slice) and,
+        # for KR, ``nxt_eligible`` as a subset of it.
+        "targeted_symbols": list(symbols),
         "limit": limit,
         "returned": len(head),
         "truncated": len(tape) > limit,
     }
+    if payload["market"] == "kr":
+        out["nxt_eligible"] = [row["symbol"] for row in head if row["nxt_eligible"] is True]
+    return out
 
 
 def _holdings_reader() -> collector.KisMinuteReader:
