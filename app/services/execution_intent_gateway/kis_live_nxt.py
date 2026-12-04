@@ -183,7 +183,7 @@ async def submit_nxt(
     except ValueError:
         return _not_sent(Refusal.PILOT_ORDER_TERMS_REFUSED.value)
 
-    state: dict[str, Any] = {"claimed": False, "refusal": None}
+    state: dict[str, Any] = {"claimed": False, "refusal": None, "duplicate": False}
 
     async def claim_send() -> None:
         state["refusal"] = await _edge_refusal(owner, intent)
@@ -194,6 +194,9 @@ async def submit_nxt(
         except PilotJournalBlocked as exc:
             if exc.code in CLAIM_REFUSALS:
                 state["refusal"] = exc.code
+            elif exc.code == "pilot_signal_claimed":
+                # The first claim of this key may have reached the broker.
+                state["duplicate"] = True
             raise
         except ValueError:
             state["refusal"] = Refusal.PILOT_ORDER_TERMS_REFUSED.value
@@ -215,6 +218,8 @@ async def submit_nxt(
     except Exception as exc:  # noqa: BLE001 - classified below
         logger.error("kis live nxt send failed: error_class=%s", type(exc).__name__)
         result = {"error_class": type(exc).__name__}
+    if state["duplicate"]:
+        return ForwardResult(False, None, {"success": False, "p2_signal_id": signal})
     if not state["claimed"]:
         # No claim was written, so the P2 transport never reached the wire.
         return _not_sent(state["refusal"] or Refusal.LOWER_GUARD_REFUSED.value, signal)
