@@ -8,7 +8,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.level_plans.vocabulary import MARKETS, live_batch_predicate
+from app.services.level_plans.vocabulary import (
+    MARKETS,
+    PLAN_STRATEGY_PREFIX,
+    live_batch_predicate,
+)
 
 _MARKET_PLAN_MARKETS = {
     "kr": ("kr", "kr_nxt"),
@@ -174,9 +178,76 @@ async def strategy_activity(
     }
     executor_refusals: list[dict[str, Any]] = []
 
+    # What the strategy would order next: the active rows of its rule version in
+    # the same newest live batch that Fillwire stratrun reads from
+    # /trading/api/level-plans/v2. Read-only; nothing here triggers or issues.
+    rule_version = strategy_id.removeprefix(PLAN_STRATEGY_PREFIX)
+    planned_orders: list[dict[str, Any]] = []
+    if plan_markets and strategy_id.startswith(PLAN_STRATEGY_PREFIX):
+        planned_orders, sources["planned_orders"] = await _source(
+            db,
+            "planned_orders",
+            f"""
+            SELECT p.id AS plan_id, p.market, p.symbol, p.plan_version, p.side,
+                   p.session, p.venue, p.account_type, p.horizon, p.quote_currency,
+                   p.price_lower, p.price_upper, p.buy_limit_price, p.quantity,
+                   p.notional, p.sell_target_price, p.stop_price,
+                   p.invalidation_price, p.valid_until, p.trigger_kind,
+                   p.trigger_params->>'scoring_score' AS scoring_score,
+                   p.created_at
+              FROM public.level_plan_batches b
+              JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
+             WHERE b.market = ANY(CAST(:markets AS text[]))
+               AND {live_batch_predicate("b")} AND p.state = 'active'
+               AND p.rule_version = :rule_version
+               AND b.id = (SELECT latest.id FROM public.level_plan_batches latest
+                            WHERE latest.market = b.market
+                              AND {live_batch_predicate("latest")}
+                            ORDER BY latest.observed_at DESC, latest.id DESC LIMIT 1)
+             ORDER BY p.market, p.symbol, p.plan_version DESC, p.id DESC
+             LIMIT 50
+            """,
+            {"markets": plan_markets, "rule_version": rule_version},
+        )
+    else:
+        sources["planned_orders"] = {"available": True}
+
+    # E1 intents issued for this strategy and the child requests sent under them
+    # (write-ahead journal state, refusal reason, broker order id). An intent
+    # without a child is issued but not yet sent.
+    execution_children, sources["execution_children"] = await _source(
+        db,
+        "execution_children",
+        """
+        SELECT i.id AS intent_id, i.account, i.venue, i.symbol, i.side,
+               i.level_plan_id, i.plan_version, i.level_plan_leg,
+               i.limit_price_krw AS intent_limit_price, i.max_quantity,
+               i.expires_at, i.created_at AS issued_at,
+               c.idempotency_key, c.action, c.quantity, c.limit_price_krw,
+               c.state, c.refusal_reason, c.broker_order_id,
+               c.created_at AS requested_at, c.finished_at,
+               COALESCE(c.created_at, i.created_at) AS created_at
+          FROM review.execution_intents i
+          LEFT JOIN review.execution_child_requests c ON c.intent_id = i.id
+         WHERE i.strategy = :strategy_id
+         ORDER BY COALESCE(c.created_at, i.created_at) DESC, c.id DESC NULLS LAST
+         LIMIT 20
+        """,
+        params,
+    )
+    for row in execution_children:
+        # Toss US intents keep USD cents in the *_krw columns (hk 8354).
+        row["price_unit"] = "usd_cents" if row.get("account") == "toss_live" else "krw"
+
+    # stratrun level_plan writes its shadow decisions to stdout only. Report the
+    # gap instead of an empty, successful-looking list.
+    sources["stratrun_shadow_decisions"] = {
+        "available": False,
+        "reason": "not_persisted",
+    }
+
     # Live P2/P6 journals carry the exact selected plan id in immutable event
     # payloads. Resolve the plan's rule version in SQL before projecting events.
-    rule_version = strategy_id.removeprefix("level_plan.")
     live_events: list[dict[str, Any]] = []
     for name, table in (
         ("kis_live_p2_nxt_events", "review.kis_live_p2_nxt_events"),
@@ -289,6 +360,9 @@ async def strategy_activity(
             "level_plan_watch_reasons": watch_reasons,
             "executor_refusals": executor_refusals,
         },
+        "planned_orders": planned_orders,
+        "execution_children": execution_children,
+        "stratrun_shadow_decisions": [],
         "next_review_date": next_review_date,
         "sources": sources,
     }

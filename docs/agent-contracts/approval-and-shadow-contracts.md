@@ -541,6 +541,17 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
 실행기 콘솔 메시지는 거부 근거로 만들지 않는다. `next_review_date`는 레벨 플랜의 long horizon 행이
 있을 때 가장 가까운 검토일이며, 없으면 `null`이다.
 
+**예정 주문·E1 요청 (보드 표시용, 읽기 전용)**: 응답에 추가형 키 세 개가 붙는다.
+`planned_orders`는 `level_plan.<rule_version>` 전략에만 읽으며, watch 사유와 같은 최신 live
+배치(`live_batch_predicate`, Fillwire stratrun 이 `/level-plans/v2` 로 읽는 배치)에서 그 rule
+version 의 `state='active'` 행을 최대 50개 준다(가격·수량·목표·손절·무효화·만기·venue·session·계좌
+유형). 다른 전략은 읽지 않고 `available=true` 빈 목록이다. `execution_children`는
+`review.execution_intents.strategy` 가 전략 ID인 의도와 그 `execution_child_requests` 를 LEFT JOIN
+해 최근 20행을 준다(자식 없는 의도 = 발급만 되고 미송신). `toss_live` 행은 `*_krw` 열이 USD
+센트이므로 `price_unit=usd_cents`, 나머지는 `krw` 다. stratrun shadow 결정은 stdout 에만 쓰이므로
+`stratrun_shadow_decisions` 는 빈 목록이고 `sources.stratrun_shadow_decisions` 가
+`available=false`·`reason=not_persisted` 다. 이 키들은 발급·송신·게이트에 영향이 없다.
+
 레지스트리 시장 어휘에 정규 US 시장 `us`를 추가한다. 마이그레이션은 watchlist,
 전략 단계 이력, 승인 이력의 CHECK를 함께 넓히며, downgrade는 `us` 행이 남아 있으면
 거부한다. 읽기 API는 레지스트리나 저널을 수정하지 않는다.
