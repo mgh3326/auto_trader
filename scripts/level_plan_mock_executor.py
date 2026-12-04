@@ -163,18 +163,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--once",
         action="store_true",
-        help="single pass (accepted for scheduler copies)",
+        help="한 번 실행 (스케줄러 사본 호환)",
     )
     parser.add_argument(
         "--loop",
         action="store_true",
-        help="repeat the once body until the executor gate is disabled or SIGTERM arrives",
+        help="실행기 게이트가 꺼지거나 SIGTERM을 받을 때까지 반복 실행",
     )
     parser.add_argument(
         "--interval",
         type=int,
         default=60,
-        help="loop interval in seconds (default: 60)",
+        help="반복 간격(초, 기본값: 60)",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
@@ -185,7 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.loop and args.interval < 1:
-        print(json.dumps({"error": "interval must be positive"}))
+        print(json.dumps({"error": "interval은 1 이상이어야 합니다"}))
         return 2
     if args.loop:
         stop = asyncio.Event()
