@@ -346,6 +346,7 @@ async def _build_snapshot_page(
     ``screen_stocks_enrich_impl`` omits it (default False) and keeps the
     pre-existing live-fallback behavior for the presets that need it.
     """
+    from app.services.collection_usage import record_collection_reader_hits
     from app.services.invest_view_model.screener_filters import (
         ScreenerFilterCondition,
         ScreenerFilterError,
@@ -438,6 +439,25 @@ async def _build_snapshot_page(
                 )
                 raw_payload = resp.model_dump(mode="json")
                 freshness_by_preset[pid] = raw_payload.get("freshness")
+                primary = (freshness_by_preset[pid] or {}).get("primary") or {}
+                source = primary.get("source")
+                if source in {
+                    "invest_screener_snapshots",
+                    "market_valuation_snapshots",
+                }:
+                    source = f"{source}:{market}"
+                if (
+                    source
+                    in {
+                        "invest_screener_snapshots:kr",
+                        "invest_screener_snapshots:us",
+                        "market_valuation_snapshots:us",
+                        "invest_crypto_screener_snapshots",
+                        "invest_kr_fundamentals_snapshots",
+                    }
+                    and primary.get("kind") == "screener_snapshot"
+                ):
+                    await record_collection_reader_hits(source, kind="mcp")
                 merged_results = _merge_rows(
                     merged_results, raw_payload.get("results") or [], pid
                 )

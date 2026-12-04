@@ -172,3 +172,23 @@ async def test_filled_request_requeues_only_for_newer_missing_minutes():
         [requeued] = await store.pending("kr", later)
         assert requeued.key.storage_key == KEY.storage_key
         assert 0 < await redis.ttl(KEY.storage_key) <= 30
+
+
+async def test_collection_status_counts_only_committed_request_transitions(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "COLLECTION_STATUS_ENABLED", True)
+    observed = AsyncMock()
+    monkeypatch.setattr(requests, "record_minute_request_event", observed)
+    async with FakeAsyncRedis(decode_responses=True) as redis:
+        store = requests.RequestStore(redis)
+        await store.submit(KEY, NOW, eligible=True)
+        await store.submit(KEY, NOW, eligible=True)
+        [record] = await store.pending("kr", NOW)
+        claimed = await store.claim(record, NOW)
+        assert claimed is not None
+        await store.finish(claimed, first=NOW, last=NOW)
+        await store.finish(claimed, first=NOW, last=NOW)
+        assert (await store.get(KEY)).state == "filled"
+
+    assert [entry.args[3] for entry in observed.await_args_list] == ["count", "filled"]

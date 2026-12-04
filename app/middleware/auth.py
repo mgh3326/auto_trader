@@ -275,6 +275,29 @@ class AuthMiddleware:
         route_path = get_route_path(scope)
         # These routes use machine auth even when a deployment's root path
         # overlaps a public or deprecated web prefix.
+        if route_path.rstrip("/") == "/trading/api/collection-status":
+            if (
+                settings.COLLECTION_STATUS_ENABLED is not True
+                or request.method != "GET"
+            ):
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected = settings.COLLECTION_STATUS_TOKEN
+            if not expected:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Collection status token not configured"},
+                )
+            supplied = request.headers.get("X-Collection-Status-Token", "")
+            if not hmac.compare_digest(
+                supplied.encode("utf-8", "surrogateescape"),
+                expected.encode("utf-8", "surrogateescape"),
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid collection status token"},
+                )
+            return None
+
         if route_path.startswith(self.RESEARCH_MINUTES_INGEST_PATH_PREFIX):
             if settings.RESEARCH_MINUTES_INGEST_ENABLED is not True:
                 return JSONResponse(

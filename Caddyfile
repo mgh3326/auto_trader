@@ -9,7 +9,10 @@
 	# JSON access logs
 	log {
 		output file /data/logs/access.log
-		format json
+		format filter {
+			wrap json
+			request>headers>X-Collection-Status-Token delete
+		}
 	}
 }
 
@@ -103,6 +106,9 @@
 			roll_keep 10
 			roll_keep_for 720h  # Keep for 30 days
 		}
-		format json
+		format filter {
+			wrap json
+			request>headers>X-Collection-Status-Token delete
+		}
 	}
 }

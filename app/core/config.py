@@ -1130,6 +1130,9 @@ class Settings(BaseSettings):
     # 읽기 엔드포인트. 기본 off 이며 정확히 "true" 일 때만 열린다. 게이트가 꺼져
     # 있으면 어떤 경로든 DB 접근 전에 404 다. 토큰이 비어 있으면 403, 틀리면 401
     # 이며 세션 쿠키로 대체할 수 없다. 값은 로그·응답에 남기지 않는다.
+    COLLECTION_STATUS_ENABLED: bool = False
+    COLLECTION_STATUS_TOKEN: str = ""
+
     RESEARCH_MINUTES_INGEST_ENABLED: bool = False
     RESEARCH_MINUTES_INGEST_TOKEN: str = ""
     RESEARCH_MINUTES_INGEST_TOKEN_HEADER: str = "X-Research-Minutes-Ingest-Token"
@@ -1175,6 +1178,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "RESEARCH_MINUTES_INGEST_ENABLED",
+        "COLLECTION_STATUS_ENABLED",
         "STRATEGY_REGISTRY_READ_ENABLED",
         "STRATEGY_APPROVAL_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
