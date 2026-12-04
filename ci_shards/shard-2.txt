@@ -293,6 +293,7 @@ tests/services/execution_intent_gateway/test_level_plan_live_route.py
 tests/services/execution_intent_gateway/test_level_plan_toss_issuance.py
 tests/services/execution_intent_gateway/test_level_plan_toss_route.py
 tests/services/execution_intent_gateway/test_live_final_fill_journal_db.py
+tests/services/execution_intent_gateway/test_toss_live_final_fill.py
 tests/services/execution_intent_gateway/test_upbit_invariants.py
 tests/services/execution_ledger/test_fill_event_sanitizer.py
 tests/services/execution_ledger/test_kis_lots_db.py
@@ -338,6 +339,7 @@ tests/services/krx_short_daily/test_migration_and_dag.py
 tests/services/krx_short_daily/test_parse.py
 tests/services/krx_short_daily/test_static_guard.py
 tests/services/krx_short_daily/test_store_db.py
+tests/services/level_plans/test_readers_registry.py
 tests/services/market_close_digest/test_formatter_flags.py
 tests/services/market_close_digest/test_mutation_and_queries.py
 tests/services/market_close_digest/test_static_boundaries.py
