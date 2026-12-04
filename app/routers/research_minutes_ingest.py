@@ -296,7 +296,8 @@ async def request_research_minutes(
             if existing.state != "expired":
                 return existing
             eligible = await minute_requests.supported(db, key)
-            return await store.submit(key, datetime.now(UTC), eligible=eligible)
+            submitted = await store.submit(key, datetime.now(UTC), eligible=eligible)
+            return submitted.status
     except RedisError as exc:
         raise HTTPException(503, "research minute request store unavailable") from exc
 

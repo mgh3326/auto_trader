@@ -7,10 +7,12 @@ the session is a recording fake, the real router and writer run.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from fakeredis import FakeAsyncRedis
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -19,12 +21,14 @@ from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers.research_minutes_ingest import router as ingest_router
 from app.services.research_candles import minute_ingest as mi
+from app.services.research_candles import minute_requests
 from app.services.research_candles import session_minutes_collector as sc
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _INGEST_PATH = "/trading/api/research-minutes/ingest"
 _TARGETS_PATH = "/trading/api/research-minutes/targets"
+_REQUESTS_PATH = "/trading/api/research-minutes/requests"
 _HEADER = "X-Research-Minutes-Ingest-Token"
 _TOKEN = "minutes-secret"
 
@@ -105,6 +109,29 @@ async def _get(path: str, db: Any):
         transport=ASGITransport(app=app), base_url="https://test"
     ) as client:
         return await client.get(path, headers={_HEADER: _TOKEN})
+
+
+async def test_request_status_api_returns_the_registered_request_id(monkeypatch):
+    redis = FakeAsyncRedis(decode_responses=True)
+    key = minute_requests.RequestKey(
+        market="kr", symbol="005930", venue="KRX", session="KRX_REGULAR"
+    )
+    submitted = await minute_requests.RequestStore(redis).submit(
+        key, datetime(2026, 12, 2, 1, tzinfo=UTC), eligible=True
+    )
+
+    @asynccontextmanager
+    async def redis_client():
+        yield redis
+
+    monkeypatch.setattr(minute_requests, "redis_client", redis_client)
+    response = await _get(
+        f"{_REQUESTS_PATH}?market=kr&symbol=005930&venue=KRX&session=KRX_REGULAR",
+        _FakeSession(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["request_id"] == submitted.status.request_id
 
 
 @pytest.fixture(autouse=True)
