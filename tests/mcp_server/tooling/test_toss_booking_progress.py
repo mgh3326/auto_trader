@@ -62,7 +62,8 @@ async def _run(
         tax=None,
         fee_total=Decimal("0"),
         settlement_date=None,
-        raw_order={},
+        # The kernel uses a detail only when its ``orderId`` names the row (hk 8354).
+        raw_order={"orderId": "order"},
         reason="test",
     )
     service = MagicMock()
@@ -201,7 +202,8 @@ async def _booking_failure(error: Exception, *, project: bool = False) -> Except
         tax=None,
         fee_total=Decimal("0"),
         settlement_date=None,
-        raw_order={},
+        # The kernel uses a detail only when its ``orderId`` names the row (hk 8354).
+        raw_order={"orderId": "order"},
         reason="test",
     )
     projection = AsyncMock()

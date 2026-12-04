@@ -2855,6 +2855,25 @@ def _hk8219_live_kis_intent_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk8219_live_kis_intent_ddl()
 
 
+def _hk8354_toss_live_intent_ddl() -> tuple[str, ...]:
+    """Install the production Toss-live CHECKs and the widened child guard."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261204_hk8354_toss_live_intent.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk8354_toss_live_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return (*module.ALTER_DDL, *module.GUARD_DDL)
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8354_toss_live_intent_ddl()
+
+
 # --------------------------------------------------------------------------- #
 # ROB-534 — Toss symbol master columns. Conditional ALTER (per-column probe)  #
 # so persistent local DBs don't take unconditional AccessExclusive locks on   #

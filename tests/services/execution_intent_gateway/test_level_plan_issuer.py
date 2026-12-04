@@ -507,6 +507,11 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         *REDUCE_REFUSALS,
         # hk 8274: exercised in test_level_plan_live_issuance.py
         *LIVE_REFUSALS,
+        # hk 8354: exercised in test_level_plan_toss_issuance.py
+        "price_not_whole_cent",
+        "toss_live_us_disabled",
+        # hk 8217/8354: a Toss order beyond the per-order stage-one bound
+        "stage_one_cap_exceeded",
     }
     assert seen == REFUSAL_CODES
     with pytest.raises(ValueError):

@@ -97,6 +97,9 @@ class Refusal(StrEnum):
     STAGE_ONE_CAP_EXCEEDED = "stage_one_cap_exceeded"
     VENUE_UNAVAILABLE = "venue_unavailable"
     SESSION_CLOSED = "session_closed"
+    # hk 8354 — the Toss live US path, switched off in the account row itself the
+    # way :class:`Refusal` owns ``kis_live_disabled`` (``store_intent`` says it).
+    TOSS_LIVE_US_DISABLED = "toss_live_us_disabled"
 
 
 @dataclass(frozen=True, slots=True)

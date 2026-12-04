@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -228,12 +229,19 @@ async def _proposal_accepted_row(
     return proposal_id, row
 
 
+#: Default evidence id: bind to the row under reconcile, so a test that does not
+#: care about broker identity still exercises the terminal path (hk 8354 makes a
+#: proven id a precondition for any evidence write).
+_BIND_ROW_ORDER_ID = object()
+
+
 def _toss_evidence(
     *,
     verdict: str,
     local_status: str,
     filled_qty: str,
     expired_at: datetime | None = None,
+    order_id: str | None | object = _BIND_ROW_ORDER_ID,
 ):
     from app.mcp_server.tooling.toss_live_evidence import TossFillEvidence
 
@@ -247,7 +255,11 @@ def _toss_evidence(
         tax=Decimal("0.01"),
         fee_total=Decimal("0.06"),
         settlement_date=None,
-        raw_order={"status": local_status.upper()},
+        raw_order=(
+            {"status": local_status.upper(), "orderId": order_id}
+            if isinstance(order_id, str)
+            else {"status": local_status.upper()}
+        ),
         reason=verdict,
         expired_at=expired_at,
     )
@@ -276,6 +288,15 @@ def _projection_booking_patches(mod):
 
 
 async def _reconcile_with_evidence(mod, row, evidence):
+    if isinstance(evidence, str):
+        evidence = _toss_evidence(
+            verdict=evidence, local_status=evidence, filled_qty="0"
+        )
+    raw = getattr(evidence, "raw_order", None)
+    if isinstance(raw, dict) and "orderId" not in raw:
+        evidence = dataclasses.replace(
+            evidence, raw_order={**raw, "orderId": row.broker_order_id}
+        )
     source = AsyncMock()
     source.evidence_for.return_value = evidence
     with ExitStack() as stack:
@@ -372,7 +393,10 @@ async def test_proposal_projection_dry_run_is_read_only(db_session):
     proposal_id, row = await _proposal_accepted_row(db_session, suffix="dry-run")
     source = AsyncMock()
     source.evidence_for.return_value = _toss_evidence(
-        verdict="filled", local_status="filled", filled_qty="2"
+        verdict="filled",
+        local_status="filled",
+        filled_qty="2",
+        order_id=row.broker_order_id,
     )
 
     outcome = await mod._reconcile_one_toss_row(
@@ -457,7 +481,10 @@ async def test_proposal_projects_confirmed_fill_before_booking_failure(db_sessio
     )
     source = AsyncMock()
     source.evidence_for.return_value = _toss_evidence(
-        verdict="filled", local_status="filled", filled_qty="2"
+        verdict="filled",
+        local_status="filled",
+        filled_qty="2",
+        order_id=row.broker_order_id,
     )
 
     with (
@@ -1151,7 +1178,22 @@ async def test_reconcile_filled_buy_books_once(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod, "TossEvidenceAdapter", return_value=_Adapter()),
@@ -1205,7 +1247,22 @@ async def test_reconcile_filled_kr_buy_books_with_equity_kr_instrument_type(db_s
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod.settings, "toss_fill_notify_enabled", False),
@@ -1269,7 +1326,22 @@ async def test_reconcile_filled_kr_sell_books_with_equity_kr_instrument_type(
     }
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod.settings, "toss_fill_notify_enabled", False),
@@ -1307,7 +1379,22 @@ async def test_reconcile_cancelled_partial_books_delta_and_terminal(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod, "TossEvidenceAdapter", return_value=_Adapter()),
@@ -1347,7 +1434,22 @@ async def test_reconcile_pending_is_noop(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with patch.object(mod, "TossEvidenceAdapter", return_value=_Adapter()):
         out = await mod._reconcile_one_toss_row(row, dry_run=False)
@@ -1418,7 +1520,22 @@ async def test_rejected_replacement_reopens_original_order(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with patch.object(mod, "TossEvidenceAdapter", return_value=_Adapter()):
         out = await mod._reconcile_one_toss_row(replacement, dry_run=False)
@@ -1532,7 +1649,22 @@ async def test_toss_us_buy_reconcile_captures_buy_fx_rate(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod.settings, "toss_fill_notify_enabled", False),
@@ -1600,7 +1732,22 @@ async def test_toss_us_sell_reconcile_surfaces_fx_pnl(db_session):
     }
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod.settings, "toss_fill_notify_enabled", False),
@@ -1666,7 +1813,22 @@ async def test_toss_us_sell_reconcile_persists_zero_fx_values(db_session):
     }
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod.settings, "toss_fill_notify_enabled", False),
@@ -1718,7 +1880,22 @@ async def test_reconcile_booked_fill_notifies_when_enabled(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     notifier = SimpleNamespace(notify_fill=AsyncMock(return_value=True))
     with (
@@ -1776,7 +1953,22 @@ async def test_reconcile_booked_fill_skips_notify_when_gate_disabled(db_session)
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     notifier = SimpleNamespace(notify_fill=AsyncMock(return_value=True))
     with (
@@ -1823,7 +2015,22 @@ async def test_reconcile_booked_fill_skips_notify_below_threshold(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     notifier = SimpleNamespace(notify_fill=AsyncMock(return_value=True))
     with (
@@ -1871,7 +2078,22 @@ async def test_reconcile_booked_fill_notification_failure_is_fail_open(db_sessio
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     notifier = SimpleNamespace(
         notify_fill=AsyncMock(side_effect=RuntimeError("discord down"))
@@ -1945,7 +2167,22 @@ async def test_reconcile_buy_journal_backfills_correlation_id(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod.settings, "toss_fill_notify_enabled", False),
@@ -1989,7 +2226,22 @@ async def test_reconcile_books_toss_fill_into_execution_ledger(db_session):
     )
 
     class _Adapter:
-        fetch_evidence = AsyncMock(return_value=evidence)
+        _evidence = evidence
+
+        async def fetch_evidence(self, requested_row):
+            return self._bound(requested_row)
+
+        def _bound(self, requested_row):
+            found = self._evidence
+            raw = getattr(found, "raw_order", None)
+            if isinstance(raw, dict) and "orderId" not in raw:
+                return dataclasses.replace(
+                    found, raw_order={**raw, "orderId": requested_row.broker_order_id}
+                )
+            return found
+
+        async def evidence_for(self, requested_row):
+            return self._bound(requested_row)
 
     with (
         patch.object(mod.settings, "toss_fill_notify_enabled", False),
@@ -2580,3 +2832,112 @@ def test_toss_fill_time_basis_tracks_timestamp_source(raw, expected):
 
     _, basis = _parse_toss_fill_time(raw)
     assert basis == expected
+
+
+async def test_a_detail_for_another_order_never_closes_the_row() -> None:
+    """hk 8354: order B's terminal detail must not close order A's row.
+
+    Before this guard the kernel stored B's snapshot on A and closed A; ``list_open``
+    never re-selects a closed row, so the issuer refused A's symbol forever. An
+    unproven identity is not evidence: nothing is written and the row stays open for
+    the next pass.
+    """
+    from types import SimpleNamespace
+
+    from app.mcp_server.tooling import toss_live_ledger as mod
+
+    row = SimpleNamespace(
+        id=9001,
+        broker_order_id="A-1",
+        client_order_id="c-1",
+        market="us",
+        symbol="AAPL",
+        operation_kind="place",
+        status="accepted",
+        requires_manual_review=False,
+        filled_qty=None,
+        trade_id=None,
+        currency="USD",
+        trade_date=None,
+        original_order_id=None,
+        raw_response=None,
+    )
+    evidence = _toss_evidence(verdict="none", local_status="cancelled", filled_qty="0")
+    evidence = type(evidence)(
+        **{**evidence.__dict__, "raw_order": {"orderId": "B-2", "status": "CANCELED"}}
+    )
+
+    opened = AsyncMock(
+        side_effect=AssertionError("an unproven identity writes nothing")
+    )
+    with patch.object(mod, "_order_session_factory", new=opened):
+        outcome = await mod._reconcile_one_toss_row(
+            row, dry_run=False, evidence_source=_Source(evidence)
+        )
+
+    assert outcome["action"] == "noop_order_id_mismatch"
+    assert outcome["reason_code"] == "evidence_order_id_mismatch"
+    assert outcome["requires_manual_review"] is False
+    opened.assert_not_called()
+    assert "filled_qty" not in outcome
+
+
+class _Source:
+    def __init__(self, evidence):
+        self._evidence = evidence
+
+    async def evidence_for(self, row):
+        return self._evidence
+
+
+@pytest.mark.parametrize("blank_id", ["", "   ", None])
+async def test_a_detail_without_a_proven_order_id_never_closes_the_row(
+    blank_id: str | None,
+) -> None:
+    """hk 8354 round 4: an unproven identity is not a licence to write.
+
+    The GET parser stores ``str(row["orderId"])`` unvalidated, so a CANCELED detail
+    with a blank id reached the terminal write for A (and closed it), and a FILLED
+    one could book a fill. Both must leave the row open and retryable, like a
+    different-order detail.
+    """
+    from types import SimpleNamespace
+
+    from app.mcp_server.tooling import toss_live_ledger as mod
+
+    row = SimpleNamespace(
+        id=9002,
+        broker_order_id="A-2",
+        client_order_id="c-2",
+        market="us",
+        symbol="AAPL",
+        operation_kind="place",
+        status="accepted",
+        requires_manual_review=False,
+        filled_qty=None,
+        trade_id=None,
+        currency="USD",
+        trade_date=None,
+        original_order_id=None,
+        raw_response=None,
+    )
+    evidence = _toss_evidence(
+        verdict="filled", local_status="filled", filled_qty="2", order_id=blank_id
+    )
+    opened = AsyncMock(
+        side_effect=AssertionError("an unproven identity writes nothing")
+    )
+    with (
+        patch.object(mod, "_order_session_factory", new=opened),
+        patch.object(mod, "_save_order_fill", new=AsyncMock(return_value=1)) as booked,
+    ):
+        outcome = await mod._reconcile_one_toss_row(
+            row, dry_run=False, evidence_source=_Source(evidence)
+        )
+
+    assert outcome["action"] == "noop_order_id_mismatch"
+    assert outcome["reason_code"] == "evidence_order_id_missing"
+    assert outcome["requires_manual_review"] is False
+    assert "filled_qty" not in outcome
+    booked.assert_not_awaited()
+    opened.assert_not_called()

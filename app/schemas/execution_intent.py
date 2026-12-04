@@ -51,6 +51,13 @@ MAX_INTENT_QUANTITY: Final = 1_000_000
 MAX_LIMIT_PRICE_KRW: Final = 10_000_000
 MAX_SLIPPAGE_BPS: Final = 500
 MAX_STRATEGY_LENGTH: Final = 128
+#: hk 8217 stage-one order bound for the Toss live US level-plan path, in whole
+#: USD cents (1,500 USD). One order is floor(cap / limit) whole shares, and a share
+#: priced at or below the cap is always buyable with at least one — both follow
+#: from ``max_quantity * limit_price_krw <= cap`` with a quantity of at least one.
+#: The ``*_krw`` fields are shared with the KR path, whose unit is whole won, so a
+#: Toss intent's unit here is cents. A test pins the literal.
+TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS: Final = 150_000
 
 
 def _attributable_strategy(value: str) -> str:
@@ -94,6 +101,11 @@ _Strategy = Annotated[
 ]
 _Quantity = Annotated[StrictInt, Field(ge=1, le=MAX_INTENT_QUANTITY)]
 _PriceKrw = Annotated[StrictInt, Field(ge=1, le=MAX_LIMIT_PRICE_KRW)]
+#: A US equity symbol in the DB dot form (``BRK.B``, ``AAPL``), hk 8354.
+_UsSymbol = Annotated[
+    str,
+    StringConstraints(strict=True, pattern=r"^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$"),
+]
 _Position = Annotated[StrictInt, Field(ge=0, le=1_000_000_000)]
 
 
@@ -393,6 +405,79 @@ class LiveKisLevelPlanIntentV3(ExecutionIntentV1):
             != inventory.position_at_authorization - self.max_quantity
         ):
             raise ValueError("invalid live level-plan reduce binding")
+        return self
+
+
+class TossLiveLevelPlanBinding(_Contract):
+    """hk 8354: the US regular-session level-plan version a live Toss intent binds.
+
+    The same binding the KIS live path carries, for the US market: the plan row,
+    its batch and scoring run, the plan version and the lock identity. ``venue``
+    and ``session`` are the US regular session only (``US``/``us_regular``).
+    ``invalidation_price_krw`` holds **whole USD cents** for this account: the
+    column and field names are shared with the KR path, where the unit is whole
+    KRW, and the intent's own ``limit_price_krw``/``max_notional_krw`` follow the
+    same unit. A test pins the unit conversion in the issuer.
+    """
+
+    scoring_run_id: UUID
+    batch_id: Annotated[StrictInt, Field(ge=1)]
+    plan_id: Annotated[StrictInt, Field(ge=1)]
+    plan_version: Annotated[StrictInt, Field(ge=1)]
+    market: Literal["us"]
+    side: Literal["buy"]
+    account_ref: _PlanAccountRef
+    venue: Literal["US"]
+    session: Literal["us_regular"]
+    invalidation_price_krw: _PriceKrw
+
+
+class TossLiveLevelPlanIntentV3(ExecutionIntentV1):
+    """A live Toss US regular-session buy intent bound to one level plan version.
+
+    Same ``schema_version`` 3 and gateway path as the KIS live intent; the
+    account and venue are the Toss US ones and the plan binding is US. Only the
+    level plan issuer builds one.
+
+    The money columns hold **whole USD cents** here, so the shared ceiling is read
+    in that unit: ``max_notional_krw <= MAX_INTENT_NOTIONAL_KRW`` (5,000,000) is
+    **USD 50,000** for a Toss intent, and the gateway's ``LOCKED_ENVELOPE`` check
+    compares the same integer. The quantity is a whole number of shares, never a
+    fraction. On top of that envelope this account carries the hk 8217 stage-one
+    order bound (:data:`TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS`): one order can never
+    authorize more than 1,500 USD, so ``max_quantity * limit_price_krw`` and the
+    intent's own ceiling stay at or below it — that is floor(1,500 USD / limit)
+    whole shares, and one share for a name at or below 1,500 USD.
+    """
+
+    schema_version: Literal[3]  # type: ignore[assignment]
+    account: Literal["toss_live"]  # type: ignore[assignment]
+    venue: Literal["us"]  # type: ignore[assignment]
+    symbol: _UsSymbol  # type: ignore[assignment]
+    level_plan: TossLiveLevelPlanBinding
+
+    @model_validator(mode="after")
+    def _toss_binding_is_consistent(self) -> TossLiveLevelPlanIntentV3:
+        plan = self.level_plan
+        inventory = self.inventory
+        if self.side != "buy":
+            raise ValueError("a Toss live level plan intent buys")
+        if plan.invalidation_price_krw >= self.limit_price_krw:
+            raise ValueError("invalidation price must be below the entry limit")
+        if not (self.max_quantity * self.limit_price_krw <= self.max_notional_krw):
+            raise ValueError("notional ceiling is below quantity times the limit")
+        if (
+            inventory.min_position_after != inventory.position_at_authorization
+            or inventory.max_position_after
+            != inventory.position_at_authorization + self.max_quantity
+        ):
+            raise ValueError("invalid Toss live level-plan buy binding")
+        if (
+            self.max_notional_krw > TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+            or self.max_quantity * self.limit_price_krw
+            > TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
+        ):
+            raise ValueError("stage-one order bound exceeded")
         return self
 
 

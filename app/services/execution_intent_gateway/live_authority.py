@@ -8,12 +8,16 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 KIS_LIVE_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED"
+#: hk 8354: the Toss live US switch. The forwarder (hk 8243) reads the same name,
+#: and so does the store, so an intent is never held while no path can send it.
+TOSS_LIVE_US_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED"
 LIVE_NOT_SENT_REASONS = frozenset(
     {
         "account_mismatch",
         "authorization_expired",
         "broker_rejected",
         "kis_live_disabled",
+        "toss_live_us_disabled",
         "lower_guard_refused",
         "session_closed",
         "stage_one_cap_exceeded",
@@ -28,6 +32,11 @@ LIVE_NOT_SENT_REASONS = frozenset(
 def kis_live_enabled(environment: Mapping[str, str]) -> bool:
     """The account switch is off unless its value is exactly ``true``."""
     return environment.get(KIS_LIVE_ENABLED_ENV) == "true"
+
+
+def toss_live_us_enabled(environment: Mapping[str, str]) -> bool:
+    """The Toss live US switch: exactly ``true``, off otherwise (hk 8354)."""
+    return environment.get(TOSS_LIVE_US_ENABLED_ENV) == "true"
 
 
 async def arm_transaction_timeouts(
@@ -188,11 +197,16 @@ class SqlStrategyReader:
         )
 
 
+#: The markets a live intent may be issued for, and whose stage this check reads.
+#: ``kr`` is the KIS live path (hk 8274, 8219); ``us`` the Toss live path (hk 8354).
+LIVE_MARKETS: frozenset[str] = frozenset({"kr", "us"})
+
+
 async def check_live_strategy(
     reader: StrategyReader, *, strategy: str, market: str
 ) -> bool:
     """Read afresh; a missing or mismatched row is never approval."""
-    if not strategy or market != "kr":
+    if not strategy or market not in LIVE_MARKETS:
         return False
     return strategy_is_live(
         await reader.current(strategy), strategy=strategy, market=market

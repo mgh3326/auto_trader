@@ -389,6 +389,14 @@ EXEMPT_READERS: dict[tuple[str, str], str] = {
         "#1250 refusal evidence: any kis/mock row of the symbol after accept, "
         "quarantined included, refuses the Q-46 close (the safe direction)"
     ),
+    (
+        "app/services/execution_intent_gateway/toss_live_final_fill.py",
+        "_booked_qty",
+    ): (
+        "reads broker='toss' rows only, and the quarantine CHECK confines a "
+        "quarantined row to source='websocket', broker='kis'; the filter is kept "
+        "for a future Toss quarantine but no Toss row can be quarantined today"
+    ),
     ("app/services/protected_position_auto_follow.py", "_follow_ledger_row"): (
         "acts only on source=reconciler rows; a quarantined row is websocket by "
         "the DB CHECK and is already skipped as not_authoritative"

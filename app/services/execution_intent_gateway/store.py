@@ -31,6 +31,7 @@ from app.schemas.execution_intent import (
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
     LiveKisLevelPlanIntentV3,
+    TossLiveLevelPlanIntentV3,
     contract_digest,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -275,6 +276,7 @@ class SqlAlchemyGatewayStore:
             | LevelPlanIntentV3
             | LevelPlanReduceIntentV3
             | LiveKisLevelPlanIntentV3
+            | TossLiveLevelPlanIntentV3
         ),
         *,
         now: datetime,
@@ -290,11 +292,17 @@ class SqlAlchemyGatewayStore:
             SqlStrategyReader,
             check_live_strategy,
             kis_live_enabled,
+            toss_live_us_enabled,
         )
 
         live_kis = isinstance(intent, LiveKisLevelPlanIntentV3)
         if live_kis and not kis_live_enabled(self._environment):
             raise IntentNotStorable(Refusal.KIS_LIVE_DISABLED.value)
+        # hk 8354: the Toss live US switch is the same kind of gate, checked before
+        # and after the insert so a switch turned off mid-write leaves nothing.
+        live_toss = isinstance(intent, TossLiveLevelPlanIntentV3)
+        if live_toss and not toss_live_us_enabled(self._environment):
+            raise IntentNotStorable(Refusal.TOSS_LIVE_US_DISABLED.value)
         digest = contract_digest(intent)
         inventory = intent.inventory
         plan_values: dict[str, Any] = {}
@@ -342,6 +350,19 @@ class SqlAlchemyGatewayStore:
                 "plan_session": reduce_binding.session,
                 "invalidation_price_krw": None,
             }
+        elif isinstance(intent, TossLiveLevelPlanIntentV3):
+            toss_binding = intent.level_plan
+            plan_values = {
+                "level_plan_id": toss_binding.plan_id,
+                "level_plan_batch_id": toss_binding.batch_id,
+                "scoring_run_id": toss_binding.scoring_run_id,
+                "level_plan_side": toss_binding.side,
+                "plan_version": toss_binding.plan_version,
+                "plan_account_ref": toss_binding.account_ref,
+                "plan_venue": toss_binding.venue,
+                "plan_session": toss_binding.session,
+                "invalidation_price_krw": toss_binding.invalidation_price_krw,
+            }
         elif isinstance(intent, LiveKisLevelPlanIntentV3):
             binding = intent.level_plan
             plan_values = {
@@ -358,8 +379,38 @@ class SqlAlchemyGatewayStore:
                 "invalidation_price_krw": binding.invalidation_price_krw,
             }
         async with self._session_factory() as session:
+            if live_toss:
+                # hk 8354: the issuer checked the version before it waited on the
+                # broker's cash and settlement, so the publisher may have committed
+                # a newer version since. Re-check it inside this insert's own
+                # transaction, under the publisher's symbol lock, so an intent is
+                # never stored for a version that has been superseded.
+                if intent.level_plan is None:
+                    raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+                plan_version = intent.level_plan.plan_version
+                from app.services.execution_intent_gateway.level_plan_source import (
+                    MARKET_OF_VENUE,
+                    latest_level_plan_version,
+                )
+
+                market = MARKET_OF_VENUE.get(intent.level_plan.venue or "")
+                if market is None:
+                    raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+                    {"key": f"level-plan:{market}:{intent.symbol}"},
+                )
+                latest = await latest_level_plan_version(
+                    session, market=market, symbol=intent.symbol
+                )
+                if latest != plan_version:
+                    raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
             if live_kis and not await check_live_strategy(
                 SqlStrategyReader(session), strategy=intent.strategy, market="kr"
+            ):
+                raise IntentNotStorable(Refusal.STRATEGY_NOT_LIVE.value)
+            if live_toss and not await check_live_strategy(
+                SqlStrategyReader(session), strategy=intent.strategy, market="us"
             ):
                 raise IntentNotStorable(Refusal.STRATEGY_NOT_LIVE.value)
             await session.execute(
@@ -395,6 +446,8 @@ class SqlAlchemyGatewayStore:
             )
             if live_kis and not kis_live_enabled(self._environment):
                 raise IntentNotStorable(Refusal.KIS_LIVE_DISABLED.value)
+            if live_toss and not toss_live_us_enabled(self._environment):
+                raise IntentNotStorable(Refusal.TOSS_LIVE_US_DISABLED.value)
             await session.commit()
         if stored != digest:
             raise IntentConflict("intent id is stored with different contents")

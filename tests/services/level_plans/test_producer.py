@@ -101,6 +101,9 @@ def _patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
     async def sell_reservations(db, market, cutoff):
         return readers.SellReservations(True, None, {"068270": Decimal("20")})
 
+    async def live_strategy_ids(db, market: str):
+        return frozenset()
+
     for name, function in {
         "session_date_for": session_date_for,
         "valid_until_for": valid_until_for,
@@ -113,6 +116,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
         "exchange_rate": exchange_rate,
         "held_accounts": held_accounts,
         "sell_reservations": sell_reservations,
+        "live_strategy_ids": live_strategy_ids,
     }.items():
         monkeypatch.setattr(
             producer.readers, name, overrides.get(name, function), raising=True
@@ -225,7 +229,7 @@ async def test_us_watchlist_budget_is_converted_with_the_stored_rate(
     assert batch.inputs["AAPL"]["fx"]["usd_krw"] == "1500"
 
 
-async def test_us_regular_plans_are_mock_only_even_when_listed(
+async def test_us_regular_plans_are_mock_only_without_a_live_strategy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bound = WatchlistBound(
@@ -250,6 +254,132 @@ async def test_us_regular_plans_are_mock_only_even_when_listed(
     assert plan.state == "active"
     assert plan.mock_only is True
     assert "mock_venue" in plan.rationale_codes
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        # The rule version the store writes to the row (v2.derive_buy) is the id
+        # the issuer checks — this one must make the plan live.
+        frozenset({"level_plan.level-plan-v2-rule-1"}),
+        # The batch rules version alone is not what the row carries.
+        frozenset({"level_plan.level-plan-v1"}),
+        frozenset({"other"}),
+    ],
+)
+async def test_us_regular_plans_follow_the_registry_live_strategy(
+    monkeypatch: pytest.MonkeyPatch, live: frozenset[str]
+) -> None:
+    bound = WatchlistBound(
+        market="us",
+        symbol="AAPL",
+        budget_krw=Decimal("1500000"),
+        allowed_side="both",
+    )
+    asked: list[str] = []
+
+    async def watchlist_bounds(db, market: str):
+        return {"AAPL": bound}
+
+    async def candidates_for(db, market: str, **kwargs):
+        return ["AAPL"]
+
+    async def live_strategy_ids(db, market: str):
+        asked.append(market)
+        return live
+
+    _patch(
+        monkeypatch,
+        watchlist_bounds=watchlist_bounds,
+        candidates_for=candidates_for,
+        live_strategy_ids=live_strategy_ids,
+    )
+    batch = await producer.build_market(None, "us", top_n=20, now=NOW)
+
+    plan = batch.plans[0]
+    # The row's own rule version is what the issuer reads; a batch-version entry
+    # alone leaves the row mock, so the issuer never sees a row it must refuse.
+    is_live = "level_plan.level-plan-v2-rule-1" in live
+    assert asked == ["us"]
+    assert plan.mock_only is not is_live
+    assert ("mock_venue" in plan.rationale_codes) is not is_live
+
+
+async def test_us_day_plans_are_unchanged_by_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = WatchlistBound(
+        market="us_day",
+        symbol="AAPL",
+        budget_krw=Decimal("1500000"),
+        allowed_side="both",
+    )
+
+    async def watchlist_bounds(db, market: str):
+        return {"AAPL": bound}
+
+    async def candidates_for(db, market: str, **kwargs):
+        return ["AAPL"]
+
+    async def live_strategy_ids(db, market: str):
+        return frozenset({"level_plan.level-plan-v2-rule-1"})
+
+    _patch(
+        monkeypatch,
+        watchlist_bounds=watchlist_bounds,
+        candidates_for=candidates_for,
+        live_strategy_ids=live_strategy_ids,
+    )
+    batch = await producer.build_market(None, "us_day", top_n=20, now=NOW)
+
+    # ``us_day`` was not always-mock before hk 8354 and is not gated now: its rows
+    # keep exactly the value they had (live for a listed symbol), and the registry
+    # is never asked for it.
+    assert batch.plans[0].mock_only is False
+
+
+async def test_kr_plans_do_not_ask_the_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    async def live_strategy_ids(db, market: str):
+        asked.append(market)
+        return frozenset({"level_plan.level-plan-v2-rule-1"})
+
+    _patch(monkeypatch, live_strategy_ids=live_strategy_ids)
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW)
+    assert asked == []
+    assert batch.plans[0].mock_only is True  # no watchlist row in this harness
+
+
+async def test_a_registry_read_failure_plans_mock_levels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = WatchlistBound(
+        market="us",
+        symbol="AAPL",
+        budget_krw=Decimal("1500000"),
+        allowed_side="both",
+    )
+
+    async def watchlist_bounds(db, market: str):
+        return {"AAPL": bound}
+
+    async def candidates_for(db, market: str, **kwargs):
+        return ["AAPL"]
+
+    async def no_live(db, market: str):
+        return frozenset()
+
+    _patch(
+        monkeypatch,
+        watchlist_bounds=watchlist_bounds,
+        candidates_for=candidates_for,
+        live_strategy_ids=no_live,
+    )
+    batch = await producer.build_market(None, "us", top_n=20, now=NOW)
+    assert batch.plans[0].mock_only is True
 
 
 async def test_unavailable_fx_keeps_the_plan_out_of_the_zone(

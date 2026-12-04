@@ -63,7 +63,8 @@ uv run python -m scripts.strategy_registry register \
 ## 등록된 전략 (테스트 픽스처, DB 쓰기 아님)
 
 - `TREND-TSMOM-v1`: Binance USD-M. 코드 SHA는 `app/services/brokers/binance/trend/constants.py`의 git blob ID다(`0a7dac2d4dccfb750ad16b7e25cddce600842f94`). 예산은 봉인 상수 `max_gross_notional_usdt`(240 USDT). 백테스트 근거는 TradingView 4h, 2 그룹(BTC·ETH), 거래 447, PF는 두 그룹 중 낮은 값 1.40, 사후 비용 순손익 272.9 USDT. 인샘플이며 가상 체결이다.
-- `level-plan-v1`: 코드 SHA는 `app/services/level_plans/rules.py`의 git blob ID(`4e923fbe31a58ef43ffdf22b0ed23b2b21fcbb44`). 백테스트 근거가 없으므로 기록하지 않았다. 시장 `us`는 레지스트리 시장 집합에 없어 제외했다.
+- `level-plan-v1`: 코드 SHA는 `app/services/level_plans/rules.py`의 git blob ID(`fa9035af5eb2fd8711186c47dc428824db8a7bc9`). 백테스트 근거가 없으므로 기록하지 않았다. 시장 `us`는 레지스트리 시장 집합에 있다(hk 8236).
+  **승격 대상 id (hk 8354)**: 운영자가 승인할 전략 id는 이 픽스처 이름이 아니라 **`level_plan.level-plan-v2-rule-1`** 이다 — 계획 행과 E1 발급기 둘 다 그 id를 읽는다(`level_plans/trigger_rules.py:63`의 `RULE_VERSION`, `producer.py`의 `_strategy_live`, `level_plan_issuer.py`의 `RULE_PREFIX + row.rule_version`). 레지스트리 시장은 `us`(정규장)다. 이 id를 시장 `us`에 `live`로 올리면 워치리스트에 있는 정규장 `us` 매수 계획이 `mock_only=false`(live)로 저장되고 Toss 발급 대상이 된다. 픽스처 `level-plan-v1` 항목만 승격하면 계획은 계속 mock이고 발급은 `strategy_not_live`로 거부된다. 승격은 `scripts/strategy_registry.py` 가 아니라 보드의 승인 경로(hk 8221)로 한다.
 
 픽스처의 코드 SHA는 테스트가 현재 파일 바이트와 대조한다. 파일이 바뀌면 테스트가 실패하며, 레지스트리 항목을 새 SHA로 다시 등록해야 한다.
 

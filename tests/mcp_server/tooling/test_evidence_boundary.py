@@ -142,6 +142,10 @@ def test_live_boundary_upbit_allows_fractional_fill_qty():
 
 
 def _toss_order(status, execution=None, **kw):
+    # The reconcile kernel only uses a detail whose ``orderId`` names its row
+    # (hk 8354); these fixtures are about the evidence boundary, so they carry the
+    # id of the row they are classified for.
+    kw.setdefault("order_id", "order")
     return SimpleNamespace(status=status, execution=execution or {}, **kw)
 
 

@@ -22,13 +22,17 @@ version check, the call into :func:`issue_level_plan_intents` and the answer.
   ``refused / session_closed`` or ``calendar_unknown``: nothing is issued.
 * **The account is the server's.** The body cannot name one. The account is chosen
   from the stored plan row: a row whose ``account_type`` is ``live`` is issued for
-  ``kis_live`` (hk 8352, when the route carries live dependencies), every other row
-  for ``kis_mock`` exactly as before. The reference is derived from the configured
-  account of that kind, and an unconfigured account is
+  ``kis_live`` (hk 8352, when the route carries live dependencies) or, when its
+  market is ``us`` and the route carries the Toss dependencies, for ``toss_live``
+  (hk 8354); every other row for ``kis_mock`` exactly as before. The reference is
+  derived from the configured account of that kind, and an unconfigured account is
   ``refused / account_unassigned``. The ``kis_live`` path is the hk 8274 issuer
   unchanged: it issues only for a strategy the registry shows ``live`` for ``kr``,
   funds from the live account's orderable cash, never cancels a live order, and
-  refuses with the same closed codes.
+  refuses with the same closed codes. The ``toss_live`` path is that issuer's US
+  shape: registry market ``us``, the broker's cash in whole USD cents, the XNYS
+  regular session as the expiry bound, whole shares, and settlement only on
+  terminal Toss order detail that still equals the execution ledger.
 
 Nothing here sends an order. The issuer's one broker-facing act is the cancel it
 hands to the gateway for an order of its own that is still working.
@@ -49,6 +53,7 @@ from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_issuer import (
     LIVE_ACCOUNT,
     REDUCE_SIDE,
+    TOSS_LIVE_ACCOUNT,
     BatchEntry,
     CancelSender,
     EvidenceReader,
@@ -56,6 +61,7 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     IssueRequest,
     LiveFacts,
     PlanSource,
+    TossFacts,
     issue_level_plan_intents,
     krx_session_close,
     krx_session_open,
@@ -67,6 +73,9 @@ from app.services.level_plans import trigger_rules
 #: order (and may send a cancel), so it needs the same per-call confirmation as a
 #: child request, bound to the one version it is for.
 CONFIRM_PREFIX: Final = "lp"
+
+#: The plan market whose live rows the Toss issuer acts on.
+TOSS_MARKET: Final = "us"
 
 
 def confirm_text(plan_id: int, version: int) -> str:
@@ -143,6 +152,20 @@ class LiveIssueDeps:
 
 
 @dataclass(frozen=True, slots=True)
+class TossLiveIssueDeps:
+    """hk 8354: what a ``toss_live`` issuance needs, on the same pattern.
+
+    Its own cash (USD, read in whole cents), its own lock identity and account
+    reference (Toss's account sequence), and the registry stage plus the Toss
+    settlement through ``facts``.
+    """
+
+    funding: Funding
+    account_ref: Callable[[], str | None]
+    facts: TossFacts
+
+
+@dataclass(frozen=True, slots=True)
 class IssueDeps:
     """Everything the issuance needs; the route builds it, a test replaces it."""
 
@@ -157,6 +180,9 @@ class IssueDeps:
     session_open: Callable[[date], datetime | None] = krx_session_open
     #: ``None``: the route issues for ``kis_mock`` only, as it did before hk 8352.
     live: LiveIssueDeps | None = None
+    #: ``None``: a live US regular plan row is not a Toss issuance here. It is then
+    #: a ``kis_live`` request, which refuses ``market_not_supported`` as before.
+    toss: TossLiveIssueDeps | None = None
 
 
 class VersionNotFound(Exception):
@@ -276,16 +302,30 @@ async def issue_version(
         raise VersionNotFound("plan_not_found")
     if row.plan_version != version:
         raise VersionNotFound("plan_version_not_found")
-    # The account is the stored row's, never the caller's: a ``live`` row is a
-    # ``kis_live`` issuance when this route carries the live dependencies, every
-    # other row is a ``kis_mock`` one exactly as before.
-    live = deps.live if row.account_type == "live" else None
+    # The account is the stored row's, never the caller's: a live US regular row
+    # is a ``toss_live`` issuance when this route carries the Toss dependencies
+    # (hk 8354), any other ``live`` row a ``kis_live`` one when it carries the KIS
+    # dependencies, and every other row a ``kis_mock`` one exactly as before.
+    toss = (
+        deps.toss if row.account_type == "live" and row.market == TOSS_MARKET else None
+    )
+    live = deps.live if row.account_type == "live" and toss is None else None
+    if toss is not None:
+        account, account_ref, funding = (
+            TOSS_LIVE_ACCOUNT,
+            toss.account_ref,
+            toss.funding,
+        )
+    elif live is not None:
+        account, account_ref, funding = LIVE_ACCOUNT, live.account_ref, live.funding
+    else:
+        account, account_ref, funding = "kis_mock", deps.account_ref, deps.funding
     requests = _requests(
         body,
         plan_id=plan_id,
         side=row.side,
-        account_ref=(live.account_ref if live is not None else deps.account_ref)(),
-        account=LIVE_ACCOUNT if live is not None else "kis_mock",
+        account_ref=account_ref(),
+        account=account,
     )
     entries: Sequence[BatchEntry] = await issue_level_plan_intents(
         deps.source,
@@ -293,11 +333,12 @@ async def issue_version(
         deps.writer,
         requests=requests,
         now=deps.clock(),
-        funding=live.funding if live is not None else deps.funding,
+        funding=funding,
         cancel=deps.cancel,
         session_close=deps.session_close,
         session_open=deps.session_open,
         live=live.facts if live is not None else None,
+        toss=toss.facts if toss is not None else None,
     )
     return {
         "plan_id": plan_id,
@@ -320,6 +361,8 @@ __all__ = [
     "LegBody",
     "LiveIssueDeps",
     "QuoteBody",
+    "TOSS_MARKET",
+    "TossLiveIssueDeps",
     "VersionNotFound",
     "confirm_text",
     "issue_version",

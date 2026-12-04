@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.level_plans import held as held_rules
 from app.services.level_plans import mock_account as mock_rules
-from app.services.level_plans import readers, scoring
+from app.services.level_plans import readers, scoring, trigger_rules
 from app.services.level_plans.rules import (
     Bar,
     DailyPlanBound,
@@ -33,9 +33,12 @@ from app.services.level_plans.rules import (
 )
 from app.services.level_plans.vocabulary import (
     QUOTE_CURRENCY,
+    REGISTRY_LIVE_MARKETS,
     RULES_VERSION,
     SYMBOL_PATTERN,
     THESIS_STATES,
+    WATCHLIST_MARKET,
+    plan_strategy,
 )
 
 logger = logging.getLogger(__name__)
@@ -507,6 +510,9 @@ async def _assemble(
     extra_warnings.extend(fx_warnings)
 
     nxt_eligible = await _nxt_eligibility(db, market, symbols)
+    # hk 8354: the plan strategy is ``level_plan.<rule version>``, so whether a
+    # symbol's plan may be live follows the registry once, for the whole batch.
+    live = await _strategy_live(db, market)
 
     plans: list[Plan] = []
     inputs: dict[str, dict] = {}
@@ -541,6 +547,7 @@ async def _assemble(
             halted=symbol in halted,
             nxt_eligible=symbol in nxt_eligible,
             scoring_excluded=excluded.get(symbol),
+            strategy_live=live,
         )
         held_record: dict | None = None
         if held is not None and symbol in held.sell_symbols:
@@ -671,6 +678,27 @@ def _held_params(
         "reservation_state": "known" if held.reservations.known else "unknown",
         "reservation_reason": held.reservations.reason,
     }
+
+
+async def _strategy_live(db: AsyncSession, market: str) -> bool:
+    """Whether this market's plan strategy is ``live`` in the registry (hk 8354).
+
+    🔴 The registry id is the **plan row's** rule version, not the batch's: the
+    store writes ``trigger_rules.RULE_VERSION`` into every buy, reduce and hold
+    plan row (``v2.derive_*``) and the E1 issuer reads exactly
+    ``level_plan.<row.rule_version>`` from that row. The batch's
+    ``vocabulary.RULES_VERSION`` is a different id and is deliberately never
+    asked: promoting only it would mark rows live that the issuer refuses
+    ``strategy_not_live``, while promoting the row's id is what lets issuance
+    follow.
+
+    A market the registry cannot name, an absent view or a read failure is
+    ``False``: the plans are mock levels, which is the safe direction.
+    """
+    if market not in REGISTRY_LIVE_MARKETS:
+        return False
+    live = await readers.live_strategy_ids(db, WATCHLIST_MARKET[market])
+    return plan_strategy(trigger_rules.RULE_VERSION) in live
 
 
 async def _nxt_eligibility(
