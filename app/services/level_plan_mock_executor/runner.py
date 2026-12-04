@@ -207,6 +207,7 @@ class Executor:
         dry_run: bool,
         clock: Callable[[], datetime] | None = None,
         arm: str | None = None,
+        manage_only: bool = False,
     ):
         if dry_run == bool(confirm):
             raise ValueError("exactly one of dry-run and confirm")
@@ -214,6 +215,9 @@ class Executor:
         self._bind_account = bool(getattr(adapter, "bind_account_to_client_id", False))
         self.adapter, self.recorder, self.read_plans = adapter, recorder, read_plans
         self.confirm, self.dry_run = confirm, dry_run
+        #: Reconcile and cancel only (no new order): the pass after the venue's
+        #: session closed still resolves journal rows and expiry cancels.
+        self.manage_only = manage_only
         self._clock = clock or (lambda: datetime.now(UTC))
         self.report = RunReport(mode="dry_run" if dry_run else "confirm")
         self._rules: dict[str, VenueRules] = {}
@@ -313,6 +317,7 @@ class Executor:
                 dry_run=self.dry_run,
                 clock=self._clock,
                 arm=label,
+                manage_only=self.manage_only,
             )
             legacy.report = self.report
             books.append(legacy)
@@ -551,6 +556,9 @@ class Executor:
     async def _act(self, episode: core.Episode, action: core.Action, why: str) -> bool:
         plan = episode.plan
         if isinstance(action, core.Place):
+            if self.manage_only:
+                self._note(plan, action.leg, "hold", reason="manage_only")
+                return False
             return await self._place(episode, action)
         if isinstance(action, core.Cancel):
             self._note(

@@ -18,9 +18,9 @@ def _doc() -> dict:
     return yaml.safe_load(DAG.read_text())
 
 
-def test_dag_copy_starts_once_on_weekdays_and_loops_the_krx_session() -> None:
+def test_dag_copy_starts_once_on_weekdays_and_loops_until_the_plan_expiry() -> None:
     doc = _doc()
-    # 08:55 KST start; the loop runs until the 15:35 KST step timeout
+    # 08:55 KST start; manage-only passes keep running until 23:59 KST
     assert doc["schedule"] == ["CRON_TZ=Asia/Seoul 55 8 * * 1-5"]
     assert doc["max_active_runs"] == 1
     assert doc["worker_selector"] == {"host": "pi"}
@@ -31,8 +31,8 @@ def test_dag_copy_starts_once_on_weekdays_and_loops_the_krx_session() -> None:
     assert '"$(cat /root/at-run/deployed-digest)"' in command
     assert "--env-file /root/at-secrets/.env.api" in command
     assert "--rm --init" in command
-    # 08:55 + 6h40m = 15:35 KST
-    assert step["timeout_sec"] == 24000
+    # 08:55 + 15h04m = 23:59 KST (the default plan valid_until)
+    assert step["timeout_sec"] == 54240
 
 
 def test_the_command_matches_the_real_cli() -> None:

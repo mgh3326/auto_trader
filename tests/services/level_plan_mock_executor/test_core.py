@@ -145,13 +145,34 @@ def test_target_for_partial_fill_after_entry_cancelled():
     assert action.qty == D("0.4995")
 
 
-def test_one_target_only():
+def test_a_terminal_target_gets_a_replacement_with_a_fresh_leg():
+    # hk 8411 review: an expired or refused DAY target must not leave the proven
+    # position without a profit exit; the old row is kept and its fills still
+    # count, so the replacement is a new leg (seq 1) for the remaining position.
     episode = core.Episode(
         plan(),
         entry=leg("entry", "filled", filled="2"),
         target=leg("target", "canceled"),
     )
-    assert decide(episode, quote()).actions == ()
+    (action,) = decide(episode, quote()).actions
+    assert (action.leg, action.seq, action.side, action.qty) == (
+        "target",
+        1,
+        "sell",
+        D("2"),
+    )
+    assert action.reason == "target_replacement"
+    assert decide(episode, quote()).reason == "target"
+
+
+def test_a_partially_filled_terminal_target_replaces_only_the_remainder():
+    episode = core.Episode(
+        plan(),
+        entry=leg("entry", "filled", filled="2"),
+        target=leg("target", "canceled", filled="0.5", qty="2"),
+    )
+    (action,) = decide(episode, quote()).actions
+    assert (action.leg, action.seq, action.qty) == ("target", 1, D("1.5"))
 
 
 def test_working_target_holds():
@@ -381,4 +402,6 @@ def test_a_target_cancelled_without_a_stop_trigger_does_not_latch_the_stop():
         entry=leg("entry", "filled", filled="2"),
         target=leg("target", "canceled", side="sell"),
     )
-    assert decide(episode, quote(bid="101", ask="101.5")).actions == ()
+    actions = decide(episode, quote(bid="101", ask="101.5")).actions
+    assert [action.leg for action in actions] == ["target"]
+    assert not any(action.leg == "stop" for action in actions)

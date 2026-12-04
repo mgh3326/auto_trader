@@ -187,6 +187,8 @@ LAZY_MODULES = {
     "app.mcp_server.tooling.orders_modify_cancel",
     # the mock-host KIS client (quotes and the symbol classification read)
     "app.services.brokers.kis.client",
+    # the send-outcome tracker that proves "no POST created an order"
+    "app.services.brokers.kis.send_outcome",
 }
 #: The one order-send call of the package (the existing kis_mock place service).
 ORDER_SEND_CALL = "_place_order_impl"

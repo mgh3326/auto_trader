@@ -1,10 +1,11 @@
 # Level-plan mock executor, KIS official-mock KRX regular session (hk 8411).
 # This file is a Dagu copy; the repository does not register it. One container
-# starts 08:55 KST on weekdays and loops every minute until 15:35 KST (step
+# starts 08:55 KST on weekdays and loops every minute until 23:59 KST (step
 # timeout). Only the KRX regular session (09:00-15:30 KST on an XKRX session
-# day) can start entries and stops: the loop skips passes outside it (the
-# executor itself refuses a closed or holiday session) and the KRX close is
-# never traded. One pass reads the latest `kr` level-plan batch built for the
+# day) can start entries and stops; every other pass is manage-only (journal
+# reconciliation and expiry/supersede cancels), so a plan whose valid_until is
+# tonight's 23:59 is still settled today instead of waiting for the next
+# session. One pass reads the latest `kr` level-plan batch built for the
 # mock account (`build_level_plans --account kis_mock`), reconciles the mock
 # journal with the KIS mock ledger and acts: whole-share DAY limit entries,
 # target and stop limit sells, cancels at expiry/supersede. It only reaches the
@@ -23,7 +24,7 @@ worker_selector:
 steps:
   - name: execute
     command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.level_plan_mock_executor --venue kis_mock --loop --interval 60 --confirm
-    timeout_sec: 24000
+    timeout_sec: 54240
 handler_on:
   success:
     command: 'logger -t at-dagu-level-plan-mock-kr "dag=at-level-plan-mock-kr status=success"'

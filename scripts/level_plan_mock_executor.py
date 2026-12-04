@@ -69,7 +69,11 @@ ALPACA_END = day_time(20, 0)
 
 
 async def run(
-    *, confirm: bool, venue: str = VENUE_BINANCE_SPOT_DEMO, arm: str | None = None
+    *,
+    confirm: bool,
+    venue: str = VENUE_BINANCE_SPOT_DEMO,
+    arm: str | None = None,
+    manage_only: bool = False,
 ) -> dict:
     require_executor_enabled()
     assert_limits_locked()
@@ -104,6 +108,7 @@ async def run(
                 confirm=confirm,
                 dry_run=not confirm,
                 arm=selected,
+                manage_only=manage_only,
             )
 
         if venue == VENUE_BINANCE_SPOT_DEMO:
@@ -126,14 +131,6 @@ def _krx_is_open(now: datetime | None = None) -> bool:
         return krx_session(now or datetime.now(KST)) is not None
     except ValueError:
         return False
-
-
-def _venue_is_open(venue: str) -> bool:
-    if venue == VENUE_ALPACA_PAPER:
-        return _alpaca_is_open()
-    if venue == VENUE_KIS_MOCK:
-        return _krx_is_open()
-    return True
 
 
 async def _wait_for_next_boundary(stop: asyncio.Event, interval: int) -> bool:
@@ -161,9 +158,17 @@ async def run_loop(
         if os.environ.get(GATE_ENV) != "true":
             return 0
         iteration += 1
-        if _venue_is_open(venue):
+        # Alpaca paper has no pass at all outside its tradable window; the KIS
+        # mock venue keeps a manage-only pass (reconcile + expiry/supersede
+        # cancels, no new order) so a plan expiring tonight is settled today.
+        if venue != VENUE_ALPACA_PAPER or _alpaca_is_open():
             try:
-                report = await run(confirm=confirm, venue=venue, arm=arm)
+                report = await run(
+                    confirm=confirm,
+                    venue=venue,
+                    arm=arm,
+                    manage_only=venue == VENUE_KIS_MOCK and not _krx_is_open(),
+                )
                 print(json.dumps(report, indent=2, sort_keys=True))
             except RunAborted:
                 raise

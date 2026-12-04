@@ -211,15 +211,22 @@ def build_episodes(
     for key, group in grouped.items():
         group.sort(key=lambda r: (LEGS.index(r.meta["leg"]), int(r.meta["seq"])))
         plan = PlanView.from_snapshot(group[0].meta["plan"])
-        entry = target = None
+        entry = None
+        targets: list[LegView] = []
         stops: list[LegView] = []
         for row in group:
             view = _leg_view(row)
             if view.leg == "entry":
                 entry = view
             elif view.leg == "target":
-                target = view
+                targets.append(view)
             else:
                 stops.append(view)
-        episodes[key] = Episode(plan, entry, target, tuple(stops))
+        episodes[key] = Episode(
+            plan,
+            entry,
+            targets[-1] if targets else None,
+            tuple(stops),
+            tuple(targets),
+        )
     return episodes

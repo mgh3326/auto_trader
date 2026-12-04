@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -23,6 +24,7 @@ from tests.services.level_plan_mock_executor.helpers import (
 )
 from tests.services.level_plan_mock_executor.test_kis_adapter import NOW, KisVenue
 
+KST = ZoneInfo("Asia/Seoul")
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 D = Decimal
@@ -251,6 +253,112 @@ async def test_both_arms_run_from_one_batch(monkeypatch):
     }
     assert len({sent["client_order_id"] for sent in venue.sent}) == 2
     assert {row.strategy_id for row in rows(recorder)} == strategies
+
+
+async def test_a_refused_target_is_replaced_with_a_fresh_leg():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.refuse_next_place = [
+        ("sell", {"success": False, "_send_disposition": "not_created"})
+    ]
+    batch = kr_batch(kr_plan())
+    report = await executor(venue, recorder, batch).run()
+    # the refused leg closes this pass; the next pass replaces it
+    await executor(venue, recorder, batch).run()
+
+    sells = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert len(sells) == 2
+    assert sells[0]["client_order_id"].startswith("lpm-t0-")
+    assert sells[1]["client_order_id"].startswith("lpm-t1-")
+    legs = {row.meta["leg"]: row for row in rows(recorder)}
+    assert legs["target"].status in {"rejected", "accepted"}
+    assert report["errors"] == []
+
+
+async def test_a_full_fill_opens_the_target_while_the_ledger_still_says_accepted():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry_cid = rows(recorder)[0].client_order_id
+    # the reconciler's full fill may stay at `accepted`/`fill`, never `reconciled`
+    venue.fill(entry_cid, settle=False)
+
+    await executor(venue, recorder, batch).run()
+
+    assert [sent["side"] for sent in venue.sent] == ["buy", "sell"]
+    assert venue.sent[1]["price"] == D("75000")
+
+
+async def test_an_after_hours_book_starts_no_entry():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.book_at = datetime(2026, 12, 4, 15, 40, tzinfo=KST)  # KRX after close
+
+    report = await executor(venue, recorder, kr_batch(kr_plan())).run()
+
+    assert venue.sent == []
+    assert report["decisions"][0]["reason"] == "quote_unavailable"
+
+
+async def test_a_prior_day_output2_date_is_not_re_dated_to_today():
+    venue, recorder = KisVenue(), FakeRecorder()
+    prior = datetime(2026, 12, 3, 11, 0, tzinfo=KST)
+    venue.book_at = prior
+    venue.output2 = {"stck_bsop_date": prior.strftime("%Y%m%d")}
+
+    report = await executor(venue, recorder, kr_batch(kr_plan())).run()
+
+    assert venue.sent == []
+    assert report["decisions"][0]["reason"] == "quote_stale"
+
+
+async def test_a_manage_only_pass_cancels_without_placing():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan(expiry=NOW + timedelta(minutes=1)))
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    assert entry.status == "accepted"
+
+    manager = executor(venue, recorder, batch, now=NOW + timedelta(minutes=2))
+    manager.manage_only = True
+    await manager.run()
+
+    assert venue.cancels == [venue.orders[entry.client_order_id]["broker_order_id"]]
+    assert [sent["side"] for sent in venue.sent] == ["buy"]  # no new order
+
+
+async def test_the_production_place_seam_is_mock_only_and_attributed(monkeypatch):
+    import app.mcp_server.tooling.order_execution as order_execution
+    from app.services.level_plan_mock_executor.kis_adapter import place_via_mock_service
+
+    seen: list[dict] = []
+
+    async def fake_place(**kwargs):
+        seen.append(kwargs)
+        return {"success": True, "order_no": "O1"}
+
+    async def noop() -> None:
+        return None
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", fake_place)
+    result = await place_via_mock_service(
+        symbol=SYMBOL,
+        side="buy",
+        qty=D("3"),
+        price=D("70000"),
+        client_order_id="lpm-e0-0123456789abcdef012345",
+        strategy="level_plan.level-plan-v2-rule-1",
+        reason="level_plan_mock:entry",
+        pre_send_hook=noop,
+    )
+
+    (call,) = seen
+    assert call["is_mock"] is True
+    assert call["market"] == "kr"
+    assert call["strategy"] == "level_plan.level-plan-v2-rule-1"
+    assert call["client_order_id"] == call["rung"] == "lpm-e0-0123456789abcdef012345"
+    assert call["dry_run"] is False
+    assert result["_send_disposition"] == "not_created"  # no POST boundary crossed
 
 
 def test_the_mock_plan_reader_is_scoped_to_the_mock_account():

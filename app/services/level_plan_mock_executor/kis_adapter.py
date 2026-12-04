@@ -30,7 +30,7 @@ broker or MCP stack. The static boundary test pins that.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
@@ -66,8 +66,6 @@ BOOK_CLOCK_SKEW = timedelta(seconds=2)
 #: ``free_balance`` sentinel: the account's KRW orderable cash.
 CASH_KRW = "cash:KRW"
 
-#: Ledger ``status``/``lifecycle_state`` values that close a leg for this venue.
-TERMINAL_LIFECYCLES = frozenset({"reconciled", "cancelled", "expired"})
 #: Closed place-path error codes that are raised before any broker send (the
 #: attribution and reservation gates run first in ``_place_order_impl``).
 PRE_SEND_REFUSALS = frozenset(
@@ -111,6 +109,9 @@ class MockOrderRow:
     quantity: Decimal
     price: Decimal
     trade_day: date
+    #: ``last_reconcile_detail.broker_cancel_confirmed``: a soft cancel is False
+    #: (the broker order may still be resting) and never closes the leg.
+    broker_cancel_confirmed: bool = False
 
 
 def _decimal(value: object) -> Decimal | None:
@@ -187,11 +188,21 @@ def book_time(
     return None if candidate > received_kst + BOOK_CLOCK_SKEW else candidate
 
 
-def parse_kis_book(output1: dict[str, Any], received_at: datetime) -> KisBook:
-    """Best bid/ask and the broker book time of one KRX orderbook reply."""
-    observed = book_time(
-        output1.get("aspr_acpt_hour"), output1.get("stck_bsop_date"), received_at
-    )
+def parse_kis_book(
+    output1: dict[str, Any],
+    received_at: datetime,
+    output2: dict[str, Any] | None = None,
+) -> KisBook:
+    """Best bid/ask and the broker book time of one KRX orderbook reply.
+
+    The broker date can live in either output block (``inquire_orderbook_snapshot``
+    returns both); a date found in ``output2`` is used before falling back to the
+    response's own KST date, so a prior-day book is never re-dated to today.
+    """
+    book_date = output1.get("stck_bsop_date")
+    if _blank(book_date) and isinstance(output2, dict):
+        book_date = output2.get("stck_bsop_date")
+    observed = book_time(output1.get("aspr_acpt_hour"), book_date, received_at)
     asks, ask_bad = _levels(output1, "ask")
     bids, bid_bad = _levels(output1, "bid")
     if ask_bad or bid_bad:
@@ -243,6 +254,35 @@ def _snap_kr(price: Decimal, security_type: str | None, rounding: str) -> Decima
     price = positive(price)
     tick = kr_tick(price, security_type)
     return positive((price / tick).to_integral_value(rounding=rounding) * tick)
+
+
+def fill_lower_bound(
+    rows: Iterable[tuple[Decimal, Decimal, str]],
+) -> tuple[Decimal, Decimal | None]:
+    """Duplicate-safe filled quantity of one order, from ``(qty, price, source)``.
+
+    The same rule as ``execution_intent_gateway.query.fill_floor_by_order_day``:
+    fillwire and the in-app monitor derive different ``fill_seq`` values for one
+    execution (ROB-1379), so summing websocket rows can count a fill twice. A
+    figure used to size a sell must never be too high, so this takes the largest
+    single websocket notice (a repeated fill repeats a real one, it is never
+    bigger) or the broker's cumulative row when one exists — never a sum. A test
+    keeps it equal to the E1 helper.
+    """
+    booked: tuple[Decimal, Decimal] | None = None
+    largest: tuple[Decimal, Decimal] | None = None
+    for quantity, price, source in rows:
+        candidate = (quantity, price)
+        target = "largest" if source == "websocket" else "booked"
+        if target == "largest":
+            if largest is None or quantity > largest[0]:
+                largest = candidate
+        elif booked is None or quantity > booked[0]:
+            booked = candidate
+    chosen = booked or largest
+    if chosen is None or chosen[0] <= 0:
+        return Decimal(0), None
+    return chosen[0], chosen[1]
 
 
 def build_reason(leg: str) -> str:
@@ -305,9 +345,9 @@ class KisMockLimitAdapter:
     async def quote(self, symbol: str) -> trigger_rules.Quote:
         # A failed or unusable read must never leave an earlier authorization.
         self._authorized.pop(symbol, None)
-        output = await self._read_book(symbol)
+        output1, output2 = await self._read_book(symbol)
         received = self._clock()
-        book = parse_kis_book(output, received)
+        book = parse_kis_book(output1, received, output2)
         if book.problem is not None:
             raise KisMockQuoteRefused(book.problem)
         assert book.book_at is not None
@@ -381,6 +421,13 @@ class KisMockLimitAdapter:
             if problem is not None:
                 raise PreDispatchRefusal(problem)
         leg = leg_of_client_order_id(client_order_id)
+
+        async def pre_send_hook() -> None:
+            # The transport hook fires immediately before each POST attempt; the
+            # buy's authorizing book may already have aged past its 5 s window
+            # while the service validated the order.
+            await self._pre_send_hook(symbol, side)
+
         result = await self._place(
             symbol=symbol,
             side=side,
@@ -389,16 +436,20 @@ class KisMockLimitAdapter:
             client_order_id=client_order_id,
             strategy=strategy,
             reason=build_reason(leg),
-            pre_send_hook=self._pre_send_hook,
+            pre_send_hook=pre_send_hook,
         )
         if not isinstance(result, dict):
             raise KisMockEvidencePending("place returned no result")
         if result.get("success") is False:
             code = str(result.get("error_code") or "")
-            if code in PRE_SEND_REFUSALS:
-                raise PreDispatchRefusal(code)
-            # A refused-looking answer is not proof that no order exists (a
-            # broker failure after the POST is reported the same way).
+            # ``not_created`` is the order service's own proof that no POST
+            # created an order (a validation refusal or a provider rejection in
+            # a non-5xx response). Only an ambiguous outcome stays uncertain.
+            if (
+                code in PRE_SEND_REFUSALS
+                or result.get("_send_disposition") == "not_created"
+            ):
+                raise PreDispatchRefusal(code or "place_not_created")
             raise KisMockEvidencePending(code or "place_failed")
         return await self.evidence(
             symbol=symbol,
@@ -408,11 +459,15 @@ class KisMockLimitAdapter:
             client_order_id=client_order_id,
         )
 
-    async def _pre_send_hook(self) -> None:
+    async def _pre_send_hook(self, symbol: str, side: str) -> None:
         """Runs immediately before every broker POST attempt of the service."""
         self._gates()
         if krx_session(self._clock()) != SESSION_REGULAR:
             raise PreDispatchRefusal("krx_session_closed")
+        if side == "buy":
+            problem = self._authorization_problem(symbol, check_age=True)
+            if problem is not None:
+                raise PreDispatchRefusal(problem)
 
     async def evidence(
         self,
@@ -432,15 +487,20 @@ class KisMockLimitAdapter:
         if not filled.is_finite() or filled < 0 or filled > qty:
             raise ValueError("invalid broker fill quantity")
         if row.status == "rejected":
+            # A provider-declared rejection is terminal with no fill, with or
+            # without an order number (`_record_kis_mock_order` persists both).
             status, terminal = "REJECTED", True
-        elif row.lifecycle_state in TERMINAL_LIFECYCLES:
-            terminal = True
-            if filled == qty:
-                status = "FILLED"
-            elif row.lifecycle_state == "expired":
-                status = "EXPIRED"
-            else:
-                status = "CANCELED"
+        elif filled >= qty:
+            # Complete, duplicate-safe execution coverage is the fill proof; the
+            # mock reconciler's own full-fill row (`fill`/`fill_detected`) is
+            # excluded from its open-order scans and may never read `reconciled`.
+            status, terminal = "FILLED", True
+        elif row.lifecycle_state == "reconciled":
+            status, terminal = "CANCELED", True
+        elif row.lifecycle_state == "cancelled" and row.broker_cancel_confirmed:
+            # A soft cancel (broker_confirmed=False) may still rest at the
+            # broker: keep reconciling instead of freezing a zero fill.
+            status, terminal = "CANCELED", True
         else:
             terminal = False
             status = "PARTIALLY_FILLED" if filled > 0 else "ACCEPTED"
@@ -504,8 +564,13 @@ async def place_via_mock_service(
 ) -> dict[str, Any]:
     """The one send path: the existing kis_mock place service (hard-rule 7)."""
     from app.mcp_server.tooling.order_execution import _place_order_impl
+    from app.services.brokers.kis.send_outcome import OrderSendOutcomeTracker
 
-    return await _place_order_impl(
+    # The tracker starts ``not_created`` and is only moved at the HTTP boundary:
+    # a validation refusal or a non-5xx provider rejection therefore proves that
+    # no order was created, while a POST (or 5xx) stays ambiguous.
+    outcome = OrderSendOutcomeTracker()
+    result = await _place_order_impl(
         symbol=symbol,
         side=side,  # type: ignore[arg-type]
         market="kr",
@@ -520,7 +585,11 @@ async def place_via_mock_service(
         rung=client_order_id,
         client_order_id=client_order_id,
         pre_send_hook=pre_send_hook,
+        send_outcome=outcome,
     )
+    if isinstance(result, dict):
+        result["_send_disposition"] = outcome.disposition.value
+    return result
 
 
 async def cancel_via_mock_service(*, order_no: str, symbol: str) -> dict[str, Any]:
@@ -554,16 +623,24 @@ async def read_mock_order(client_order_id: str) -> MockOrderRow | None:
             .scalars()
             .first()
         )
-    if row is None or not row.order_no:
+    if row is None:
         return None
+    if not row.order_no and row.status != "rejected":
+        # No order number and no proven rejection: identity is unproven.
+        return None
+    detail = row.last_reconcile_detail
+    confirmed = (
+        isinstance(detail, Mapping) and detail.get("broker_cancel_confirmed") is True
+    )
     return MockOrderRow(
-        broker_order_id=str(row.order_no),
+        broker_order_id=str(row.order_no or ""),
         status=str(row.status),
         lifecycle_state=str(row.lifecycle_state),
         side=str(row.side),
         quantity=Decimal(str(row.quantity)),
         price=Decimal(str(row.price)),
         trade_day=row.trade_date.astimezone(KST).date(),
+        broker_cancel_confirmed=confirmed,
     )
 
 
@@ -621,8 +698,10 @@ class _KisMockReads:
             self._client = KISClient(is_mock=True)
         return self._client
 
-    async def book(self, symbol: str) -> dict[str, Any]:
-        return await self._connected().inquire_orderbook(symbol, KRX_MARKET_CODE)
+    async def book(self, symbol: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        return await self._connected().inquire_orderbook_snapshot(
+            symbol, KRX_MARKET_CODE
+        )
 
     async def security_type(self, symbol: str) -> str | None:
         from app.services.kr_symbol_universe_service import get_kr_security_type
@@ -689,6 +768,7 @@ __all__ = [
     "build_kis_mock_adapter",
     "build_reason",
     "book_time",
+    "fill_lower_bound",
     "kr_tick",
     "krx_session",
     "parse_kis_book",

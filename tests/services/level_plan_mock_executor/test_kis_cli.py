@@ -38,7 +38,6 @@ def test_the_krx_window_is_the_regular_session():
     assert script._krx_is_open(datetime(2026, 12, 4, 2, 0, tzinfo=UTC)) is True
     assert script._krx_is_open(datetime(2026, 12, 3, 23, 30, tzinfo=UTC)) is False
     assert script._krx_is_open(datetime(2026, 12, 4, 7, 0, tzinfo=UTC)) is False
-    assert script._venue_is_open("binance_spot_demo") is True
 
 
 @pytest.mark.asyncio
@@ -82,6 +81,36 @@ async def test_the_loop_exits_when_the_gate_is_off(monkeypatch):
         confirm=False, venue=VENUE_KIS_MOCK, arm="both", interval=1, stop=stop
     )
     assert code == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("open_session", [True, False])
+async def test_the_loop_is_manage_only_when_the_krx_session_is_closed(
+    monkeypatch, open_session
+):
+    script = _script()
+    monkeypatch.setenv(GATE_ENV, "true")
+    monkeypatch.setattr(script, "_krx_is_open", lambda now=None: open_session)
+    seen: list[bool] = []
+
+    async def fake_run(*, confirm, venue, arm, manage_only=False):
+        seen.append(manage_only)
+        return {"errors": []}
+
+    async def stop_now(stop, interval):
+        stop.set()
+        return True
+
+    monkeypatch.setattr(script, "run", fake_run)
+    monkeypatch.setattr(script, "_wait_for_next_boundary", stop_now)
+    stop = script.asyncio.Event()
+
+    code = await script.run_loop(
+        confirm=True, venue=VENUE_KIS_MOCK, arm="both", interval=1, stop=stop
+    )
+
+    assert code == 0
+    assert seen == [not open_session]
 
 
 def test_a_gate_refusal_is_exit_2_for_the_kis_mock_venue(monkeypatch, capsys):
