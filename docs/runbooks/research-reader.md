@@ -156,7 +156,8 @@ uv run alembic upgrade --sql 20261204_hk8274_final_fill:20261204_hk8374_rr > /tm
 relation은 경고 후 계속 건너뛴다. 승인된 allowlist 밖의 표나 `nhplug_security_owner` 소유
 relation을 추가로 grant하지 않는다. 로그인 멤버십을 주기 전에 위 권한 확인을 완료한다.
 기존 `at_research_reader`에 승인되지 않은 직접 ACL이 있으면 `DO` 블록이 grant 전에 실패한다.
-DB 관리자는 해당 ACL을 정리한 뒤에만 이 블록을 다시 적용한다.
+그룹이 객체를 소유한 경우에도 실패한다. DB 관리자는 해당 ACL을 정리하거나 소유권을 이전한 뒤에만
+이 블록을 다시 적용한다.
 
 ## 다운그레이드
 

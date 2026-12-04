@@ -328,6 +328,17 @@ def _acl(*, grant: bool) -> None:
             ) THEN
                 RAISE EXCEPTION '{ROLE} must be a NOLOGIN NOINHERIT unprivileged group';
             END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_shdepend dependency
+                WHERE dependency.refclassid = 'pg_catalog.pg_authid'::regclass
+                  AND dependency.refobjid = (
+                      SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}'
+                  )
+                  AND dependency.deptype = 'o'
+            ) THEN
+                RAISE EXCEPTION '{ROLE} must not own database objects';
+            END IF;
             IF {_unexpected_reader_acl()} THEN
                 RAISE EXCEPTION '{ROLE} has pre-existing ACLs outside the approved read-only set';
             END IF;

@@ -57,8 +57,14 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(
     assert "c.relkind IN ('r', 'p', 'v', 'm', 'f')" in upgrade
     assert "acl.privilege_type = 'SELECT'" in upgrade
     assert "NOT acl.is_grantable" in upgrade
+    assert "FROM pg_catalog.pg_shdepend dependency" in upgrade
+    assert "dependency.deptype = 'o'" in upgrade
+    assert "at_research_reader must not own database objects" in upgrade
     assert "has pre-existing ACLs outside the approved read-only set" in upgrade
     assert upgrade_flat.index("has pre-existing ACLs outside") < upgrade_flat.index(
+        "GRANT USAGE ON SCHEMA"
+    )
+    assert upgrade_flat.index("must not own database objects") < upgrade_flat.index(
         "GRANT USAGE ON SCHEMA"
     )
     assert upgrade_flat.index(

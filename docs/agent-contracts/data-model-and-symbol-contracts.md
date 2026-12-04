@@ -22,6 +22,7 @@
 명시적 `RESEARCH_TABLES`, `PUBLIC_TABLES`, `REVIEW_TABLES` allowlist에 있는 테이블에만
 SELECT를 받는다. 테이블은 migration owner가 SELECT grant option을 가질 때만 grant되고,
 `nhplug_security_owner` 소유 테이블은 제외된다. 미래 테이블 기본 권한은 설정하지 않는다.
+그룹이 데이터베이스 객체를 소유하거나 허용 목록 밖 ACL을 보유하면 migration은 ACL을 부여하지 않고 실패한다.
 ACL 적용 시 `research_reader_login` 외의 비-superuser LOGIN이 그룹을 상속하거나 `SET ROLE` 할
 수 있으면 migration은 실패한다. 다른 역할이 `research_reader_login` 권한을 상속하거나
 `SET ROLE` 할 수 있을 때도 실패한다. 로그인은 `at_research_reader` 외의 역할을 상속하거나
