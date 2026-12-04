@@ -636,6 +636,7 @@ async def test_report_lists_every_cut_with_tier_and_reason() -> None:
     tiers = {t["tier"]: t for t in report["targets_tiers"]}
     assert set(tiers) == {
         "fixed",
+        "level_plans",
         "candidate_scoring",
         "intraday_movers",
         "screener_snapshot",
@@ -659,6 +660,7 @@ def test_settings_defaults_are_the_benchmarks_and_the_tier_budgets() -> None:
     assert fields["SESSION_MINUTES_BUDGET_FIXED"].default == 50
     assert fields["SESSION_MINUTES_BUDGET_INTRADAY"].default == 40
     assert fields["SESSION_MINUTES_BUDGET_SCREENER"].default == 60
+    assert fields["SESSION_MINUTES_BUDGET_LEVEL_PLANS"].default == 20
     assert fields["SESSION_MINUTES_MAX_SYMBOLS_KR"].default == 150
 
 
@@ -736,9 +738,10 @@ async def test_on_demand_has_its_own_budget_between_fixed_and_scoring():
         request_store=store,
         on_demand_budget=1,
     )
-    assert [tier.tier for tier in targets.tiers[:3]] == [
+    assert [tier.tier for tier in targets.tiers[:4]] == [
         "fixed",
         "on_demand",
+        "level_plans",
         "candidate_scoring",
     ]
     assert targets.requests == queued[:1]
