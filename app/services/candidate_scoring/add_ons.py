@@ -25,6 +25,7 @@ from app.services.candidate_scoring.add_on_budget import (
 from app.services.candidate_scoring.arm_rules import COST_BPS
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.kr_decision_close import AUCTION_PROVISIONAL
 from app.services.level_plans.trigger_rules import BUY_PRICE_METHOD, MAX_SLIPPAGE_BPS
 from app.services.level_plans.vocabulary import (
@@ -247,6 +248,7 @@ async def _load_sizing_limits(
             _ACCOUNT_VALUES, {"accounts": sorted(identities), "cutoff": cutoff}
         )
     ).mappings()
+    await record_collection_reader_hits("account_value_snapshots", kind="strategy")
     currency = "USD" if market == "us" else "KRW"
     band = policy.thresholds.get(
         {

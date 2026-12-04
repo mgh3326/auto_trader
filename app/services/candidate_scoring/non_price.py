@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.ranking import Observation
+from app.services.collection_usage import record_collection_reader_hits
 
 _DIRECTION = {"positive": Decimal(1), "neutral": Decimal(0), "negative": Decimal(-1)}
 
@@ -92,6 +93,8 @@ async def add_non_price(
     if market == "kr":
         floor = cutoff - timedelta(days=30)
         recent = await _fetch(db, _CONSENSUS, {**common, "floor": floor})
+        if recent:
+            await record_collection_reader_hits("fnguide_snapshots", kind="strategy")
         latest = {}
         for row in recent:
             symbol = row["symbol"]
@@ -130,6 +133,12 @@ async def add_non_price(
                 "end_day": day + timedelta(days=30),
             },
         )
+        sources = {
+            f"market_events:{row['source']}"
+            for row in events
+            if row["source"] in {"dart", "naver_disclosure"}
+        }
+        await record_collection_reader_hits(*sorted(sources), kind="strategy")
         for row in events:
             observed = max(row["observed_at"], row["updated_at"])
             event_at = row["published_at"] or row["provider_created_at"]
@@ -176,7 +185,9 @@ async def add_non_price(
                 row["feed_source"],
                 stale=row["published_at"] < news_params["floor"],
             )
-    return {
-        row["symbol"]: row["pending_news"]
-        for row in await _fetch(db, _PENDING_NEWS, news_params)
-    }
+    pending_news = await _fetch(db, _PENDING_NEWS, news_params)
+    if market == "kr" and (
+        pending_news or any("news_direction" in item for item in values.values())
+    ):
+        await record_collection_reader_hits("news_articles:kr", kind="strategy")
+    return {row["symbol"]: row["pending_news"] for row in pending_news}
