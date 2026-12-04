@@ -12,6 +12,7 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.upbit_exec_candidates import contracts as c
 from app.services.upbit_exec_candidates.events import Notice
 from app.services.upbit_exec_candidates.ranking import PriceInputs
@@ -181,6 +182,10 @@ async def load_notices(session: AsyncSession, *, now: datetime) -> list[Notice]:
         notice = _notice(row)
         if notice.source_event_id not in seen:
             notices.append(notice)
+    if notices:
+        await record_collection_reader_hits(
+            "market_events:upbit_notice", kind="strategy"
+        )
     return notices
 
 

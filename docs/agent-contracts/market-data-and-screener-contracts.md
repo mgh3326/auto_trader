@@ -3502,3 +3502,28 @@ size the add-on at zero with a reason. Sizing is scoring evidence.
 - **명령**: `python -m scripts.kr_swing_record record|label [--date|--run-date] [--commit]`. 기본은 드라이런, `--commit`만 쓴다. 미등록 Dagu 사본은 `deploy/dagu/at-kr-swing/`(record 평일 09:30 KST, label 매일 08:45 KST). 등록은 설계 세션이 한다.
 - **읽기**: `GET /trading/api/kr-swing/signals?date=YYYY-MM-DD`. `candidate_scoring_enabled`(기본 false)와 `X-Candidate-Scoring-Read-Token`을 쓰며 DB 전에 게이트한다. 응답의 `status`는 `observing`|`completed`이고 `completed`는 20세션 첫 도달 행이 있을 때뿐이다.
 - **한계**: 2015–2022 탐색, 2023–2024 진단 전용, 2025-01..2026-07 봉인 표본 미개봉(결정 문서). OHLC로 판정한 목표·손절 결과는 종가 대 종가 결과와 따로 보고하며, 그것만으로 실행 증거가 아니다. 공식 공시로 확인되지 않은 확정 시각은 `capture_source`로 드러낸다.
+
+### 수집 상태 읽기 (hk 8381)
+
+`GET /trading/api/collection-status`는 hk 8377의 Dagu 인벤토리를 옮긴
+`config/collection_registry.yaml`을 반환한다. `COLLECTION_STATUS_ENABLED` 기본값은
+false(404)이며, `COLLECTION_STATUS_TOKEN` 미설정은 403, `X-Collection-Status-Token`
+누락·불일치는 401이다. 소비 유형별 마지막 시각은 AT 읽기 경로의
+`collection_usage` Redis 마커이며, 없거나 확인할 수 없으면 `unverified`다.
+같은 입력을 공급하는 작업은 소비 마커를 공유할 수 있다. 테이블 최신성 및
+최근 1·7일 행 수는 테이블 전체의 수신·적재 시계 기준이다. `retrieved_at`은
+분봉 수신 시계이며, 등록된 허용 지연(`fresh_for_minutes`)은 장중 정상 간격의
+여유를 포함한 경과 시간이다. 장외·휴일에도 같은 기준을 사용한다.
+hk 8113 요청 통계는 KR·US별 현재 UTC 일의 신규 요청 키, 채워진 키, 실패한 시도
+(지원 불가 또는 무결과 완료)를 집계한다. 성공 p50/p95는 요청부터 채움까지 걸린
+시간의 5초 버킷 상한이며, 도입 전 기록이나 만료된 키를 소급 집계하지 않는다.
+응답은 제한 시간 내 SELECT와 Redis GET만 사용하고 각 조회 실패를 독립적인
+사유로 반환한다. 스케줄러 실행 횟수는 `null` 및 `scheduler_not_observed`다.
+
+레지스트리는 `run_host`, `output_location`, `canonical`, `daily_write_volume`,
+`retention`과 독립된 `relocation`·`db_reflected`·`read_verified`를 함께 반환한다.
+퇴역 작업의 `run_host`는 결정 문서의 마지막 호스트다. `db_reflected`는 확인된
+DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드·MCP·전략 읽기를
+나타낸다. 실제 관측 시각은 `last_use`가 나타낸다. DB 일일 쓰기량은 최근 24시간
+테이블별 수신 행 수의 합이며 공용 테이블의 다른 작성자가 포함될 수 있다.
+입력 위치·보존 기간·측정량이 미확인이면 null과 사유를 반환하며 파일은 조회하지 않는다.
