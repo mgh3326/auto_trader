@@ -192,9 +192,8 @@ async def strategy_activity(
                    p.session, p.venue, p.account_type, p.horizon, p.quote_currency,
                    p.price_lower, p.price_upper, p.buy_limit_price, p.quantity,
                    p.notional, p.sell_target_price, p.stop_price,
-                   p.invalidation_price, p.valid_until, p.trigger_kind,
-                   p.trigger_params->>'scoring_score' AS scoring_score,
-                   p.created_at
+                   p.invalidation_price, p.valid_until, p.mock_only,
+                   p.trigger_kind, p.trigger_params, p.price_method, p.created_at
               FROM public.level_plan_batches b
               JOIN public.level_plans p ON p.batch_id = b.id AND p.market = b.market
              WHERE b.market = ANY(CAST(:markets AS text[]))
