@@ -3348,7 +3348,16 @@ hk 7856 provisional factor) reads `symbol`, `base_date`, `signal_direction`,
 **Loader.** `scripts/load_toss_ai_signals.py --from-date --to-date [--commit]`
 is the manual lever (dry-run default, no DB session; `--commit` writes through
 `app/services/toss_ai_signals/store.py`, `ON CONFLICT DO NOTHING`, so a rerun
-inserts zero rows). Rules:
+inserts zero rows). Capture health (hk 8384): the summary reports
+`http_status_counts` (every window line by HTTP status), `http_200_lines`,
+`last_ok_received_at` (newest usable 200 line, window or context day),
+`skipped`, `inserted` and `already_present` per table, and `capture_health`.
+Exit 3 (`capture_unhealthy`) when the window has lines but none is HTTP 200
+(`no_http_200_lines`), when 200 lines exist but none is usable
+(`no_usable_http_200_lines`), or, only during KST 08:00–20:00, when the
+newest usable 200 line is older than `--max-ok-age` (default `2h`,
+`last_ok_stale`). Good lines are still inserted before exit 3 is returned.
+Exit 1 keeps its meaning (read or write failure). Rules:
 
 - Any line whose `status` is not `200`/`ok`/absent, or that carries an `error`
   key, is skipped before parsing — an error response with an object body is
