@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from scripts import load_toss_ai_signals as cli
 from scripts.load_toss_ai_signals import load_dates, parse_args
 
 pytestmark = pytest.mark.unit
@@ -25,6 +26,22 @@ def _write_lines(path: Path, lines: list[dict[str, Any]]) -> None:
         with path.open("w", encoding="utf-8") as handle:
             for line in lines:
                 handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+
+# The _detail fixtures carry a 200 receipt at 2026-11-30T23:20Z.
+FRESH_NOW = dt.datetime(2026, 12, 1, 1, 0, tzinfo=dt.UTC)  # 10:00 KST, 1h40m later
+STALE_IN_HOURS = dt.datetime(2026, 12, 1, 3, 0, tzinfo=dt.UTC)  # 12:00 KST, 3h40m later
+STALE_OUT_OF_HOURS = dt.datetime(2026, 12, 1, 14, 30, tzinfo=dt.UTC)  # 23:30 KST
+
+
+def _forbidden(received: str = "2026-11-30T23:25:00Z") -> dict[str, Any]:
+    return {
+        "kind": "feed",
+        "url": "https://x/feed",
+        "status": 403,
+        "body": {"error": {"code": "FORBIDDEN"}},
+        "received_at": received,
+    }
 
 
 def _detail(trace_id: str, code: str = "A005930") -> dict[str, Any]:
@@ -421,7 +438,8 @@ async def test_dry_run_parses_a_capture_without_committing(
                 str(tmp_path),
                 "--dry-run",
             ]
-        )
+        ),
+        now=FRESH_NOW,
     )
     assert code == cli.EXIT_OK
     summary = json.loads(capsys.readouterr().out)
@@ -490,3 +508,162 @@ def test_real_shaped_lines_load_populated_rows_and_403_feed_is_skipped(
     assert signal["signal_direction"] == "1"
     assert signal["observed_at"] == dt.datetime(2026, 12, 1, 14, 56, 42, tzinfo=dt.UTC)
     assert signal["product_code"] == "SQQQ"
+
+
+def _window_args(tmp_path: Path, *extra: str) -> Any:
+    return cli.parse_args(
+        [
+            "--from-date",
+            "2026-11-30",
+            "--to-date",
+            "2026-11-30",
+            "--capture-dir",
+            str(tmp_path),
+            *extra,
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_all_403_window_exits_capture_unhealthy(tmp_path, capsys) -> None:
+    _write_lines(
+        tmp_path / "2026-11-30" / "signals.jsonl",
+        [_forbidden(), _forbidden("2026-11-30T23:26:00Z")],
+    )
+    code = await cli.run(_window_args(tmp_path), now=FRESH_NOW)
+    assert code == cli.EXIT_CAPTURE_UNHEALTHY == 3
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["failed"] is False
+    assert summary["http_status_counts"] == {"403": 2}
+    assert summary["http_200_lines"] == 0
+    assert summary["skipped"] == 2
+    assert summary["capture_health"]["reason"] == "no_http_200_lines"
+    assert summary["capture_health"]["healthy"] is False
+
+
+@pytest.mark.asyncio
+async def test_all_403_commit_inserts_nothing_and_exits_3(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_forbidden()])
+    calls: list[Any] = []
+
+    async def fake_commit(signals, news):
+        calls.append((signals, news))
+        return {"toss_ai_signals": 0, "toss_ai_signal_news": 0}
+
+    monkeypatch.setattr(cli, "_commit", fake_commit)
+    code = await cli.run(_window_args(tmp_path, "--commit"), now=FRESH_NOW)
+    assert code == cli.EXIT_CAPTURE_UNHEALTHY
+    assert calls == [([], [])]
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["inserted"] == {"toss_ai_signals": 0, "toss_ai_signal_news": 0}
+    assert summary["already_present"] == {
+        "toss_ai_signals": 0,
+        "toss_ai_signal_news": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_stale_last_200_inside_kst_hours_exits_3(tmp_path, capsys) -> None:
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("trace-old")])
+    code = await cli.run(_window_args(tmp_path), now=STALE_IN_HOURS)
+    assert code == cli.EXIT_CAPTURE_UNHEALTHY
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["capture_health"]["reason"] == "last_ok_stale"
+    assert summary["last_ok_received_at"].startswith("2026-11-30 23:20:00")
+
+
+@pytest.mark.asyncio
+async def test_stale_last_200_outside_kst_hours_is_healthy(tmp_path, capsys) -> None:
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("trace-night")])
+    code = await cli.run(_window_args(tmp_path), now=STALE_OUT_OF_HOURS)
+    assert code == cli.EXIT_OK
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["capture_health"]["healthy"] is True
+    assert summary["capture_health"]["kst_check_window"] is False
+
+
+@pytest.mark.asyncio
+async def test_mixed_window_inserts_good_rows_then_exits_0(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    _write_lines(
+        tmp_path / "2026-11-30" / "signals.jsonl",
+        [_detail("trace-ok"), _forbidden()],
+    )
+    calls: list[Any] = []
+
+    async def fake_commit(signals, news):
+        calls.append(signals)
+        return {"toss_ai_signals": 1, "toss_ai_signal_news": 0}
+
+    monkeypatch.setattr(cli, "_commit", fake_commit)
+    code = await cli.run(_window_args(tmp_path, "--commit"), now=FRESH_NOW)
+    assert code == cli.EXIT_OK
+    assert [s["trace_id"] for s in calls[0]] == ["trace-ok"]
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["http_status_counts"] == {"200": 1, "403": 1}
+    assert summary["inserted"]["toss_ai_signals"] == 1
+    assert summary["already_present"] == {
+        "toss_ai_signals": 0,
+        "toss_ai_signal_news": 0,
+    }
+    assert summary["skipped"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rerun_reports_rows_as_already_present(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("trace-again")])
+
+    async def fake_commit(signals, news):
+        return {"toss_ai_signals": 0, "toss_ai_signal_news": 0}
+
+    monkeypatch.setattr(cli, "_commit", fake_commit)
+    code = await cli.run(_window_args(tmp_path, "--commit"), now=FRESH_NOW)
+    assert code == cli.EXIT_OK
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["inserted"]["toss_ai_signals"] == 0
+    assert summary["already_present"]["toss_ai_signals"] == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_commit_still_inserts_good_rows_before_exit_3(
+    tmp_path, monkeypatch
+) -> None:
+    _write_lines(
+        tmp_path / "2026-11-30" / "signals.jsonl",
+        [_detail("trace-stale"), _forbidden()],
+    )
+    calls: list[Any] = []
+
+    async def fake_commit(signals, news):
+        calls.append(signals)
+        return {"toss_ai_signals": 1, "toss_ai_signal_news": 0}
+
+    monkeypatch.setattr(cli, "_commit", fake_commit)
+    code = await cli.run(_window_args(tmp_path, "--commit"), now=STALE_IN_HOURS)
+    assert code == cli.EXIT_CAPTURE_UNHEALTHY
+    assert len(calls) == 1 and len(calls[0]) == 1
+
+
+def test_max_ok_age_argument() -> None:
+    assert parse_args(
+        ["--from-date", "2026-11-30", "--to-date", "2026-11-30"]
+    ).max_ok_age == dt.timedelta(hours=2)
+    assert parse_args(
+        ["--from-date", "2026-11-30", "--to-date", "2026-11-30", "--max-ok-age", "90m"]
+    ).max_ok_age == dt.timedelta(minutes=90)
+    with pytest.raises(SystemExit):
+        parse_args(
+            [
+                "--from-date",
+                "2026-11-30",
+                "--to-date",
+                "2026-11-30",
+                "--max-ok-age",
+                "2x",
+            ]
+        )
