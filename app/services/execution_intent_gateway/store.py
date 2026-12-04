@@ -385,14 +385,15 @@ class SqlAlchemyGatewayStore:
                 # a newer version since. Re-check it inside this insert's own
                 # transaction, under the publisher's symbol lock, so an intent is
                 # never stored for a version that has been superseded.
-                if intent.level_plan is None or intent.plan_version is None:
+                if intent.level_plan is None:
                     raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+                plan_version = intent.level_plan.plan_version
                 from app.services.execution_intent_gateway.level_plan_source import (
                     MARKET_OF_VENUE,
                     latest_level_plan_version,
                 )
 
-                market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+                market = MARKET_OF_VENUE.get(intent.level_plan.venue or "")
                 if market is None:
                     raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
                 await session.execute(
@@ -402,7 +403,7 @@ class SqlAlchemyGatewayStore:
                 latest = await latest_level_plan_version(
                     session, market=market, symbol=intent.symbol
                 )
-                if latest != intent.plan_version:
+                if latest != plan_version:
                     raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
             if live_kis and not await check_live_strategy(
                 SqlStrategyReader(session), strategy=intent.strategy, market="kr"

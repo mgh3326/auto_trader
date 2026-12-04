@@ -509,6 +509,52 @@ async def test_the_reservation_read_holds_an_unsettled_toss_order_at_full_notion
     assert book.total_krw == 0
 
 
+@pytest.mark.asyncio
+async def test_the_store_refuses_a_toss_intent_whose_version_was_superseded() -> None:
+    """The insert re-reads the version under the publisher's symbol lock."""
+    from app.services.execution_intent_gateway import store as store_module
+    from app.services.execution_intent_gateway.store import (
+        IntentNotStorable,
+        SqlAlchemyGatewayStore,
+    )
+
+    harness = Harness()
+    result = await harness.issue()
+    assert result.snapshot.plan_version == 3
+    assert result.intent is not None
+
+    class _Result:
+        def scalar(self) -> int:
+            return 4  # the publisher committed a newer version meanwhile
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+        async def execute(self, *args: Any, **kwargs: Any) -> Any:
+            return _Result()
+
+        async def scalar(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("the insert must not run for a stale version")
+
+        async def commit(self) -> None:
+            raise AssertionError("nothing may be committed")
+
+    store = SqlAlchemyGatewayStore(  # type: ignore[arg-type]
+        lambda: FakeSession(),
+        environment={"EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED": "true"},
+    )
+    assert store_module.IntentNotStorable is IntentNotStorable
+    # The version check runs before the strategy read, so the refusal is the stale
+    # one regardless of the registry.
+    with pytest.raises(IntentNotStorable) as refused:
+        await store.store_intent(result.intent, now=NOW_TOSS)
+    assert str(refused.value) == "plan_version_stale"
+
+
 # --- settlement identity ----------------------------------------------------------
 
 
