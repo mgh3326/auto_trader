@@ -135,6 +135,9 @@ class _Result:
     def one_or_none(self):
         return self._values[0] if self._values else None
 
+    def first(self):
+        return self._values[0] if self._values else None
+
 
 class _RecordingSession:
     """Dispatches by statement text: pick log, intraday movers, minute rows today."""
@@ -156,6 +159,8 @@ class _RecordingSession:
     async def execute(self, statement, params=None):
         text = str(statement)
         self.statements.append(text)
+        if "public.level_plan_batches" in text:
+            return _Result([])
         if "review.candidate_scoring_runs" in text:
             return _Result([])
         if "operator_watchlist_current" in text:
