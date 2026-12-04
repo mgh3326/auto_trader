@@ -36,13 +36,13 @@ def configure_execution_metrics_logging() -> None:
     logger.addHandler(handler)
 
 
-Venue = Literal["kis", "upbit", "kiwoom", "alpaca", "binance"]
+Venue = Literal["kis", "upbit", "kiwoom", "alpaca", "binance", "toss"]
 Market = Literal["kr", "us", "crypto", "multi"]
 AccountKind = Literal["live", "mock", "shadow"]
 Stage = Literal["receive", "detect", "gate", "broker_accept", "fill_reconcile"]
 Outcome = Literal["success", "failure", "blocked", "uncertain"]
 
-_VENUES: Final = frozenset({"kis", "upbit", "kiwoom", "alpaca", "binance"})
+_VENUES: Final = frozenset({"kis", "upbit", "kiwoom", "alpaca", "binance", "toss"})
 _MARKETS: Final = frozenset({"kr", "us", "crypto", "multi"})
 _ACCOUNT_KINDS: Final = frozenset({"live", "mock", "shadow"})
 _STAGES: Final = frozenset(

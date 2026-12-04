@@ -100,6 +100,9 @@ from app.services.execution_intent_gateway.store import (
     GatewayReader,
     SqlAlchemyGatewayStore,
 )
+from app.services.execution_intent_gateway.toss_live_gateway_forwarder import (
+    TossLiveGatewayForwarder,
+)
 from app.services.execution_intent_gateway.upbit_account_reads import (
     upbit_avg_buy_price,
     upbit_cooldown_active,
@@ -195,6 +198,8 @@ def get_intent_gateway() -> IntentGateway:
     guard = SqlPlanGuard(AsyncSessionLocal)
     store = SqlAlchemyGatewayStore(AsyncSessionLocal, plan_guard=guard)
     live_kill = PostgresAccountControlStore("kis_live_kr", AsyncSessionLocal)
+    # hk 8463: the Toss live US account's own kill row (seeded GLOBAL_FREEZE).
+    toss_kill = PostgresAccountControlStore("toss_live_us", AsyncSessionLocal)
     return IntentGateway(
         store=store,
         forwarders={
@@ -205,9 +210,16 @@ def get_intent_gateway() -> IntentGateway:
                 journal=store,
                 environment=os.environ,
             ),
+            "toss_live": TossLiveGatewayForwarder(
+                session_factory=AsyncSessionLocal,
+                kill_switch=toss_kill,
+                journal=store,
+                environment=os.environ,
+            ),
         },
         kill_switch=PostgresKillSwitchStore(),
         live_kill_switch=live_kill,
+        toss_live_kill_switch=toss_kill,
         upbit=get_upbit_path(),
         plan_guard=guard,
         kis_us_day_shadow=get_kis_us_day_shadow(),
