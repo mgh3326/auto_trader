@@ -35,6 +35,17 @@ The issuer never sends an order. Its only broker-facing act is the optional
 cancel it passes to the gateway, after the status read, and only for an order the
 journal and ledger show as working.
 
+**NXT rows (hk 8459, decision ``decision/2026-12-05/at-8288-nxt-shared-journal``
+D7).** A live ``kr_nxt`` buy row of session ``nxt_pre`` or ``nxt_after`` is issued
+for ``kis_live`` only, with the same buy rule and refusals, as an NXT intent. It
+expires at the earlier of the plan's expiry and the end of that session on the KST
+issue day (08:50, 20:00; the trading day is the XKRX calendar's), and the P2
+envelope the shared journal applies at the send edge is applied here first: the fixed
+symbol list, the end date and the new-order window (``check_envelope``), the stored
+NXT eligibility the P2 runner reads, and exactly ``p2_order_quantity(limit)`` shares.
+An intent no claim could ever accept is refused before anything is stored. NXT reduce
+rows are not issued: E1 may sell only its own open P2 entry (D4).
+
 **Reduce rows (hk 8063).** A held symbol's ``reduce`` row (hk 8003/8024: a limit sell
 with a take-profit target leg and a protective stop leg) is issued as a *sell* intent
 under the same rules, in the same kis_mock/KRX/krx_regular scope:
@@ -71,7 +82,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final, Protocol
 from uuid import UUID, uuid4, uuid5
@@ -155,9 +166,15 @@ MARKET: Final = "kr"
 VENUE: Final = "KRX"
 SESSION: Final = "krx_regular"
 ACCOUNT_TYPE: Final = "mock"
+#: hk 8459: the NXT level plan market a ``kis_live`` buy is also issued for. A test
+#: pins the sessions to the level plan vocabulary and to the NXT forwarder's.
+NXT_MARKET: Final = "kr_nxt"
+NXT_VENUE: Final = "NXT"
+NXT_SESSIONS: Final[frozenset[str]] = frozenset({"nxt_pre", "nxt_after"})
 #: hk 8274: the accounts an intent can be issued for, and the plan row
-#: ``account_type`` each binds. ``kis_live`` is KRX regular session only (NXT is
-#: hk 8288); its strategy must be ``live`` for market ``kr`` in the registry.
+#: ``account_type`` each binds. ``kis_live`` is the KRX regular session and (buys
+#: only, hk 8459) the NXT sessions; its strategy must be ``live`` for market ``kr``
+#: in the registry.
 ACCOUNTS: Final[Mapping[str, str]] = {
     "kis_mock": "mock",
     "kis_live": "live",
@@ -273,6 +290,14 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         # bound (1,500 USD = 150,000 cents): floor(cap / limit) whole shares, one
         # share only when the limit is at or below the cap.
         "stage_one_cap_exceeded",
+        # hk 8459 (kis_live NXT): the P2 shared journal's own closed answers, said
+        # before anything is stored. ``pilot_envelope_refused``: outside the fixed P2
+        # symbols, past the P2 end date, no claim window left, or not NXT eligible.
+        # ``pilot_order_terms_refused``: no order of exactly p2_order_quantity(limit)
+        # shares is possible (the limit is above the P2 price cap, or less of the plan
+        # is left than the P2 quantity).
+        "pilot_envelope_refused",
+        "pilot_order_terms_refused",
     }
 )
 
@@ -443,7 +468,7 @@ class Scope:
 
     market: str
     plan_venue: str
-    plan_session: str
+    plan_sessions: frozenset[str]
     intent_venue: str
     symbol: re.Pattern[str]
     scale: int
@@ -453,13 +478,16 @@ class Scope:
     calendar_market: str
     #: The timezone of the issue day: the day an intent is minted for.
     day_zone: str
+    #: hk 8459: the order is the P2 pilot's: its envelope, its eligibility, its
+    #: quantity, and the plan session's own end instead of the calendar's close.
+    p2_pilot: bool = False
 
 
 _US_SYMBOL: Final = re.compile(r"^[A-Z][A-Z0-9]{0,9}([.][A-Z0-9]{1,4})?$")
 _KR_SCOPE: Final = Scope(
     market=MARKET,
     plan_venue=VENUE,
-    plan_session=SESSION,
+    plan_sessions=frozenset({SESSION}),
     intent_venue="krx",
     symbol=_KRX_SYMBOL,
     scale=1,
@@ -470,7 +498,7 @@ _KR_SCOPE: Final = Scope(
 _TOSS_SCOPE: Final = Scope(
     market="us",
     plan_venue="US",
-    plan_session="us_regular",
+    plan_sessions=frozenset({"us_regular"}),
     intent_venue="us",
     symbol=_US_SYMBOL,
     scale=100,
@@ -480,8 +508,30 @@ _TOSS_SCOPE: Final = Scope(
 )
 
 
-def scope_for(account: str) -> Scope:
-    return _TOSS_SCOPE if account == TOSS_LIVE_ACCOUNT else _KR_SCOPE
+_NXT_SCOPE: Final = Scope(
+    market=NXT_MARKET,
+    plan_venue=NXT_VENUE,
+    plan_sessions=NXT_SESSIONS,
+    intent_venue="nxt",
+    symbol=_KRX_SYMBOL,
+    scale=1,
+    price_code="price_not_whole_krw",
+    calendar_market="kr",
+    day_zone="Asia/Seoul",
+    p2_pilot=True,
+)
+
+
+def scope_for(account: str, market: str | None = None) -> Scope:
+    """The scope of ``account``'s plans. A ``kis_live`` plan of market ``kr_nxt``
+    is the NXT scope (hk 8459); every other account reads such a row against the KR
+    scope and refuses its market.
+    """
+    if account == TOSS_LIVE_ACCOUNT:
+        return _TOSS_SCOPE
+    if account == LIVE_ACCOUNT and market == NXT_MARKET:
+        return _NXT_SCOPE
+    return _KR_SCOPE
 
 
 def check_row(
@@ -511,12 +561,12 @@ def check_row(
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
     _check_account_type(row, account)
-    scope = scope_for(account)
+    scope = scope_for(account, row.market)
     if row.market != scope.market:
         raise LevelPlanRefused("market_not_supported")
     if row.venue != scope.plan_venue:
         raise LevelPlanRefused("venue_not_supported")
-    if row.session != scope.plan_session:
+    if row.session not in scope.plan_sessions:
         raise LevelPlanRefused("session_not_supported")
     if row.side != SIDE:
         raise LevelPlanRefused("side_not_supported")
@@ -568,6 +618,9 @@ def build_level_plan_intent(
     quantity = parsed.approved - prior_filled_quantity
     if quantity < 1:
         raise LevelPlanRefused("no_remaining_quantity")
+    scope = scope_for(account, row.market)
+    if scope.p2_pilot:
+        quantity = _p2_quantity(parsed.limit, remaining=quantity)
     if (
         account == TOSS_LIVE_ACCOUNT
         and quantity * parsed.limit > TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS
@@ -590,7 +643,6 @@ def build_level_plan_intent(
     # store refuses more than 24 hours.
     expires_at = min(parsed.valid_until, session_close)
     rule_version = row.rule_version or ""
-    scope = scope_for(account)
     if account == TOSS_LIVE_ACCOUNT:
         model: Any = TossLiveLevelPlanIntentV3
     elif account == LIVE_ACCOUNT:
@@ -639,6 +691,86 @@ def build_level_plan_intent(
         )
     except ValidationError as exc:
         raise LevelPlanRefused("intent_invalid") from exc
+
+
+# --- the P2 envelope of an NXT row (hk 8459) ------------------------------------
+
+
+def _p2_quantity(limit: int, *, remaining: int) -> int:
+    """Exactly ``p2_order_quantity(limit)`` shares, never more than is left.
+
+    The journal admits an NXT buy of that quantity only (and the E1 forwarder sends
+    the intent's whole quantity), so a plan with fewer shares left cannot be sent at
+    all and is refused rather than rounded either way.
+    """
+    from app.services.kis_live_p2_limits import p2_order_quantity
+
+    try:
+        quantity = p2_order_quantity(limit)
+    except ValueError as exc:
+        raise LevelPlanRefused("pilot_order_terms_refused", {"price": limit}) from exc
+    if remaining < quantity:
+        raise LevelPlanRefused(
+            "pilot_order_terms_refused",
+            {"quantity": quantity, "remaining": remaining},
+        )
+    return quantity
+
+
+def nxt_session_end(session: str, day: date) -> datetime:
+    """The end (UTC) of the NXT session on KST ``day``: the P2 window's close."""
+    from app.services.kis_live_p2_evidence import session_deadlines
+
+    noon = datetime.combine(day, time(12), _KST)
+    return session_deadlines(session, noon).closes.astimezone(UTC)
+
+
+def check_p2_envelope(
+    row: LevelPlanRow, *, now: datetime, expires_at: datetime
+) -> None:
+    """The shared journal's envelope, asked before the intent is stored.
+
+    ``kis_live_p2_journal.check_envelope`` is what a claim passes at the send edge:
+    the fixed symbols, the end date and, for a buy, the session's new-order window
+    (its open up to 15 minutes before its end). The earliest instant this intent
+    could be claimed is the later of ``now`` and the session's open; when the journal
+    would refuse it there, or the intent expires first, no claim of it can pass.
+    """
+    from app.services.kis_live_p2_evidence import session_deadlines
+    from app.services.kis_live_p2_journal import PilotJournalBlocked, check_envelope
+
+    session = row.session or ""
+    claim_at = max(now, session_deadlines(session, now).opens)
+    if claim_at >= expires_at:
+        raise LevelPlanRefused(
+            "pilot_envelope_refused", {"reason": "expires_before_order_window"}
+        )
+    try:
+        check_envelope(
+            claim_at,
+            {"symbol": row.symbol, "session": session, "side": SIDE, "origin": "e1"},
+        )
+    except PilotJournalBlocked as exc:
+        raise LevelPlanRefused("pilot_envelope_refused", {"reason": str(exc)}) from exc
+
+
+async def _check_nxt_eligible(
+    live: LiveFacts | None, symbol: str, *, now: datetime
+) -> None:
+    """The P2 runner's eligibility rule. Unreadable is not eligible."""
+    if live is None:
+        raise LevelPlanRefused(
+            "pilot_envelope_refused", {"reason": "nxt_eligibility_unreadable"}
+        )
+    try:
+        eligible = await live.nxt_eligible(symbol, now=now)
+    except Exception as exc:  # noqa: BLE001 - unreadable is not eligible
+        logger.warning("nxt eligibility read failed: %s", type(exc).__name__)
+        raise LevelPlanRefused(
+            "pilot_envelope_refused", {"reason": "nxt_eligibility_unreadable"}
+        ) from exc
+    if eligible is not True:
+        raise LevelPlanRefused("pilot_envelope_refused", {"reason": "nxt_ineligible"})
 
 
 # --- the reduce row (hk 8063) ------------------------------------------------------
@@ -1101,6 +1233,11 @@ class LiveFacts(Protocol):
         ledger (:func:`kis_live_final_fill.read_live_settlement`)."""
         ...
 
+    async def nxt_eligible(self, symbol: str, *, now: datetime) -> bool:
+        """hk 8459: the stored universe marks ``symbol`` NXT eligible, not
+        suspended, with a fresh flag (the P2 runner's rule)."""
+        ...
+
 
 class TossFacts(Protocol):
     """hk 8354: what a ``toss_live`` issue reads besides the plan and the journal."""
@@ -1120,6 +1257,8 @@ def session_close_for(
     account: str,
     day: date,
     given: Callable[[date], tuple[str, datetime | None]],
+    *,
+    nxt_session: str | None = None,
 ) -> tuple[str, datetime | None]:
     """The account's own session close for ``day``.
 
@@ -1127,10 +1266,16 @@ def session_close_for(
     the route's default reads: the two calendars disagree about holidays and about
     the daily close. A caller that passed its own ``session_close`` (the tests, the
     CLI) keeps it for every account, so the parameter stays the single seam.
+
+    hk 8459: an NXT intent takes only the trading day from that calendar; on an open
+    day its close is the end of its own NXT session (:func:`nxt_session_end`).
     """
     if account == TOSS_LIVE_ACCOUNT and given is krx_session_close:
         return toss_live_session_close(day)
-    return given(day)
+    status, close = given(day)
+    if nxt_session is not None and status == "open":
+        return status, nxt_session_end(nxt_session, day)
+    return status, close
 
 
 #: hk 8463: how long after the XNYS regular close a ``post``-enabled Toss intent may
@@ -1459,9 +1604,14 @@ async def _prepare(
         if not resolve:
             sellable = check_sellable(position, request.sellable)
 
-    scope = scope_for(account)
+    scope = scope_for(account, row.market)
     issue_day = now.astimezone(ZoneInfo(scope.day_zone)).date()
-    status, close = session_close_for(account, issue_day, session_close)
+    status, close = session_close_for(
+        account,
+        issue_day,
+        session_close,
+        nxt_session=row.session if scope.p2_pilot else None,
+    )
     if status == "unknown":
         raise LevelPlanRefused("calendar_unknown")
     if close is None or now >= close:
@@ -1501,6 +1651,13 @@ async def _prepare(
         return IssueResult(
             intent_id=intent_id, created=False, intent=None, snapshot=existing
         )
+
+    if scope.p2_pilot:
+        # hk 8459: an intent the shared P2 journal could never admit is refused
+        # before anything else is read and before it is stored.
+        assert parsed_buy is not None
+        check_p2_envelope(row, now=now, expires_at=min(parsed_buy.valid_until, close))
+        await _check_nxt_eligible(live, row.symbol, now=now)
 
     order_price: int | None = None
     if reduce:
@@ -1556,7 +1713,9 @@ async def _prepare(
             parsed=parsed_buy,
             account_ref=account_ref,
             position=position,
-            prior_filled_quantity=parsed_buy.approved - 1,
+            # A P2 order is exactly p2_order_quantity(limit), so its smallest
+            # buildable remainder is the whole plan, not one share.
+            prior_filled_quantity=0 if scope.p2_pilot else parsed_buy.approved - 1,
             issue_day=issue_day,
             session_close=close,
             account=account,
@@ -1900,7 +2059,13 @@ async def reserved_for_account(
     async def superseded(intent: IntentSnapshot) -> bool:
         if intent.level_plan_id is None or intent.plan_version is None:
             return False
-        market = MARKET_OF_VENUE.get(intent.plan_venue or "")
+        # The gateway's own mapping (``SqlPlanFacts.latest_change_seq``): a live
+        # NXT intent is versioned under market ``kr_nxt`` (hk 8459).
+        market = (
+            NXT_MARKET
+            if intent.account == LIVE_ACCOUNT and intent.plan_venue == NXT_VENUE
+            else MARKET_OF_VENUE.get(intent.plan_venue or "")
+        )
         if market is None:
             return False
         slot = (market, intent.symbol)
@@ -2511,6 +2676,7 @@ __all__ = [
     "ACCOUNT_TYPE",
     "DELIVERY_MODES",
     "LEGS",
+    "NXT_SESSIONS",
     "REDUCE_SIDE",
     "REFUSAL_CODES",
     "BatchEntry",
@@ -2527,6 +2693,7 @@ __all__ = [
     "cancel_blocker",
     "cancel_key",
     "check_delivery",
+    "check_p2_envelope",
     "check_reduce_row",
     "check_row",
     "check_sellable",
@@ -2540,6 +2707,7 @@ __all__ = [
     "session_close",
     "session_open",
     "level_plan_intent_id",
+    "nxt_session_end",
     "reduce_intent_id",
     "reserved_for_account",
     "submit_key",

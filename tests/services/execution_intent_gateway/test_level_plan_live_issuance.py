@@ -72,6 +72,9 @@ LIVE_REFUSALS = frozenset(
         "strategy_not_live",
         "strategy_unavailable",
         "kis_live_disabled",
+        # hk 8459: a live NXT row the P2 journal could never admit
+        "pilot_envelope_refused",
+        "pilot_order_terms_refused",
     }
 )
 
@@ -102,6 +105,9 @@ class FakeLive:
         if self.error:
             raise RuntimeError("registry down")
         return self.live
+
+    async def nxt_eligible(self, symbol: str, *, now: Any) -> bool:
+        return True
 
     async def settled(self, roots: Sequence[str]) -> Mapping[str, LiveSettled]:
         return {
@@ -281,13 +287,47 @@ async def test_rows_and_accounts_must_match() -> None:
     assert refused.value.code == "account_not_supported"
 
 
+_NXT_AFTER = {"market": "kr_nxt", "venue": "NXT", "session": "nxt_after"}
+
+
 @pytest.mark.asyncio
-async def test_nxt_is_refused() -> None:
-    harness = Harness(live_row(venue="NXT", session="nxt_after", market="kr_nxt"))
+async def test_a_live_nxt_after_row_issues_an_nxt_intent_to_the_session_end() -> None:
+    harness = Harness(live_row(symbol="005930", quantity=150, **_NXT_AFTER))
+    result = await harness.issue()
+    intent = result.intent
+    assert (intent.account, intent.venue) == ("kis_live", "nxt")
+    assert intent.level_plan.session == "nxt_after"
+    # p2_order_quantity(10_000) of the plan's 150, until 20:00 KST (11:00 UTC).
+    assert intent.max_quantity == 100
+    assert intent.expires_at.isoformat() == "2026-12-02T11:00:00+00:00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        # 123456 is not a P2 symbol.
+        ({}, "pilot_envelope_refused"),
+        # 50 shares are fewer than p2_order_quantity(10_000) = 100.
+        ({"symbol": "005930"}, "pilot_order_terms_refused"),
+        # NOW is 10:00 KST, after the NXT premarket ended.
+        ({"symbol": "005930", "session": "nxt_pre"}, "session_closed"),
+        ({"symbol": "005930", "session": "krx_regular"}, "session_not_supported"),
+        ({"symbol": "005930", "venue": "KRX"}, "venue_not_supported"),
+    ],
+)
+async def test_a_live_nxt_row_that_cannot_be_issued_stores_nothing(
+    changes: dict[str, Any], code: str
+) -> None:
+    harness = Harness(live_row(**{**_NXT_AFTER, **changes}))
     with pytest.raises(LevelPlanRefused) as refused:
         await harness.issue()
-    assert refused.value.code in {"market_not_supported", "venue_not_supported"}
+    assert refused.value.code == code
     assert harness.writer.stored == []
+
+
+@pytest.mark.asyncio
+async def test_a_krx_row_naming_the_nxt_venue_is_refused() -> None:
     harness = Harness(live_row(venue="NXT"))
     with pytest.raises(LevelPlanRefused) as refused:
         await harness.issue()
