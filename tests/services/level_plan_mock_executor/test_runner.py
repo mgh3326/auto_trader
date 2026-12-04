@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 from datetime import timedelta
 
 import httpx
@@ -497,3 +499,168 @@ async def test_binance_cli_manages_legacy_tagged_position_without_reentering(
     else:
         assert result["entries_started"] == 0
         assert env.venue.sent == [expected_target]
+
+
+@pytest.mark.asyncio
+async def test_level_plan_mock_loop_runs_once_body_twice_and_rereads_gate(
+    monkeypatch,
+):
+    from scripts import level_plan_mock_executor as cli
+
+    monkeypatch.setenv(GATE_ENV, "true")
+    stop = asyncio.Event()
+    calls = []
+
+    async def once(**kwargs):
+        calls.append(kwargs)
+        assert os.environ[GATE_ENV] == "true"
+        if len(calls) == 2:
+            monkeypatch.setenv(GATE_ENV, "false")
+        return {"errors": []}
+
+    async def next_tick(_stop, _interval):
+        return False
+
+    monkeypatch.setattr(cli, "run", once)
+    monkeypatch.setattr(cli, "_wait_for_next_boundary", next_tick)
+    result = await cli.run_loop(
+        confirm=True,
+        venue="binance_spot_demo",
+        arm="both",
+        interval=60,
+        stop=stop,
+    )
+    assert result == 0
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_level_plan_mock_loop_retries_after_transient_db_error(
+    monkeypatch, capsys
+):
+    from scripts import level_plan_mock_executor as cli
+
+    monkeypatch.setenv(GATE_ENV, "true")
+    stop = asyncio.Event()
+    calls = 0
+
+    async def once(**_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("transient database connection failure")
+        monkeypatch.setenv(GATE_ENV, "false")
+        return {"errors": []}
+
+    async def next_tick(_stop, _interval):
+        return False
+
+    monkeypatch.setattr(cli, "run", once)
+    monkeypatch.setattr(cli, "_wait_for_next_boundary", next_tick)
+    await cli.run_loop(
+        confirm=True,
+        venue="binance_spot_demo",
+        arm="both",
+        interval=60,
+        stop=stop,
+    )
+    assert calls == 2
+    assert '"error": "OSError"' in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_level_plan_mock_loop_propagates_run_aborted(monkeypatch):
+    from scripts import level_plan_mock_executor as cli
+
+    monkeypatch.setenv(GATE_ENV, "true")
+    stop = asyncio.Event()
+
+    async def aborted(**_kwargs):
+        raise RunAborted("rate limited")
+
+    monkeypatch.setattr(cli, "run", aborted)
+    with pytest.raises(RunAborted):
+        await cli.run_loop(
+            confirm=True,
+            venue="binance_spot_demo",
+            arm="both",
+            interval=60,
+            stop=stop,
+        )
+
+
+def test_level_plan_mock_loop_run_aborted_exits_two(monkeypatch):
+    from scripts import level_plan_mock_executor as cli
+
+    monkeypatch.setenv(GATE_ENV, "true")
+
+    async def aborted(**_kwargs):
+        raise RunAborted("rate limited")
+
+    monkeypatch.setattr(cli, "run", aborted)
+    assert cli.main(["--venue", "binance_spot_demo", "--loop"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_level_plan_mock_loop_sigterm_waits_for_iteration_boundary(monkeypatch):
+    from scripts import level_plan_mock_executor as cli
+
+    monkeypatch.setenv(GATE_ENV, "true")
+    stop = asyncio.Event()
+    completed = False
+    calls = 0
+
+    async def once(**_kwargs):
+        nonlocal completed, calls
+        calls += 1
+        stop.set()  # SIGTERM arrives while this iteration is in flight.
+        await asyncio.sleep(0)
+        completed = True
+        return {"errors": []}
+
+    async def next_tick(_stop, _interval):
+        return stop.is_set()
+
+    monkeypatch.setattr(cli, "run", once)
+    monkeypatch.setattr(cli, "_wait_for_next_boundary", next_tick)
+    assert (
+        await cli.run_loop(
+            confirm=True,
+            venue="binance_spot_demo",
+            arm="both",
+            interval=60,
+            stop=stop,
+        )
+        == 0
+    )
+    assert completed
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_level_plan_mock_loop_skips_alpaca_outside_et_window(monkeypatch):
+    from scripts import level_plan_mock_executor as cli
+
+    monkeypatch.setenv(GATE_ENV, "true")
+    stop = asyncio.Event()
+    monkeypatch.setattr(cli, "_alpaca_is_open", lambda: False)
+
+    async def unexpected_run(**_kwargs):
+        pytest.fail("outside-window Alpaca loop must not call the once body")
+
+    async def next_tick(_stop, _interval):
+        stop.set()
+        return True
+
+    monkeypatch.setattr(cli, "run", unexpected_run)
+    monkeypatch.setattr(cli, "_wait_for_next_boundary", next_tick)
+    assert (
+        await cli.run_loop(
+            confirm=True,
+            venue="alpaca_paper",
+            arm="both",
+            interval=60,
+            stop=stop,
+        )
+        == 0
+    )

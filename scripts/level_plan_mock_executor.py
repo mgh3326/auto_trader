@@ -16,7 +16,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import signal
 import sys
+import time
+from datetime import datetime
+from datetime import time as day_time
 
 from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperConfigurationError,
@@ -24,12 +29,14 @@ from app.services.brokers.alpaca.exceptions import (
 )
 from app.services.level_plan_mock_executor.adapter import build_binance_spot_adapter
 from app.services.level_plan_mock_executor.alpaca_adapter import (
+    ET,
     build_alpaca_paper_adapter,
 )
 from app.services.level_plan_mock_executor.constants import (
     ARMS,
     ARMS_NOT_APPLICABLE,
     FULL_SCORE,
+    GATE_ENV,
     MOCK_VENUES,
     PRICE_ONLY,
     VENUE_ALPACA_PAPER,
@@ -47,6 +54,8 @@ from app.services.level_plan_mock_executor.runner import (
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 
 VENUES = MOCK_VENUES
+ALPACA_START = day_time(4, 0)
+ALPACA_END = day_time(20, 0)
 
 
 async def run(
@@ -93,6 +102,53 @@ async def run(
         await adapter.aclose()
 
 
+def _alpaca_is_open(now: datetime | None = None) -> bool:
+    current = (now or datetime.now(ET)).astimezone(ET).time()
+    return ALPACA_START <= current < ALPACA_END
+
+
+async def _wait_for_next_boundary(stop: asyncio.Event, interval: int) -> bool:
+    """Wait for the next wall-clock interval boundary, or a stop signal."""
+    delay = interval - (time.time() % interval)
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=delay)
+    except TimeoutError:
+        return False
+    return True
+
+
+async def run_loop(
+    *,
+    confirm: bool,
+    venue: str,
+    arm: str,
+    interval: int,
+    stop: asyncio.Event,
+) -> int:
+    iteration = 0
+    while not stop.is_set():
+        # The top-level gate is intentionally re-read before every pass. `run`
+        # checks it again at its existing pre-DB boundary.
+        if os.environ.get(GATE_ENV) != "true":
+            return 0
+        iteration += 1
+        if venue != VENUE_ALPACA_PAPER or _alpaca_is_open():
+            try:
+                report = await run(confirm=confirm, venue=venue, arm=arm)
+                print(json.dumps(report, indent=2, sort_keys=True))
+            except RunAborted:
+                raise
+            except Exception as exc:
+                # A transient DB/connection failure should not end a service.
+                print(
+                    json.dumps({"error": type(exc).__name__, "iteration": iteration}),
+                    file=sys.stderr,
+                )
+        if await _wait_for_next_boundary(stop, interval):
+            return 0
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--venue", required=True, choices=list(VENUES))
@@ -105,7 +161,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--once",
         action="store_true",
-        help="single pass (the only mode; accepted for scheduler copies)",
+        help="한 번 실행 (스케줄러 사본 호환)",
+    )
+    parser.add_argument(
+        "--loop",
+        action="store_true",
+        help="실행기 게이트가 꺼지거나 SIGTERM을 받을 때까지 반복 실행",
+    )
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=60,
+        help="반복 간격(초, 기본값: 60)",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
@@ -115,6 +182,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.loop and args.interval < 1:
+        print(json.dumps({"error": "interval은 1 이상이어야 합니다"}))
+        return 2
+    if args.loop:
+        stop = asyncio.Event()
+
+        def request_stop(_signum: int, _frame: object) -> None:
+            stop.set()
+
+        previous_handler = signal.signal(signal.SIGTERM, request_stop)
+        try:
+            return asyncio.run(
+                run_loop(
+                    confirm=args.confirm,
+                    venue=args.venue,
+                    arm=args.arm,
+                    interval=args.interval,
+                    stop=stop,
+                )
+            )
+        except RunAborted as exc:
+            print(json.dumps({"error": type(exc).__name__, "detail": str(exc)}))
+            return 2
+        finally:
+            signal.signal(signal.SIGTERM, previous_handler)
     try:
         report = asyncio.run(run(confirm=args.confirm, venue=args.venue, arm=args.arm))
     except (
