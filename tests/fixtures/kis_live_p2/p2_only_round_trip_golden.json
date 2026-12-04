@@ -1,0 +1,286 @@
+{
+ "cheap": {
+  "events": [
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "claim",
+    "payload": {
+     "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "book": {
+      "ask": "50100",
+      "ask_size": "1",
+      "bid": "50000",
+      "bid_size": "2",
+      "provider_date": "20261201",
+      "provider_time": "080101"
+     },
+     "entry_price": null,
+     "entry_signal_id": null,
+     "price": 50000,
+     "quantity": 20,
+     "session": "nxt_pre",
+     "side": "buy",
+     "symbol": "005930",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-005930-buy"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "ack",
+    "payload": {
+     "branch_no": "99999",
+     "ledger_id": null,
+     "order_no": "0000000001",
+     "order_time": null,
+     "source": "submit_ack"
+    },
+    "signal_id": "p2-20261201-nxt_pre-005930-buy"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "filled",
+    "payload": {
+     "broker_fee": null,
+     "broker_tax": null,
+     "cost_basis": "reserved_upper_bound",
+     "fill_price": 50000,
+     "fill_time": "[unverified]",
+     "gross_realized_pnl": "0",
+     "legacy_ledger_bound": true,
+     "loss_gate_cost": "2150",
+     "order_no": "0000000001",
+     "order_time": "080101",
+     "quantity": 20,
+     "reserved_cost": "2150",
+     "side": "buy",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-005930-buy"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "claim",
+    "payload": {
+     "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "book": {
+      "ask": "50100",
+      "ask_size": "1",
+      "bid": "50000",
+      "bid_size": "2",
+      "provider_date": "20261201",
+      "provider_time": "080101"
+     },
+     "entry_price": 50000,
+     "entry_signal_id": "p2-20261201-nxt_pre-005930-buy",
+     "price": 50000,
+     "quantity": 20,
+     "session": "nxt_pre",
+     "side": "sell",
+     "symbol": "005930",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-005930-sell"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "ack",
+    "payload": {
+     "branch_no": "99999",
+     "ledger_id": null,
+     "order_no": "0000000002",
+     "order_time": null,
+     "source": "submit_ack"
+    },
+    "signal_id": "p2-20261201-nxt_pre-005930-sell"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "filled",
+    "payload": {
+     "broker_fee": null,
+     "broker_tax": null,
+     "cost_basis": "reserved_upper_bound",
+     "fill_price": 50000,
+     "fill_time": "[unverified]",
+     "gross_realized_pnl": "0",
+     "legacy_ledger_bound": true,
+     "loss_gate_cost": "4150",
+     "order_no": "0000000002",
+     "order_time": "080101",
+     "quantity": 20,
+     "reserved_cost": "4150",
+     "side": "sell",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-005930-sell"
+   }
+  ],
+  "result": {
+   "signal_id": "p2-20261201-nxt_pre-005930-sell",
+   "status": "filled"
+  },
+  "submitted": [
+   {
+    "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "confirm": true,
+    "price": 50000,
+    "quantity": 20,
+    "side": "buy",
+    "signal_id": "p2-20261201-nxt_pre-005930-buy",
+    "symbol": "005930"
+   },
+   {
+    "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "confirm": true,
+    "price": 50000,
+    "quantity": 20,
+    "side": "sell",
+    "signal_id": "p2-20261201-nxt_pre-005930-sell",
+    "symbol": "005930"
+   }
+  ]
+ },
+ "expensive": {
+  "events": [
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "claim",
+    "payload": {
+     "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "book": {
+      "ask": "1500000",
+      "ask_size": "1",
+      "bid": "1499900",
+      "bid_size": "2",
+      "provider_date": "20261201",
+      "provider_time": "080101"
+     },
+     "entry_price": null,
+     "entry_signal_id": null,
+     "price": 1500000,
+     "quantity": 1,
+     "session": "nxt_pre",
+     "side": "buy",
+     "symbol": "000270",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-000270-buy"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "ack",
+    "payload": {
+     "branch_no": "99999",
+     "ledger_id": null,
+     "order_no": "0000000001",
+     "order_time": null,
+     "source": "submit_ack"
+    },
+    "signal_id": "p2-20261201-nxt_pre-000270-buy"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "filled",
+    "payload": {
+     "broker_fee": null,
+     "broker_tax": null,
+     "cost_basis": "reserved_upper_bound",
+     "fill_price": 1500000,
+     "fill_time": "[unverified]",
+     "gross_realized_pnl": "0",
+     "legacy_ledger_bound": true,
+     "loss_gate_cost": "1225",
+     "order_no": "0000000001",
+     "order_time": "080101",
+     "quantity": 1,
+     "reserved_cost": "1225",
+     "side": "buy",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-000270-buy"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "claim",
+    "payload": {
+     "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "book": {
+      "ask": "1500000",
+      "ask_size": "1",
+      "bid": "1499900",
+      "bid_size": "2",
+      "provider_date": "20261201",
+      "provider_time": "080101"
+     },
+     "entry_price": 1500000,
+     "entry_signal_id": "p2-20261201-nxt_pre-000270-buy",
+     "price": 1499900,
+     "quantity": 1,
+     "session": "nxt_pre",
+     "side": "sell",
+     "symbol": "000270",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-000270-sell"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "ack",
+    "payload": {
+     "branch_no": "99999",
+     "ledger_id": null,
+     "order_no": "0000000002",
+     "order_time": null,
+     "source": "submit_ack"
+    },
+    "signal_id": "p2-20261201-nxt_pre-000270-sell"
+   },
+   {
+    "at": "2026-12-01T08:01:01+09:00",
+    "kind": "filled",
+    "payload": {
+     "broker_fee": null,
+     "broker_tax": null,
+     "cost_basis": "reserved_upper_bound",
+     "fill_price": 1499900,
+     "fill_time": "[unverified]",
+     "gross_realized_pnl": "-100",
+     "legacy_ledger_bound": true,
+     "loss_gate_cost": "4225",
+     "order_no": "0000000002",
+     "order_time": "080101",
+     "quantity": 1,
+     "reserved_cost": "4225",
+     "side": "sell",
+     "venue": "NXT"
+    },
+    "signal_id": "p2-20261201-nxt_pre-000270-sell"
+   }
+  ],
+  "result": {
+   "signal_id": "p2-20261201-nxt_pre-000270-sell",
+   "status": "filled"
+  },
+  "submitted": [
+   {
+    "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "confirm": true,
+    "price": 1500000,
+    "quantity": 1,
+    "side": "buy",
+    "signal_id": "p2-20261201-nxt_pre-000270-buy",
+    "symbol": "000270"
+   },
+   {
+    "account_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "confirm": true,
+    "price": 1499900,
+    "quantity": 1,
+    "side": "sell",
+    "signal_id": "p2-20261201-nxt_pre-000270-sell",
+    "symbol": "000270"
+   }
+  ]
+ }
+}

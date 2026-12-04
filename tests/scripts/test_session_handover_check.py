@@ -414,14 +414,17 @@ def test_a_symbol_without_a_tape_is_not_observed(tmp_path: Path) -> None:
 # CLI and wiring
 # ---------------------------------------------------------------------------
 def test_the_default_symbols_match_the_p2_list() -> None:
-    """P2_NXT_SYMBOLS is copied from the P2 runner; this pins the two together."""
+    """P2_NXT_SYMBOLS is copied from the P2 list; this pins the two together.
+
+    The list's one definition lives in the P2 limits module (hk 8457).
+    """
     tree = ast.parse(
-        (REPO / "app/services/kis_live_p2_runner.py").read_text(encoding="utf-8")
+        (REPO / "app/services/kis_live_p2_limits.py").read_text(encoding="utf-8")
     )
     values = None
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "SYMBOLS" for t in node.targets
+            isinstance(t, ast.Name) and t.id == "P2_SYMBOLS" for t in node.targets
         ):
             values = tuple(ast.literal_eval(node.value))
     assert values == check.P2_NXT_SYMBOLS

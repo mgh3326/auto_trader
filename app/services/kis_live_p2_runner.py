@@ -13,17 +13,21 @@ from app.services import kis_p2_active
 from app.services.kis_live_p2_dispatch import GATE
 from app.services.kis_live_p2_evidence import KST, Session, session_deadlines
 from app.services.kis_live_p2_journal import (
+    P2_RUNNER_ORIGIN,
     TOSS_SESSIONS,
     PilotEvent,
     PilotJournal,
     PilotJournalBlocked,
     claim_broker,
+    claim_origin,
     group_order_events,
     payload_quantity,
 )
 from app.services.kis_live_p2_limits import (
+    P2_ENDS,
     P2_ORDER_NOTIONAL_KRW,
     P2_PRICE_CAP,
+    P2_SYMBOLS,
     p2_order_quantity,
 )
 from app.services.kis_live_p2_recovery import recover_leg
@@ -38,20 +42,9 @@ Broker = Literal["kis", "toss"]
 # The level plan market P2 selects its entry symbol from (hk 8213).
 P2_PLAN_MARKET = "kr_nxt"
 
-SYMBOLS = (
-    "005930",
-    "000270",
-    "000660",
-    "005380",
-    "012450",
-    "035420",
-    "042700",
-    "068270",
-    "105560",
-    "373220",
-)
+SYMBOLS = P2_SYMBOLS
 PRICE_CAP = P2_PRICE_CAP
-ENDS = date(2026, 12, 31)
+ENDS = P2_ENDS
 QUANTITY_RULE = f"floor({P2_ORDER_NOTIONAL_KRW} KRW / limit price), min 1 share"
 _POLL_SECONDS = 10
 _MAX_BOOK_AGE = timedelta(seconds=5)
@@ -101,8 +94,18 @@ def _book_price(
 
 
 def _open_entry(events: tuple[PilotEvent, ...]) -> tuple[PilotEvent, PilotEvent] | None:
-    claims = {event.signal_id: event for event in events if event.kind == "claim"}
-    fills = {event.signal_id: event for event in events if event.kind == "filled"}
+    # Only the runner's own entries: another origin's open entry is not ours to
+    # exit; it still blocks a new P2 buy through claim admission (hk 8457).
+    claims = {
+        event.signal_id: event
+        for event in events
+        if event.kind == "claim" and claim_origin(event.payload) == P2_RUNNER_ORIGIN
+    }
+    fills = {
+        event.signal_id: event
+        for event in events
+        if event.kind == "filled" and event.signal_id in claims
+    }
     exited = {
         claims[key].payload["entry_signal_id"]
         for key, fill in fills.items()
@@ -139,6 +142,7 @@ async def _refresh_recorded_costs(
         if (
             claim.at.date() != now.astimezone(KST).date()
             or claim_broker(claim.payload) != broker_name
+            or claim_origin(claim.payload) != P2_RUNNER_ORIGIN
         ):
             continue
         details = await adapter.recorded_fill_details(
@@ -254,6 +258,13 @@ async def run_once(
         if snapshot.pending:
             signal = snapshot.pending[0]
             events = group_order_events(snapshot.events)[signal]
+            if claim_origin(events[0].payload) != P2_RUNNER_ORIGIN:
+                # Recovery and cutoff cancel of another origin's leg are not ours.
+                return {
+                    "status": "pending_on_other_origin",
+                    "signal_id": signal,
+                    "origin": claim_origin(events[0].payload),
+                }
             if claim_broker(events[0].payload) != broker_name:
                 return {
                     "status": "pending_on_other_broker",

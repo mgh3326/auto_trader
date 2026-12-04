@@ -15,7 +15,8 @@ from app.services.kis_live_p2_resolve import (
 )
 from tests.services.brokers.kis.test_live_p2_journal import FakeDatabase
 
-NOW = datetime(2026, 11, 30, 9, 40, tzinfo=KST)
+# Inside the nxt_pre new-order window: claims are now held to it (hk 8457).
+NOW = datetime(2026, 11, 30, 8, 1, tzinfo=KST)
 CLAIM = "p2-20261130-nxt_pre-000270-buy"
 REF = "decision/2026-11-30/at-p2-000270-not-accepted"
 BUY = {
