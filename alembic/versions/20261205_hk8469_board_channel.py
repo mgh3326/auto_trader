@@ -8,6 +8,7 @@ Additive: one nullable column on ``review.order_proposals``. NULL reads as
 while a ``board`` row exists so the channel record is never silently lost.
 """
 
+# expand-contract: contract-step 8469
 from __future__ import annotations
 
 from collections.abc import Sequence
