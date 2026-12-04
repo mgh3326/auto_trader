@@ -58,12 +58,18 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(monkey
     assert grant_clauses == expected_grants
 
     forbidden = re.compile(
-        r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|EXECUTE|USAGE\s+ON\s+SEQUENCE|"
-        r"ALL\s+ON\s+(?:TABLES|SEQUENCES|FUNCTIONS)|SELECT\s+ON\s+SEQUENCE|"
+        r"\b(?:INSERT|UPDATE|DELETE|TRUNCATE|EXECUTE|"
+        r"USAGE\s+ON\s+(?:ALL\s+)?SEQUENCES?|"
+        r"ALL(?:\s+PRIVILEGES)?\s+ON\s+(?:ALL\s+)?"
+        r"(?:TABLES|SEQUENCES|FUNCTIONS)|SELECT\s+ON\s+SEQUENCE|"
         r"SELECT\s+ON\s+ALL\s+SEQUENCES)\b",
         re.IGNORECASE,
     )
     assert not forbidden.search(upgrade)
+    assert forbidden.search("GRANT ALL ON ALL TABLES IN SCHEMA public TO at_research_reader;")
+    assert forbidden.search(
+        "GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO at_research_reader;"
+    )
     revoke_clauses = set(
         re.findall(
             rf"^\s*REVOKE\s+(.+?)\s+FROM\s+{ROLE}\s*;",
