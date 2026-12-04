@@ -2259,6 +2259,11 @@ components:
           type: string
           pattern: '^[A-Za-z0-9_.:\-]+$'
           maxLength: 64
+        origin:
+          type: string
+          enum:
+          - manual
+          - orb
         venue:
           type: string
           enum:
