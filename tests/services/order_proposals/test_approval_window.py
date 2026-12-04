@@ -561,6 +561,8 @@ async def test_toss_us_regular_only_uses_broker_calendar(monkeypatch):
         return calendar
 
     monkeypatch.setattr(policy, "get_toss_market_calendar", calendar_reader)
+    # The code default (regular only); the shipped key opens pre/post (hk 8463).
+    monkeypatch.setattr(policy, "toss_live_us_approval_sessions", lambda: ("regular",))
     group = _group(
         account_mode="toss_live",
         valid_until=datetime(2026, 7, 25, tzinfo=policy._KST),

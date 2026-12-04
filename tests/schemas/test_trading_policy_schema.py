@@ -377,7 +377,7 @@ def test_shipped_config_validates():
     doc = TradingPolicyDocument.model_validate(_raw())
     assert doc.version == load_trading_policy().version
     assert doc.version == "2026-11-02.1"
-    assert policy_content_hash() == "ac5709780940"
+    assert policy_content_hash() == "5e4bb8cdb074"
     assert doc.daily_plan.add_on_estimated_loss_budget_pct == 0.5
     # verbatim seed values from the playbook policy_keys
     assert doc.thresholds["portfolio.sector_cluster_cap_pct"].value == 10
@@ -1651,6 +1651,15 @@ def test_rob_1289_preserves_all_preexisting_policy_keys_and_values():
     assert current_dump["source"].startswith(baseline_dump["source"])
     assert "ROB-1298" in current_dump["source"]
     current_dump["source"] = baseline_dump["source"]
+    # hk 8463 (2026-12-05) — the #1116 key now ships [pre, regular, post]; pin
+    # the shipped value, then normalize it to the baseline default (regular
+    # only, the code default) so the rest stays a closed equivalence.
+    shipped_window = current_dump["order_proposals"]["approval_window"]
+    assert shipped_window["toss_live_us_sessions"] == ("pre", "regular", "post")
+    assert baseline_dump["order_proposals"]["approval_window"][
+        "toss_live_us_sessions"
+    ] == ("regular",)
+    shipped_window["toss_live_us_sessions"] = ("regular",)
     del current_dump["cash_yields"]
     del current_dump["transfer_costs"]
     del baseline_dump["cash_yields"]
