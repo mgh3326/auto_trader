@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.collection_usage import record_collection_reader_hits
 from app.services.kr_session_replay.reader import decision_closes
 from app.services.level_plans.rules import (
     Bar,
@@ -186,6 +187,8 @@ async def daily_plan_bounds(
         _DAILY_PLAN_ROWS,
         {"session_date": session_date, "symbols": list(symbols)},
     )
+    if rows:
+        await record_collection_reader_hits("daily_plan_heads", kind="strategy")
     effective: dict[tuple[str, str, str | None], object] = {}
     for row in rows:  # newest seq first; the first row per key wins
         effective.setdefault(_row_key(row), row)
@@ -306,6 +309,7 @@ async def halted_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[str]:
     if not (await db.execute(_FLAGS_PRESENT)).scalar_one():
         return set()
     rows = await _rows(db, _HALTED, {"symbols": list(symbols)})
+    await record_collection_reader_hits("kr_symbol_trading_flags", kind="strategy")
     return {row.symbol for row in rows}
 
 
@@ -369,6 +373,7 @@ async def nxt_eligible_symbols(db: AsyncSession, symbols: Sequence[str]) -> set[
     if not symbols:
         return set()
     rows = await _rows(db, _NXT_ELIGIBLE, {"symbols": list(symbols)})
+    await record_collection_reader_hits("kr_symbol_universe", kind="strategy")
     return {row.symbol for row in rows}
 
 

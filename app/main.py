@@ -35,6 +35,7 @@ from app.routers import (
     benzinga_pro_ingest,
     candidate_discovery,
     candidate_scoring,
+    collection_status,
     deprecated_pages,
     execution_ledger_ingest,
     health,
@@ -276,6 +277,7 @@ def create_app() -> FastAPI:
     app.include_router(kr_swing.router)
     app.include_router(research_minutes_ingest.router)
     app.include_router(research_minutes_latest.router)
+    app.include_router(collection_status.router)
     app.include_router(research_latest_context.router)
     # hk 7464 — read-only level plans for fillwire. Always mounted; the
     # AuthMiddleware gate answers 404 (DB untouched) unless

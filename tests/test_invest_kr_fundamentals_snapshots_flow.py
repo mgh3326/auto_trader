@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._collection_registry_guard import is_collection_inventory
+
 _FLOW_PATH = (
     Path(__file__).resolve().parents[1]
     / "app"
@@ -56,6 +58,8 @@ def test_flow_is_not_registered_via_deployment_yaml() -> None:
         # Dagu proposals (hk 3848) name the script module; they are not Prefect
         # deployments and are registered only via docs/runbooks/dagu-batch1-cutover.md.
         if yf.is_relative_to(project_root / "deploy" / "dagu"):
+            continue
+        if is_collection_inventory(yf, project_root):
             continue
         if "invest_kr_fundamentals_snapshots" in yf.read_text():
             pytest.fail(
