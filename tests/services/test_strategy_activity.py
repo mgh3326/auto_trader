@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 import pytest
 from alembic.script import ScriptDirectory
 
-from app.services.strategy_activity import strategy_activity
+from app.services.strategy_activity import plan_scope, strategy_activity
 from scripts.export_market_data_schema import ROOT, offline_sql
 
 pytestmark = pytest.mark.unit
@@ -70,6 +70,43 @@ class _ReadDb:
             return _Result([])
         if "level_plan_batches" in sql and "p.state = 'watch'" in sql:
             return _Result([{"plan_id": 12, "reason_code": "price_not_reached"}])
+        if "level_plan_batches" in sql and "p.state = 'active'" in sql:
+            return _Result(
+                [
+                    {
+                        "plan_id": 31,
+                        "market": "kr",
+                        "symbol": "005930",
+                        "side": "buy",
+                        "price_lower": "70000",
+                        "quantity": "3",
+                        "market_rank": 1,
+                    }
+                ]
+                + [
+                    {"plan_id": 100 + n, "market": "kr_nxt", "market_rank": n}
+                    for n in range(1, 22)
+                ]
+            )
+        if "review.execution_intents" in sql:
+            return _Result(
+                [
+                    {
+                        "intent_id": "i-1",
+                        "account": "kis_mock",
+                        "symbol": "005930",
+                        "state": "accepted",
+                        "created_at": "2026-12-04",
+                    },
+                    {
+                        "intent_id": "i-2",
+                        "account": "toss_live",
+                        "symbol": "AAPL",
+                        "state": None,
+                        "created_at": "2026-12-03",
+                    },
+                ]
+            )
         if "SELECT MIN(latest.next_review_date)" in sql:
             return _Result([{"next_review_date": "2026-12-10"}])
         if "kis_live_p2_nxt_events" in sql or "kis_us_daymarket_pilot_events" in sql:
@@ -248,3 +285,166 @@ async def test_regular_us_activity_does_not_include_us_day_plans():
         params["markets"] for params in db.parameters if "markets" in params
     ]
     assert market_params and all(value == ["us"] for value in market_params)
+
+
+@pytest.mark.asyncio
+async def test_planned_orders_read_the_strategy_rule_version_in_the_live_batch():
+    db = _ReadDb()
+    activity = await strategy_activity(
+        db,
+        strategy_id="level_plan.v2",
+        stage="mock_running",
+        markets=["kr"],
+        history=[],
+    )
+
+    # A market cut at the per-market bound is named, and no market starves
+    # another: kr keeps its row although kr_nxt has more than the bound.
+    assert activity["sources"]["planned_orders"] == {
+        "available": True,
+        "truncated_markets": ["kr_nxt"],
+    }
+    assert activity["planned_orders"][0] == {
+        "plan_id": 31,
+        "market": "kr",
+        "symbol": "005930",
+        "side": "buy",
+        "price_lower": "70000",
+        "quantity": "3",
+    }
+    assert [row["plan_id"] for row in activity["planned_orders"][1:]] == list(
+        range(101, 121)
+    )
+    planned_sql = next(sql for sql in db.statements if "p.state = 'active'" in sql)
+    assert "p.rule_version = ANY(CAST(:rule_versions AS text[]))" in planned_sql
+    assert "PARTITION BY p.market" in planned_sql
+    assert "params ->> 'account' IS DISTINCT FROM 'kis_mock'" in planned_sql
+    assert db.parameters[db.statements.index(planned_sql)] == {
+        "markets": ["kr", "kr_nxt"],
+        "rule_versions": ["v2"],
+        "per_market_probe": 21,
+    }
+
+
+@pytest.mark.asyncio
+async def test_planned_orders_are_not_read_for_a_strategy_without_level_plans():
+    db = _ReadDb()
+    activity = await strategy_activity(
+        db,
+        strategy_id="trend-breakout",
+        stage="research",
+        markets=["kr"],
+        history=[],
+    )
+
+    assert activity["planned_orders"] == []
+    assert activity["sources"]["planned_orders"] == {"available": True}
+    assert not any("p.state = 'active'" in sql for sql in db.statements)
+
+
+@pytest.mark.asyncio
+async def test_execution_children_carry_price_unit_and_shadow_decisions_report_gap():
+    db = _ReadDb()
+    activity = await strategy_activity(
+        db,
+        strategy_id="level_plan.v1",
+        stage="live",
+        markets=["kr"],
+        history=[],
+    )
+
+    assert activity["sources"]["execution_children"] == {"available": True}
+    assert [row["price_unit"] for row in activity["execution_children"]] == [
+        "krw",
+        "usd_cents",
+    ]
+    e1_sql = next(sql for sql in db.statements if "review.execution_intents" in sql)
+    assert "WHERE i.strategy = ANY(CAST(:strategies AS text[]))" in e1_sql
+    assert db.parameters[db.statements.index(e1_sql)] == {
+        "strategies": ["level_plan.v1"]
+    }
+    assert "LEFT JOIN review.execution_child_requests c" in e1_sql
+    # Upbit v2 intents and children keep quantities in the decimal columns.
+    assert "COALESCE(i.max_quantity_decimal, i.max_quantity)" in e1_sql
+    assert "COALESCE(c.quantity_decimal, c.quantity)" in e1_sql
+    assert "LIMIT 20" in e1_sql
+    assert activity["stratrun_shadow_decisions"] == []
+    assert activity["sources"]["stratrun_shadow_decisions"] == {
+        "available": False,
+        "reason": "not_persisted",
+    }
+
+
+@pytest.mark.asyncio
+async def test_unreadable_execution_journal_is_reported_not_empty():
+    db = _ReadDb(missing={"review.execution_intents"})
+    activity = await strategy_activity(
+        db,
+        strategy_id="level_plan.v1",
+        stage="live",
+        markets=["kr"],
+        history=[],
+    )
+
+    assert activity["execution_children"] == []
+    assert activity["sources"]["execution_children"] == {
+        "available": False,
+        "reason": "RuntimeError",
+    }
+
+
+@pytest.mark.parametrize(
+    ("strategy_id", "rule_versions", "e1_strategies"),
+    [
+        # The registry fixture names the level plan rules as a whole; plans and
+        # intents carry level_plan.<rule_version> (runbook strategy-registry.md).
+        (
+            "level-plan-v1",
+            ["level-plan-v1", "level-plan-v2-rule-1"],
+            ["level_plan.level-plan-v1", "level_plan.level-plan-v2-rule-1"],
+        ),
+        (
+            "level_plan.level-plan-v2-rule-1",
+            ["level-plan-v2-rule-1"],
+            ["level_plan.level-plan-v2-rule-1"],
+        ),
+        # Paired mock arms trade the same plans under their own id (hk 8225).
+        (
+            "level_plan.v1.full_score",
+            ["level-plan-v1", "level-plan-v2-rule-1"],
+            ["level_plan.v1.full_score"],
+        ),
+        (
+            "level_plan.v1.price_only",
+            ["level-plan-v1", "level-plan-v2-rule-1"],
+            ["level_plan.v1.price_only"],
+        ),
+        ("trend-breakout", [], ["trend-breakout"]),
+    ],
+)
+def test_plan_scope_maps_registry_ids_to_plan_rule_versions(
+    strategy_id, rule_versions, e1_strategies
+):
+    assert plan_scope(strategy_id) == (rule_versions, e1_strategies)
+
+
+@pytest.mark.asyncio
+async def test_registry_fixture_reads_the_v2_rule_plans_and_intents():
+    db = _ReadDb()
+    await strategy_activity(
+        db,
+        strategy_id="level-plan-v1",
+        stage="backtest_passed",
+        markets=["kr"],
+        history=[],
+    )
+    planned_sql = next(sql for sql in db.statements if "p.state = 'active'" in sql)
+    assert (
+        "level-plan-v2-rule-1"
+        in db.parameters[db.statements.index(planned_sql)]["rule_versions"]
+    )
+    e1_sql = next(sql for sql in db.statements if "review.execution_intents" in sql)
+    assert (
+        "level_plan.level-plan-v2-rule-1"
+        in db.parameters[db.statements.index(e1_sql)]["strategies"]
+    )
