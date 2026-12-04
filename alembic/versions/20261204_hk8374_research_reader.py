@@ -365,14 +365,19 @@ def _acl(*, grant: bool) -> None:
             END IF;
             IF EXISTS (
                 SELECT 1
-                FROM pg_catalog.pg_auth_members membership
-                JOIN pg_catalog.pg_roles login ON login.oid = membership.member
-                JOIN pg_catalog.pg_roles reader ON reader.oid = membership.roleid
+                FROM pg_catalog.pg_roles login
+                JOIN pg_catalog.pg_roles parent ON parent.oid <> login.oid
+                JOIN pg_catalog.pg_roles reader ON reader.rolname = '{ROLE}'
                 WHERE login.rolname = '{LOGIN_ROLE}'
-                  AND reader.rolname <> '{ROLE}'
-                  AND (membership.inherit_option OR membership.set_option)
+                  AND login.rolcanlogin
+                  AND NOT login.rolsuper
+                  AND parent.oid <> reader.oid
+                  AND (
+                      pg_catalog.pg_has_role(login.oid, parent.oid, 'USAGE')
+                      OR pg_catalog.pg_has_role(login.oid, parent.oid, 'SET')
+                  )
             ) THEN
-                RAISE EXCEPTION '{LOGIN_ROLE} must not inherit or SET another role';
+                RAISE EXCEPTION '{LOGIN_ROLE} must not inherit or SET any role outside {ROLE}';
             END IF;
             IF NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{LOGIN_ROLE}'

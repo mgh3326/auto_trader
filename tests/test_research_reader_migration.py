@@ -47,9 +47,14 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(
     assert "pg_catalog.pg_has_role(login.oid, reader.oid, 'SET')" in upgrade_flat
     assert "membership.inherit_option OR membership.set_option" in upgrade_flat
     assert "Another role already holds research_reader_login privileges" in upgrade
-    assert "login.oid = membership.member" in upgrade_flat
-    assert "reader.rolname <> 'at_research_reader'" in upgrade_flat
-    assert "research_reader_login must not inherit or SET another role" in upgrade
+    assert "parent.oid <> login.oid" in upgrade_flat
+    assert "parent.oid <> reader.oid" in upgrade_flat
+    assert "pg_catalog.pg_has_role(login.oid, parent.oid, 'USAGE')" in upgrade_flat
+    assert "pg_catalog.pg_has_role(login.oid, parent.oid, 'SET')" in upgrade_flat
+    assert (
+        "research_reader_login must not inherit or SET any role outside at_research_reader"
+        in upgrade
+    )
     assert "pg_catalog.aclexplode(c.relacl)" in upgrade
     assert "pg_catalog.aclexplode(a.attacl)" in upgrade
     assert "pg_catalog.aclexplode(p.proacl)" in upgrade
@@ -68,7 +73,7 @@ def test_upgrade_renders_only_the_approved_select_and_schema_usage_grants(
         "GRANT USAGE ON SCHEMA"
     )
     assert upgrade_flat.index(
-        "research_reader_login must not inherit or SET another role"
+        "research_reader_login must not inherit or SET any role outside at_research_reader"
     ) < upgrade_flat.index("GRANT USAGE ON SCHEMA")
     assert upgrade_flat.index(
         "Unexpected login role already holds"
