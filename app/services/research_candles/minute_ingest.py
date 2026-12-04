@@ -524,6 +524,7 @@ async def build_targets_payload(
     scoring_top_n: int = 30,
     scoring_budget: int = 60,
     on_demand_budget: int = 5,
+    level_plans_budget: int = 20,
     request_store: RequestStore | None = None,
 ) -> dict[str, object]:
     """The read-only ``targets`` answer: ``build_targets`` + ``targets_report``.
@@ -547,6 +548,7 @@ async def build_targets_payload(
         scoring_top_n=scoring_top_n,
         scoring_budget=scoring_budget,
         on_demand_budget=on_demand_budget,
+        level_plans_budget=level_plans_budget,
         request_store=request_store,
     )
     payload = targets_report(targets)

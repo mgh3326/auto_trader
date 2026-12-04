@@ -49,6 +49,14 @@
         "tier": "fixed"
       },
       {
+        "allowance": 20,
+        "budget": 20,
+        "candidates": 0,
+        "cut": 0,
+        "selected": 0,
+        "tier": "level_plans"
+      },
+      {
         "allowance": 60,
         "budget": 60,
         "candidates": 0,

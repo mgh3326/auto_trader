@@ -1123,6 +1123,7 @@ class Settings(BaseSettings):
     SESSION_MINUTES_SCORING_TOP_N: int = 30
     SESSION_MINUTES_BUDGET_SCORING: int = 60
     SESSION_MINUTES_BUDGET_ON_DEMAND: int = Field(default=5, ge=0, le=20)
+    SESSION_MINUTES_BUDGET_LEVEL_PLANS: int = Field(default=20, ge=0)
     # hk 6554 — US 장중 승격 순서: 거래대금(USD) 하한 이상이 먼저 온다(제외가 아니라 버킷).
     # 기본값은 임시 값이며 11-25 실측 dry-run 으로 다시 확인한다.
     SESSION_MINUTES_US_MOVER_MIN_DOLLAR_VOLUME: int = 100000

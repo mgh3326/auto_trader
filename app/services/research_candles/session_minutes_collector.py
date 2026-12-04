@@ -622,6 +622,7 @@ TARGET_ORIGIN_ORDER = (
     "kis_holdings",
     "manual_holdings",
     "fixed_list",
+    "level_plans",
     "candidate_scoring",
     "intraday_movers",
     "screener_snapshot",
@@ -634,6 +635,8 @@ TARGET_ORIGIN_ORDER = (
 TIER_FIXED = "fixed"
 TIER_ORDER = (
     TIER_FIXED,
+    "on_demand",
+    "level_plans",
     "candidate_scoring",
     "intraday_movers",
     "screener_snapshot",
@@ -647,6 +650,7 @@ DEFAULT_INTRADAY_BUDGET = 40
 DEFAULT_SCREENER_BUDGET = 60
 DEFAULT_SCORING_TOP_N = 30
 DEFAULT_SCORING_BUDGET = 60
+DEFAULT_LEVEL_PLANS_BUDGET = 20
 #: hk 6554: US movers below this dollar volume rank after the ones at or above it
 #: (a bucket, not an exclusion). A default, to be re-checked on real dry-run data.
 DEFAULT_US_MOVER_DOLLAR_VOLUME_FLOOR = Decimal("100000")
@@ -949,6 +953,7 @@ async def build_targets(
     scoring_top_n: int = DEFAULT_SCORING_TOP_N,
     scoring_budget: int = DEFAULT_SCORING_BUDGET,
     on_demand_budget: int = 5,
+    level_plans_budget: int = DEFAULT_LEVEL_PLANS_BUDGET,
     request_store: RequestStore | None = None,
     us_mover_dollar_volume_floor: Decimal = DEFAULT_US_MOVER_DOLLAR_VOLUME_FLOOR,
 ) -> TargetSet:
@@ -956,7 +961,9 @@ async def build_targets(
 
     1. ``fixed``: KIS + manual holdings and the fixed list. Never cut; its unused
        part of ``fixed_budget`` spills to the next tier.
-    When configured, ``on_demand`` slots follow fixed and precede scoring.
+    When configured, ``on_demand`` slots follow fixed. ``level_plans`` follows
+    on-demand and precedes scoring; it reads active rows from the latest KR/US
+    regular and NXT/day-market plan batches with an isolated budget.
     2. ``candidate_scoring``: fresh stored buy-board top N, all sell/cash-raising
        rows and the current operator watchlist; ``scoring_budget``.
     3. ``intraday_movers``: today's first captures — hk 6154 for KR, ordered by
@@ -1003,6 +1010,12 @@ async def build_targets(
         errors.append({"origin": "manual_holdings", "error_class": type(exc).__name__})
 
     found["fixed_list"] = parse_symbol_list(market, fixed_symbols_raw)
+
+    try:
+        found["level_plans"] = await level_plan_symbols(session, market)
+    except Exception as exc:  # noqa: BLE001 - other origins still count
+        await session.rollback()
+        errors.append({"origin": "level_plans", "error_class": type(exc).__name__})
 
     scoring_symbols: list[str] = []
     scoring_reason: str | None = None
@@ -1146,6 +1159,12 @@ async def build_targets(
     specs.extend(
         [
             TierSpec(
+                "level_plans",
+                found.get("level_plans", []),
+                budget=level_plans_budget,
+                spill=False,
+            ),
+            TierSpec(
                 "candidate_scoring",
                 found.get("candidate_scoring", []),
                 budget=scoring_budget,
@@ -1243,6 +1262,25 @@ async def build_targets(
             symbol for symbol in demand_symbols if symbol not in demand_selected
         ],
     )
+
+
+async def level_plan_symbols(session: AsyncSession, market: Market) -> list[str]:
+    """Read active symbols from the latest level-plan batches for this market."""
+    from app.services.level_plans.service import read_current_v2
+
+    plan_markets = ("kr", "kr_nxt") if market == "kr" else ("us", "us_day")
+    symbols: set[str] = set()
+    for plan_market in plan_markets:
+        current = await read_current_v2(session, plan_market, state="active")
+        if current is None:
+            continue
+        for plan in current.get("plans", ()):
+            if not isinstance(plan, Mapping) or plan.get("state") != "active":
+                continue
+            symbol = normalize_symbol(market, plan.get("symbol"))
+            if symbol:
+                symbols.add(symbol)
+    return sorted(symbols)
 
 
 async def candidate_scoring_symbols(
