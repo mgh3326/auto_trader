@@ -153,7 +153,7 @@ async def test_toss_passes_broker_fill_time():
         tax=None,
         fee_total=Decimal("0"),
         settlement_date=None,
-        raw_order={"execution": {"filledAt": at.isoformat()}},
+        raw_order={"orderId": "order", "execution": {"filledAt": at.isoformat()}},
         reason="filled",
     )
     source = SimpleNamespace(evidence_for=AsyncMock(return_value=evidence))
