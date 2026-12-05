@@ -11,7 +11,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, false, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +30,10 @@ KIS_MOCK_SCALPING_SCOPE = "kis_mock_scalping"
 
 class DuplicateOrderIntent(Exception):
     """Raised when (account_scope, idempotency_key) is already reserved."""
+
+    def __init__(self, *args: object, reservation_id: int | None = None) -> None:
+        super().__init__(*args)
+        self.reservation_id = reservation_id
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,38 @@ class OrderSendIntentService:
         await self._db.commit()
         return rid
 
+    async def reserve_board_mock(
+        self, *, idempotency_key: str, symbol: str, side: str
+    ) -> int:
+        """Reserve a board mock send or identify the locked conflicting row."""
+        scope = "kis_mock"
+        stmt = insert(OrderSendIntent).values(
+            account_scope=scope,
+            idempotency_key=idempotency_key,
+            symbol=symbol,
+            side=side,
+        )
+        # PostgreSQL locks the conflicting row even when the UPDATE's WHERE is
+        # false. This permits an identity read in the same transaction without
+        # updating the reservation or letting a concurrent release replace it.
+        row_id = await self._db.scalar(
+            stmt.on_conflict_do_update(
+                constraint="uq_order_send_intent_scope_key",
+                set_={"id": OrderSendIntent.id},
+                where=false(),
+            ).returning(OrderSendIntent.id)
+        )
+        if row_id is None:
+            conflict_id = await self.reservation_id(
+                account_scope=scope, idempotency_key=idempotency_key
+            )
+            await self._db.rollback()
+            raise DuplicateOrderIntent(
+                "board mock order intent already reserved", reservation_id=conflict_id
+            )
+        await self._db.commit()
+        return row_id
+
     async def release(
         self,
         *,
@@ -157,6 +194,17 @@ class OrderSendIntentService:
             )
         )
         return [k for (k,) in rows.all()]
+
+    async def reservation_id(
+        self, *, account_scope: str, idempotency_key: str
+    ) -> int | None:
+        """Read the current reservation instance without taking ownership."""
+        return await self._db.scalar(
+            select(OrderSendIntent.id).where(
+                OrderSendIntent.account_scope == account_scope,
+                OrderSendIntent.idempotency_key == idempotency_key,
+            )
+        )
 
     async def existing_keys(
         self, *, account_scope: str, idempotency_keys: list[str]

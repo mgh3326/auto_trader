@@ -899,6 +899,7 @@ async def place_kiwoom_mock_order(
     deps: KiwoomMockPlaceDeps | None = None,
     sleeve_id: int | None = None,
     sleeve_rung_id: int | None = None,
+    ledger_reason: str | None = None,
 ) -> dict[str, Any]:
     """Place one KRX-only Kiwoom mock order (the single shared sequence).
 
@@ -1029,6 +1030,7 @@ async def place_kiwoom_mock_order(
         "trading_day": trading_day,
         "rung": rung,
         "pre_send_hook": pre_send_hook,
+        "ledger_reason": ledger_reason,
         "binding": binding,
     }
     if dry_run:
@@ -1063,6 +1065,7 @@ async def _kr_after_signal(
     rung: int | str | None,
     pre_send_hook: Callable[[], Awaitable[None]] | None,
     binding: Any,
+    ledger_reason: str | None,
 ) -> dict[str, Any]:
     """KR place from the preflight on; a confirmed call runs it under the lock."""
     # ONE request-scoped client shared across preflight + POST (ROB-893 v2).
@@ -1198,6 +1201,8 @@ async def _kr_after_signal(
         "price": price_int,
         "trading_day": trading_day,
     }
+    if ledger_reason is not None:
+        ledger_kwargs["reason"] = ledger_reason
 
     async def _post() -> dict[str, Any]:
         if side == "buy":
@@ -1658,6 +1663,7 @@ async def place_kiwoom_mock_us_order(
     operation: str = US_PLACE_OPERATION,
     sleeve_id: int | None = None,
     sleeve_rung_id: int | None = None,
+    ledger_reason: str | None = None,
 ) -> dict[str, Any]:
     """Place one Kiwoom US mock order through the shared sequence.
 
@@ -1793,6 +1799,7 @@ async def place_kiwoom_mock_us_order(
         "trading_day": trading_day,
         "rung": rung,
         "pre_send_hook": pre_send_hook,
+        "ledger_reason": ledger_reason,
         "binding": binding,
     }
     if dry_run:
@@ -1828,6 +1835,7 @@ async def _us_after_signal(
     rung: int | str | None,
     pre_send_hook: Callable[[], Awaitable[None]] | None,
     binding: Any,
+    ledger_reason: str | None,
 ) -> dict[str, Any]:
     """US place from the client on; a confirmed call runs it under the lock."""
     try:
@@ -1918,6 +1926,8 @@ async def _us_after_signal(
         "trading_day": trading_day,
         "order_type": order_type,
     }
+    if ledger_reason is not None:
+        ledger_kwargs["reason"] = ledger_reason
 
     async def _post() -> dict[str, Any]:
         kwargs = {

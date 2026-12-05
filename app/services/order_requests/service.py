@@ -451,7 +451,7 @@ async def _create_mock(
         )
         # The claim is durable before the broker sees anything.
         await db.commit()
-        outcome, detail = await send()
+        outcome, detail = await _replay_duplicate(deps, command, *await send())
         await _record_result(deps, command.request_id, "mock_send", outcome, detail)
     return _response(
         request_id=command.request_id,
@@ -466,6 +466,33 @@ async def _create_mock(
         detail=detail,
         replayed=False,
     )
+
+
+async def _replay_duplicate(
+    deps: Deps, command: CreateCommand, outcome: str, detail: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """A KIS mock duplicate sent nothing: answer with the first send's stored
+    outcome. Unknown (in flight, another surface, a failed read) stays
+    ``uncertain`` and is never sent again."""
+    intent_id = detail.get(mock_paths.DUPLICATE_INTENT_ID)
+    if type(intent_id) is not int:
+        return outcome, detail
+    try:
+        async with deps.sessions() as db:
+            owner = await deps.store.read_intent_owner(
+                db, account=command.account, intent_id=intent_id
+            )
+    except Exception as exc:  # noqa: BLE001 - an unread owner is unknown
+        logger.warning("order request duplicate lookup: %s", type(exc).__name__)
+        return outcome, detail
+    if owner is None:
+        return outcome, detail
+    first = {
+        name: value
+        for name, value in owner.detail.items()
+        if name not in {mock_paths.RESERVED_INTENT_KEY, mock_paths.RESERVED_INTENT_ID}
+    }
+    return owner.outcome, {**first, **detail, "replayed_from": owner.request_id}
 
 
 async def _record_result(

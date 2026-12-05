@@ -282,6 +282,44 @@ async def place_outcomes_for_idempotency_keys(
     return list((await session.execute(stmt)).all())
 
 
+PLACE_EVIDENCE_LEDGER = "review.kiwoom_mock_order_ledger"
+
+
+async def place_evidence_for_order_request(
+    session: AsyncSession,
+    *,
+    account_mode: str,
+    ledger_id: int | None,
+    reason: str | None,
+) -> list[Any]:
+    """Read the place row by the recorded row ID or the ledger's request binding."""
+    if ledger_id is not None:
+        match = KiwoomMockOrderLedger.id == ledger_id
+    elif reason is not None:
+        match = KiwoomMockOrderLedger.reason == reason
+    else:
+        return []
+    stmt = (
+        select(
+            KiwoomMockOrderLedger.id,
+            KiwoomMockOrderLedger.client_order_id,
+            KiwoomMockOrderLedger.status,
+            KiwoomMockOrderLedger.lifecycle_state,
+            KiwoomMockOrderLedger.broker_order_id,
+            KiwoomMockOrderLedger.filled_qty,
+            KiwoomMockOrderLedger.trading_day,
+        )
+        .where(
+            KiwoomMockOrderLedger.broker == "kiwoom",
+            KiwoomMockOrderLedger.account_mode == account_mode,
+            KiwoomMockOrderLedger.operation_kind == "place",
+            match,
+        )
+        .order_by(KiwoomMockOrderLedger.id)
+    )
+    return list((await session.execute(stmt)).all())
+
+
 async def place_rows_by_ids(
     session: AsyncSession, *, account_mode: str, ledger_ids: list[int]
 ) -> list[Any]:
