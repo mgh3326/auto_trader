@@ -2218,7 +2218,13 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   그러면 `buy_limit - atr`·`support - atr/2`·`support - atr` 이 0 이하가 된다. 그 값은 호가 단위가
   없으므로 `risk_too_wide`(손절·무효화) 또는 `zone_empty`(매수 지정가)로 `watch` 한다(예외 없음).
   생산자는 한 종목의 규칙 계산이 예외를 내도 그 종목만 `watch`·`plan_computation_failed` 로 기록하고
-  같은 시장의 나머지 종목은 계속 만든다. 예외 클래스는 로그에만 남고 행에는 저장하지 않는다.
+  같은 시장의 나머지 종목은 계속 만든다. 실패 종목은 배치 `warnings` 에
+  `plan_computation_failed`, `params.plan_computation_failures` 에 닫힌 사유와 종목 목록을 남기며,
+  CLI는 종목 실패가 있으면 종료 코드 1을 반환한다. 실패 종목이 전체 계획의 과반이면 `--commit` 은
+  그 시장의 배치를 `not_stored` 로 보고하고 저장하지 않는다. 예외 클래스는 로그에만 남고 행에는
+  저장하지 않는다. sell-board(held) 기호에서 `plan_held` 가 예외를 내면 결과는 `v2.derive_reduce_watch`
+  를 가진 `side=reduce` watch 행이며 `inputs.held` 에 `decision=watch` 와
+  `reason=plan_computation_failed` 를 남긴다.
 - **읽기 API**: `GET /trading/api/level-plans?market=kr|kr_nxt|us|us_day|upbit|binance[&state=active|
   watch][&symbol=…]` 은 최신 배치 하나와 그 행들을 준다. `LEVEL_PLANS_ENABLED` 가 정확히 `true` 일
   때만 열리고(아니면 DB 접근 전 404), 토큰 미설정은 403·불일치는 401 이며 세션 쿠키는 대체가 아니다
