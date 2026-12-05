@@ -50,7 +50,9 @@ async def _bindings(
         return {}
     rows = (
         await db.scalars(
-            select(OrderProposal).where(OrderProposal.proposal_id.in_(proposal_ids))
+            select(OrderProposal)
+            .where(OrderProposal.proposal_id.in_(proposal_ids))
+            .execution_options(populate_existing=True)
         )
     ).all()
     return {str(row.proposal_id): row for row in rows}
@@ -74,6 +76,11 @@ def _binding_fields(group: OrderProposal | None) -> dict[str, Any]:
         "target_broker_order_id": group.target_broker_order_id,
         "target_order_snapshot": source_asof.get("target_order_snapshot"),
     }
+
+
+def _board_supports(group: OrderProposal | None) -> bool:
+    # Historical proposals have NULL action, which means place.
+    return group is not None and group.action in (None, "place")
 
 
 def binding_refusal(
@@ -101,17 +108,20 @@ async def list_pending(
 ) -> dict[str, Any]:
     _no_store(response)
     inbox = await TraderApprovalInboxService(db, now=now_kst()).list_inbox()
-    groups = await _bindings(db, [uuid.UUID(item.proposal_id) for item in inbox.items])
+    place_items = [item for item in inbox.items if item.action == "place"]
+    groups = await _bindings(db, [uuid.UUID(item.proposal_id) for item in place_items])
+    items = [
+        {
+            **item.model_dump(mode="json"),
+            **_binding_fields(groups[item.proposal_id]),
+        }
+        for item in place_items
+        if _board_supports(groups.get(item.proposal_id))
+    ]
     return {
         "as_of": inbox.as_of.isoformat(),
-        "count": inbox.count,
-        "items": [
-            {
-                **item.model_dump(mode="json"),
-                **_binding_fields(groups.get(item.proposal_id)),
-            }
-            for item in inbox.items
-        ],
+        "count": len(items),
+        "items": items,
     }
 
 
@@ -123,14 +133,17 @@ async def get_one(
 ) -> dict[str, Any]:
     _no_store(response)
     detail = await TraderApprovalInboxService(db, now=now_kst()).get_item(proposal_id)
-    if detail is None:
+    if detail is None or detail.item.action != "place":
         raise HTTPException(status_code=404, detail="proposal_not_found")
     groups = await _bindings(db, [proposal_id])
+    group = groups.get(str(proposal_id))
+    if not _board_supports(group):
+        raise HTTPException(status_code=404, detail="proposal_not_found")
     return {
         "as_of": detail.as_of.isoformat(),
         "item": {
             **detail.item.model_dump(mode="json"),
-            **_binding_fields(groups.get(str(proposal_id))),
+            **_binding_fields(group),
         },
     }
 
@@ -144,11 +157,21 @@ async def _execute(
     db: AsyncSession,
 ) -> dict[str, Any]:
     group = (await _bindings(db, [proposal_id])).get(str(proposal_id))
-    refusal = binding_refusal(group, nonce=body.nonce, approval_hash=body.approval_hash)
+    if group is not None and not _board_supports(group):
+        refusal = "board_action_unsupported"
+    elif action == "loss-cut-confirm" and not body.confirmation_token:
+        refusal = "confirmation_token_required"
+    else:
+        refusal = binding_refusal(
+            group, nonce=body.nonce, approval_hash=body.approval_hash
+        )
     # Release the read transaction before the core opens its own sessions.
     await db.rollback()
     if refusal is not None:
-        status_code = 404 if refusal == "proposal_not_found" else 409
+        status_code = {
+            "proposal_not_found": 404,
+            "confirmation_token_required": 400,
+        }.get(refusal, 409)
         raise HTTPException(status_code=status_code, detail={"error": refusal})
     return await telegram_callback.handle_web_approval(
         proposal_id,
@@ -205,10 +228,6 @@ async def loss_cut_confirm(
     operator_email: Annotated[str, Header(alias="X-Operator-Email")],
 ) -> dict[str, Any]:
     _no_store(response)
-    if not body.confirmation_token:
-        raise HTTPException(
-            status_code=400, detail={"error": "confirmation_token_required"}
-        )
     return await _execute(
         proposal_id=proposal_id,
         action="loss-cut-confirm",

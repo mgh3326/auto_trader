@@ -35,10 +35,10 @@ class _Scalars:
 
 class FakeDb:
     def __init__(self, group):
-        self.group = group
+        self.groups = group if isinstance(group, list) else [group]
 
     async def scalars(self, stmt):
-        return _Scalars([self.group] if self.group is not None else [])
+        return _Scalars([group for group in self.groups if group is not None])
 
     async def rollback(self):
         pass
@@ -51,6 +51,7 @@ def _group(**overrides):
         "approval_nonce_used_at": None,
         "approval_dispatch_membership_digest": "digest-1",
         "approval_channel": "board",
+        "action": "place",
         "exit_intent": None,
         "target_broker_order_id": None,
         "source_asof": {},
@@ -165,9 +166,12 @@ async def test_session_cookie_does_not_substitute(configured, core):
     assert response.status_code == 401 and opened == []
 
 
-async def test_approve_reaches_shared_core_once_and_replay_is_refused(configured, core):
+@pytest.mark.parametrize("proposal_action", ["place", None])
+async def test_approve_reaches_shared_core_once_and_replay_is_refused(
+    configured, core, proposal_action
+):
     calls, state = core
-    group = state["group"] = _group()
+    group = state["group"] = _group(action=proposal_action)
     db = FakeDb(group)
 
     first, _ = await call(db, "POST", f"/{PID}/approve", headers=HEADERS, json=BODY)
@@ -281,36 +285,149 @@ async def test_router_passes_the_reviewed_binding_to_the_core(configured, core):
     assert calls[0]["expected_binding"] == ("n1", "digest-1")
 
 
-def test_board_headers_are_filtered_from_the_access_log():
+def test_board_headers_are_filtered_from_the_access_logs():
     from pathlib import Path
 
-    access_log = Path("Caddyfile").read_text().split("# Access logs for this site")[1]
-    filters = access_log.split("format filter {", 1)[1].split("}", 1)[0]
-    assert "request>headers>X-Order-Approval-Token delete" in filters
-    assert "request>headers>X-Operator-Email delete" in filters
+    sections = Path("Caddyfile").read_text().split("format filter {")
+    assert len(sections) == 3  # global and site access logs
+    for section in sections[1:]:
+        filters = section.split("}", 1)[0]
+        assert "request>headers>X-Order-Approval-Token delete" in filters
+        assert "request>headers>X-Operator-Email delete" in filters
 
 
-async def test_get_one_shows_the_cancel_or_replace_target(
-    configured, core, monkeypatch
-):
-    from types import SimpleNamespace as NS
-
-    snapshot = {"broker_order_id": "B-1", "limit_price": "100", "remaining": "3"}
-    group = _group(
-        target_broker_order_id="B-1",
-        source_asof={"target_order_snapshot": snapshot},
+def _item(group):
+    action = group.action or "place"
+    return SimpleNamespace(
+        proposal_id=str(group.proposal_id),
+        action=action,
+        model_dump=lambda mode: {
+            "proposal_id": str(group.proposal_id),
+            "action": action,
+        },
     )
+
+
+async def test_pending_excludes_cancel_replace_and_counts_only_places(
+    configured, monkeypatch
+):
+    groups = [
+        _group(proposal_id=uuid.UUID(int=index), action=action)
+        for index, action in enumerate(("place", None, "cancel", "replace"), start=1)
+    ]
+
+    class _Inbox:
+        def __init__(self, db, *, now):
+            pass
+
+        async def list_inbox(self):
+            items = [_item(group) for group in groups]
+            return SimpleNamespace(
+                as_of=datetime(2026, 12, 5, tzinfo=UTC), count=4, items=items
+            )
+
+    monkeypatch.setattr(order_approvals_board, "TraderApprovalInboxService", _Inbox)
+    response, _ = await call(FakeDb(groups), "GET", "/pending", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["count"] == 2
+    assert [item["proposal_id"] for item in response.json()["items"]] == [
+        str(groups[0].proposal_id),
+        str(groups[1].proposal_id),
+    ]
+
+
+@pytest.mark.parametrize("action", ["cancel", "replace"])
+async def test_get_one_hides_cancel_and_replace(configured, monkeypatch, action):
+    group = _group(action=action)
 
     class _Inbox:
         def __init__(self, db, *, now):
             pass
 
         async def get_item(self, proposal_id):
-            item = NS(model_dump=lambda mode: {"proposal_id": str(PID)})
-            return NS(as_of=datetime(2026, 12, 5, tzinfo=UTC), item=item)
+            return SimpleNamespace(
+                as_of=datetime(2026, 12, 5, tzinfo=UTC), item=_item(group)
+            )
 
     monkeypatch.setattr(order_approvals_board, "TraderApprovalInboxService", _Inbox)
     response, _ = await call(FakeDb(group), "GET", f"/{PID}", headers=HEADERS)
-    item = response.json()["item"]
-    assert item["target_broker_order_id"] == "B-1"
-    assert item["target_order_snapshot"] == snapshot
+    assert response.status_code == 404
+    assert response.json()["detail"] == "proposal_not_found"
+
+
+@pytest.mark.parametrize("action", ["place", None])
+async def test_get_one_keeps_place_and_legacy_null_action(
+    configured, monkeypatch, action
+):
+    group = _group(action=action)
+
+    class _Inbox:
+        def __init__(self, db, *, now):
+            pass
+
+        async def get_item(self, proposal_id):
+            return SimpleNamespace(
+                as_of=datetime(2026, 12, 5, tzinfo=UTC), item=_item(group)
+            )
+
+    monkeypatch.setattr(order_approvals_board, "TraderApprovalInboxService", _Inbox)
+    response, _ = await call(FakeDb(group), "GET", f"/{PID}", headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["item"]["action"] == "place"
+    assert response.json()["item"]["nonce"] == "n1"
+
+
+@pytest.mark.parametrize("current_action", ["cancel", "replace", "missing"])
+@pytest.mark.parametrize("path", ["/pending", f"/{PID}"])
+async def test_get_hides_a_missing_or_changed_proposal(
+    configured, monkeypatch, current_action, path
+):
+    previously_read = _group(action="place")
+    current = None if current_action == "missing" else _group(action=current_action)
+
+    class _Inbox:
+        def __init__(self, db, *, now):
+            pass
+
+        async def list_inbox(self):
+            return SimpleNamespace(
+                as_of=datetime(2026, 12, 5, tzinfo=UTC),
+                count=1,
+                items=[_item(previously_read)],
+            )
+
+        async def get_item(self, proposal_id):
+            return SimpleNamespace(
+                as_of=datetime(2026, 12, 5, tzinfo=UTC), item=_item(previously_read)
+            )
+
+    monkeypatch.setattr(order_approvals_board, "TraderApprovalInboxService", _Inbox)
+    response, _ = await call(FakeDb(current), "GET", path, headers=HEADERS)
+    if path == "/pending":
+        assert response.status_code == 200
+        assert response.json()["items"] == []
+        assert response.json()["count"] == 0
+    else:
+        assert response.status_code == 404
+
+
+@pytest.mark.parametrize("proposal_action", ["cancel", "replace"])
+@pytest.mark.parametrize("route_action", ["approve", "deny", "loss-cut-confirm"])
+@pytest.mark.parametrize("include_confirmation", [True, False])
+async def test_post_refuses_cancel_and_replace_before_shared_core(
+    configured, core, proposal_action, route_action, include_confirmation
+):
+    calls, state = core
+    group = state["group"] = _group(action=proposal_action)
+    before = vars(group).copy()
+    body = {
+        **BODY,
+        **({"confirmation_token": "c" * 32} if include_confirmation else {}),
+    }
+    response, _ = await call(
+        FakeDb(group), "POST", f"/{PID}/{route_action}", headers=HEADERS, json=body
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"error": "board_action_unsupported"}
+    assert vars(group) == before
+    assert calls == []
