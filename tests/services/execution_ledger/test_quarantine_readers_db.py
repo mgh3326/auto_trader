@@ -1222,3 +1222,33 @@ async def test_p2_fill_details_exclude_quarantined_execution(
     assert await details() == {}
     _drop_filter(monkeypatch, execution_ledger_model)
     assert "fill_time" in await details()
+
+
+async def test_candidate_outcome_fills_drop_the_quarantined_phantom(
+    db_session, seed, monkeypatch
+) -> None:
+    """hk 8468: a quarantined accept notice never fills a candidate's order."""
+    from app.services.candidate_outcomes import readers as outcome_readers
+    from app.services.candidate_outcomes import records as outcome_records
+
+    scenario = await seed.scenario()
+    key = outcome_records.order_key(
+        broker="kis",
+        account_mode="live",
+        symbol=scenario.symbol,
+        side=scenario.phantom_side,
+        currency="KRW",
+        order_no=scenario.phantom_order_no,
+        sent_at=TODAY_MORNING,
+    )
+
+    async def filled() -> bool:
+        found = await outcome_readers.read_ledger_fills(db_session, {key}, NOW)
+        await db_session.rollback()
+        return key in found
+
+    assert await filled()
+    await _quarantine(db_session, scenario)
+    assert not await filled()
+    _drop_filter(monkeypatch, outcome_readers)
+    assert await filled()

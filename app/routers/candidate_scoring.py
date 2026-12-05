@@ -23,6 +23,8 @@ from app.schemas.candidate_scoring import (
     RunPage,
     SymbolDetail,
 )
+from app.services.candidate_outcomes.models import CandidateReport
+from app.services.candidate_outcomes.report import read_candidate_report
 from app.services.candidate_scoring.attempts import (
     candidates_with_status,
     read_scoring_status,
@@ -41,8 +43,6 @@ from app.services.level_plans.outcomes import (
     MAX_PAGE_SIZE,
     OutcomeCohortTooLarge,
     OutcomeMarket,
-    OutcomeReport,
-    read_outcomes,
 )
 from app.services.level_plans.service import read_as_of, read_derived_for_run
 from app.services.retro_v1.envelope import RetroReadError, read_snapshot
@@ -87,7 +87,8 @@ async def get_plan_outcomes(
     evaluated_at: datetime | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
     offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
-) -> OutcomeReport:
+    candidate_offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+) -> CandidateReport:
     if start_date is not None and end_date is not None and start_date > end_date:
         raise HTTPException(422, "from must be on or before to")
     if batch_id is not None and evaluated_at is None:
@@ -98,7 +99,7 @@ async def get_plan_outcomes(
         raise HTTPException(422, "evaluated_at must be a past instant with a timezone")
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await read_outcomes(
+        return await read_candidate_report(
             db,
             market,
             start_date=start_date,
@@ -108,6 +109,7 @@ async def get_plan_outcomes(
             evaluated_at=evaluated_at,
             limit=limit,
             offset=offset,
+            candidate_offset=candidate_offset,
         )
     except OutcomeCohortTooLarge as exc:
         raise HTTPException(422, str(exc)) from None

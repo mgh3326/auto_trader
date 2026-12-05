@@ -1,4 +1,4 @@
-"""Print level-plan outcomes and rank aggregates as JSON."""
+"""Print level-plan outcomes, rank aggregates and candidate outcomes as JSON."""
 
 import argparse
 import asyncio
@@ -8,11 +8,11 @@ from uuid import UUID
 
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
+from app.services.candidate_outcomes.report import read_candidate_report
 from app.services.level_plans.outcomes import (
     MAX_COHORT_PLANS,
     OutcomeCohortTooLarge,
     OutcomeMarket,
-    read_outcomes,
 )
 
 
@@ -20,7 +20,7 @@ async def _run(args: argparse.Namespace) -> None:
     from app.core.db import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
-        report = await read_outcomes(
+        report = await read_candidate_report(
             db,
             args.market,
             start_date=args.start_date,
@@ -29,6 +29,7 @@ async def _run(args: argparse.Namespace) -> None:
             batch_id=args.batch_id,
             evaluated_at=args.evaluated_at,
             limit=MAX_COHORT_PLANS,
+            all_candidates=True,
         )
     print(report.model_dump_json(indent=2))
 
