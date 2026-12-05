@@ -9,7 +9,7 @@ guards in the trigger stay unchanged.
 from alembic import op
 
 revision = "20261205_hk8499_watchlist_no_cap"
-down_revision = "20261205_hk8471_order_requests"
+down_revision = "20261205_hk8497_accumulation"
 branch_labels = None
 depends_on = None
 
