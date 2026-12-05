@@ -704,6 +704,70 @@ async def _exit_handoff_card_refusal(session: Any, group: Any) -> str | None:
     )
 
 
+#: hk 8469 — proposals on this channel publish their binding server-side.
+BOARD_APPROVAL_CHANNEL = "board"
+
+
+async def _is_board_channel(
+    proposal_id: uuid.UUID, *, service_factory: ServiceFactory
+) -> bool:
+    async with service_factory() as session:
+        group, _rungs = await OrderProposalsService(session).get_proposal(proposal_id)
+        return getattr(group, "approval_channel", None) == BOARD_APPROVAL_CHANNEL
+
+
+async def _publish_board_binding(
+    *,
+    session: AsyncSession,
+    service: OrderProposalsService,
+    proposal_id: uuid.UUID,
+    attempt_id: uuid.UUID,
+    binding: DispatchBinding,
+    payload_chars: int,
+    window: ApprovalWindowDecision,
+    not_evaluated_reason: AutoApproveNotEvaluatedReason | None,
+) -> TelegramDispatchResult:
+    """Publish the approval binding for the board; no Telegram message.
+
+    The binding (nonce, card kind, membership digest, valid_until) is the
+    same one a Telegram card carries. It is published on the server-local
+    ``web`` dispatch channel so the shared web/board approval core accepts it.
+    """
+    await service.start_approval_dispatch(
+        proposal_id,
+        attempt_id=attempt_id,
+        binding=binding,
+        now=window.observed_at,
+        payload_chars=payload_chars,
+        context_message_count=0,
+        channel="web",
+    )
+    if not_evaluated_reason is not None:
+        await service.record_auto_approve_not_evaluated(
+            proposal_id,
+            reason=not_evaluated_reason,
+        )
+    await service.finish_web_approval_dispatch(
+        proposal_id,
+        attempt_id=attempt_id,
+        now=window.observed_at,
+        approval_window_policy_stamp=window.policy_stamp,
+        approval_window_day_expiry=(
+            window.evidence.day_expiry if window.evidence is not None else None
+        ),
+    )
+    await session.commit()
+    return TelegramDispatchResult(
+        state=ApprovalDispatchState.SENT_CURRENT,
+        message_id=None,
+        status_code=None,
+        error_code=None,
+        error_classification=None,
+        payload_chars=payload_chars,
+        failure_code=None,
+    )
+
+
 async def send_proposal_for_approval(
     proposal_id: uuid.UUID,
     *,
@@ -724,7 +788,9 @@ async def send_proposal_for_approval(
     typed dispatch failure without minting a nonce.
     """
     allowlist = settings.order_proposals_telegram_chat_allowlist
-    if not allowlist:
+    if not allowlist and not await _is_board_channel(
+        proposal_id, service_factory=service_factory
+    ):
         publication = ApprovalPublication.failed(
             payload_chars=0,
             failure_code="telegram_allowlist_empty",
@@ -735,7 +801,7 @@ async def send_proposal_for_approval(
             now=now,
             service_factory=service_factory,
         )
-    chat_id = allowlist[0]
+    chat_id = allowlist[0] if allowlist else ""
     attempt_id = uuid.uuid4()
 
     async with service_factory() as session:
@@ -886,6 +952,17 @@ async def send_proposal_for_approval(
             await session.commit()
             return send_window
 
+        if getattr(group, "approval_channel", None) == BOARD_APPROVAL_CHANNEL:
+            return await _publish_board_binding(
+                session=session,
+                service=service,
+                proposal_id=proposal_id,
+                attempt_id=attempt_id,
+                binding=binding,
+                payload_chars=messages.payload_chars,
+                window=send_window,
+                not_evaluated_reason=not_evaluated_reason,
+            )
         await service.start_approval_dispatch(
             proposal_id,
             attempt_id=attempt_id,

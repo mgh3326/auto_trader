@@ -1398,3 +1398,10 @@ whether it actually got submitted, filled, or rejected. For Toss use targeted
 confirmed partial/fill/cancel evidence through `record_fill_evidence` and
 retries terminal-row projection drift. Pending/unknown evidence never infers a
 terminal proposal state.
+
+## 보드 승인 채널 (hk 8469)
+
+- 제안을 보드에서 승인하려면 생성 시 `approval_channel="board"` 를 주거나 `ORDER_PROPOSALS_DEFAULT_APPROVAL_CHANNEL=board` 로 기본값을 바꾼다. `board` 제안은 Telegram 카드 없이 승인 바인딩만 게시된다.
+- 보드 라우트 `/trading/api/order-approvals/` 는 `ORDER_APPROVAL_BOARD_ENABLED=true`, 다른 토큰과 다른 `ORDER_APPROVAL_BOARD_TOKEN`, `ORDER_APPROVAL_OPERATOR_EMAILS` 가 모두 있어야 열린다(기본 off, 켜기는 운영자). 요청 헤더는 `X-Order-Approval-Token` 과 `X-Operator-Email` 하나.
+- 승인 흐름: `GET /pending` → 행의 `nonce`·`approval_hash` 를 `POST /{id}/approve|deny` 본문에 그대로 보낸다. 손절은 `approve` 응답의 `confirmation_token` 을 받고, `GET /{id}` 로 새 `nonce`·`approval_hash` 를 읽어 `POST /{id}/loss-cut-confirm` 을 보낸다. 409 `nonce_used`/`binding_stale` 은 다시 GET 해서 현재 바인딩을 확인한다.
+- 승인 주체 기록: `approved_by_subject = board:<email>`.

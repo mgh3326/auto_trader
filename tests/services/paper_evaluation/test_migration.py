@@ -233,6 +233,16 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 await connection.execute(
                     text(f"ALTER TABLE {table} DROP COLUMN IF EXISTS {column}")
                 )
+            # hk 8469 approval channel is post-boundary metadata; let its
+            # migration add the column and CHECK.
+            await connection.execute(
+                text(
+                    "ALTER TABLE review.order_proposals "
+                    "DROP CONSTRAINT IF EXISTS "
+                    "ck_order_proposals_order_proposals_approval_channel, "
+                    "DROP COLUMN IF EXISTS approval_channel"
+                )
+            )
             # hk 4178 is newer than the stamped boundary. Remove the current
             # metadata objects so the migration creates and tests both of them.
             await connection.execute(

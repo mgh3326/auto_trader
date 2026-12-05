@@ -289,6 +289,15 @@ async def scratch_database() -> AsyncIterator[str]:
                 # them here; drop them so the upgrade chain exercises their DDL.
                 await connection.execute(text("DROP TABLE public.toss_ai_signal_news"))
                 await connection.execute(text("DROP TABLE public.toss_ai_signals"))
+                # hk 8469 approval channel is post-boundary metadata.
+                await connection.execute(
+                    text(
+                        "ALTER TABLE review.order_proposals "
+                        "DROP CONSTRAINT IF EXISTS "
+                        "ck_order_proposals_order_proposals_approval_channel, "
+                        "DROP COLUMN IF EXISTS approval_channel"
+                    )
+                )
                 # hk 6784 fee fields are post-parent columns materialized by
                 # current metadata; let the migration add them during replay.
                 await connection.execute(

@@ -89,6 +89,10 @@ class OrderProposal(Base):
             "approved_by_channel IS NULL OR approved_by_channel IN ('telegram','web')",
             name="order_proposals_approved_by_channel",
         ),
+        CheckConstraint(
+            "approval_channel IS NULL OR approval_channel IN ('telegram','board')",
+            name="order_proposals_approval_channel",
+        ),
         Index("ix_order_proposals_root", "root_proposal_id"),
         Index("ix_order_proposals_state", "lifecycle_state"),
         Index("ix_order_proposals_symbol", "symbol"),
@@ -183,6 +187,8 @@ class OrderProposal(Base):
     approval_dispatch_payload_chars: Mapped[int | None] = mapped_column(BigInteger)
     approval_dispatch_card_kind: Mapped[str | None] = mapped_column(Text)
     approval_dispatch_channel: Mapped[str | None] = mapped_column(Text)
+    # hk 8469: where the human card is published. NULL reads as "telegram".
+    approval_channel: Mapped[str | None] = mapped_column(Text)
     approval_dispatch_scope_hash: Mapped[str | None] = mapped_column(Text)
     approval_dispatch_evidence_hash: Mapped[str | None] = mapped_column(Text)
     approval_dispatch_membership_revision: Mapped[int | None] = mapped_column(Integer)

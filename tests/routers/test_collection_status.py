@@ -26,10 +26,9 @@ NOW = datetime(2026, 12, 4, 1, tzinfo=UTC)
 def test_collection_status_token_is_filtered_from_public_access_log():
     config = Path("Caddyfile").read_text()
     access_log = config.split("# Access logs for this site", 1)[1]
-    assert re.search(
-        rf"format filter \{{\s+wrap json\s+request>headers>{HEADER} delete\s+\}}",
-        access_log,
-    )
+    filters = access_log.split("format filter {", 1)[1].split("}", 1)[0]
+    assert "wrap json" in filters
+    assert re.search(rf"request>headers>{HEADER} delete", filters)
 
 
 def test_collection_registry_matches_inventory():
