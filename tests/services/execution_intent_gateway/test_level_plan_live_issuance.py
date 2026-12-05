@@ -72,7 +72,9 @@ LIVE_REFUSALS = frozenset(
         "strategy_not_live",
         "strategy_unavailable",
         "kis_live_disabled",
-        # hk 8459: a live NXT row the P2 journal could never admit
+        # hk 8459: a live NXT row no path could send
+        "kis_live_nxt_disabled",
+        "pilot_killed",
         "pilot_envelope_refused",
         "pilot_order_terms_refused",
     }
@@ -108,6 +110,12 @@ class FakeLive:
 
     async def nxt_eligible(self, symbol: str, *, now: Any) -> bool:
         return True
+
+    def nxt_send_enabled(self) -> bool:
+        return True
+
+    async def pilot_killed(self, *, now: Any) -> bool:
+        return False
 
     async def settled(self, roots: Sequence[str]) -> Mapping[str, LiveSettled]:
         return {

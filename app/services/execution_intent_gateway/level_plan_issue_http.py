@@ -21,9 +21,9 @@ version check, the call into :func:`issue_level_plan_intents` and the answer.
   id, that day's close). A holiday or an already closed session is
   ``refused / session_closed`` or ``calendar_unknown``: nothing is issued. A live
   ``kr_nxt`` buy row (hk 8459) expires at the end of its own NXT session (08:50 or
-  20:00 KST) on that day instead, and is refused with the P2 journal's codes
-  (``pilot_envelope_refused``, ``pilot_order_terms_refused``) when it could never
-  claim.
+  20:00 KST) on that day instead, and is refused with closed codes
+  (``kis_live_nxt_disabled``, ``pilot_killed``, ``pilot_envelope_refused``,
+  ``pilot_order_terms_refused``) when no path could send it.
 * **The account is the server's.** The body cannot name one. The account is chosen
   from the stored plan row: a row whose ``account_type`` is ``live`` is issued for
   ``kis_live`` (hk 8352, when the route carries live dependencies) or, when its

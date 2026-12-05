@@ -16,7 +16,7 @@ import pytest
 
 from app.schemas.execution_intent import LiveKisLevelPlanIntentV3
 from app.services.execution_intent_gateway import kis_live_forwarder as live
-from app.services.execution_intent_gateway import kis_live_nxt
+from app.services.execution_intent_gateway import kis_live_nxt, live_authority
 from app.services.execution_intent_gateway.level_plan_issuer import (
     NXT_MARKET,
     NXT_SESSIONS,
@@ -34,6 +34,10 @@ from app.services.execution_intent_gateway.level_plan_source import SqlLiveFacts
 from app.services.execution_intent_gateway.live_authority import (
     KIS_LIVE_ENABLED_ENV,
     KIS_LIVE_NXT_ENABLED_ENV,
+)
+from app.services.execution_intent_gateway.store import (
+    IntentNotStorable,
+    SqlAlchemyGatewayStore,
 )
 from app.services.kis_live_p2_dispatch import GATE as P2_GATE
 from app.services.kis_live_p2_journal import (
@@ -66,6 +70,9 @@ from tests.services.execution_intent_gateway.test_kis_live_nxt import (
 )
 from tests.services.execution_intent_gateway.test_level_plan_live_issuance import (
     FakeLive,
+)
+from tests.services.execution_intent_gateway.test_live_kis_schema import (
+    FakeStoreSession,
 )
 
 pytestmark = pytest.mark.unit
@@ -102,14 +109,38 @@ def nxt_row(nxt: str = "nxt_pre", **overrides: Any) -> Any:
     return plan_row(**values)
 
 
-class Eligibility(FakeLive):
-    """FakeLive whose NXT eligibility answer is set by the test."""
+BOTH_ON = {KIS_LIVE_NXT_ENABLED_ENV: "true", P2_GATE: "true"}
 
-    def __init__(self, *, eligible: Any = True, unreadable: bool = False) -> None:
+
+class Eligibility(FakeLive):
+    """FakeLive whose NXT answers are set by the test. The send switches are read by
+    the real :class:`SqlLiveFacts` from ``switches``.
+    """
+
+    def __init__(
+        self,
+        *,
+        eligible: Any = True,
+        unreadable: bool = False,
+        switches: dict[str, str] | None = None,
+        killed: Any = False,
+        journal_down: bool = False,
+    ) -> None:
         super().__init__()
         self.eligible = eligible
         self.unreadable = unreadable
+        self.switches = dict(BOTH_ON if switches is None else switches)
+        self.killed = killed
+        self.journal_down = journal_down
         self.eligibility_reads: list[tuple[str, datetime]] = []
+
+    def nxt_send_enabled(self) -> bool:
+        return SqlLiveFacts(_ReadOnly, environment=self.switches).nxt_send_enabled()
+
+    async def pilot_killed(self, *, now: datetime) -> bool:
+        if self.journal_down:
+            raise RuntimeError("journal down")
+        return self.killed
 
     async def nxt_eligible(self, symbol: str, *, now: datetime) -> bool:
         self.eligibility_reads.append((symbol, now))
@@ -323,6 +354,128 @@ async def test_a_symbol_that_is_not_proven_nxt_eligible_is_refused(
     assert refused.code == "pilot_envelope_refused"
     assert refused.detail == {"reason": reason}
     assert [cash.reads for cash in world.cash_reads] == [0]
+
+
+# --- nothing is held while no path can send it (PR #3006 review) --------------------
+
+_SWITCHES_OFF = [
+    {},
+    {KIS_LIVE_NXT_ENABLED_ENV: "true"},
+    {P2_GATE: "true"},
+    {KIS_LIVE_NXT_ENABLED_ENV: "true", P2_GATE: "TRUE"},
+    {KIS_LIVE_NXT_ENABLED_ENV: "1", P2_GATE: "true"},
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switches", _SWITCHES_OFF)
+async def test_r4808793393_an_nxt_send_switch_off_stores_and_funds_nothing(
+    switches: dict[str, str],
+) -> None:
+    world = World(facts=Eligibility(switches=switches))
+    refused = await world.refused(kst("2026-12-02", "07:00:00"))
+    assert refused.code == "kis_live_nxt_disabled"
+    assert [cash.reads for cash in world.cash_reads] == [0]
+    assert world.facts.eligibility_reads == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switches", _SWITCHES_OFF)
+async def test_r4808800129_the_store_holds_no_nxt_intent_without_both_switches(
+    switches: dict[str, str],
+) -> None:
+    built = (await World().issue(kst("2026-12-02", "07:00:00"))).intent
+
+    def no_database() -> Any:
+        raise AssertionError("a disabled NXT switch reached the database")
+
+    store = SqlAlchemyGatewayStore(
+        no_database, environment={KIS_LIVE_ENABLED_ENV: "true", **switches}
+    )
+    with pytest.raises(IntentNotStorable, match="kis_live_nxt_disabled"):
+        await store.store_intent(built, now=kst("2026-12-02", "07:00:00"))
+    # The issuer says the store's refusal as its own closed answer.
+    world = World()
+    world.writer.store_intent = store.store_intent  # type: ignore[method-assign]
+    assert (await world.refused(kst("2026-12-02", "07:00:00"))).code == (
+        "kis_live_nxt_disabled"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [KIS_LIVE_NXT_ENABLED_ENV, P2_GATE])
+async def test_r4808800129_a_switch_turned_off_during_the_insert_commits_nothing(
+    switch: str,
+) -> None:
+    built = (await World().issue(kst("2026-12-02", "07:00:00"))).intent
+    environment = {KIS_LIVE_ENABLED_ENV: "true", **BOTH_ON}
+
+    class TurnsOff(FakeStoreSession):
+        async def execute(self, statement: Any, params: Any = None) -> Any:
+            if str(statement).startswith("INSERT INTO review.execution_intents"):
+                environment[switch] = "false"
+            return await super().execute(statement, params)
+
+    db = TurnsOff(built, "live")
+    store = SqlAlchemyGatewayStore(lambda: db, environment=environment)  # type: ignore[arg-type,return-value]
+    with pytest.raises(IntentNotStorable, match="kis_live_nxt_disabled"):
+        await store.store_intent(built, now=kst("2026-12-02", "07:00:00"))
+    assert db.inserted and not db.committed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("facts", "code", "detail"),
+    [
+        (Eligibility(killed=True), "pilot_killed", {}),
+        (
+            Eligibility(journal_down=True),
+            "pilot_envelope_refused",
+            {"reason": "pilot_journal_unreadable"},
+        ),
+    ],
+)
+async def test_r4808800129_a_killed_or_unreadable_p2_journal_issues_nothing(
+    facts: Eligibility, code: str, detail: dict[str, str]
+) -> None:
+    world = World(facts=facts)
+    refused = await world.refused(kst("2026-12-02", "07:00:00"))
+    assert (refused.code, dict(refused.detail)) == (code, detail)
+    assert [cash.reads for cash in world.cash_reads] == [0]
+
+
+class _JournalDb:
+    def __init__(self, rows: list[tuple[str, str, datetime, dict]]) -> None:
+        self.rows = rows
+
+    async def __aenter__(self) -> _JournalDb:
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+    def begin(self) -> _JournalDb:
+        return self
+
+    async def execute(self, statement: Any, params: Any = None) -> list[Any]:
+        sql = str(statement)
+        if "FROM review.kis_live_p2_nxt_events" in sql:
+            return list(self.rows)
+        assert sql.startswith(("SET TRANSACTION", "SELECT pg_advisory_xact_lock"))
+        return []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("killed", [True, False])
+async def test_the_kill_read_is_the_p2_journals_own(killed: bool) -> None:
+    now = kst("2026-12-02", "07:00:00")
+    rows = [("", "kill", now, {})] if killed else []
+    facts = SqlLiveFacts(lambda: _JournalDb(rows))  # type: ignore[arg-type,return-value]
+    assert await facts.pilot_killed(now=now) is killed
+
+
+def test_the_p2_switch_name_is_one_name() -> None:
+    assert live_authority.P2_NXT_ENABLED_ENV == P2_GATE == kis_live_nxt.P2_GATE
 
 
 # --- the P2 quantity rule -----------------------------------------------------------

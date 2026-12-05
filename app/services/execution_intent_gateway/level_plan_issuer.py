@@ -43,8 +43,10 @@ issue day (08:50, 20:00; the trading day is the XKRX calendar's), and the P2
 envelope the shared journal applies at the send edge is applied here first: the fixed
 symbol list, the end date and the new-order window (``check_envelope``), the stored
 NXT eligibility the P2 runner reads, and exactly ``p2_order_quantity(limit)`` shares.
-An intent no claim could ever accept is refused before anything is stored. NXT reduce
-rows are not issued: E1 may sell only its own open P2 entry (D4).
+An intent no claim could ever accept is refused before anything is stored, and so is
+every NXT intent while either default-off NXT send switch is off or the P2 journal is
+killed: it could not be sent, and its cash would stay held. NXT reduce rows are not
+issued: E1 may sell only its own open P2 entry (D4).
 
 **Reduce rows (hk 8063).** A held symbol's ``reduce`` row (hk 8003/8024: a limit sell
 with a take-profit target leg and a protective stop leg) is issued as a *sell* intent
@@ -290,9 +292,14 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         # bound (1,500 USD = 150,000 cents): floor(cap / limit) whole shares, one
         # share only when the limit is at or below the cap.
         "stage_one_cap_exceeded",
-        # hk 8459 (kis_live NXT): the P2 shared journal's own closed answers, said
-        # before anything is stored. ``pilot_envelope_refused``: outside the fixed P2
-        # symbols, past the P2 end date, no claim window left, or not NXT eligible.
+        # hk 8459 (kis_live NXT): no path could send the intent, so nothing is stored
+        # or funded: a default-off NXT send switch is off (``kis_live_nxt_disabled``),
+        # or the P2 journal holds its permanent kill (``pilot_killed``).
+        "kis_live_nxt_disabled",
+        "pilot_killed",
+        # hk 8459: the P2 shared journal's other closed answers, said before anything
+        # is stored. ``pilot_envelope_refused``: outside the fixed P2 symbols, past
+        # the P2 end date, no claim window left, or not NXT eligible.
         # ``pilot_order_terms_refused``: no order of exactly p2_order_quantity(limit)
         # shares is possible (the limit is above the P2 price cap, or less of the plan
         # is left than the P2 quantity).
@@ -305,13 +312,18 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
 def _not_storable(exc: IntentNotStorable) -> LevelPlanRefused:
     """The store's closed refusal of an intent, as the issuer's own closed answer.
 
-    The store speaks in the gateway's refusal words; the two it can say for a live
-    intent (the E1 live gate is off, the registry does not show the strategy live)
-    are issuer codes already. Anything else (an expiry outside the window) is an
-    invalid intent. Nothing was stored in any case.
+    The store speaks in the gateway's refusal words; the ones it can say for a live
+    intent (a live or NXT send switch is off, the registry does not show the strategy
+    live) are issuer codes already. Anything else (an expiry outside the window) is
+    an invalid intent. Nothing was stored in any case.
     """
     reason = str(exc)
-    if reason in ("kis_live_disabled", "toss_live_us_disabled", "strategy_not_live"):
+    if reason in (
+        "kis_live_disabled",
+        "kis_live_nxt_disabled",
+        "toss_live_us_disabled",
+        "strategy_not_live",
+    ):
         return LevelPlanRefused(reason)
     return LevelPlanRefused("intent_invalid", {"reason": reason})
 
@@ -723,6 +735,26 @@ def nxt_session_end(session: str, day: date) -> datetime:
 
     noon = datetime.combine(day, time(12), _KST)
     return session_deadlines(session, noon).closes.astimezone(UTC)
+
+
+async def _check_nxt_sendable(live: LiveFacts | None, *, now: datetime) -> None:
+    """No NXT intent while no path could send it (it would only hold live cash).
+
+    Both default-off NXT send switches must be on (the forwarder refuses every NXT
+    send otherwise), and the P2 pilot must not be killed: a kill is permanent, so no
+    claim could pass again. An unreadable journal is not an open one.
+    """
+    if live is None or live.nxt_send_enabled() is not True:
+        raise LevelPlanRefused("kis_live_nxt_disabled")
+    try:
+        killed = await live.pilot_killed(now=now)
+    except Exception as exc:  # noqa: BLE001 - unreadable is not open
+        logger.warning("p2 journal read failed: %s", type(exc).__name__)
+        raise LevelPlanRefused(
+            "pilot_envelope_refused", {"reason": "pilot_journal_unreadable"}
+        ) from exc
+    if killed is not False:
+        raise LevelPlanRefused("pilot_killed")
 
 
 def check_p2_envelope(
@@ -1238,6 +1270,14 @@ class LiveFacts(Protocol):
         suspended, with a fresh flag (the P2 runner's rule)."""
         ...
 
+    def nxt_send_enabled(self) -> bool:
+        """hk 8459: both default-off NXT send switches are on."""
+        ...
+
+    async def pilot_killed(self, *, now: datetime) -> bool:
+        """hk 8459: the P2 journal holds its ``kill`` event."""
+        ...
+
 
 class TossFacts(Protocol):
     """hk 8354: what a ``toss_live`` issue reads besides the plan and the journal."""
@@ -1656,6 +1696,7 @@ async def _prepare(
         # hk 8459: an intent the shared P2 journal could never admit is refused
         # before anything else is read and before it is stored.
         assert parsed_buy is not None
+        await _check_nxt_sendable(live, now=now)
         check_p2_envelope(row, now=now, expires_at=min(parsed_buy.valid_until, close))
         await _check_nxt_eligible(live, row.symbol, now=now)
 

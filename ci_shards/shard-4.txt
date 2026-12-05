@@ -219,6 +219,8 @@ tests/services/execution_intent_gateway/test_intent_schema.py
 tests/services/execution_intent_gateway/test_kis_live_forwarder.py
 tests/services/execution_intent_gateway/test_kis_live_nxt.py
 tests/services/execution_intent_gateway/test_kis_live_transport_context.py
+tests/services/execution_intent_gateway/test_level_plan_issuance_golden.py
+tests/services/execution_intent_gateway/test_level_plan_nxt_issuance.py
 tests/services/execution_intent_gateway/test_live_authority.py
 tests/services/execution_intent_gateway/test_live_kis_gateway.py
 tests/services/execution_intent_gateway/test_live_kis_migration.py
