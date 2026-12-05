@@ -194,3 +194,19 @@ async def test_registry_shows_latest_mock_and_live_for_requested_market(registry
                 text("DELETE FROM public.strategy_stage_events WHERE version = :v"),
                 {"v": version},
             )
+
+
+@pytest.mark.parametrize("budget", ["NaN", "Infinity"])
+async def test_watchlist_budget_check_refuses_non_finite_values(registry_db, budget):
+    """hk 8499: dropping the 3,000,000 cap must not admit NaN or Infinity."""
+    await registry_db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+    with pytest.raises(DBAPIError, match="operator_watchlist_history_budget_krw_check"):
+        await registry_db.execute(
+            text(
+                "INSERT INTO public.operator_watchlist_history "
+                "(market, symbol, budget_krw, allowed_side, actor, reason) "
+                "VALUES ('upbit', 'KRW-BTC', CAST(:b AS numeric), 'both', "
+                "'operator:test', 'non-finite budget')"
+            ),
+            {"b": budget},
+        )

@@ -20,7 +20,7 @@ def upgrade() -> None:
         ALTER TABLE public.operator_watchlist_history
             DROP CONSTRAINT operator_watchlist_history_budget_krw_check,
             ADD CONSTRAINT operator_watchlist_history_budget_krw_check
-                CHECK (budget_krw > 0)
+                CHECK (budget_krw > 0 AND budget_krw < 'Infinity')
     """)
     # expand-contract: contract-step 8499
     op.execute("""
