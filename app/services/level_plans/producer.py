@@ -30,6 +30,7 @@ from app.services.level_plans.rules import (
     PlanRequest,
     WatchlistBound,
     build_plan,
+    failed_plan,
 )
 from app.services.level_plans.vocabulary import (
     QUOTE_CURRENCY,
@@ -550,13 +551,22 @@ async def _assemble(
             strategy_live=live,
         )
         held_record: dict | None = None
-        if held is not None and symbol in held.sell_symbols:
-            held_plan = held_rules.plan_held(
-                request, _held_context(held, symbol, session)
+        try:
+            if held is not None and symbol in held.sell_symbols:
+                held_plan = held_rules.plan_held(
+                    request, _held_context(held, symbol, session)
+                )
+                plan, held_record = held_plan.plan, held_plan.record
+            else:
+                plan = build_plan(request)
+        except Exception as exc:  # noqa: BLE001 - one symbol must not abort the batch
+            # Pure rule code only: the reads above are done, so this catches a
+            # rule computation that raised. The symbol becomes a watch row with a
+            # closed reason; the other symbols of the batch are still built.
+            logger.warning(
+                "level_plans symbol %s failed: %s", symbol, type(exc).__name__
             )
-            plan, held_record = held_plan.plan, held_plan.record
-        else:
-            plan = build_plan(request)
+            plan = failed_plan(request)
         plans.append(plan)
         inputs[symbol] = _input_record(
             market=market,

@@ -433,3 +433,96 @@ def test_us_plans_need_a_live_strategy_and_us_day_does_not() -> None:
     assert plan(market="us_day").mock_only is False
     # An unlisted symbol is mock whatever the registry says.
     assert plan(strategy_live=True, mock_unlisted=True).mock_only is True
+
+
+# ---- hk 8494: a deep fall pushes the absolute ATR past the price --------------
+#
+# ``atr`` is the mean of gap-inclusive true ranges, an absolute price range. After
+# a fall to a level far below the bars that set the range, that mean can exceed
+# the buy limit or the support. The stop is then ``buy_limit - atr`` (or
+# ``support - atr / 2``) at or below zero, and ``floor_tick`` raised
+# ``ValueError: price must be a finite positive Decimal`` on it. The rule now
+# refuses such a level before a tick is placed. The bar shapes below are the
+# closed prices of ``upbit`` daily bars: flat at 100, a crash to a swing low of
+# ``bottom``, then a bounce.
+
+_UPBIT_CUT = datetime(2026, 12, 5, 0, 30, tzinfo=UTC)
+
+
+def _crash_bars(amp: int, bottom: int, close: int) -> tuple[Bar, ...]:
+    rows = [(Decimal("100.6"), Decimal("99.4"), Decimal("100"))] * 50
+    rows += [
+        (Decimal("100"), Decimal("60"), Decimal("62")),
+        (Decimal("62"), Decimal("30"), Decimal("32")),
+        (Decimal(bottom + amp), Decimal(bottom), Decimal(bottom + amp - 1)),
+        (Decimal(bottom + amp), Decimal(bottom + 1), Decimal(bottom + 2)),
+        (Decimal(bottom + amp), Decimal(bottom + 1), Decimal(bottom + 3)),
+        (Decimal(bottom + 4), Decimal(bottom + 1), Decimal(bottom + 3)),
+        (Decimal(close + 1), Decimal(close - 1), Decimal(close)),
+    ]
+    count = len(rows)
+    return tuple(
+        Bar(
+            time=_UPBIT_CUT - timedelta(days=count - index),
+            open=close_,
+            high=high,
+            low=low,
+            close=close_,
+            volume=Decimal("1"),
+        )
+        for index, (high, low, close_) in enumerate(rows)
+    )
+
+
+def _upbit_request(bars: tuple[Bar, ...]) -> PlanRequest:
+    return PlanRequest(
+        market="upbit",
+        symbol="KRW-XXX",
+        bars=bars,
+        cutoff=_UPBIT_CUT,
+        observed_at=_UPBIT_CUT,
+        expires_at=_UPBIT_CUT + timedelta(days=5),
+    )
+
+
+def test_a_stop_at_or_below_zero_after_a_deep_fall_is_risk_too_wide() -> None:
+    # On the unfixed rule this raised ValueError: buy_limit 11.7 minus atr 12.53
+    # is -0.83, and the stop argument is negative.
+    plan = rules.build_plan(_upbit_request(_crash_bars(amp=30, bottom=12, close=18)))
+
+    assert plan.state == "watch"
+    assert plan.reason_code == "risk_too_wide"
+    assert plan.stop_price is None and plan.invalidation_price is None
+    # the cause is the absolute ATR, which exceeds the support the zone sits on
+    assert plan.atr is not None and plan.support_price is not None
+    assert plan.atr > plan.support_price
+
+
+def test_a_zone_at_or_below_zero_after_a_deep_fall_is_zone_empty() -> None:
+    # On the unfixed rule this raised ValueError in the buy-limit placement: the
+    # zone argument (close - atr / 2) is negative.
+    plan = rules.build_plan(_upbit_request(_crash_bars(amp=30, bottom=3, close=6)))
+
+    assert plan.state == "watch"
+    assert plan.reason_code == "zone_empty"
+    assert plan.buy_limit_price is None
+
+
+def test_no_crash_shape_raises_and_every_refusal_is_a_closed_reason() -> None:
+    # A grid over the crash shapes: the rule either plans a valid zone or refuses
+    # with a closed watch reason. It never raises for a price it cannot place.
+    from app.services.level_plans.vocabulary import WATCH_REASONS
+
+    for amp in (20, 30, 40, 60):
+        for bottom in (3, 5, 8, 12, 14):
+            for close in (6, 8, 10, 15, 18):
+                plan = rules.build_plan(
+                    _upbit_request(_crash_bars(amp=amp, bottom=bottom, close=close))
+                )
+                if plan.state == "watch":
+                    assert plan.reason_code in WATCH_REASONS
+                else:
+                    assert plan.buy_limit_price is not None
+                    assert plan.stop_price is not None and plan.stop_price > 0
+                    assert plan.invalidation_price is not None
+                    assert plan.invalidation_price > 0

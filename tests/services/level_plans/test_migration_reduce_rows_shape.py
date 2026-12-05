@@ -57,8 +57,13 @@ def test_the_revision_follows_hk_8003_and_the_chain_stays_one_line() -> None:
 
 def test_the_codes_are_the_tail_of_the_vocabulary() -> None:
     module = _load()
-    assert tuple(module.NEW_RATIONALE_CODES) == vocabulary.RATIONALE_CODES
-    assert module.NEW_CODES == vocabulary.RATIONALE_CODES[-len(module.NEW_CODES) :]
+    # later revisions append codes, so this revision's list is a prefix
+    upto = tuple(module.NEW_RATIONALE_CODES)
+    assert upto == vocabulary.RATIONALE_CODES[: len(upto)]
+    assert (
+        module.NEW_CODES
+        == vocabulary.RATIONALE_CODES[len(module.OLD_RATIONALE_CODES) : len(upto)]
+    )
     assert (
         tuple(module.OLD_RATIONALE_CODES)
         == vocabulary.RATIONALE_CODES[: len(module.OLD_RATIONALE_CODES)]
