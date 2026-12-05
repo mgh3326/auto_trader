@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -72,15 +73,28 @@ def _upgrade(sync_conn: Any, name: str) -> None:
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _tables() -> None:
+async def _tables() -> AsyncIterator[None]:
     """The request tables are migration-owned (no ORM model): create them from
-    the migration itself, once, so the real CHECKs and triggers are under test."""
+    the migration itself, so the real CHECKs and triggers are under test.
+
+    What this fixture creates it drops again, so a later test that runs the
+    migration on the same database starts clean.
+    """
     async with engine.begin() as conn:
-        exists = (
+        created = (
             await conn.execute(text("SELECT to_regclass('review.order_requests')"))
-        ).scalar()
-        if exists is None:
+        ).scalar() is None
+        if created:
             await conn.run_sync(_upgrade, "20261205_hk8471_order_requests.py")
+    yield
+    if created:
+        async with engine.begin() as conn:
+            for statement in (
+                "DROP TABLE review.order_request_results",
+                "DROP TABLE review.order_requests",
+                "DROP FUNCTION review.reject_order_request_mutation()",
+            ):
+                await conn.execute(text(statement))
 
 
 @pytest.fixture
