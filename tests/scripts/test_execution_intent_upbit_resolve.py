@@ -8,11 +8,13 @@ from __future__ import annotations
 import ast
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from app.services.execution_intent_gateway.order_evidence import parse_order_reading
+from app.services.strategy_sleeves import account_binding
 from scripts import execution_intent_upbit_resolve as resolve
 
 pytestmark = pytest.mark.unit
@@ -52,6 +54,85 @@ async def test_a_returned_order_is_a_reading() -> None:
     )
     assert reading.executed_volume == Decimal("4.5")
     assert calls == [("uuid-1", "child-0001")]
+
+
+@pytest.mark.asyncio
+async def test_plan_resolution_requires_the_same_order_terms_and_identifier() -> None:
+    order = SimpleNamespace(
+        symbol="KRW-BTC",
+        side="buy",
+        quantity=Decimal("0.01"),
+        limit_price=Decimal("100000000"),
+    )
+    detail = {
+        **ORDER,
+        "market": "KRW-BTC",
+        "side": "bid",
+        "volume": "0.01",
+        "price": "100000000",
+        "identifier": "child-0001",
+        "executed_volume": "0.01",
+    }
+    reader, _ = _reader(detail)
+    reading, problem = await resolve._reading(
+        reader, None, "child-0001", plan_order=order
+    )
+    assert problem is None and reading is not None
+    for change in ({"market": "KRW-ETH"}, {"volume": "0.02"}, {"identifier": None}):
+        reader, _ = _reader({**detail, **change})
+        reading, problem = await resolve._reading(
+            reader, None, "child-0001", plan_order=order
+        )
+        assert reading is None and problem == "order_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_plan_resolution_does_not_read_a_different_configured_account(
+    monkeypatch,
+):
+    order = SimpleNamespace(
+        is_shadow=False,
+        resolved=False,
+        child_id=1,
+        idempotency_key="lps:one",
+        symbol="KRW-BTC",
+        state="uncertain",
+        order_uuid=None,
+    )
+
+    class Result:
+        def all(self):
+            return [("intent", "upbit:upbit:approved")]
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def scalars(self, statement):
+            return SimpleNamespace(all=lambda: [])
+
+        async def execute(self, statement):
+            return Result()
+
+        async def rollback(self):
+            return None
+
+    async def orders(session, intent_id):
+        return [order]
+
+    reader, calls = _reader(None)
+    monkeypatch.setattr(resolve, "load_child_orders_for_intent", orders)
+    monkeypatch.setattr(
+        account_binding, "configured_upbit_account_ref", lambda: "upbit:upbit:other"
+    )
+    report = await resolve._resolve_orders(
+        Session, reader=reader, commit=False, now=None, ledger_writer=None
+    )
+    assert report == [{"child_id": 1, "result": "account_mismatch"}]
+    assert calls == []
 
 
 @pytest.mark.asyncio

@@ -584,7 +584,7 @@ class SqlLedgerEvidenceReader:
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
     ) -> list[dict[str, Any]]:
         """Only committed, effective ledger rows for this journal's order IDs."""
-        if intent.schema_version == 2:
+        if intent.account == "upbit_live":
             # hk 5441 (design §1.5): an upbit_live order is one uuid for life.
             # Only in-effect rows of the live Upbit account that carry a uuid
             # this intent's own children are bound to are read.
@@ -598,21 +598,28 @@ class SqlLedgerEvidenceReader:
                 upbit_fill_orders,
             )
             from app.services.strategy_sleeves.intent_orders import (
+                load_child_orders_for_intent,
                 load_intent_child_orders,
             )
             from app.services.strategy_sleeves.store import sleeve_symbol
 
-            if intent.sleeve_id is None:
+            if intent.sleeve_id is None and intent.schema_version != 3:
                 return []
             async with self._session_factory() as session:
                 await session.execute(text("SET TRANSACTION READ ONLY"))
-                own_orders = [
-                    order
-                    for order in await load_intent_child_orders(
-                        session, intent.sleeve_id
+                if intent.schema_version == 3:
+                    own_orders = await load_child_orders_for_intent(
+                        session, intent.intent_id
                     )
-                    if order.intent_id == intent.intent_id
-                ]
+                else:
+                    assert intent.sleeve_id is not None
+                    own_orders = [
+                        order
+                        for order in await load_intent_child_orders(
+                            session, intent.sleeve_id
+                        )
+                        if order.intent_id == intent.intent_id
+                    ]
                 uuids = sorted(
                     {
                         order.order_uuid

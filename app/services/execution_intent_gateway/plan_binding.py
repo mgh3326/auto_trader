@@ -303,7 +303,14 @@ class SqlPlanFacts:
                     for child in children
                     if child.action == "submit" and child.state not in NEVER_SENT_STATES
                 ]
-                settled = await upbit_settled_in_session(session, submits)
+                other_row = await session.get(ExecutionIntent, other)
+                if other_row is None:
+                    return True
+                from app.services.execution_intent_gateway.store import _intent_snapshot
+
+                settled = await upbit_settled_in_session(
+                    session, _intent_snapshot(other_row), submits
+                )
                 if any(child.idempotency_key not in settled for child in submits):
                     return True
                 continue

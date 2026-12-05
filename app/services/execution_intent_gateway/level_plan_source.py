@@ -356,10 +356,13 @@ class SqlLiveFacts:
 
 
 async def upbit_settled_in_session(
-    session: AsyncSession, children: Sequence[ChildSnapshot]
+    session: AsyncSession, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
 ) -> dict[str, Decimal]:
-    """Only final, identity-bound broker evidence can settle an Upbit submit."""
+    """Only final broker evidence agreeing with the effective ledger settles a submit."""
+    from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
     from app.models.execution_mandates import ExecutionChildOrderEvidence
+    from app.services.execution_ledger.supersede import supersede_provisional
+    from app.services.strategy_sleeves.store import sleeve_symbol
 
     submits = [child for child in children if child.action == "submit"]
     if not submits:
@@ -372,6 +375,20 @@ async def upbit_settled_in_session(
         )
     )
     by_id = {row.child_id: row for row in evidence}
+    uuids = [str(row.order_uuid) for row in by_id.values() if row.order_uuid]
+    ledger = []
+    if uuids:
+        ledger = list(
+            await session.scalars(
+                select(ExecutionLedger).where(
+                    ExecutionLedger.broker == "upbit",
+                    ExecutionLedger.account_mode == "live",
+                    ExecutionLedger.currency == "KRW",
+                    ExecutionLedger.broker_order_id.in_(uuids),
+                    execution_ledger_in_effect(),
+                )
+            )
+        )
     settled: dict[str, Decimal] = {}
     for child in submits:
         row = by_id.get(child.child_id)
@@ -393,6 +410,26 @@ async def upbit_settled_in_session(
             or filled > child.quantity_decimal
         ):
             continue
+        order_rows = [
+            item for item in ledger if str(item.broker_order_id) == order_uuid
+        ]
+        if any(
+            item.side != intent.side
+            or str(getattr(item.instrument_type, "value", item.instrument_type))
+            != "crypto"
+            or intent.symbol
+            not in {
+                sleeve_symbol(value, "crypto")
+                for value in (item.symbol, item.raw_symbol)
+                if value
+            }
+            for item in order_rows
+        ):
+            continue
+        effective, _ = supersede_provisional(order_rows)
+        total = sum((Decimal(str(item.filled_qty)) for item in effective), Decimal(0))
+        if total != filled:
+            continue
         settled[child.idempotency_key] = filled
     return settled
 
@@ -401,12 +438,12 @@ class SqlUpbitFacts(SqlLiveFacts):
     """Registry authority and final Upbit broker evidence for the issuer."""
 
     async def upbit_settled(
-        self, children: Sequence[ChildSnapshot]
+        self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
     ) -> dict[str, Decimal]:
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
             try:
-                return await upbit_settled_in_session(session, children)
+                return await upbit_settled_in_session(session, intent, children)
             finally:
                 await session.rollback()
 

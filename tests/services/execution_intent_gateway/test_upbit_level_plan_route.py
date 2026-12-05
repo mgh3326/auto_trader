@@ -84,7 +84,7 @@ class Facts:
             raise RuntimeError("registry unavailable")
         return self.state == "live"
 
-    async def upbit_settled(self, children):
+    async def upbit_settled(self, intent, children):
         return {}
 
 

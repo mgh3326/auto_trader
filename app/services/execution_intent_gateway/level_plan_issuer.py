@@ -2189,7 +2189,7 @@ async def _upbit_prior_filled(
         if not submits:
             continue
         try:
-            settled = await facts.upbit_settled(submits)
+            settled = await facts.upbit_settled(prior.intent, submits)
         except Exception as exc:  # noqa: BLE001 - missing evidence is not settlement
             raise LevelPlanRefused(
                 "prior_order_status_unknown", {"reason": "settlement_unreadable"}
@@ -2452,7 +2452,7 @@ async def _held_upbit(
             amount.to_integral_value(rounding=ROUND_CEILING)
         )
     try:
-        settled = await facts.upbit_settled(submits) if submits else {}
+        settled = await facts.upbit_settled(prior.intent, submits) if submits else {}
     except Exception as exc:  # noqa: BLE001 - a failed read cannot release cash
         raise LevelPlanRefused("prior_order_status_unknown") from exc
     unsent = 0

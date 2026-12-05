@@ -110,7 +110,10 @@ def accepts(row):
 
 
 def test_model_and_migration_use_the_same_checks():
-    assert TOSS.INTENT_ACCOUNT_BY_VERSION_SQL == INTENT_ACCOUNT_BY_VERSION_SQL
+    assert INTENT_ACCOUNT_BY_VERSION_SQL == (
+        TOSS.INTENT_ACCOUNT_BY_VERSION_SQL
+        + " OR (schema_version = 3 AND account = 'upbit_live' AND venue = 'upbit')"
+    )
     assert TOSS.INTENT_V3_WITH_LIVE_SQL == INTENT_V3_WITH_LIVE_KIS_SQL
     # hk 8219's own definition is this one with the Toss account taken back out.
     assert TOSS.INTENT_V3_WITH_LIVE_SQL.startswith(

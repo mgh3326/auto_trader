@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -22,6 +23,7 @@ from app.services.execution_intent_gateway import (
     level_plan_source,
     live_authority,
     upbit_live_forwarder,
+    upbit_store,
 )
 from app.services.execution_intent_gateway.decisions import ChildSnapshot, ChildState
 from app.services.execution_intent_gateway.level_plan_funding import CashUnknown
@@ -37,10 +39,13 @@ from app.services.execution_intent_gateway.level_plan_source import PriorIntent
 from app.services.execution_intent_gateway.plan_binding import (
     snapshot_of_upbit_level_plan,
 )
+from app.services.execution_intent_gateway.query import SqlLedgerEvidenceReader
 from app.services.execution_intent_gateway.store import (
     IntentNotStorable,
     SqlAlchemyGatewayStore,
 )
+from app.services.strategy_sleeves import intent_orders
+from app.services.strategy_sleeves.intent_orders import IntentChildOrder
 
 
 def upbit_plan_intent():
@@ -451,7 +456,7 @@ async def test_uncertain_upbit_order_keeps_rounded_up_cash_even_after_expiry():
     )
 
     class Facts:
-        async def upbit_settled(self, children):
+        async def upbit_settled(self, intent, children):
             return {}
 
     held = await _held_upbit(
@@ -459,3 +464,149 @@ async def test_uncertain_upbit_order_keeps_rounded_up_cash_even_after_expiry():
     )
     assert held.open_krw == 2
     assert held.unsent_krw == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("broker_fill", "ledger_fill", "ledger_side", "settled"),
+    [
+        ("0", None, "buy", True),
+        ("0.005", None, "buy", False),
+        ("0.005", "0.005", "buy", True),
+        ("0.005", "0.005", "sell", False),
+    ],
+)
+async def test_upbit_settlement_requires_final_broker_and_matching_ledger(
+    broker_fill, ledger_fill, ledger_side, settled
+):
+    intent = snapshot_of_upbit_level_plan(
+        UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    )
+    child = ChildSnapshot(
+        child_id=1,
+        idempotency_key="lps:proof-test",
+        request_digest="digest",
+        action="submit",
+        target_idempotency_key=None,
+        quantity=None,
+        quantity_decimal=Decimal("0.01"),
+        limit_price_krw=100_000_000,
+        state=ChildState.ACCEPTED,
+        refusal_reason=None,
+        broker_order_id="uuid-1",
+        result=None,
+        created_at=datetime(2026, 12, 5, tzinfo=UTC),
+    )
+    evidence = SimpleNamespace(
+        child_id=1,
+        order_uuid="uuid-1",
+        broker_state="done",
+        executed_volume=Decimal(broker_fill),
+    )
+    ledger = (
+        []
+        if ledger_fill is None
+        else [
+            SimpleNamespace(
+                broker="upbit",
+                account_mode="live",
+                currency="KRW",
+                broker_order_id="uuid-1",
+                instrument_type="crypto",
+                symbol="BTC",
+                raw_symbol="KRW-BTC",
+                side=ledger_side,
+                filled_qty=Decimal(ledger_fill),
+                filled_at=datetime(2026, 12, 5, tzinfo=UTC),
+                source="websocket",
+            )
+        ]
+    )
+
+    class Session:
+        def __init__(self):
+            self.rows = iter([[evidence], ledger])
+
+        async def scalars(self, statement):
+            return next(self.rows)
+
+    result = await level_plan_source.upbit_settled_in_session(
+        Session(), intent, [child]
+    )
+    assert (child.idempotency_key in result) is settled
+
+
+@pytest.mark.asyncio
+async def test_sleeveless_plan_reads_its_own_upbit_orders_and_fills(monkeypatch):
+    intent = snapshot_of_upbit_level_plan(
+        UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    )
+    when = datetime(2026, 12, 5, tzinfo=UTC)
+    order = IntentChildOrder(
+        child_id=1,
+        intent_id=intent.intent_id,
+        idempotency_key="lps:fill-test",
+        symbol=intent.symbol,
+        side="buy",
+        execution_mode="live",
+        decision_ref="level-plan:1",
+        state="accepted",
+        quantity=Decimal("0.01"),
+        limit_price=Decimal("100000000"),
+        broker_order_id="uuid-1",
+        intent_created_at=when,
+        created_at=when,
+        finished_at=when,
+    )
+    fill = SimpleNamespace(
+        id=1,
+        broker="upbit",
+        account_mode="live",
+        currency="KRW",
+        broker_order_id="uuid-1",
+        instrument_type="crypto",
+        symbol="BTC",
+        raw_symbol="KRW-BTC",
+        side="buy",
+        filled_qty=Decimal("0.005"),
+        filled_price=Decimal("100000000"),
+        filled_at=when,
+        created_at=when,
+        source="websocket",
+        quarantined_at=None,
+    )
+
+    class Rows:
+        def all(self):
+            return [fill]
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, *args):
+            return None
+
+        async def scalars(self, *args):
+            return Rows()
+
+        async def rollback(self):
+            return None
+
+    async def load(session, intent_id):
+        assert intent_id == intent.intent_id
+        return [order]
+
+    monkeypatch.setattr(intent_orders, "load_child_orders_for_intent", load)
+    monkeypatch.setattr(upbit_store, "load_child_orders_for_intent", load)
+    assert await upbit_store.UpbitGatewayStore(Session).read_intent_orders(intent) == [
+        order
+    ]
+    fills = await SqlLedgerEvidenceReader(Session).read_fills(intent, [])
+    assert fills[0]["broker_order_id"] == "uuid-1"
+    assert fills[0]["cumulative_qty"] == "0.005"
+    listed = upbit_store.intent_json(intent)
+    assert listed["level_plan"]["plan_id"] == intent.level_plan_id

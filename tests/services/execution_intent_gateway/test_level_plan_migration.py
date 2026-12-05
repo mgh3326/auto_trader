@@ -24,6 +24,7 @@ from app.models.execution_intent import (
 )
 from app.services.execution_intent_gateway.plan_binding import V3_NOT_SENT_REASONS
 from tests import _schema_bootstrap as bootstrap
+from tests.services.execution_intent_gateway.test_upbit_level_plan import _upbit_sql_row
 
 pytestmark = pytest.mark.unit
 
@@ -36,6 +37,7 @@ PREVIOUS = VERSIONS / "20261127_hk6991_intent_v3.py"
 REDUCE_MIGRATION = VERSIONS / "20261202_hk8063_level_reduce_intent.py"
 LIVE_KIS_MIGRATION = VERSIONS / "20261203_hk8219_kis_live_intent.py"
 LIVE_TOSS_MIGRATION = VERSIONS / "20261204_hk8354_toss_live_intent.py"
+LIVE_UPBIT_MIGRATION = VERSIONS / "20261205_hk8500_upbit_level_intent.py"
 
 
 def _load(path: Path, name: str) -> Any:
@@ -51,6 +53,7 @@ HK6991 = _load(PREVIOUS, "hk6991_for_hk8004_test")
 HK8063 = _load(REDUCE_MIGRATION, "hk8063_for_hk8004_test")
 HK8219 = _load(LIVE_KIS_MIGRATION, "hk8219_for_hk8004_test")
 HK8354 = _load(LIVE_TOSS_MIGRATION, "hk8354_for_hk8004_test")
+HK8500 = _load(LIVE_UPBIT_MIGRATION, "hk8500_for_hk8004_test")
 
 
 def test_the_revision_follows_the_reduce_rows_head() -> None:
@@ -385,6 +388,7 @@ def test_the_applied_replay_accepts_a_stored_level_plan_and_daily_plan_intent() 
     applied = bootstrap.installable_ddl()
     assert _first_rejection(applied, STORED_LEVEL) is None
     assert _first_rejection(applied, STORED_DAILY) is None
+    assert _first_rejection(applied, _upbit_sql_row()) is None
 
 
 def test_each_intent_check_is_installed_once_with_its_final_definition() -> None:
@@ -397,14 +401,14 @@ def test_each_intent_check_is_installed_once_with_its_final_definition() -> None
     # the other two retain the previous definitions.
     final = dict(applied)
     assert final["ck_execution_intents_schema_version"] == "schema_version IN (1, 2, 3)"
-    assert final["ck_execution_intents_v3_shape"] == HK8354.INTENT_V3_WITH_LIVE_SQL
+    assert final["ck_execution_intents_v3_shape"] == HK8500.INTENT_V3_WITH_UPBIT_SQL
     assert (
         final["ck_execution_intents_plan_columns_v3_only"]
         == HK8063.INTENT_PLAN_COLUMNS_V3_ONLY_SQL
     )
     assert (
         final["ck_execution_intents_account_by_version"]
-        == HK8354.INTENT_ACCOUNT_BY_VERSION_SQL
+        == HK8500.INTENT_ACCOUNT_BY_VERSION_SQL
     )
 
 
