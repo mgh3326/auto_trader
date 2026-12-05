@@ -469,6 +469,7 @@ tests/services/test_tradingview_ingestion.py
 tests/services/test_us_kis_kiwoom_readiness.py
 tests/services/test_us_symbol_universe_batch_lookup.py
 tests/services/test_us_upside_instrumentation.py
+tests/services/upbit_addon_arm_retro/test_rules.py
 tests/services/upbit_krw_strategy/test_exits.py
 tests/services/upbit_krw_strategy/test_selection.py
 tests/services/upbit_krw_strategy/test_signals.py
