@@ -292,12 +292,18 @@ class SqlAlchemyGatewayStore:
             SqlStrategyReader,
             check_live_strategy,
             kis_live_enabled,
+            kis_live_nxt_sendable,
             toss_live_us_enabled,
         )
 
         live_kis = isinstance(intent, LiveKisLevelPlanIntentV3)
         if live_kis and not kis_live_enabled(self._environment):
             raise IntentNotStorable(Refusal.KIS_LIVE_DISABLED.value)
+        # hk 8459: an NXT intent is also held only while both NXT send switches are
+        # on, read before and after the insert like the live switch.
+        live_nxt = live_kis and intent.venue == "nxt"
+        if live_nxt and not kis_live_nxt_sendable(self._environment):
+            raise IntentNotStorable(Refusal.KIS_LIVE_NXT_DISABLED.value)
         # hk 8354: the Toss live US switch is the same kind of gate, checked before
         # and after the insert so a switch turned off mid-write leaves nothing.
         live_toss = isinstance(intent, TossLiveLevelPlanIntentV3)
@@ -446,6 +452,8 @@ class SqlAlchemyGatewayStore:
             )
             if live_kis and not kis_live_enabled(self._environment):
                 raise IntentNotStorable(Refusal.KIS_LIVE_DISABLED.value)
+            if live_nxt and not kis_live_nxt_sendable(self._environment):
+                raise IntentNotStorable(Refusal.KIS_LIVE_NXT_DISABLED.value)
             if live_toss and not toss_live_us_enabled(self._environment):
                 raise IntentNotStorable(Refusal.TOSS_LIVE_US_DISABLED.value)
             await session.commit()
