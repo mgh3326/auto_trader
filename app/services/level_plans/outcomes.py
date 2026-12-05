@@ -1,7 +1,7 @@
 """Read-only retrospective evaluation of level plans against observed minutes."""
 
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import AsyncIterator, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -292,6 +292,13 @@ def _expected_windows(
     )
 
 
+def session_windows(
+    market: OutcomeMarket, day: date
+) -> tuple[tuple[datetime, datetime], ...] | None:
+    """Continuous-trading windows (UTC) of a local session date, ``None`` if unknown."""
+    return _expected_windows(market, day)
+
+
 def continuous_until(
     market: OutcomeMarket,
     window_start: datetime,
@@ -526,9 +533,76 @@ def _statement(market: OutcomeMarket):
     """)
 
 
-def _outcome_row(
-    first: RowMapping, bars: Iterable[Minute], market: OutcomeMarket, now: datetime
-) -> OutcomeRow:
+@dataclass(frozen=True)
+class PlanBars:
+    """One stored plan with its minutes and how far collection is proven."""
+
+    first: RowMapping
+    bars: list[Minute]
+    covered_until: datetime | None
+
+
+async def stream_plan_bars(
+    db: AsyncSession,
+    market: OutcomeMarket,
+    plan_ids: Iterable[int],
+    now: datetime,
+) -> AsyncIterator[PlanBars]:
+    """Stream the given plans' stored minutes at ``now``, one plan at a time.
+
+    The caller owns the (read-only) snapshot. Plans come in plan-id order; a
+    plan with no stored minute yields an empty list.
+    """
+    params = {
+        "plan_ids": list(plan_ids),
+        "evaluated_at": now,
+        "venue": "NTX" if market == "kr_nxt" else "KRX",
+        "segments": ["NXT_PRE", "NXT_POST"] if market == "kr_nxt" else ["KRX_REGULAR"],
+    }
+    records = await db.stream(_statement(market), params)
+    try:
+        first = None
+        bars: list[Minute] = []
+        async for record in records.mappings().yield_per(256):
+            if first is None or record.id != first.id:
+                if first is not None:
+                    yield _plan_bars(first, bars, market, now)
+                first, bars = record, []
+            if record.start is not None:
+                bars.append(
+                    Minute(
+                        record.start,
+                        record.received_at,
+                        record.low,
+                        record.high,
+                        record.close,
+                        0 if record.volume is None else record.volume,
+                    )
+                )
+        if first is not None:
+            yield _plan_bars(first, bars, market, now)
+    finally:
+        await records.close()
+
+
+def _plan_bars(
+    first: RowMapping, bars: list[Minute], market: OutcomeMarket, now: datetime
+) -> PlanBars:
+    if market == "upbit" or first.state == "watch":
+        covered_until = first.covered_until
+    else:
+        # KR and US publish no coverage receipt: continuity comes from the rows.
+        covered_until = continuous_until(
+            market,
+            first.window_start,
+            min(first.valid_until, now),
+            {bar.start for bar in bars},
+        )
+    return PlanBars(first, bars, covered_until)
+
+
+def _outcome_row(plan: PlanBars, market: OutcomeMarket, now: datetime) -> OutcomeRow:
+    first = plan.first
     levels = (
         None
         if first.state == "watch"
@@ -540,23 +614,12 @@ def _outcome_row(
             first.valid_until,
         )
     )
-    bars = list(bars)
-    if market == "upbit" or levels is None:
-        covered_until = first.covered_until
-    else:
-        # KR and US publish no coverage receipt: continuity comes from the rows.
-        covered_until = continuous_until(
-            market,
-            first.window_start,
-            min(first.valid_until, now),
-            {bar.start for bar in bars},
-        )
     result = evaluate(
         levels,
-        bars,
+        plan.bars,
         cutoff_at=first.cutoff_at,
         evaluated_at=now,
-        covered_until=covered_until,
+        covered_until=plan.covered_until,
         watch_reason=first.reason_code,
         unreconciled_close=first.unreconciled_close,
     )
@@ -591,40 +654,74 @@ async def evaluate_plan_ids(
     The caller owns the (read-only) snapshot. Returns the rows in plan-id order
     and the ids of the batches they came from.
     """
-    params = {
-        "plan_ids": list(plan_ids),
-        "evaluated_at": now,
-        "venue": "NTX" if market == "kr_nxt" else "KRX",
-        "segments": ["NXT_PRE", "NXT_POST"] if market == "kr_nxt" else ["KRX_REGULAR"],
-    }
     rows: list[OutcomeRow] = []
     batches: set[int] = set()
-    records = await db.stream(_statement(market), params)
-    try:
-        first = None
-        bars: list[Minute] = []
-        async for record in records.mappings().yield_per(256):
-            if first is None or record.id != first.id:
-                if first is not None:
-                    rows.append(_outcome_row(first, bars, market, now))
-                first, bars = record, []
-                batches.add(record.batch_id)
-            if record.start is not None:
-                bars.append(
-                    Minute(
-                        record.start,
-                        record.received_at,
-                        record.low,
-                        record.high,
-                        record.close,
-                        0 if record.volume is None else record.volume,
-                    )
-                )
-        if first is not None:
-            rows.append(_outcome_row(first, bars, market, now))
-    finally:
-        await records.close()
+    async for plan in stream_plan_bars(db, market, plan_ids, now):
+        rows.append(_outcome_row(plan, market, now))
+        batches.add(plan.first.batch_id)
     return rows, batches
+
+
+@dataclass(frozen=True)
+class Cohort:
+    """Every evaluated plan row of a cohort and the batches they came from."""
+
+    rows: list[OutcomeRow]
+    batch_ids: set[int]
+
+
+async def read_cohort(
+    db: AsyncSession,
+    market: OutcomeMarket,
+    now: datetime,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    run_id: str | None = None,
+    batch_id: int | None = None,
+) -> Cohort:
+    """The cohort's plan rows. The caller owns the read-only snapshot."""
+    plan_ids = (
+        await db.scalars(
+            _COHORT,
+            {
+                "market": market,
+                "start_date": start_date,
+                "end_date": end_date,
+                "run_id": run_id,
+                "batch_id": batch_id,
+                "evaluated_at": now,
+                "latest_only": start_date is None
+                and end_date is None
+                and run_id is None
+                and batch_id is None,
+                "cohort_probe_limit": MAX_COHORT_PLANS + 1,
+            },
+        )
+    ).all()
+    if len(plan_ids) > MAX_COHORT_PLANS:
+        raise OutcomeCohortTooLarge(
+            "At most 300 plans per report. Narrow the date or run filters."
+        )
+    if not plan_ids:
+        return Cohort([], set())
+    rows, batches = await evaluate_plan_ids(db, market, plan_ids, now)
+    return Cohort(rows, batches)
+
+
+def cohort_report(
+    cohort: Cohort, now: datetime, *, limit: int, offset: int
+) -> OutcomeReport:
+    batches = cohort.batch_ids
+    rows = cohort.rows
+    return OutcomeReport(
+        evaluated_at=now,
+        batch_id=next(iter(batches)) if len(batches) == 1 else None,
+        rows=rows[offset : offset + limit],
+        aggregate=aggregate(rows),
+        total=len(rows),
+        next_offset=offset + limit if offset + limit < len(rows) else None,
+    )
 
 
 async def read_outcomes(
@@ -648,39 +745,14 @@ async def read_outcomes(
     from app.services.retro_v1.envelope import read_snapshot
 
     now = evaluated_at if evaluated_at is not None else datetime.now(UTC)
-    run = str(run_id) if run_id is not None else None
-    rows: list[OutcomeRow] = []
-    batches: set[int] = set()
     async with read_snapshot(db):
-        plan_ids = (
-            await db.scalars(
-                _COHORT,
-                {
-                    "market": market,
-                    "start_date": start_date,
-                    "end_date": end_date,
-                    "run_id": run,
-                    "batch_id": batch_id,
-                    "evaluated_at": now,
-                    "latest_only": start_date is None
-                    and end_date is None
-                    and run is None
-                    and batch_id is None,
-                    "cohort_probe_limit": MAX_COHORT_PLANS + 1,
-                },
-            )
-        ).all()
-        if len(plan_ids) > MAX_COHORT_PLANS:
-            raise OutcomeCohortTooLarge(
-                "At most 300 plans per report. Narrow the date or run filters."
-            )
-        if plan_ids:
-            rows, batches = await evaluate_plan_ids(db, market, plan_ids, now)
-    return OutcomeReport(
-        evaluated_at=now,
-        batch_id=batches.pop() if len(batches) == 1 else None,
-        rows=rows[offset : offset + limit],
-        aggregate=aggregate(rows),
-        total=len(rows),
-        next_offset=offset + limit if offset + limit < len(rows) else None,
-    )
+        cohort = await read_cohort(
+            db,
+            market,
+            now,
+            start_date=start_date,
+            end_date=end_date,
+            run_id=None if run_id is None else str(run_id),
+            batch_id=batch_id,
+        )
+    return cohort_report(cohort, now, limit=limit, offset=offset)
