@@ -74,6 +74,7 @@ class AuthMiddleware:
     STRATEGY_REGISTRY_READ_PATH: ClassVar[str] = "/trading/api/strategy-registry/config"
     STRATEGY_LIST_PATH: ClassVar[str] = "/trading/api/strategy-registry/strategies"
     ORDER_APPROVAL_BOARD_PATH_PREFIX: ClassVar[str] = "/trading/api/order-approvals"
+    ORDER_REQUESTS_PATH_PREFIX: ClassVar[str] = "/trading/api/order-requests"
     TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
     TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
     TELEGRAM_CALLBACK_PATH_PREFIX: ClassVar[str] = "/trading/api/telegram/"
@@ -269,6 +270,18 @@ class AuthMiddleware:
         """hk 8469 board approval gate: before any database access."""
         if settings.ORDER_APPROVAL_BOARD_ENABLED is not True:
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        return AuthMiddleware._refuse_board_operator(request)
+
+    @staticmethod
+    def _refuse_order_requests(request: Request) -> JSONResponse | None:
+        """hk 8471 order request gate: before any database access."""
+        if settings.ORDER_REQUESTS_ENABLED is not True:
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        return AuthMiddleware._refuse_board_operator(request)
+
+    @staticmethod
+    def _refuse_board_operator(request: Request) -> JSONResponse | None:
+        """The board credential: its own token and one allowlisted operator."""
         expected = settings.ORDER_APPROVAL_BOARD_TOKEN
         allowed = {
             email.strip()
@@ -323,6 +336,8 @@ class AuthMiddleware:
         # overlaps a public or deprecated web prefix.
         if route_path.startswith(self.ORDER_APPROVAL_BOARD_PATH_PREFIX):
             return self._refuse_order_approval_board(request)
+        if route_path.startswith(self.ORDER_REQUESTS_PATH_PREFIX):
+            return self._refuse_order_requests(request)
         if route_path.rstrip("/") == "/trading/api/collection-status":
             if (
                 settings.COLLECTION_STATUS_ENABLED is not True

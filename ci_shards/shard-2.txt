@@ -379,6 +379,7 @@ tests/services/order_proposals/test_batch_health.py
 tests/services/order_proposals/test_buying_power.py
 tests/services/order_proposals/test_exit_handoff_card.py
 tests/services/order_proposals/test_kis_leftover_inference.py
+tests/services/order_proposals/test_order_request_db.py
 tests/services/order_proposals/test_payload.py
 tests/services/order_proposals/test_projection_evidence_resolution.py
 tests/services/order_proposals/test_rob1281_approval_card_payload.py
