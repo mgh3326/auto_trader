@@ -1,0 +1,45 @@
+{
+  "version": "upbit-addon-arm-retro/conditions-v1",
+  "source": "hk:doc request/2026-12-05/at-upbit-five-coin-add-on-and-board (frozen hypothesis table; first-tranche amounts; not an order)",
+  "decided_at": "2026-12-05T19:07:00+09:00",
+  "decision_lag_seconds": 180,
+  "coins": {
+    "KRW-BTC": {
+      "amount_krw": "176000",
+      "recovery_line": "61600000",
+      "first_zone": {"low": "61100000", "high": "61300000"},
+      "second_zone": {"low": "60000000", "high": "60300000"},
+      "day_low": "59351000"
+    },
+    "KRW-ETH": {
+      "amount_krw": "100000",
+      "recovery_line": "1920000",
+      "first_zone": {"low": "1900000", "high": "1910000"},
+      "second_zone": {"low": "1875000", "high": "1890000"},
+      "day_low": "1873000"
+    },
+    "KRW-XRP": {
+      "amount_krw": "100000",
+      "recovery_line": "1045",
+      "first_zone": {"low": "1033", "high": "1040"},
+      "second_zone": {"low": "975", "high": "990"},
+      "day_low": "932"
+    },
+    "KRW-SOL": {
+      "amount_krw": "100000",
+      "recovery_line": "78700",
+      "first_zone": {"low": "78000", "high": "78400"},
+      "second_zone": {"low": "75400", "high": "76000"},
+      "day_low": "73800",
+      "hold_off_line": "77800"
+    },
+    "KRW-LINK": {
+      "amount_krw": "80000",
+      "recovery_line": "10370",
+      "first_zone": {"low": "10300", "high": "10340"},
+      "second_zone": {"low": "9950", "high": "10050"},
+      "day_low": "9875",
+      "hold_off_line": "10270"
+    }
+  }
+}
