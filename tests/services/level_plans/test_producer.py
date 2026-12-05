@@ -1215,3 +1215,69 @@ async def test_a_symbol_with_both_buy_rows_yields_one_plan_from_the_new_entry_ro
     assert batch.inputs["005930"]["scoring_rank"] == 2
     assert batch.inputs["005930"]["scoring_score"] == "0.25"
     assert batch.inputs["000270"]["scoring_row_kind"] == "new_entry"
+
+
+async def test_one_symbols_rule_failure_keeps_the_batch_and_is_a_watch_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # hk 8494: a rule computation that raises for one symbol must not abort the
+    # market. That symbol is a watch row with a closed reason; the others are built.
+    from app.services.level_plans.vocabulary import WATCH_REASONS
+
+    async def candidates_for(db, market: str, **kwargs):
+        return ["005930", "000660"]
+
+    _patch(monkeypatch, candidates_for=candidates_for)
+    real_build_plan = producer.build_plan
+
+    def failing_for_one(request):
+        if request.symbol == "000660":
+            raise ValueError("price must be a finite positive Decimal")
+        return real_build_plan(request)
+
+    monkeypatch.setattr(producer, "build_plan", failing_for_one)
+    batch = await producer.build_market(None, "kr", top_n=20, now=NOW)
+
+    plans = {plan.symbol: plan for plan in batch.plans}
+    assert set(plans) == {"005930", "000660"}
+    assert plans["005930"].state == "active"
+    failed = plans["000660"]
+    assert failed.state == "watch"
+    assert failed.reason_code == "plan_computation_failed"
+    assert failed.reason_code in WATCH_REASONS
+    assert failed.buy_limit_price is None and failed.stop_price is None
+    assert batch.params["plan_computation_failures"] == {
+        "reason": "plan_computation_failed",
+        "symbols": ["000660"],
+    }
+    assert "plan_computation_failed" in batch.warnings
+    # the failed symbol's input record is still written for the batch
+    assert "000660" in batch.inputs
+
+
+async def test_a_held_symbol_failure_keeps_a_reduce_side_watch_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.level_plans import held as held_rules
+
+    _peak_patch(monkeypatch)
+    real_plan_held = held_rules.plan_held
+
+    def failing_held_plan(request, context):
+        if request.symbol == "068270":
+            raise ValueError("held rule failure")
+        return real_plan_held(request, context)
+
+    monkeypatch.setattr(held_rules, "plan_held", failing_held_plan)
+    batch = await producer.build_market(
+        None, "kr", top_n=20, now=NOW, scoring_run=_held_run()
+    )
+
+    plan = next(plan for plan in batch.plans if plan.symbol == "068270")
+    assert plan.state == "watch"
+    assert plan.reason_code == "plan_computation_failed"
+    assert plan.v2 is not None and plan.v2.side == "reduce"
+    assert batch.inputs["068270"]["held"] == {
+        "decision": "watch",
+        "reason": "plan_computation_failed",
+    }

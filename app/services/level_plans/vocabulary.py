@@ -140,6 +140,8 @@ RATIONALE_CODES: Final[tuple[str, ...]] = (
     "held_fully_reserved",
     "held_quantity_unknown",
     "watchlist_side_buy_only",
+    # hk 8494: one symbol's plan computation raised; the batch keeps the others.
+    "plan_computation_failed",
 )
 
 WATCH_REASONS: Final[frozenset[str]] = frozenset(
@@ -168,6 +170,7 @@ WATCH_REASONS: Final[frozenset[str]] = frozenset(
         "held_fully_reserved",
         "held_quantity_unknown",
         "watchlist_side_buy_only",
+        "plan_computation_failed",
     }
 )
 
