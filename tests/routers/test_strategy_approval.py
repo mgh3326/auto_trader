@@ -179,7 +179,7 @@ async def test_list_returns_history_and_budget(configured):
         "stage": "paused",
         "history": [{"evidence_refs": ["strategy-approval:id-1"], "metrics": {}}],
     }
-    db = FakeDb(rows=[row])
+    db = FakeDb(rows=[row], result="2100000")
     response, _ = await call(
         db,
         "GET",
@@ -192,13 +192,13 @@ async def test_list_returns_history_and_budget(configured):
             {
                 **row,
                 "budget": {
-                    "market_budget_krw": "3000000",
+                    "market_budget_krw": "2100000",
                     "default_symbol_budget_krw": "1500000",
                 },
             }
         ],
     }
-    assert db.params == [{"market": "upbit"}]
+    assert db.params == [{"market": "upbit"}, {"market": "upbit"}]
 
 
 async def test_activity_read_uses_registry_gate_and_returns_projection(

@@ -490,8 +490,9 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   기록을 추가한다. CLI의 PostgreSQL URL은 기본 `DATABASE_URL` 에서 읽고,
   `--database-url-env` 로 변수 이름을 고를 수 있다. 커밋에는 운영자 전용 DB 쓰기 권한이 필요하다.
   actor는 감사용 식별자이고 DB 권한이 쓰기 경계다. `at_app` 은 워치리스트 읽기만 허용한다.
-- 기본 종목 예산은 1,500,000 KRW, 시장 총 예산은 3,000,000 KRW다. add는 기존 종목
-  설정도 교체한다. 커밋은 시장별로 직렬화하며 활성 종목의 예산 합계를 검증한다.
+- 기본 종목 예산은 1,500,000 KRW다. 종목 예산은 0보다 커야 하며 상한은 없다. 시장 총예산
+  상한은 없다(hk 8499, decision/2026-12-05/at-upbit-accumulate-by-strategy 항목 1). add는 기존 종목
+  설정도 교체한다. 커밋은 시장별로 직렬화한다(같은 시장의 동시 쓰기는 기존처럼 직렬화된다).
   `--allowed-side buy|sell|both` 기본값은 `both` 다. 선택 가격 한계 `--max-buy-price` 와
   `--min-sell-price` 는 거래 시장의 호가 통화로 정확한 십진수다. 주식 add에
   `--one-share-price-krw` 로 최근 1주 가격(미국 주식은 환산값)을 주면 예산 초과를 경고한다.
@@ -512,7 +513,10 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
   호출자가 증거의 출처를 확인하며 DB 트리거가 승격 조건을 검증한다. 위임장·실행 게이트·예약
   활성화는 전략별 운영자 결정과 기존 Execution Intent Gateway 계약을 따른다.
 - Go runner는 `GET /trading/api/strategy-registry/config?market=kr|upbit|binance|us_day` 에서
-  `market`, `market_budget_krw`, `watchlist`, `strategies` 를 읽는다. 전략 목록은 요청 시장의
+  `market`, `market_budget_krw`, `watchlist`, `strategies` 를 읽는다. `market_budget_krw` 는
+  그 시장의 활성 종목 예산 합계(`operator_watchlist_current`)이며 정보용이고 상한이 아니다(hk 8499).
+  이전 고정값 3,000,000 은 더 이상 쓰이지 않는다. `GET /trading/api/strategy-registry/strategies?market=…` 의
+  `budget.market_budget_krw` 도 같은 활성 합계이며, `market` 을 주지 않으면 `null` 이다. 전략 목록은 요청 시장의
   최신 `mock_running`·`live` 만 반환한다. 금액과 가격은 JSON 십진 문자열이다.
   `STRATEGY_REGISTRY_READ_ENABLED=true` 와 `X-Strategy-Registry-Token` 헤더에
   `STRATEGY_REGISTRY_READ_TOKEN` 이 필요하다. 기본 off(404), 토큰 미설정 403, 토큰 오류 401이다.

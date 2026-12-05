@@ -52,7 +52,7 @@ uv run python -m scripts.strategy_registry register \
 
 - 식별자, 코드 SHA, 시장(중복 금지), 입력 목록, 예산을 검증해 계획(plan)을 출력한다.
 - **`--commit`은 아무 행도 쓰지 않는다.** 종료 코드 2, 출력에 `persisted: false`와 계획을 낸다. 이유: `strategy_stage_events`에 `backtest_pending` 단계와 `budget` 열이 없다. 결정 A(CLI만, 스키마 변경 없음)에 따른 현재 동작이다. 대기 단계와 예산 열이 필요하면 후속 추가형 마이그레이션으로 다룬다.
-- KRW 예산은 시장 총예산 3,000,000 KRW 이하여야 한다.
+- KRW 예산은 3,000,000 KRW 이하여야 한다(이 CLI의 전략 예산 상한이다). 워치리스트 종목 예산 합계와 무관하며 워치리스트 시장 총예산 상한은 없다(hk 8499).
 
 ## 출력 형식
 

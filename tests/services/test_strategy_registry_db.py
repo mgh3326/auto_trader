@@ -1,3 +1,4 @@
+from decimal import Decimal
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from uuid import uuid4
@@ -24,16 +25,17 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 @pytest_asyncio.fixture
 async def registry_db(db_session):
     def upgrade(connection):
-        path = (
-            Path(__file__).resolve().parents[2]
-            / "alembic/versions/20261130_hk7454_registry.py"
-        )
-        spec = spec_from_file_location(path.stem, path)
-        assert spec and spec.loader
-        migration = module_from_spec(spec)
-        spec.loader.exec_module(migration)
-        with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
+        for name in (
+            "20261130_hk7454_registry.py",
+            "20261205_hk8499_watchlist_no_cap.py",
+        ):
+            path = Path(__file__).resolve().parents[2] / "alembic/versions" / name
+            spec = spec_from_file_location(path.stem, path)
+            assert spec and spec.loader
+            migration = module_from_spec(spec)
+            spec.loader.exec_module(migration)
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
 
     for role in ("at_app", "at_desk_login"):
         await db_session.execute(
@@ -70,20 +72,22 @@ async def test_watchlist_revisions_budget_and_exact_wire_values(registry_db):
     await change_watchlist(
         db_session, "us_day", first, entry, actor=actor, reason="add", commit=True
     )
-    with pytest.raises(ValueError, match="exceeds"):
-        await change_watchlist(
-            db_session,
-            "us_day",
-            second,
-            WatchEntry(),
-            actor=actor,
-            reason="over budget",
-            commit=True,
-        )
+    # Summed active budgets exceed 3,000,000 KRW: there is no market total cap (hk 8499).
+    await change_watchlist(
+        db_session,
+        "us_day",
+        second,
+        WatchEntry(),
+        actor=actor,
+        reason="sum above former cap",
+        commit=True,
+    )
 
     config = await get_runner_config("us_day", db_session)
     row = next(row for row in config["watchlist"] if row["symbol"] == first)
     assert row["max_buy_price"] == "1.00000000000000001"
+    active = sum(Decimal(item["budget_krw"]) for item in config["watchlist"])
+    assert Decimal(config["market_budget_krw"]) == active == Decimal("4500000")
 
     await change_watchlist(
         db_session, "us_day", first, None, actor=actor, reason="remove", commit=True
@@ -190,3 +194,18 @@ async def test_registry_shows_latest_mock_and_live_for_requested_market(registry
                 text("DELETE FROM public.strategy_stage_events WHERE version = :v"),
                 {"v": version},
             )
+
+
+@pytest.mark.parametrize("budget", ["NaN", "Infinity"])
+async def test_watchlist_budget_check_refuses_non_finite_values(registry_db, budget):
+    """hk 8499: dropping the 3,000,000 cap must not admit NaN or Infinity."""
+    with pytest.raises(DBAPIError, match="operator_watchlist_history_budget_krw_check"):
+        await registry_db.execute(
+            text(
+                "INSERT INTO public.operator_watchlist_history "
+                "(market, symbol, budget_krw, allowed_side, actor, reason) "
+                "VALUES ('upbit', 'KRW-BTC', CAST(:b AS numeric), 'both', "
+                "'operator:test', 'non-finite budget')"
+            ),
+            {"b": budget},
+        )

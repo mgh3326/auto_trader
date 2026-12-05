@@ -29,7 +29,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.strategy_registry import (  # noqa: E402
-    MARKET_BUDGET_KRW,
     Market,
     StrategyBudget,
     StrategyEvent,
@@ -43,6 +42,9 @@ CODE_SHA_PATTERN = r"^([0-9a-f]{40}|[0-9a-f]{64})$"
 HK_KEY_PATTERN = r"^[a-z][a-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._/-]*$"
 EVIDENCE_SOURCES = ("tradingview", "at_replay")
 BUDGET_CURRENCIES = ("KRW", "USDT")
+# This CLI's own bound on one strategy's budget. It is not the watchlist
+# total, which has no cap (hk 8499).
+STRATEGY_BUDGET_MAX_KRW = Decimal("3000000")
 BACKTEST_KEYS = frozenset(
     {
         "trades",
@@ -98,8 +100,8 @@ class RegistrationPlan(BaseModel):
     def check_markets_and_budget(self):
         if len(set(self.markets)) != len(self.markets):
             raise ValueError("markets must be unique")
-        if self.budget_currency == "KRW" and self.budget > MARKET_BUDGET_KRW:
-            raise ValueError(f"budget exceeds {MARKET_BUDGET_KRW} KRW")
+        if self.budget_currency == "KRW" and self.budget > STRATEGY_BUDGET_MAX_KRW:
+            raise ValueError(f"budget exceeds {STRATEGY_BUDGET_MAX_KRW} KRW")
         return self
 
 
