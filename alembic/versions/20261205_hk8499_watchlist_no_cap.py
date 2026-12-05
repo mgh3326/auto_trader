@@ -15,12 +15,14 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # expand-contract: contract-step 8499
     op.execute("""
         ALTER TABLE public.operator_watchlist_history
             DROP CONSTRAINT operator_watchlist_history_budget_krw_check,
             ADD CONSTRAINT operator_watchlist_history_budget_krw_check
                 CHECK (budget_krw > 0)
     """)
+    # expand-contract: contract-step 8499
     op.execute("""
         CREATE OR REPLACE FUNCTION public.enforce_operator_watchlist_budget()
         RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
