@@ -220,17 +220,14 @@ def _load_migration(name: str):
     return module
 
 
-async def test_watchlist_cap_downgrade_refuses_over_cap_market_then_accepts(
-    registry_db,
-):
-    """Downgrade restores the 3,000,000 KRW market check only for compliant data (hk 8499)."""
-    db_session = registry_db
+async def _two_rows_each_within_cap(db_session):
+    """Two active rows, each at 2,000,000 KRW: the market total is 4,000,000 KRW."""
     actor = "operator:tests"
-    first = "REG" + uuid4().hex[:12].upper()
-    second = "REG" + uuid4().hex[:12].upper()
-
     await db_session.execute(text("SET LOCAL ROLE at_desk_login"))
-    for symbol in (first, second):
+    for symbol in (
+        "REG" + uuid4().hex[:12].upper(),
+        "REG" + uuid4().hex[:12].upper(),
+    ):
         await change_watchlist(
             db_session,
             "us_day",
@@ -241,28 +238,39 @@ async def test_watchlist_cap_downgrade_refuses_over_cap_market_then_accepts(
             commit=True,
         )
     await db_session.execute(text("RESET ROLE"))
+    return symbol
 
+
+def _downgrade(sync_connection) -> None:
     migration = _load_migration("20261205_hk8499_watchlist_no_cap.py")
+    with Operations.context(MigrationContext.configure(sync_connection)):
+        migration.downgrade()
+
+
+async def test_watchlist_cap_downgrade_refuses_over_cap_market(registry_db):
+    """Each row is within 3,000,000 KRW but the active market total is over it: refuse."""
+    db_session = registry_db
+    await _two_rows_each_within_cap(db_session)
     connection = await db_session.connection()
-
-    def downgrade(sync_connection):
-        with Operations.context(MigrationContext.configure(sync_connection)):
-            migration.downgrade()
-
-    # Each row is within 3,000,000 KRW, but the active market total is 4,000,000 KRW.
+    # Last statement in this test: the refused DDL leaves the transaction aborted.
     with pytest.raises(DBAPIError, match="market total"):
-        async with db_session.begin_nested():
-            await connection.run_sync(downgrade)
+        await connection.run_sync(_downgrade)
 
+
+async def test_watchlist_cap_downgrade_accepts_compliant_market_total(registry_db):
+    """Once the active total is within 3,000,000 KRW the downgrade restores the cap."""
+    db_session = registry_db
+    second = await _two_rows_each_within_cap(db_session)
     await db_session.execute(text("SET LOCAL ROLE at_desk_login"))
     await change_watchlist(
         db_session,
         "us_day",
         second,
         WatchEntry.model_validate({"budget_krw": "1000000"}),
-        actor=actor,
+        actor="operator:tests",
         reason="reduce to compliant total",
         commit=True,
     )
     await db_session.execute(text("RESET ROLE"))
-    await connection.run_sync(downgrade)
+    connection = await db_session.connection()
+    await connection.run_sync(_downgrade)
