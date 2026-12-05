@@ -353,7 +353,8 @@ def test_issue_trigger_target_uses_broker_sellable_decimal():
     assert entry["status"] == "issued", entry
     assert entry["max_quantity_decimal"] == "0.00750000"
     assert client.writer.stored[0].side == "sell"
-    assert client.position_reads == 1 and client.cash.reads == 0
+    # Holdings are read before and again after the prior-fill read.
+    assert client.position_reads == 2 and client.cash.reads == 0
 
 
 def test_issue_stop_leg_uses_the_trigger_quote_and_broker_sellable():
@@ -380,7 +381,8 @@ def test_issue_stop_leg_uses_the_trigger_quote_and_broker_sellable():
     assert entry["status"] == "issued", entry
     assert entry["max_quantity_decimal"] == "0.00750000"
     assert client.writer.stored[0].side == "sell"
-    assert client.position_reads == 1 and client.cash.reads == 0
+    # Holdings are read before and again after the prior-fill read.
+    assert client.position_reads == 2 and client.cash.reads == 0
 
 
 def test_upbit_stop_reissue_returns_first_trigger_price():
@@ -622,3 +624,36 @@ def test_cash_round_retains_holds_across_a_broker_balance_read(
     assert response.json()["intents"][0]["reason"] == "not_funded"
     assert client.writer.stored == []
     assert observations == [0, 1]
+
+
+def test_upbit_reduce_rereads_holdings_after_prior_fills():
+    client = Client(reduce_row(quantity=Decimal("0.02000000")))
+    reads = []
+
+    async def positions(symbol, position, sellable):
+        # A sibling sell filled 0.005 after the first holdings read.
+        reads.append(symbol)
+        if len(reads) == 1:
+            return Decimal("0.01000000"), Decimal("0.01000000")
+        return Decimal("0.00500000"), Decimal("0.00500000")
+
+    client.positions = positions
+    body = {
+        "delivery": "trigger",
+        "legs": [
+            {
+                "leg": "target",
+                "quote": {
+                    "session": "crypto_24h",
+                    "venue": "UPBIT",
+                    "observed_at": NOW.isoformat(),
+                    "best_bid": "110000000",
+                    "bid_depth": "0.02000000",
+                },
+            }
+        ],
+    }
+    issued = client.issue(body).json()["intents"][0]
+    assert issued["status"] == "issued"
+    assert len(reads) == 2
+    assert Decimal(issued["max_quantity_decimal"]) <= Decimal("0.00500000")

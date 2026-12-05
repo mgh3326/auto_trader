@@ -2121,6 +2121,18 @@ async def _prepare(
                 )
     if request.account == UPBIT_LIVE_ACCOUNT:
         prior_filled = await _upbit_prior_filled(live, others, row=row, reduce=reduce)
+        if reduce and resolve:
+            # Read holdings again after the prior fills: a sibling that filled
+            # between the two reads lowered the balance after the first read.
+            assert reduce_quantities is not None
+            position, again = await reduce_quantities(
+                row.symbol,
+                None if request.resolve_position else position,
+                request.sellable,
+            )
+            if position <= 0:
+                raise LevelPlanRefused("position_invalid")
+            sellable = min(sellable, check_sellable(position, again, account=account))
     elif request.account == TOSS_LIVE_ACCOUNT:
         prior_filled = await _toss_prior_filled(toss, others, row=row, reduce=reduce)
     elif request.account == LIVE_ACCOUNT:
