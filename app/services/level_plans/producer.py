@@ -14,11 +14,12 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.candidate_scoring.policy import load_policy
 from app.services.level_plans import held as held_rules
 from app.services.level_plans import mock_account as mock_rules
 from app.services.level_plans import readers, scoring, trigger_rules
@@ -169,11 +170,13 @@ async def build_market(
     """Build one market's batch. Raises ``CalendarUnavailable`` on a calendar gap.
 
     With ``scoring_run`` the candidates come from that run's boards (hk 7906);
-    without it they come from the watchlist and the screener, unchanged. A symbol
+    without it they come from the watchlist and the screener. A symbol
     of the run's sell board is a held position: it gets a reduce, hold or watch row
     from :mod:`app.services.level_plans.held`, or none when the run's holdings read
-    is not a confirmed one (hk 8024). ``long_term_theses`` maps symbols the
-    operator declared long-term to their thesis state.
+    is not a confirmed one (hk 8024). Upbit buy-only watchlist rows declare
+    accumulation when a holdings snapshot confirms the position (hk 8497).
+    ``long_term_theses`` maps symbols the operator declared long-term to their
+    thesis state.
     """
     theses = _checked_theses(long_term_theses)
     if mock_account is not None:
@@ -207,6 +210,12 @@ async def build_market(
     )
     selection: scoring.Selection | None = None
     held_inputs: HeldInputs | None = None
+    declared = {
+        symbol
+        for symbol, bound in (watchlist or {}).items()
+        if market == "upbit" and bound.allowed_side == "buy"
+    }
+    accumulation: set[str] = set()
     if scoring_run is None:
         candidates = await readers.candidates_for(
             db,
@@ -217,6 +226,11 @@ async def build_market(
             watchlist=watchlist,
             configured=configured,
         )
+        selected = declared.intersection(candidates)
+        if selected:
+            accumulation = await _screener_accumulation(
+                db, cutoff_at, selected, warnings
+            )
     else:
         # A scoring build takes its candidates from the run's boards only: the
         # watchlist first (its bounds still apply), then ranked buys, then the
@@ -254,7 +268,14 @@ async def build_market(
             selection,
             cutoff_at,
             theses,
+            read_for_accumulation=bool(declared.intersection(candidates)),
         )
+        if held_inputs.positions.usable:
+            accumulation = {
+                symbol
+                for symbol in declared
+                if held_inputs.positions.quantities.get(symbol, Decimal(0)) > 0
+            }
         if held_inputs.sell_symbols and not held_inputs.positions.usable:
             # No reduce row without a confirmed holdings read, and no empty list
             # either: the sell-board symbols are left out and the batch says why.
@@ -282,6 +303,7 @@ async def build_market(
         excluded=selection.excluded if selection is not None else {},
         held_excluded=selection.held_excluded if selection is not None else {},
         held=held_inputs,
+        accumulation=accumulation,
     )
 
 
@@ -418,11 +440,13 @@ async def _held_inputs(
     selection: scoring.Selection,
     cutoff: datetime,
     theses: Mapping[str, str],
+    *,
+    read_for_accumulation: bool,
 ) -> HeldInputs:
     sell_symbols = frozenset(
         symbol for symbol, pick in selection.picks.items() if pick.board == "sell"
     )
-    if not sell_symbols:
+    if not sell_symbols and not read_for_accumulation:
         return HeldInputs(
             scoring.HeldPositions(False, "no_sell_board_symbols"),
             readers.SellReservations(False, "not_read"),
@@ -443,11 +467,31 @@ async def _held_inputs(
     except Exception as exc:  # noqa: BLE001 - a failed read is reported, never "none"
         logger.warning("level_plans held positions failed: %s", type(exc).__name__)
         positions = scoring.HeldPositions(False, "holdings_snapshot_unread")
-    if not positions.usable:
+    if not positions.usable or not sell_symbols:
         reservations = readers.SellReservations(False, "not_read")
     else:
         reservations = await readers.sell_reservations(db, market, cutoff)
     return HeldInputs(positions, reservations, theses, sell_symbols)
+
+
+async def _screener_accumulation(
+    db: AsyncSession, cutoff: datetime, declared: set[str], warnings: list[str]
+) -> set[str]:
+    """Identify declared coins held in a complete, fresh Upbit snapshot."""
+    try:
+        max_age = timedelta(days=load_policy().holdings_stale_after_days)
+        accounts = await readers.held_accounts(db, "upbit", cutoff)
+    except Exception as exc:  # noqa: BLE001 - preserve the ordinary screener build
+        logger.warning("level_plans held positions failed: %s", type(exc).__name__)
+        warnings.append("holdings_read_failed")
+        return set()
+    return {
+        symbol
+        for account in accounts
+        if account.complete and cutoff - max_age <= account.observed_at <= cutoff
+        for symbol in declared.intersection(account.quantities)
+        if account.quantities[symbol] > 0
+    }
 
 
 async def _assemble(
@@ -468,6 +512,7 @@ async def _assemble(
     excluded: dict[str, str] | None = None,
     held_excluded: dict[str, str] | None = None,
     held: HeldInputs | None = None,
+    accumulation: set[str] | None = None,
     mock_record: dict | None = None,
 ) -> MarketPlans:
     extra_warnings = list(warnings)
@@ -530,6 +575,12 @@ async def _assemble(
                 budget = bound.budget_krw / fx[0]
                 fx_note = "fx_converted_budget"
                 extra_warnings.append("fx_converted_budget")
+        accumulating = accumulation is not None and symbol in accumulation
+        held_for_reduce = (
+            held
+            if held is not None and symbol in held.sell_symbols and not accumulating
+            else None
+        )
         request = PlanRequest(
             market=market,
             symbol=symbol,
@@ -548,14 +599,14 @@ async def _assemble(
             mock_unlisted=bound is None,
             halted=symbol in halted,
             nxt_eligible=symbol in nxt_eligible,
-            scoring_excluded=excluded.get(symbol),
+            scoring_excluded=None if accumulating else excluded.get(symbol),
             strategy_live=live,
         )
         held_record: dict | None = None
         try:
-            if held is not None and symbol in held.sell_symbols:
+            if held_for_reduce is not None:
                 held_plan = held_rules.plan_held(
-                    request, _held_context(held, symbol, session)
+                    request, _held_context(held_for_reduce, symbol, session)
                 )
                 plan, held_record = held_plan.plan, held_plan.record
             else:
@@ -569,11 +620,15 @@ async def _assemble(
             )
             failed_symbols.append(symbol)
             extra_warnings.append("plan_computation_failed")
-            if held is not None and symbol in held.sell_symbols:
+            if held_for_reduce is not None:
                 held_plan = held_rules.failed_plan(request)
                 plan, held_record = held_plan.plan, held_plan.record
             else:
                 plan = failed_plan(request)
+        if accumulating:
+            plan = replace(
+                plan, rationale_codes=(*plan.rationale_codes, "operator_accumulation")
+            )
         plans.append(plan)
         inputs[symbol] = _input_record(
             market=market,
@@ -588,6 +643,7 @@ async def _assemble(
             pick=picks.get(symbol),
             buy_exclusion=excluded.get(symbol) or held_excluded.get(symbol),
             buy_excluded=symbol in excluded,
+            accumulating=accumulating,
             held_record=held_record,
             mock_record=mock_record,
         )
@@ -679,7 +735,11 @@ def _held_params(
             "skipped_reason": held.positions.reason,
             "skipped_symbols": sorted(held.sell_symbols),
         }
-    made = [plan for plan in plans if plan.symbol in held.sell_symbols]
+    made = [
+        plan
+        for plan in plans
+        if plan.symbol in held.sell_symbols and plan.v2 is not None
+    ]
     return {
         "sell_symbols": len(held.sell_symbols),
         "reduce_rows": sum(
@@ -743,6 +803,7 @@ def _input_record(
     pick: scoring.ScoringPick | None = None,
     buy_exclusion: str | None = None,
     buy_excluded: bool = False,
+    accumulating: bool = False,
     held_record: dict | None = None,
     mock_record: dict | None = None,
 ) -> dict:
@@ -828,15 +889,25 @@ def _input_record(
             if scoring_run is not None and pick is not None
             else {}
         ),
-        # hk 8005: the run left this symbol off its buy board. ``outcome`` says
-        # whether that stopped the plan (no sell-board row holds it: ``watch``) or
-        # the symbol is held and keeps its reduce plan (``reduce``).
+        **(
+            {
+                "accumulation": {
+                    "declared_by": "operator_watchlist",
+                    "scoring_buy_exclusion": buy_exclusion,
+                }
+            }
+            if accumulating
+            else {}
+        ),
+        # hk 8005: preserve the run's reason and how the plan handled it.
         **(
             {
                 "scoring_buy_exclusion": {
                     "scoring_run_id": scoring_run.run_id,
                     "reason": buy_exclusion,
-                    "outcome": "watch" if buy_excluded else "reduce",
+                    "outcome": ("buy" if plan.state == "active" else "watch")
+                    if accumulating
+                    else ("watch" if buy_excluded else "reduce"),
                 }
             }
             if scoring_run is not None and buy_exclusion is not None

@@ -108,6 +108,27 @@ async def test_preview_of_a_kr_live_plan() -> None:
     }
 
 
+async def test_preview_of_an_upbit_accumulation_plan() -> None:
+    db = FakeDb()
+    row = db.rows[UPBIT_ID]
+    row.rationale_codes = ["swing_support", "budget_watchlist", "operator_accumulation"]
+    row.buy_limit_price = row.price_lower
+    row.buy_max_price = row.price_upper
+    row.trigger_params = {"price": "100000000"}
+    row.scoring_board = "sell"
+    row.scoring_rank = None
+    row.scoring_score = None
+
+    body = await service.preview(
+        db, plan_id=UPBIT_ID, account="upbit", deps=make_deps(db)
+    )
+
+    assert body["refusal"] is None
+    order = body["order"]
+    assert (order["side"], order["leg"]) == ("buy", "entry")
+    assert (order["limit_price"], order["quantity"]) == ("100000000", "0.001")
+
+
 async def test_preview_of_a_us_mock_plan() -> None:
     db = FakeDb(quote=None)
     body = await service.preview(

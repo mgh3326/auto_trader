@@ -1281,3 +1281,128 @@ async def test_a_held_symbol_failure_keeps_a_reduce_side_watch_row(
         "decision": "watch",
         "reason": "plan_computation_failed",
     }
+
+
+@pytest.mark.parametrize(
+    ("source", "allowed_side", "has_bars", "expected"),
+    [
+        ("excluded_sell_board", "buy", True, "accumulate"),
+        ("excluded_buy_only", "buy", True, "accumulate"),
+        ("sell_board", "buy", True, "accumulate"),
+        ("screener", "buy", True, "accumulate"),
+        ("excluded_sell_board", "buy", False, "watch"),
+        ("screener", "buy", False, "watch"),
+        ("screener_stale", "buy", True, "ordinary_buy"),
+        ("screener_incomplete", "buy", True, "ordinary_buy"),
+        ("sell_board", "both", True, "held"),
+        ("sell_board", "sell", True, "held"),
+        ("sell_board", None, True, "held"),
+        ("unheld", "buy", True, "excluded"),
+        ("kr", "buy", True, "held"),
+    ],
+)
+async def test_operator_declared_accumulation(
+    monkeypatch: pytest.MonkeyPatch, source, allowed_side, has_bars, expected
+) -> None:
+    market, symbol = ("kr", "068270") if source == "kr" else ("upbit", "KRW-BTC")
+    budget = Decimal("600000")
+    bound = (
+        WatchlistBound(
+            market=market, symbol=symbol, budget_krw=budget, allowed_side=allowed_side
+        )
+        if allowed_side is not None
+        else None
+    )
+    holdings = {} if source == "unheld" else {symbol: Decimal(120)}
+    patch = {
+        "watchlist_bounds": AsyncMock(return_value={symbol: bound} if bound else {}),
+        "held_accounts": AsyncMock(
+            return_value=[
+                HeldAccount(
+                    HELD_REF,
+                    NOW - timedelta(days=365)
+                    if source == "screener_stale"
+                    else HELD_AT,
+                    source != "screener_incomplete",
+                    holdings,
+                )
+            ]
+        ),
+        "candidates_for": AsyncMock(return_value=[symbol]),
+        "bars_for": AsyncMock(return_value={symbol: _bars() if has_bars else ()}),
+    }
+    _patch(monkeypatch, **patch)
+    exclusion = (
+        "market_risk" if source.startswith("excluded") or source == "unheld" else None
+    )
+    run = (
+        None
+        if source.startswith("screener")
+        else replace(
+            _excluding_run(
+                sell=() if source in ("excluded_buy_only", "unheld") else (symbol,),
+                board_states=GOOD_STATES,
+                buy=[{"symbol": symbol, "rank": None, "exclusion_reason": exclusion}]
+                if exclusion
+                else [],
+            ),
+            market=market,
+        )
+    )
+
+    batch = await producer.build_market(
+        None, market, top_n=20, now=NOW, scoring_run=run
+    )
+
+    (plan,) = batch.plans
+    record = batch.inputs[symbol]
+    if expected in ("accumulate", "watch"):
+        assert record["accumulation"] == {
+            "declared_by": "operator_watchlist",
+            "scoring_buy_exclusion": exclusion,
+        }
+        if exclusion is not None:
+            assert record["scoring_buy_exclusion"] == {
+                "scoring_run_id": RUN_ID,
+                "reason": exclusion,
+                "outcome": "buy" if expected == "accumulate" else "watch",
+            }
+        assert "operator_accumulation" in plan.rationale_codes
+        assert not plan.mock_only
+        assert plan.v2 is None  # the store projects the ordinary buy rule
+        db = SimpleNamespace(
+            execute=AsyncMock(
+                return_value=SimpleNamespace(
+                    scalar_one=lambda: 1,
+                    mappings=lambda: SimpleNamespace(first=lambda: None),
+                )
+            )
+        )
+        await store.insert_batch(db, batch)
+        (row,) = [
+            call.args[1]
+            for call in db.execute.await_args_list
+            if call.args[0] is store._INSERT_PLAN
+        ]
+        assert row["side"] == "buy"
+        assert row["account_type"] == "live"
+        if expected == "accumulate":
+            assert plan.state == "active"
+            assert plan.budget == budget and plan.budget_source == "watchlist"
+            assert plan.quantity == (budget / plan.buy_limit_price).quantize(
+                Decimal("0.00000001"), rounding="ROUND_DOWN"
+            )
+        else:
+            assert plan.state == "watch" and plan.reason_code == "insufficient_history"
+            assert plan.quantity is None
+    else:
+        assert "accumulation" not in record
+        if expected == "held":
+            assert plan.v2.side == "reduce"
+            assert "held" in record
+            if market == "kr":
+                assert plan.reason_code == "watchlist_side_buy_only"
+        elif expected == "excluded":
+            assert plan.reason_code == "scoring_run_excluded"
+        else:
+            assert plan.state == "active" and plan.v2 is None
