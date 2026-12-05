@@ -11,6 +11,7 @@ price_basis_reason: not_recorded
 boards:
   buy:
   - symbol: '123456'
+    add_on_plan: null
     name: 가상전자
     name_reason: null
     rank: 1
@@ -97,6 +98,7 @@ boards:
         source: null
         label: null
   - symbol: '654321'
+    add_on_plan: null
     name: null
     name_reason: name_unknown
     rank: 1
@@ -141,6 +143,7 @@ boards:
     derived_level_plan_reason: no_plan_for_run
   sell:
   - symbol: '123456'
+    add_on_plan: null
     name: 가상전자
     name_reason: null
     rank: null

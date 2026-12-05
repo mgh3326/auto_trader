@@ -1,0 +1,160 @@
+# Synthetic Upbit run (hk 8467): add_on_plan of each buy-board add_on row,
+# as GET /runs/{run_id} serves it. Storage labels only.
+KRW-ETH:
+  accounts:
+    upbit:bf896336c224ccd1:
+      cash_after: '7109415'
+      cash_after_reason: null
+      cash_before: '7500000'
+      cash_before_reason: null
+      invalidation_loss: '81200'
+      invalidation_loss_reason: null
+      unpriced_holdings: []
+      weight_after_pct: '7.992475084707747655582269293'
+      weight_after_reason: null
+      weight_before_pct: '4'
+      weight_before_reason: null
+  conflict: null
+  cost_bps: '15'
+  plan:
+    entry_price: '3900000'
+    invalidation_price: '3600000'
+    quantity: '0.1'
+    reason: null
+    source: level_plan_buy
+  quote_check:
+    best_bid: '3995000'
+    book_reasons: []
+    book_received_at: '2026-12-04T11:59:50Z'
+    reason: null
+    state: verified
+  quote_currency: KRW
+  status: ready
+  status_reason: null
+  weight_cap:
+    limit_pct: '10'
+    reason: null
+    source: portfolio.sector_cluster_cap_pct
+KRW-LINK:
+  accounts:
+    upbit:bf896336c224ccd1:
+      cash_after: '7402353.75'
+      cash_after_reason: null
+      cash_before: '7500000'
+      cash_before_reason: null
+      invalidation_loss: '30450'
+      invalidation_loss_reason: null
+      unpriced_holdings: []
+      weight_after_pct: '2.999294041165060773820362032'
+      weight_after_reason: null
+      weight_before_pct: '2'
+      weight_before_reason: null
+  conflict: null
+  cost_bps: '15'
+  plan:
+    entry_price: '19500'
+    invalidation_price: '18000'
+    quantity: '5'
+    reason: null
+    source: level_plan_buy
+  quote_check:
+    best_bid: null
+    book_reasons: []
+    book_received_at: null
+    reason: no_stored_book
+    state: unverified
+  quote_currency: KRW
+  status: wait_quote_check
+  status_reason: null
+  weight_cap:
+    limit_pct: '10'
+    reason: null
+    source: portfolio.sector_cluster_cap_pct
+KRW-SOL:
+  accounts:
+    upbit:bf896336c224ccd1:
+      cash_after: '7304707.5'
+      cash_after_reason: null
+      cash_before: '7500000'
+      cash_before_reason: null
+      invalidation_loss: '60900'
+      invalidation_loss_reason: null
+      unpriced_holdings: []
+      weight_after_pct: '5.997176829007744604227559876'
+      weight_after_reason: null
+      weight_before_pct: '4'
+      weight_before_reason: null
+  conflict:
+    add:
+    - code: add_on_ranked
+      values:
+        buy_strength: 1/2
+        rank: '1'
+    - code: level_plan_buy
+      values:
+        entry_price: '195000'
+        invalidation_price: '180000'
+        quantity: '1'
+    exit:
+    - code: mechanical_loss_cut
+      values:
+        evaluated_at: '2026-12-04T00:00:00+00:00'
+        mode: shadow
+        run_price: '200000'
+        session: '2026-12-03'
+        stop_price: '210000'
+  cost_bps: '15'
+  plan:
+    entry_price: '195000'
+    invalidation_price: '180000'
+    quantity: '1'
+    reason: null
+    source: level_plan_buy
+  quote_check:
+    best_bid: '199800'
+    book_reasons: []
+    book_received_at: '2026-12-04T11:59:50Z'
+    reason: null
+    state: verified
+  quote_currency: KRW
+  status: blocked_by_conflict
+  status_reason: null
+  weight_cap:
+    limit_pct: '10'
+    reason: null
+    source: portfolio.sector_cluster_cap_pct
+KRW-XRP:
+  accounts:
+    upbit:bf896336c224ccd1:
+      cash_after: '7354782.5'
+      cash_after_reason: null
+      cash_before: '7500000'
+      cash_before_reason: null
+      invalidation_loss: '167475'
+      invalidation_loss_reason: null
+      unpriced_holdings: []
+      weight_after_pct: '16.49211264712651174575759143'
+      weight_after_reason: null
+      weight_before_pct: '15'
+      weight_before_reason: null
+  conflict: null
+  cost_bps: '15'
+  plan:
+    entry_price: '1450'
+    invalidation_price: '1350'
+    quantity: '100'
+    reason: null
+    source: level_plan_buy
+  quote_check:
+    best_bid: '1499'
+    book_reasons: []
+    book_received_at: '2026-12-04T11:59:50Z'
+    reason: null
+    state: verified
+  quote_currency: KRW
+  status: held_by_weight
+  status_reason: null
+  weight_cap:
+    limit_pct: '10'
+    reason: null
+    source: portfolio.sector_cluster_cap_pct
