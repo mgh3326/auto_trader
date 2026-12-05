@@ -299,6 +299,17 @@ def _watch(
     )
 
 
+def failed_plan(request: PlanRequest) -> Plan:
+    """The ``watch`` row for a symbol whose plan computation raised.
+
+    The producer calls this for one symbol only, so a single symbol's failure
+    never aborts its market batch. The reason is the closed
+    ``plan_computation_failed``; the exception class is logged by the caller, never
+    stored, and no number is carried over from the failed computation.
+    """
+    return _watch(request, "plan_computation_failed")
+
+
 def build_plan(request: PlanRequest) -> Plan:
     """Compute one plan. A refusal is a ``watch`` row with a closed reason."""
     market = request.market
@@ -355,6 +366,13 @@ def build_plan(request: PlanRequest) -> Plan:
     if support <= 0:
         return _watch(request, "price_missing")
     limit_pre = min(limit_pre, support + atr_value / 4)
+    if limit_pre <= 0:
+        # ``atr`` is an absolute range and can exceed the price after a deep fall;
+        # a zone at or below zero has no venue tick, so it is refused before
+        # ``floor_tick`` (which raises on a non-positive price).
+        return _watch(
+            request, "zone_empty", rationale=tuple(rationale), atr_value=atr_value
+        )
     buy_limit = floor_tick(market, limit_pre)
     buy_max = floor_tick(market, close)
     if buy_limit <= 0 or buy_limit >= buy_max:
@@ -392,8 +410,24 @@ def build_plan(request: PlanRequest) -> Plan:
         )
 
     # ---- stop and invalidation -----------------------------------------
-    stop = floor_tick(market, min(support - atr_value / 2, buy_limit - atr_value))
-    invalidation = floor_tick(market, support - atr_value)
+    # The raw levels are checked before a tick is placed. ``atr`` is an absolute,
+    # gap-inclusive range: after a deep fall it can exceed the buy limit or the
+    # support, and then the stop (or invalidation) would sit at or below zero,
+    # that is a risk larger than the whole price. Such a level has no tick, so the
+    # plan is refused as ``risk_too_wide`` instead of raising in ``floor_tick``.
+    raw_stop = min(support - atr_value / 2, buy_limit - atr_value)
+    raw_invalidation = support - atr_value
+    if raw_stop <= 0 or raw_invalidation <= 0:
+        return _watch(
+            request,
+            "risk_too_wide",
+            rationale=tuple(rationale),
+            atr_value=atr_value,
+            support=support,
+            resistance=resistance,
+        )
+    stop = floor_tick(market, raw_stop)
+    invalidation = floor_tick(market, raw_invalidation)
     rationale.append("atr_stop")
     rationale.append("support_invalidation")
     if stop <= 0 or invalidation <= 0 or stop >= buy_limit:
@@ -657,6 +691,7 @@ __all__ = [
     "WatchlistBound",
     "atr",
     "build_plan",
+    "failed_plan",
     "ceil_tick",
     "floor_tick",
     "swing_highs",

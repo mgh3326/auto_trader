@@ -315,6 +315,7 @@ tests/services/kr_trading_flags/test_wrapper_offline.py
 tests/services/level_plans/test_fixture_golden.py
 tests/services/level_plans/test_held.py
 tests/services/level_plans/test_held_readers.py
+tests/services/level_plans/test_migration_plan_failed_reason_shape.py
 tests/services/level_plans/test_migration_reduce_rows_shape.py
 tests/services/level_plans/test_migration_shape.py
 tests/services/level_plans/test_migration_v2_rule_shape.py

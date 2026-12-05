@@ -78,6 +78,7 @@ __all__ = [
     "HeldContext",
     "HeldPlan",
     "decision_table",
+    "failed_plan",
     "plan_held",
 ]
 
@@ -188,6 +189,11 @@ def _short_watch(
         ),
     )
     return HeldPlan(plan, {"decision": "watch", "reason": reason, **(record or {})})
+
+
+def failed_plan(request: PlanRequest) -> HeldPlan:
+    """A held symbol's closed watch row when its reduce computation raises."""
+    return _short_watch(request, "plan_computation_failed")
 
 
 def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
