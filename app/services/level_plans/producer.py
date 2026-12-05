@@ -615,11 +615,7 @@ async def _assemble(
             if scoring_run is not None
             else {}
         ),
-        **(
-            {"account": "kis_mock", "mock_account": mock_record}
-            if mock_record
-            else {}
-        ),
+        **({"account": "kis_mock", "mock_account": mock_record} if mock_record else {}),
     }
     if failed_symbols:
         params["plan_computation_failures"] = {

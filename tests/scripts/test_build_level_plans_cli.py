@@ -237,9 +237,7 @@ async def test_majority_rule_failures_do_not_replace_the_latest_batch(
 
     assert code == 1
     assert not inserted
-    assert report["not_stored_batches"] == {
-        "kr": "plan_computation_failure_majority"
-    }
+    assert report["not_stored_batches"] == {"kr": "plan_computation_failure_majority"}
 
 
 # ---- hk 7906: --from-scoring-run ------------------------------------------
