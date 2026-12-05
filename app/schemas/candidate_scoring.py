@@ -7,6 +7,14 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.level_plans import LevelPlanRow
+from app.services.candidate_scoring.add_on_account import (
+    AddOnEffectReason,
+    AddOnPlanReason,
+    AddOnQuoteReason,
+    AddOnSignalCode,
+    AddOnStatus,
+    AddOnStatusReason,
+)
 from app.services.candidate_scoring.add_on_budget import (
     BindingConstraint,
     BudgetBlocker,
@@ -248,6 +256,76 @@ class AddOnComparison(Projection):
     accounts: dict[str, AddOnAccountComparison]
 
 
+class AddOnPlanBasis(Projection):
+    source: Literal["level_plan_buy"]
+    entry_price: DecimalString | None = Field(
+        description="The live buy level plan's price ceiling."
+    )
+    quantity: DecimalString | None
+    invalidation_price: DecimalString | None
+    reason: AddOnPlanReason | None
+
+
+class AddOnWeightCap(Projection):
+    limit_pct: DecimalString | None
+    source: Literal["portfolio.sector_cluster_cap_pct"] = Field(
+        description="Policy key reused as a per-coin label threshold: one coin "
+        "counts as one cluster. Storage label only."
+    )
+    reason: Literal["weight_cap_unknown"] | None
+
+
+class AddOnAccountEffect(Projection):
+    """Percent weights, KRW cash and KRW loss. Unknown is null with a reason."""
+
+    weight_before_pct: DecimalString | None
+    weight_before_reason: AddOnEffectReason | None
+    weight_after_pct: DecimalString | None
+    weight_after_reason: AddOnEffectReason | None
+    cash_before: DecimalString | None
+    cash_before_reason: AddOnEffectReason | None
+    cash_after: DecimalString | None
+    cash_after_reason: AddOnEffectReason | None
+    invalidation_loss: DecimalString | None
+    invalidation_loss_reason: AddOnEffectReason | None
+    unpriced_holdings: list[str]
+
+
+class AddOnQuoteCheck(Projection):
+    state: Literal["verified", "unverified"]
+    reason: AddOnQuoteReason | None
+    book_received_at: datetime | None
+    best_bid: DecimalString | None
+    book_reasons: list[str]
+
+
+class AddOnSignal(Projection):
+    code: AddOnSignalCode
+    values: dict[str, str]
+
+
+class AddOnConflict(Projection):
+    """Both sides' evidence. Neither side wins."""
+
+    add: list[AddOnSignal]
+    exit: list[AddOnSignal]
+
+
+class AddOnPlan(Projection):
+    """What an Upbit add-on would do to the account (hk 8467). A stored label:
+    it places, approves and sizes no order."""
+
+    status: AddOnStatus | None
+    status_reason: AddOnStatusReason | None
+    quote_currency: Literal["KRW"]
+    cost_bps: DecimalString
+    plan: AddOnPlanBasis
+    weight_cap: AddOnWeightCap
+    accounts: dict[str, AddOnAccountEffect]
+    quote_check: AddOnQuoteCheck
+    conflict: AddOnConflict | None
+
+
 class BoardRow(NameFields):
     row_kind: Literal["new_entry", "add_on"] | None = Field(
         default=None,
@@ -257,6 +335,11 @@ class BoardRow(NameFields):
     )
     add_on_evidence: AddOnEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    add_on_plan: AddOnPlan | None = Field(
+        default=None,
+        description="Upbit add_on rows only (hk 8467). Null on every other row "
+        "and for a run stored before the field existed.",
     )
     symbol: str
     rank: int | None
