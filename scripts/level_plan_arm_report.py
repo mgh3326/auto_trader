@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -13,6 +13,7 @@ from app.services.candidate_scoring.arm_rules import CURRENCY, leg_cost
 from app.services.level_plan_mock_executor.constants import (
     ARMS,
     ARMS_NOT_APPLICABLE,
+    ENTRY_STYLES,
     FULL_SCORE,
     MOCK_VENUES,
     PLAN_MARKET_US,
@@ -48,9 +49,13 @@ def _styles(groups, *, start, end, rate):
         sent = filled = len_closed = 0
         deviations = []
         net_pnl = Decimal(0)
-        for legs in groups.values():
+        for (_, _, label), legs in groups.items():
             entry = next((row for row in legs if row.meta["leg"] == "entry"), None)
-            if entry is None or entry.meta.get("order_style", "passive") != style:
+            if (
+                entry is None
+                or label in ENTRY_STYLES  # the entry A/B books report separately
+                or entry.meta.get("order_style", "passive") != style
+            ):
                 continue
             # Older entries have only the intent timestamp. Claim time is the
             # dispatch proxy for newer entries, including an ambiguous POST.
@@ -86,6 +91,131 @@ def _styles(groups, *, start, end, rate):
             "net_pnl": str(net_pnl),
         }
     return styles
+
+
+def _in_window(value: str | None, start: datetime, end: datetime) -> bool:
+    return value is not None and start <= datetime.fromisoformat(value) < end
+
+
+def _entry_episode(entry, legs, *, start, end, rate) -> dict | None:
+    """One style's plan version inside the window; ``None`` when nothing happened."""
+    watches = (entry.meta.get("entry_ab") or {}).get("watches", {})
+    sessions, signals, replay = [], [], 0
+    for date, watch in sorted(watches.items()):
+        live = [s for s in watch["signals"] if _in_window(s["signal_at"], start, end)]
+        old = sum(_in_window(r["signal_at"], start, end) for r in watch["replay_only"])
+        signals += live
+        replay += old
+        if _in_window(watch["close"], start, end):
+            sessions.append(
+                {
+                    "date": date,
+                    "outcome": "fired"
+                    if watch["signals"]
+                    else watch["not_fired"] or "pending",
+                    "replay_only": len(watch["replay_only"]),
+                    "refused": [
+                        s["refused"] for s in watch["signals"] if "refused" in s
+                    ],
+                }
+            )
+    sent = (
+        entry.status != "planned"
+        and not entry.meta.get("no_order_proven")
+        and _in_window(entry.meta.get("entry_claimed_at"), start, end)
+    )
+    held = entry.opened_at is not None and entry.opened_at < end
+    trip = _round_trip(entry, legs, rate) if held else None
+    closed = trip is not None and start <= trip[0] < end
+    still_open = held and (trip is None or trip[0] >= end)
+    if not (sessions or signals or replay or sent or closed or still_open):
+        return None
+    plan_price = entry.meta.get("plan", {}).get("price_lower")
+    exits = [row for row in legs if row.exit_price is not None] if closed else []
+    sold = sum(Decimal(row.meta["filled_qty"]) for row in exits)
+    return {
+        "symbol": entry.meta["plan"]["symbol"],
+        "plan_version": entry.meta["plan_version"],
+        "entry_style": entry.meta["arm"],
+        "recovery_line": entry.meta.get("recovery_line"),
+        "recovery_line_source": entry.meta.get("recovery_line_source"),
+        "sessions": sessions,
+        "replay_only": replay,
+        "fired_at": signals[0]["signal_at"] if signals else None,
+        "refused": [s["refused"] for s in signals if "refused" in s],
+        "sent": sent,
+        "filled": sent and held,
+        "entry_price": str(entry.entry_price) if held else None,
+        "fill_vs_plan_bps": str((entry.entry_price / Decimal(plan_price) - 1) * 10_000)
+        if sent and held and plan_price is not None
+        else None,
+        "exit": "+".join(sorted({row.meta["leg"] for row in exits}))
+        if closed
+        else "open"
+        if still_open
+        else None,
+        "exit_price": str(
+            sum(Decimal(row.meta["filled_qty"]) * row.exit_price for row in exits)
+            / sold
+        )
+        if closed
+        else None,
+        "net_pnl": str(trip[1]) if closed else None,
+    }
+
+
+def _entry_ab(groups, *, start, end, rate) -> dict:
+    """Per entry style (hk 8466): fired, sent, filled, fill vs plan, exit, net."""
+    episodes = []
+    for (_, _, label), legs in groups.items():
+        if label not in ENTRY_STYLES:
+            continue
+        entry = next((row for row in legs if row.meta["leg"] == "entry"), None)
+        if entry is None:
+            continue
+        episode = _entry_episode(entry, legs, start=start, end=end, rate=rate)
+        if episode is not None:
+            episodes.append(episode)
+    episodes.sort(key=lambda e: (e["symbol"], e["plan_version"], e["entry_style"]))
+    styles = {}
+    for style in ENTRY_STYLES:
+        own = [e for e in episodes if e["entry_style"] == style]
+        sent = sum(e["sent"] for e in own)
+        filled = sum(e["filled"] for e in own)
+        deviations = [
+            Decimal(e["fill_vs_plan_bps"]) for e in own if e["fill_vs_plan_bps"]
+        ]
+        sessions = [s for e in own for s in e["sessions"]]
+        trips = [e for e in own if e["net_pnl"] is not None]
+        styles[style] = {
+            "sessions": len(sessions),
+            "not_fired": dict(
+                Counter(
+                    s["outcome"]
+                    for s in sessions
+                    if s["outcome"] not in ("fired", "pending")
+                )
+            ),
+            "pending_sessions": sum(s["outcome"] == "pending" for s in sessions),
+            "replay_only_signals": sum(e["replay_only"] for e in own),
+            "fired": sum(e["fired_at"] is not None for e in own),
+            "refused": dict(Counter(r for e in own for r in e["refused"])),
+            "sent": sent,
+            "filled": filled,
+            "fill_rate": str(Decimal(filled) / sent) if sent else None,
+            "mean_fill_vs_plan_bps": str(sum(deviations) / len(deviations))
+            if deviations
+            else None,
+            "closed_round_trips": len(trips),
+            "exits": dict(Counter(e["exit"] for e in trips)),
+            "open_positions": sum(e["exit"] == "open" for e in own),
+            "net_pnl": str(sum((Decimal(e["net_pnl"]) for e in trips), Decimal(0))),
+        }
+    return {
+        "fill_vs_plan_basis": "plan buy limit (price_lower)",
+        "styles": styles,
+        "episodes": episodes,
+    }
 
 
 def summarize(rows, *, venue: str, start: datetime, end: datetime) -> dict:
@@ -144,6 +274,7 @@ def summarize(rows, *, venue: str, start: datetime, end: datetime) -> dict:
             "ends. Round trips use the final exit observation in the window."
         ),
         "order_styles": _styles(groups, start=start, end=end, rate=rate),
+        "entry_ab": _entry_ab(groups, start=start, end=end, rate=rate),
         "full_score_minus_price_only": {
             key: (
                 None

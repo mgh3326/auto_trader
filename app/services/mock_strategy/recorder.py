@@ -276,6 +276,31 @@ class MockStrategyRecorder:
             await session.flush()
             return True
 
+    async def record_entry_signal_state(
+        self, client_order_id: str, *, account_ref: str, state: dict
+    ) -> None:
+        """Journal the signal observations of a never-sent entry (hk 8466).
+
+        Only ``meta.entry_ab`` of a still-``planned`` row moves: intent, status and
+        every other key stay, and a claimed entry can no longer be rewritten.
+        """
+        async with self._sessions() as session, session.begin():
+            row = (
+                await session.scalars(
+                    select(MockStrategyOrder)
+                    .where(
+                        MockStrategyOrder.client_order_id == client_order_id,
+                        MockStrategyOrder.venue == "alpaca_paper",
+                        MockStrategyOrder.account_ref == account_ref,
+                    )
+                    .with_for_update()
+                )
+            ).one()
+            if row.status != "planned":
+                raise ValueError("entry signal state requires a planned entry")
+            row.meta = {**row.meta, "entry_ab": state}
+            await session.flush()
+
     async def record_settings_event(self, client_order_id: str, event: dict) -> None:
         async with self._sessions() as session, session.begin():
             row = (
