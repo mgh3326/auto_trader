@@ -45,7 +45,10 @@ from app.services.execution_intent_gateway.store import (
     SqlAlchemyGatewayStore,
 )
 from app.services.strategy_sleeves import intent_orders
-from app.services.strategy_sleeves.intent_orders import IntentChildOrder
+from app.services.strategy_sleeves.intent_orders import (
+    ChildOrderEvidence,
+    IntentChildOrder,
+)
 
 
 def upbit_plan_intent():
@@ -342,6 +345,7 @@ async def test_upbit_plan_storage_writes_decimal_shape_after_registry_and_versio
     monkeypatch,
 ):
     intent = UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    when = intent.expires_at.replace(day=5)
     calls = []
 
     class Session:
@@ -355,6 +359,8 @@ async def test_upbit_plan_storage_writes_decimal_shape_after_registry_and_versio
             calls.append(statement)
 
         async def scalar(self, statement):
+            if "clock_timestamp" in str(statement):
+                return when
             return contract_digest(intent)
 
         async def commit(self):
@@ -375,7 +381,7 @@ async def test_upbit_plan_storage_writes_decimal_shape_after_registry_and_versio
     store = SqlAlchemyGatewayStore(
         Session, environment={"EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED": "true"}
     )
-    await store.store_intent(intent, now=intent.expires_at.replace(day=5))
+    await store.store_intent(intent, now=when, quote_observed_at=when)
     insert = next(
         statement for statement in calls if str(statement).startswith("INSERT")
     )
@@ -384,6 +390,136 @@ async def test_upbit_plan_storage_writes_decimal_shape_after_registry_and_versio
     assert values["max_quantity"] is None
     assert values["plan_account_ref"] == intent.level_plan.account_ref
     assert calls[0] == "strategy" and calls[-1] == "commit"
+
+
+@pytest.mark.asyncio
+async def test_upbit_quote_is_rechecked_after_storage_lock_wait(monkeypatch):
+    intent = UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    observed = intent.expires_at.replace(day=5)
+    committed = []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, statement, *args):
+            return None
+
+        async def scalar(self, statement):
+            if "clock_timestamp" in str(statement):
+                return observed + timedelta(seconds=6)
+            return contract_digest(intent)
+
+        async def commit(self):
+            committed.append(True)
+
+    async def live(*args, **kwargs):
+        return True
+
+    async def latest(*args, **kwargs):
+        return intent.level_plan.plan_version
+
+    monkeypatch.setattr(live_authority, "check_live_strategy", live)
+    monkeypatch.setattr(level_plan_source, "latest_level_plan_version", latest)
+    store = SqlAlchemyGatewayStore(
+        Session, environment={"EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED": "true"}
+    )
+    with pytest.raises(IntentNotStorable, match="quote_stale"):
+        await store.store_intent(intent, now=observed, quote_observed_at=observed)
+    assert committed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account", ["upbit_live", "kis_live"])
+@pytest.mark.parametrize(
+    "delivery,leg", [("trigger", "target"), ("trigger", "stop"), ("pre_submit", "stop")]
+)
+async def test_live_reduce_quote_expires_while_waiting_to_store(
+    monkeypatch, account, delivery, leg
+):
+    from app.services.execution_intent_gateway.level_plan_issuer import (
+        build_reduce_intent,
+        check_reduce_row,
+    )
+    from tests.services.execution_intent_gateway.level_plan_support import (
+        DAY,
+        NOW,
+        fake_close,
+    )
+    from tests.services.execution_intent_gateway.reduce_support import reduce_row
+
+    if account == "upbit_live":
+        data = upbit_plan_intent()
+        data["side"] = "sell"
+        data["inventory"] = {
+            "position_at_authorization": "0.02",
+            "min_position_after": "0.01",
+            "max_position_after": "0.02",
+        }
+        data["level_plan"].update(
+            side="reduce", invalidation_price_krw=None, delivery=delivery, leg=leg
+        )
+        intent = UpbitLevelPlanIntentV3.model_validate(data)
+        observed = intent.expires_at.replace(day=5)
+    else:
+        row = reduce_row(account_type="live", mock_only=False, quantity=50)
+        intent = build_reduce_intent(
+            row=row,
+            parsed=check_reduce_row(row, now=NOW, account="kis_live"),
+            account_ref="acct_" + "b" * 32,
+            position=50,
+            sellable=50,
+            prior_filled_quantity=0,
+            issue_day=DAY,
+            session_close=fake_close(DAY)[1],
+            delivery=delivery,
+            leg=leg,
+            account="kis_live",
+        )
+        observed = NOW
+    committed = []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, statement, *args):
+            return None
+
+        async def scalar(self, statement):
+            if "clock_timestamp" in str(statement):
+                return observed + timedelta(seconds=6)
+            return contract_digest(intent)
+
+        async def commit(self):
+            committed.append(True)
+
+    async def live(*args, **kwargs):
+        return True
+
+    async def latest(*args, **kwargs):
+        return intent.level_plan.plan_version
+
+    monkeypatch.setattr(live_authority, "check_live_strategy", live)
+    monkeypatch.setattr(level_plan_source, "latest_level_plan_version", latest)
+    store = SqlAlchemyGatewayStore(
+        Session,
+        environment={
+            "EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED": "true",
+            "EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED": "true",
+        },
+    )
+    with pytest.raises(IntentNotStorable, match="quote_stale"):
+        await store.store_intent(
+            intent, now=observed, quote_observed_at=observed, quote_max_age_seconds=5
+        )
+    assert committed == []
 
 
 @pytest.mark.asyncio
@@ -524,16 +660,186 @@ async def test_upbit_settlement_requires_final_broker_and_matching_ledger(
     )
 
     class Session:
-        def __init__(self):
-            self.rows = iter([[evidence], ledger])
-
         async def scalars(self, statement):
-            return next(self.rows)
+            entity = statement.column_descriptions[0]["entity"].__name__
+            return {
+                "ExecutionChildOrderEvidence": [evidence],
+                "ExecutionChildRequest": [],
+                "ExecutionLedger": ledger,
+            }[entity]
 
     result = await level_plan_source.upbit_settled_in_session(
         Session(), intent, [child]
     )
     assert (child.idempotency_key in result) is settled
+
+
+@pytest.mark.asyncio
+async def test_upbit_final_aggregate_and_trade_detail_count_once(monkeypatch):
+    from app.services.execution_ledger.normalizers import normalize_upbit_order
+
+    intent = snapshot_of_upbit_level_plan(
+        UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    )
+    child = ChildSnapshot(
+        child_id=1,
+        idempotency_key="lps:aggregate",
+        request_digest="digest",
+        action="submit",
+        target_idempotency_key=None,
+        quantity=None,
+        quantity_decimal=Decimal("0.01"),
+        limit_price_krw=100_000_000,
+        state=ChildState.ACCEPTED,
+        refusal_reason=None,
+        broker_order_id="uuid-1",
+        result=None,
+        created_at=datetime(2026, 12, 5, tzinfo=UTC),
+    )
+    order = {
+        "uuid": "uuid-1",
+        "state": "done",
+        "market": "KRW-BTC",
+        "side": "bid",
+        "executed_volume": "0.01",
+        "price": "100000000",
+        "created_at": "2026-12-05T00:00:00+00:00",
+    }
+    aggregate = normalize_upbit_order({**order, "trades": []})
+    detail = normalize_upbit_order(
+        {
+            **order,
+            "trades": [
+                {"uuid": "trade-a", "volume": "0.004", "funds": "400000"},
+                {"uuid": "trade-b", "volume": "0.006", "funds": "600000"},
+            ],
+        }
+    )
+    ledger = [
+        SimpleNamespace(
+            broker="upbit",
+            account_mode="live",
+            currency="KRW",
+            broker_order_id="uuid-1",
+            instrument_type="crypto",
+            symbol="BTC",
+            raw_symbol="KRW-BTC",
+            side="buy",
+            filled_qty=Decimal(str(row["quantity"])),
+            filled_at=datetime(2026, 12, 5, tzinfo=UTC),
+            source="reconciler",
+            fill_seq=row["fill_seq"],
+            raw_payload_json=row["raw_payload_json"],
+        )
+        for row in aggregate + detail
+    ]
+    for index, fill in enumerate(ledger, 1):
+        fill.id = index
+        fill.filled_price = Decimal("100000000")
+        fill.created_at = fill.filled_at
+        fill.quarantined_at = None
+    evidence = SimpleNamespace(
+        child_id=1,
+        order_uuid="uuid-1",
+        broker_state="done",
+        executed_volume=Decimal("0.01"),
+    )
+
+    class Session:
+        async def scalars(self, statement):
+            entity = statement.column_descriptions[0]["entity"].__name__
+            return {
+                "ExecutionChildOrderEvidence": [evidence],
+                "ExecutionChildRequest": [],
+                "ExecutionLedger": ledger,
+            }[entity]
+
+    result = await level_plan_source.upbit_settled_in_session(
+        Session(), intent, [child]
+    )
+    assert result == {"lps:aggregate": Decimal("0.01")}
+
+    when = child.created_at
+    own_order = IntentChildOrder(
+        child_id=1,
+        intent_id=intent.intent_id,
+        idempotency_key=child.idempotency_key,
+        symbol=intent.symbol,
+        side="buy",
+        execution_mode="live",
+        decision_ref=None,
+        state="accepted",
+        quantity=Decimal("0.01"),
+        limit_price=Decimal("100000000"),
+        broker_order_id="uuid-1",
+        intent_created_at=when,
+        created_at=when,
+        finished_at=when,
+        evidence=ChildOrderEvidence(
+            order_uuid="uuid-1",
+            broker_state="done",
+            executed_volume=Decimal("0.01"),
+            remaining_volume=Decimal(0),
+            observed_at=when,
+        ),
+    )
+
+    class QuerySession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, *args):
+            return None
+
+        async def scalars(self, *args):
+            return SimpleNamespace(all=lambda: ledger)
+
+        async def rollback(self):
+            return None
+
+    async def own_orders(session, intent_id):
+        return [own_order]
+
+    monkeypatch.setattr(intent_orders, "load_child_orders_for_intent", own_orders)
+    fills = await SqlLedgerEvidenceReader(QuerySession).read_fills(intent, [child])
+    assert fills[0]["cumulative_qty"] == "0.01"
+    assert len(fills[0]["fills"]) == 2
+    original = ledger[1].raw_payload_json
+    ledger[1].raw_payload_json = {**original, "state": "cancel"}
+    assert (
+        await level_plan_source.upbit_settled_in_session(Session(), intent, [child])
+        == {}
+    )
+    with pytest.raises(ValueError, match="missing Upbit trade detail"):
+        await SqlLedgerEvidenceReader(QuerySession).read_fills(intent, [child])
+    ledger[1].raw_payload_json = original
+    ledger[1].filled_price = Decimal("99000000")
+    assert (
+        await level_plan_source.upbit_settled_in_session(Session(), intent, [child])
+        == {}
+    )
+    with pytest.raises(ValueError, match="Upbit ledger trade mismatch"):
+        await SqlLedgerEvidenceReader(QuerySession).read_fills(intent, [child])
+    ledger[1].filled_price = Decimal("100000000")
+    ledger[1].filled_at += timedelta(seconds=1)
+    assert (
+        await level_plan_source.upbit_settled_in_session(Session(), intent, [child])
+        == {}
+    )
+    with pytest.raises(ValueError, match="Upbit ledger trade mismatch"):
+        await SqlLedgerEvidenceReader(QuerySession).read_fills(intent, [child])
+    ledger[1].filled_at -= timedelta(seconds=1)
+    # Partial or inconsistent detail cannot silently prove settlement or a fill view.
+    ledger.pop()
+    assert (
+        await level_plan_source.upbit_settled_in_session(Session(), intent, [child])
+        == {}
+    )
+    with pytest.raises(ValueError, match="incomplete Upbit ledger trades"):
+        await SqlLedgerEvidenceReader(QuerySession).read_fills(intent, [child])
 
 
 @pytest.mark.asyncio

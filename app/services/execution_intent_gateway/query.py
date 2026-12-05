@@ -629,7 +629,7 @@ class SqlLedgerEvidenceReader:
                 )
                 upbit_rows: list[ExecutionLedger] = []
                 if uuids:
-                    found = await session.scalars(
+                    statement = (
                         select(ExecutionLedger)
                         .options(
                             load_only(
@@ -654,22 +654,98 @@ class SqlLedgerEvidenceReader:
                         .where(
                             ExecutionLedger.broker == LEDGER_BROKER,
                             ExecutionLedger.account_mode == LEDGER_ACCOUNT_MODE,
-                            ExecutionLedger.side == intent.side,
-                            ExecutionLedger.currency == CURRENCY,
                             ExecutionLedger.broker_order_id.in_(uuids),
                             execution_ledger_in_effect(),
                         )
                     )
-                    upbit_rows = [
-                        row
-                        for row in found.all()
-                        if intent.symbol
-                        in {
-                            sleeve_symbol(value, SLEEVE_MARKET)
-                            for value in (row.symbol, row.raw_symbol)
-                            if value
-                        }
-                    ]
+                    if intent.schema_version == 3:
+                        statement = statement.options(
+                            load_only(
+                                ExecutionLedger.fill_seq,
+                                ExecutionLedger.raw_payload_json,
+                            )
+                        )
+                    else:
+                        statement = statement.where(
+                            ExecutionLedger.side == intent.side,
+                            ExecutionLedger.currency == CURRENCY,
+                        )
+                    found_rows = list((await session.scalars(statement)).all())
+                    if intent.schema_version == 3:
+                        from app.services.execution_intent_gateway.level_plan_source import (
+                            select_upbit_ledger_rows,
+                        )
+
+                        if any(
+                            row.side != intent.side
+                            or row.currency != CURRENCY
+                            or str(
+                                getattr(
+                                    row.instrument_type, "value", row.instrument_type
+                                )
+                            )
+                            != "crypto"
+                            or not (row.symbol or row.raw_symbol)
+                            or any(
+                                sleeve_symbol(value, SLEEVE_MARKET) != intent.symbol
+                                for value in (row.symbol, row.raw_symbol)
+                                if value
+                            )
+                            for row in found_rows
+                        ):
+                            raise ValueError("conflicting Upbit ledger identity")
+                        seen_uuids: set[str] = set()
+                        for order in own_orders:
+                            if order.order_uuid:
+                                if order.order_uuid in seen_uuids:
+                                    raise ValueError(
+                                        "Upbit UUID bound to multiple children"
+                                    )
+                                seen_uuids.add(order.order_uuid)
+                                selected = select_upbit_ledger_rows(
+                                    [
+                                        row
+                                        for row in found_rows
+                                        if row.broker_order_id == order.order_uuid
+                                    ],
+                                    order_uuid=order.order_uuid,
+                                    symbol=intent.symbol,
+                                    side=intent.side,
+                                    final=order.filled_quantity,
+                                    final_state=(
+                                        None
+                                        if order.evidence is None
+                                        else order.evidence.broker_state
+                                    ),
+                                )
+                                if (
+                                    order.filled_quantity is not None
+                                    and sum(
+                                        (
+                                            Decimal(str(row.filled_qty))
+                                            for row in selected
+                                        ),
+                                        Decimal(0),
+                                    )
+                                    > order.filled_quantity
+                                ):
+                                    raise ValueError(
+                                        "Upbit fills exceed final broker evidence"
+                                    )
+                                upbit_rows.extend(selected)
+                    else:
+                        upbit_rows = [
+                            row
+                            for row in found_rows
+                            if row.side == intent.side
+                            and row.currency == CURRENCY
+                            and intent.symbol
+                            in {
+                                sleeve_symbol(value, SLEEVE_MARKET)
+                                for value in (row.symbol, row.raw_symbol)
+                                if value
+                            }
+                        ]
                 upbit_orders = upbit_fill_orders(own_orders, upbit_rows)
                 await session.rollback()
             return upbit_orders

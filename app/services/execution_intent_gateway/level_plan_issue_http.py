@@ -54,6 +54,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.services.execution_intent_gateway.decisions import upbit_cap_detail
 from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_issuer import (
     LIVE_ACCOUNT,
@@ -313,6 +314,9 @@ def _entry_json(request: IssueRequest, entry: BatchEntry) -> dict[str, Any]:
     )
     if result.snapshot.account == UPBIT_LIVE_ACCOUNT:
         out["max_quantity_decimal"] = out["max_quantity"]
+        detail = upbit_cap_detail(result.snapshot)
+        if detail is not None:
+            out["detail"] = detail
     return out
 
 
@@ -402,6 +406,7 @@ async def issue_version(
         reduce_quantities=upbit.reduce_quantities
         if upbit is not None
         else deps.reduce_quantities,
+        clock=deps.clock,
     )
     return {
         "plan_id": plan_id,

@@ -259,7 +259,7 @@ async def _resolve_orders(
             entry["result"] = "would_record"
             report.append(entry)
             continue
-        if order.broker_order_id is None:
+        if order.broker_order_id is None or plan_account is not None:
             # B3: the ledger row first. Final evidence makes the child resolved,
             # and a resolved child is never looked at again -- so if the row is
             # missing and cannot be written now, no evidence is recorded and the
@@ -371,7 +371,9 @@ async def run(
         "orders": orders,
         "handoffs": handoffs,
         "unresolved_orders": sum(
-            1 for entry in orders if entry.get("result") == "unresolved"
+            1
+            for entry in orders
+            if entry.get("result") in {"unresolved", "account_mismatch"}
         ),
     }
 

@@ -134,6 +134,84 @@ async def test_plan_resolution_does_not_read_a_different_configured_account(
     assert report == [{"child_id": 1, "result": "account_mismatch"}]
     assert calls == []
 
+    async def no_handoffs(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(resolve, "_move_handoffs", no_handoffs)
+    summary = await resolve.run(
+        commit=False, session_factory=Session, reader=reader, now=None
+    )
+    assert summary["orders"] == report
+    assert summary["unresolved_orders"] == 1
+
+
+@pytest.mark.asyncio
+async def test_plan_resolution_repairs_a_missing_ledger_even_with_an_ack(monkeypatch):
+    order = SimpleNamespace(
+        is_shadow=False,
+        resolved=False,
+        child_id=1,
+        idempotency_key="lps:one",
+        symbol="KRW-BTC",
+        side="buy",
+        quantity=Decimal("0.01"),
+        limit_price=Decimal("100000000"),
+        state="accepted",
+        order_uuid="uuid-1",
+        broker_order_id="uuid-1",
+    )
+    ref = "upbit:upbit:approved"
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def scalars(self, statement):
+            return SimpleNamespace(all=lambda: [])
+
+        async def execute(self, statement):
+            return SimpleNamespace(all=lambda: [("intent", ref)])
+
+        async def rollback(self):
+            return None
+
+        async def commit(self):
+            return None
+
+    async def orders(session, intent_id):
+        return [order]
+
+    writes = []
+
+    async def ledger_writer(found, reading):
+        writes.append((found.child_id, reading.order_uuid))
+        return "recorded"
+
+    async def record(*args, **kwargs):
+        return "recorded"
+
+    detail = {
+        **ORDER,
+        "market": "KRW-BTC",
+        "side": "bid",
+        "volume": "0.01",
+        "price": "100000000",
+        "identifier": "lps:one",
+        "executed_volume": "0.01",
+    }
+    reader, _ = _reader(detail)
+    monkeypatch.setattr(resolve, "load_child_orders_for_intent", orders)
+    monkeypatch.setattr(resolve, "record_child_order_evidence", record)
+    monkeypatch.setattr(account_binding, "configured_upbit_account_ref", lambda: ref)
+    report = await resolve._resolve_orders(
+        Session, reader=reader, commit=True, now=None, ledger_writer=ledger_writer
+    )
+    assert writes == [(1, "uuid-1")]
+    assert report[0]["live_order_ledger"] == "recorded"
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

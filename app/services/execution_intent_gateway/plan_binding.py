@@ -684,6 +684,11 @@ def snapshot_of_upbit_level_plan(intent: UpbitLevelPlanIntentV3) -> IntentSnapsh
         execution_mode="live",
         decision_ref=intent.decision_ref,
         max_quantity_decimal=Decimal(intent.max_quantity_decimal),
+        cap_remaining_quantity_decimal=(
+            Decimal(intent.cap_remaining_quantity_decimal)
+            if intent.cap_remaining_quantity_decimal is not None
+            else None
+        ),
         position_at_authorization_decimal=Decimal(inventory.position_at_authorization),
         min_position_after_decimal=Decimal(inventory.min_position_after),
         max_position_after_decimal=Decimal(inventory.max_position_after),

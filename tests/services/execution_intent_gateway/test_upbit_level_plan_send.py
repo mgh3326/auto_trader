@@ -1,5 +1,6 @@
 """Upbit plan send authority and replay, with a fake transport and fake locks."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -17,6 +18,8 @@ from app.services.execution_intent_gateway import (
     level_plan_source,
     live_authority,
     plan_binding,
+    upbit_gateway,
+    upbit_live_forwarder,
     upbit_store,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -214,6 +217,353 @@ async def test_send_refuses_each_missing_authority_without_a_post(
 
 
 @pytest.mark.asyncio
+async def test_ack_releases_send_locks_before_ledger_checkout(monkeypatch):
+    intent, request, forwarder, _, _, _, guard, session = setup_send(monkeypatch)
+    events = []
+
+    async def order(**kwargs):
+        await kwargs["pre_send_hook"]()
+        assert session.open and guard.held
+        events.append("broker_ack")
+        await kwargs["on_broker_completed"]({"uuid": "uuid-1"})
+        assert not session.open and not guard.held
+        events.append("ledger_checkout")
+        return {"success": True, "broker_status": "accepted", "order_id": "uuid-1"}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await forwarder.submit(intent, request, child_id=1)
+    assert result.accepted and result.broker_order_id == "uuid-1"
+    assert events == ["broker_ack", "ledger_checkout"]
+
+
+@pytest.mark.asyncio
+async def test_ack_is_preserved_when_post_send_recording_fails(monkeypatch):
+    intent, request, forwarder, _, _, _, guard, session = setup_send(monkeypatch)
+
+    async def order(**kwargs):
+        await kwargs["pre_send_hook"]()
+        await kwargs["on_broker_completed"]({"uuid": "uuid-1"})
+        raise TimeoutError("ledger unavailable")
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await forwarder.submit(intent, request, child_id=1)
+    assert result.accepted and result.broker_order_id == "uuid-1"
+    assert not guard.held and not session.open
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_uuid", [None, False, 123, [], {}, " ", "x" * 65])
+async def test_malformed_ack_never_proves_an_accepted_order(monkeypatch, bad_uuid):
+    intent, request, forwarder, _, _, _, _, _ = setup_send(monkeypatch)
+
+    async def order(**kwargs):
+        await kwargs["pre_send_hook"]()
+        await kwargs["on_broker_completed"]({"uuid": bad_uuid})
+        raise TimeoutError("ledger unavailable")
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    result = await forwarder.submit(intent, request, child_id=1)
+    assert not result.accepted and result.broker_order_id is None
+    assert result.not_sent_reason is None
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_after_ack_still_records_the_order(monkeypatch):
+    intent, request, forwarder, store, control, _, _, _ = setup_send(monkeypatch)
+    acknowledged = asyncio.Event()
+    finish_broker_work = asyncio.Event()
+    journaled = asyncio.Event()
+    original_finish = store.finish
+
+    async def finish(*args, **kwargs):
+        result = await original_finish(*args, **kwargs)
+        journaled.set()
+        return result
+
+    async def order(**kwargs):
+        await kwargs["pre_send_hook"]()
+        await kwargs["on_broker_completed"]({"uuid": "uuid-1"})
+        acknowledged.set()
+        await finish_broker_work.wait()
+        return {"success": True, "broker_status": "accepted", "order_id": "uuid-1"}
+
+    async def avg(_symbol):
+        return Decimal("1")
+
+    async def cooldown(_symbol):
+        return False
+
+    monkeypatch.setattr(store, "finish", finish)
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    path = UpbitGatewayPath(
+        store=store,
+        kill_switch=control,
+        shadow_forwarder=FakeShadowForwarder(),
+        live_forwarder=forwarder,
+        avg_price_reader=avg,
+        cooldown_reader=cooldown,
+        account_ref=lambda: intent.plan_account_ref,
+        environment=ENV,
+        clock=lambda: NOW,
+    )
+    caller = asyncio.create_task(path.handle(request))
+    await asyncio.wait_for(acknowledged.wait(), 1)
+    caller.cancel()
+    outcome = await caller
+    finish_broker_work.set()
+    await asyncio.wait_for(journaled.wait(), 1)
+    assert outcome.status == "accepted"
+    assert store.child(request.idempotency_key).state is ChildState.ACCEPTED
+    assert store.child(request.idempotency_key).broker_order_id == "uuid-1"
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_before_the_send_does_not_send_later(monkeypatch):
+    intent, request, forwarder, store, control, _, _, _ = setup_send(monkeypatch)
+    preview_entered = asyncio.Event()
+    release = asyncio.Event()
+    sends = []
+
+    async def order(**kwargs):
+        preview_entered.set()
+        await release.wait()
+        await kwargs["pre_send_hook"]()
+        sends.append(1)
+        return {"success": True, "broker_status": "accepted", "order_id": "uuid-1"}
+
+    async def avg(_symbol):
+        return Decimal("1")
+
+    async def cooldown(_symbol):
+        return False
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    path = UpbitGatewayPath(
+        store=store,
+        kill_switch=control,
+        shadow_forwarder=FakeShadowForwarder(),
+        live_forwarder=forwarder,
+        avg_price_reader=avg,
+        cooldown_reader=cooldown,
+        account_ref=lambda: intent.plan_account_ref,
+        environment=ENV,
+        clock=lambda: NOW,
+    )
+    caller = asyncio.create_task(path.handle(request))
+    await asyncio.wait_for(preview_entered.wait(), 1)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    release.set()
+    await asyncio.sleep(0)
+    assert sends == []
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_during_ack_journal_keeps_the_write(monkeypatch):
+    intent, request, forwarder, store, control, _, _, _ = setup_send(monkeypatch)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    recorded = asyncio.Event()
+    original_finish = store.finish
+
+    async def finish(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        result = await original_finish(*args, **kwargs)
+        recorded.set()
+        return result
+
+    async def order(**kwargs):
+        await kwargs["pre_send_hook"]()
+        await kwargs["on_broker_completed"]({"uuid": "uuid-1"})
+        return {"success": True, "broker_status": "accepted", "order_id": "uuid-1"}
+
+    async def inputs(_symbol):
+        return False
+
+    monkeypatch.setattr(store, "finish", finish)
+    monkeypatch.setattr(order_execution, "_place_order_impl", order)
+    path = UpbitGatewayPath(
+        store=store,
+        kill_switch=control,
+        shadow_forwarder=FakeShadowForwarder(),
+        live_forwarder=forwarder,
+        avg_price_reader=inputs,
+        cooldown_reader=inputs,
+        account_ref=lambda: intent.plan_account_ref,
+        environment=ENV,
+        clock=lambda: NOW,
+    )
+    caller = asyncio.create_task(path.handle(request))
+    await asyncio.wait_for(entered.wait(), 1)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    release.set()
+    await asyncio.wait_for(recorded.wait(), 1)
+    assert store.child(request.idempotency_key).state is ChildState.ACCEPTED
+    assert store.child(request.idempotency_key).broker_order_id == "uuid-1"
+
+
+@pytest.mark.asyncio
+async def test_post_ack_ledger_can_use_a_two_connection_pool(monkeypatch):
+    pool = asyncio.Semaphore(2)
+    events = []
+
+    class PoolSession:
+        async def __aenter__(self):
+            await pool.acquire()
+            events.append("acquired")
+            return self
+
+        async def __aexit__(self, *args):
+            pool.release()
+            events.append("released")
+
+        async def rollback(self):
+            pass
+
+    class PoolGuard:
+        @asynccontextmanager
+        async def pre_send(self, intent, action):
+            async with PoolSession():
+                yield None
+
+    async def edge_check(gate):
+        gate._cm = gate.owner._session_factory()
+        gate._session = await gate._cm.__aenter__()
+        return None
+
+    async def place(**kwargs):
+        await kwargs["pre_send_hook"]()
+        events.append("ack")
+        await kwargs["on_broker_completed"]({"uuid": "uuid-1"})
+        async with PoolSession():
+            events.append("ledger")
+        return {"success": True, "broker_status": "accepted", "order_id": "uuid-1"}
+
+    intent, request, forwarder, *_ = setup_send(monkeypatch)
+    forwarder._session_factory = PoolSession
+    forwarder._plan_guard = PoolGuard()
+    monkeypatch.setattr(upbit_live_forwarder, "_PLAN_SEND_TIMEOUT", 0.1)
+    monkeypatch.setattr(upbit_live_forwarder._PlanSendGate, "_check", edge_check)
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    result = await forwarder.submit(intent, request, child_id=1)
+    assert result.accepted and result.broker_order_id == "uuid-1"
+    assert events.index("ack") < events.index("ledger")
+    assert pool._value == 2
+
+
+@pytest.mark.asyncio
+async def test_real_adapter_releases_both_connections_before_live_ledger(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling import live_order_ledger, order_validation
+    from app.services import decision_evidence
+
+    pool = asyncio.Semaphore(2)
+    events = []
+    real_place = order_execution._place_order_impl
+    intent, request, forwarder, *_ = setup_send(monkeypatch)
+    intent = replace(intent, limit_price_krw=99_000_000)
+    request = request.model_copy(update={"limit_price_krw": 99_000_000})
+    monkeypatch.setattr(order_execution, "_place_order_impl", real_place)
+
+    class PoolSession(Session):
+        async def __aenter__(self):
+            await pool.acquire()
+            events.append("acquired")
+            return await super().__aenter__()
+
+        async def __aexit__(self, *args):
+            await super().__aexit__(*args)
+            pool.release()
+            events.append("released")
+
+    class PoolGuard:
+        @asynccontextmanager
+        async def pre_send(self, intent, action):
+            async with PoolSession():
+                yield None
+
+    class Reader:
+        def __init__(self, session, *, prove_send_lock=False):
+            self.session = session
+
+        async def current(self, strategy):
+            return live_authority.StrategyStage(strategy, "live", ["upbit"])
+
+        async def send_lock_still_owned(self, strategy, **kwargs):
+            return self.session.open
+
+    async def execute(**kwargs):
+        await kwargs["pre_send_hook"]()
+        assert kwargs["price"] == 99_000_000
+        assert kwargs["prevalidated_wire"] == PrevalidatedCryptoWire(
+            price_krw=99_000_000, volume=Decimal("0.01000000")
+        )
+        events.append("ack")
+        return {"uuid": "uuid-1", "market": "KRW-BTC"}
+
+    async def save(**kwargs):
+        events.append("ledger_wait")
+        async with PoolSession():
+            events.append("ledger_saved")
+            return 1
+
+    forwarder._session_factory = PoolSession
+    forwarder._plan_guard = PoolGuard()
+    monkeypatch.setattr(live_authority, "SqlStrategyReader", Reader)
+    monkeypatch.setattr(upbit_live_forwarder, "_PLAN_SEND_TIMEOUT", 0.4)
+    monkeypatch.setattr(order_execution, "_execute_order", execute)
+    monkeypatch.setattr(order_execution, "_record_order_history", AsyncMock())
+    monkeypatch.setattr(
+        order_execution, "_fetch_current_price", AsyncMock(return_value=98_000_000.0)
+    )
+    monkeypatch.setattr(
+        order_validation,
+        "_fresh_best_ask_for_buy",
+        AsyncMock(return_value=99_000_000.0),
+    )
+    monkeypatch.setattr(
+        order_execution, "_check_balance_and_warn", AsyncMock(return_value=(None, None))
+    )
+    monkeypatch.setattr(
+        order_execution,
+        "evaluate_sector_concentration",
+        AsyncMock(return_value={"verdict": "within"}),
+    )
+    monkeypatch.setattr(
+        order_execution,
+        "_get_crypto_trade_cooldown_service",
+        lambda: SimpleNamespace(is_in_cooldown=AsyncMock(return_value=False)),
+    )
+    monkeypatch.setattr(order_execution.settings, "order_approval_hash_mode", "off")
+    monkeypatch.setattr(
+        decision_evidence,
+        "begin_order_attempt",
+        AsyncMock(side_effect=RuntimeError("disabled for test")),
+    )
+    monkeypatch.setattr(live_order_ledger, "_save_live_order_ledger", save)
+    monkeypatch.setattr(live_order_ledger, "publish_place_time_forecast", AsyncMock())
+
+    result = await forwarder.submit(intent, request, child_id=1)
+    assert result.accepted and result.broker_order_id == "uuid-1"
+    assert events == [
+        "acquired",
+        "acquired",
+        "ack",
+        "released",
+        "released",
+        "ledger_wait",
+        "acquired",
+        "ledger_saved",
+        "released",
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("uncertain", [False, True])
 async def test_confirm_and_duplicate_trigger_cannot_cause_a_second_send(
     monkeypatch, uncertain
@@ -251,9 +601,130 @@ async def test_confirm_and_duplicate_trigger_cannot_cause_a_second_send(
     assert refused.reason == "confirm_required" and wire.sends == 0
     first = await gateway.handle(request, confirm=True)
     second = await gateway.handle(request, confirm=True)
+    changed = await gateway.handle(
+        request.model_copy(update={"limit_price_krw": 99_000_000}), confirm=True
+    )
     assert first.status == ("uncertain" if uncertain else "accepted")
     assert second.status == first.status and second.replayed
+    assert (changed.status, changed.reason) == ("conflict", "idempotency_key_reused")
     assert wire.sends == 1 and not guard.held and not session.open
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("side", "reason"), [("sell", "avg_price_unproven"), ("buy", "cooldown_active")]
+)
+async def test_stalled_account_read_fails_closed_before_sending(
+    monkeypatch, side, reason
+):
+    intent, _, forwarder, _, control, wire, _, _ = setup_send(monkeypatch)
+    if side == "sell":
+        intent = reduce_siblings()[0]
+    store = MemoryUpbitStore(intent, facts=facts(now=NOW))
+
+    async def stalled(_symbol):
+        await asyncio.Event().wait()
+
+    path = UpbitGatewayPath(
+        store=store,
+        kill_switch=control,
+        shadow_forwarder=FakeShadowForwarder(),
+        live_forwarder=forwarder,
+        avg_price_reader=stalled,
+        cooldown_reader=stalled,
+        account_ref=lambda: intent.plan_account_ref,
+        environment=ENV,
+        clock=lambda: NOW,
+    )
+    monkeypatch.setattr(upbit_gateway, "_PLAN_READ_TIMEOUT", 0.01, raising=False)
+    request = UpbitSubmitChild(
+        action="submit",
+        intent_id=intent.intent_id,
+        idempotency_key="lps:stalled",
+        quantity_decimal="0.01000000",
+        limit_price_krw=100_000_000,
+    )
+    result = await asyncio.wait_for(path.handle(request), timeout=0.5)
+    assert result.reason == reason
+    assert wire.sends == 0
+
+
+@pytest.mark.asyncio
+async def test_reservation_reuses_its_single_pool_connection(monkeypatch):
+    import inspect
+
+    intent, request, _, _, _, _, _, _ = setup_send(monkeypatch)
+    pool = asyncio.Semaphore(1)
+    held_session = object()
+    events = []
+
+    class Store:
+        async def read_intent(self, _):
+            return intent
+
+        async def reserve(self, _request, **kwargs):
+            async with pool:
+                before_decide = kwargs["before_decide"]
+                if inspect.signature(before_decide).parameters:
+                    await before_decide(held_session)
+                else:
+                    await before_decide()
+                return upbit_store.UpbitReservation(
+                    refusal_without_row=Refusal.LOWER_GUARD_REFUSED
+                )
+
+    class Kill:
+        async def read(self):
+            async with pool:
+                events.append("initial")
+                return SimpleNamespace(mode=KillMode.ACTIVE)
+
+        async def read_for_send(self, session, *, account):
+            assert session is held_session and account == "upbit_live"
+            events.append("held_session")
+            return SimpleNamespace(mode=KillMode.ACTIVE)
+
+    async def inputs(_symbol):
+        return False
+
+    path = UpbitGatewayPath(
+        store=Store(),
+        kill_switch=Kill(),
+        shadow_forwarder=object(),
+        live_forwarder=object(),
+        avg_price_reader=inputs,
+        cooldown_reader=inputs,
+        account_ref=lambda: intent.plan_account_ref,
+        environment=ENV,
+    )
+    result = await asyncio.wait_for(path.handle(request), timeout=0.5)
+    assert result.reason == "lower_guard_refused"
+    assert events == ["initial", "held_session"]
+
+
+@pytest.mark.asyncio
+async def test_plan_average_reads_the_broker_account_without_a_db_projection(
+    monkeypatch,
+):
+    from app.mcp_server.tooling import order_validation
+    from app.services.execution_intent_gateway import (
+        level_plan_funding_io,
+        upbit_account_reads,
+    )
+
+    async def accounts(_fetch):
+        return [{"currency": "BTC", "avg_buy_price": "25000000.12345678"}]
+
+    async def unexpected_projection(*args):
+        raise AssertionError("plan average attempted a nested DB checkout")
+
+    monkeypatch.setattr(level_plan_funding_io, "_upbit_account_rows", accounts)
+    monkeypatch.setattr(
+        order_validation, "_get_holdings_for_order", unexpected_projection
+    )
+    assert await upbit_account_reads.upbit_plan_avg_buy_price("KRW-BTC") == Decimal(
+        "25000000.12345678"
+    )
 
 
 @pytest.mark.asyncio
@@ -476,7 +947,7 @@ async def test_real_upbit_store_checks_authority_after_replay_and_before_broker_
     async def absent(*args):
         return None
 
-    async def broker_read():
+    async def broker_read(_session):
         raise AssertionError("a refused strategy reached a broker read")
 
     monkeypatch.setattr(upbit_store, "lock_child_key", lock)
@@ -509,6 +980,46 @@ async def test_real_upbit_store_checks_authority_after_replay_and_before_broker_
     assert not replay.is_new and replay.child == first.child
     assert events == ["rollback"]
 
+    class AllowingGuard:
+        async def at_reservation(self, session, bound, action):
+            events.append("registry")
+            return None
+
+    class StalledKill:
+        async def read_for_send(self, session, *, account):
+            await asyncio.Event().wait()
+
+    async def unused(symbol):
+        raise AssertionError("broker read after stalled kill lock")
+
+    store._plan_guard = AllowingGuard()
+    monkeypatch.setattr(store, "_child_by_key", absent)
+    monkeypatch.setattr(upbit_gateway, "_PLAN_READ_TIMEOUT", 0.01)
+    path = UpbitGatewayPath(
+        store=store,
+        kill_switch=StalledKill(),
+        shadow_forwarder=object(),
+        live_forwarder=object(),
+        avg_price_reader=unused,
+        cooldown_reader=unused,
+        account_ref=lambda: intent.plan_account_ref,
+        environment=ENV,
+    )
+
+    async def read_under_lock(session):
+        await path._account_reads(request, intent, session=session)
+
+    events.clear()
+    stalled = await store.reserve(
+        request,
+        request_digest="digest",
+        decide=lambda *args: None,
+        now_fn=lambda: NOW,
+        before_decide=read_under_lock,
+    )
+    assert stalled.refusal_without_row is Refusal.SUBMISSIONS_KILLED
+    assert events == ["registry", "rollback"]
+
 
 def test_plan_child_preserves_the_locked_order_cap_and_tick_check():
     intent = snapshot_of_upbit_level_plan(
@@ -537,3 +1048,61 @@ def test_plan_child_preserves_the_locked_order_cap_and_tick_check():
         off_tick, intent=intent, children=[], facts=facts(now=NOW), reads=reads
     )
     assert decision.refusal is Refusal.PRICE_OFF_TICK
+
+
+def test_upbit_plan_buy_cannot_change_the_issued_price():
+    intent = snapshot_of_upbit_level_plan(
+        UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    )
+    reads = AccountReads(
+        kill_mode=KillMode.ACTIVE,
+        live_enabled=True,
+        account_ref=intent.plan_account_ref,
+    )
+    child = UpbitSubmitChild(
+        action="submit",
+        intent_id=intent.intent_id,
+        idempotency_key="lps:price-bound",
+        quantity_decimal="0.01000000",
+        limit_price_krw=99_000_000,
+    )
+    assert (
+        decide_upbit_child(
+            child, intent=intent, children=[], facts=facts(now=NOW), reads=reads
+        ).refusal
+        is Refusal.PRICE_OUTSIDE_BOUND
+    )
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_plan_child_checks_actual_upbit_minimum_notional(side):
+    intent = snapshot_of_upbit_level_plan(
+        UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    )
+    if side == "sell":
+        intent = reduce_siblings()[0]
+    reads = AccountReads(
+        kill_mode=KillMode.ACTIVE,
+        live_enabled=True,
+        account_ref=intent.plan_account_ref,
+        avg_buy_price=Decimal("1"),
+    )
+    child = UpbitSubmitChild(
+        action="submit",
+        intent_id=intent.intent_id,
+        idempotency_key="lps:min-test",
+        quantity_decimal="0.00004999",
+        limit_price_krw=100_000_000,
+    )
+    decision = decide_upbit_child(
+        child, intent=intent, children=[], facts=facts(now=NOW), reads=reads
+    )
+    assert decision.refusal is not None
+    assert decision.refusal.value == "min_notional_not_met"
+    exact_minimum = child.model_copy(update={"quantity_decimal": "0.00005000"})
+    assert (
+        decide_upbit_child(
+            exact_minimum, intent=intent, children=[], facts=facts(now=NOW), reads=reads
+        ).refusal
+        is None
+    )

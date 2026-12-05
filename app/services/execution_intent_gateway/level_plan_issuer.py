@@ -77,6 +77,7 @@ under the same rules, in the same kis_mock/KRX/krx_regular scope:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -85,7 +86,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, Final, Protocol
 from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
@@ -157,6 +158,7 @@ from app.services.execution_intent_gateway.store import (
     IntentConflict,
     IntentNotStorable,
 )
+from app.services.kis_mock_runner.envelope import LOCKED_ENVELOPE
 from app.services.level_plans import trigger_rules
 
 logger = logging.getLogger(__name__)
@@ -282,6 +284,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         # does not name a leg, the leg did not fire, or the sell quantity is not
         # proven. ``delivery_not_applicable``: a buy row takes none of these.
         "delivery_mode_required",
+        "delivery_mode_unsupported",
         "delivery_mode_conflict",
         "delivery_not_applicable",
         "leg_required",
@@ -301,6 +304,8 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         # live gate is off (``kis_live_disabled``). A closed answer, nothing stored.
         "kis_live_disabled",
         "upbit_live_disabled",
+        "quote_unavailable",
+        "quote_stale",
         # hk 8354 (toss_live): the row's or the request's market is not the US
         # regular session, or the row's symbol is not a US ticker; the intent's own
         # numbers cannot be expressed (a sub-cent US tick is not a whole cent), or
@@ -345,6 +350,7 @@ def _not_storable(exc: IntentNotStorable) -> LevelPlanRefused:
         "strategy_unavailable",
         "plan_version_stale",
         "upbit_live_disabled",
+        "quote_stale",
     ):
         return LevelPlanRefused(reason)
     return LevelPlanRefused("intent_invalid", {"reason": reason})
@@ -428,15 +434,8 @@ def trigger_child(
     if intent.account == UPBIT_LIVE_ACCOUNT:
         if intent.max_quantity_decimal is None:
             raise ValueError("an Upbit plan intent needs its decimal quantity")
-        if intent.level_plan_side == REDUCE_SIDE and price is None:
-            if intent.level_plan_leg != "target":
-                raise ValueError("a stop leg is sent at the triggered price")
-        if (
-            price is not None
-            and intent.side == "sell"
-            and price < intent.limit_price_krw
-        ):
-            raise ValueError("a reduce order is never priced below its floor")
+        if price is not None and price != intent.limit_price_krw:
+            raise ValueError("an Upbit plan order uses its issued price")
         return UpbitSubmitChild(
             action="submit",
             intent_id=intent.intent_id,
@@ -699,6 +698,7 @@ def build_level_plan_intent(
     issue_day: date,
     session_close: datetime,
     account: str = "kis_mock",
+    upbit_price: int | None = None,
 ) -> (
     LevelPlanIntentV3
     | LiveKisLevelPlanIntentV3
@@ -737,10 +737,14 @@ def build_level_plan_intent(
     expires_at = min(parsed.valid_until, session_close)
     rule_version = row.rule_version or ""
     if account == UPBIT_LIVE_ACCOUNT:
+        if upbit_price is None or not 0 < upbit_price <= parsed.limit:
+            raise LevelPlanRefused("quote_unavailable")
+        if parsed.invalidation >= upbit_price:
+            raise LevelPlanRefused("invalidation_not_below_limit")
         exact_quantity = Decimal(quantity)
         exact_position = Decimal(position)
         notional = int(
-            (exact_quantity * parsed.limit).to_integral_value(rounding=ROUND_CEILING)
+            (exact_quantity * upbit_price).to_integral_value(rounding=ROUND_CEILING)
         )
         try:
             return UpbitLevelPlanIntentV3.model_validate(
@@ -757,8 +761,8 @@ def build_level_plan_intent(
                     "side": "buy",
                     "max_quantity_decimal": format(exact_quantity, "f"),
                     "max_notional_krw": notional,
-                    "limit_price_krw": parsed.limit,
-                    "max_slippage_bps": int(slippage),
+                    "limit_price_krw": upbit_price,
+                    "max_slippage_bps": 0,
                     "expires_at": expires_at,
                     "inventory": {
                         "position_at_authorization": format(exact_position, "f"),
@@ -1156,6 +1160,7 @@ def build_reduce_intent(
     delivery: str,
     leg: str,
     account: str = "kis_mock",
+    order_price: int | None = None,
 ) -> LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3 | UpbitLevelPlanIntentV3:
     """Pure: the sell intent of one leg of a checked reduce row. Reads no clock.
 
@@ -1179,11 +1184,24 @@ def build_reduce_intent(
         if leg == "target"
         else (parsed.floor, parsed.stop)
     )
+    cap_remaining = Decimal(0)
+    if account == UPBIT_LIVE_ACCOUNT:
+        cap = min(MAX_INTENT_NOTIONAL_KRW, LOCKED_ENVELOPE.max_single_notional_krw)
+        cap_quantity = (Decimal(cap) / Decimal(ceiling)).quantize(
+            Decimal("0.00000001"), rounding=ROUND_FLOOR
+        )
+        original_quantity = Decimal(quantity)
+        quantity = min(original_quantity, cap_quantity)
+        cap_remaining = original_quantity - quantity
+        if quantity <= 0:
+            raise LevelPlanRefused("no_remaining_quantity")
     if quantity * ceiling > MAX_INTENT_NOTIONAL_KRW:
         raise LevelPlanRefused("notional_cap_exceeded")
     expires_at = min(parsed.valid_until, session_close)
     rule_version = row.rule_version or ""
     if account == UPBIT_LIVE_ACCOUNT:
+        if order_price is None or not floor_price <= order_price <= ceiling:
+            raise LevelPlanRefused("trigger_not_fired", {"reason": "invalid_price"})
         exact_quantity = Decimal(quantity)
         exact_position = Decimal(position)
         notional = int(
@@ -1203,8 +1221,11 @@ def build_reduce_intent(
                     "symbol": row.symbol,
                     "side": "sell",
                     "max_quantity_decimal": format(exact_quantity, "f"),
+                    "cap_remaining_quantity_decimal": (
+                        format(cap_remaining, "f") if cap_remaining else None
+                    ),
                     "max_notional_krw": notional,
-                    "limit_price_krw": floor_price,
+                    "limit_price_krw": order_price,
                     "max_slippage_bps": 0,
                     "expires_at": expires_at,
                     "inventory": {
@@ -1567,6 +1588,8 @@ class IntentWriter(Protocol):
         ),
         *,
         now: datetime,
+        quote_observed_at: datetime | None = None,
+        quote_max_age_seconds: int | None = None,
     ) -> None: ...
 
 
@@ -1758,6 +1781,85 @@ class Prepared:
     prior_filled_quantity: int | Decimal
     #: A reduce only: the price its order is sent at.
     order_price: int | None = None
+    quote_observed_at: datetime | None = None
+    quote_max_age_seconds: int | None = None
+
+
+async def _upbit_buy_quote(
+    symbol: str, *, limit: int, clock: Callable[[], datetime]
+) -> tuple[int, datetime]:
+    """One server-read best ask, validated and rounded down at issue time."""
+    from app.core.upbit_tick import upbit_krw_tick
+    from app.services.upbit_orderbook import fetch_orderbook
+
+    try:
+        async with asyncio.timeout(5):
+            book = await fetch_orderbook(symbol)
+        if not isinstance(book, dict) or book.get("market") != symbol:
+            raise ValueError("market mismatch")
+        timestamp = book.get("timestamp")
+        units = book.get("orderbook_units")
+        if type(timestamp) is not int or not isinstance(units, list) or not units:
+            raise ValueError("missing orderbook")
+        if not isinstance(units[0], dict):
+            raise ValueError("missing best ask")
+        raw_ask = units[0].get("ask_price")
+        if raw_ask is None or isinstance(raw_ask, bool):
+            raise ValueError("missing best ask")
+        ask = Decimal(str(raw_ask))
+        if not ask.is_finite() or ask <= 0:
+            raise ValueError("invalid best ask")
+        seconds, millis = divmod(timestamp, 1000)
+        observed = datetime.fromtimestamp(seconds, tz=UTC) + timedelta(
+            milliseconds=millis
+        )
+        current = clock()
+        if current.utcoffset() is None:
+            raise ValueError("clock has no timezone")
+        age = current.astimezone(UTC) - observed
+        if age < timedelta(0) or age > timedelta(seconds=5):
+            raise LevelPlanRefused("quote_stale")
+        price = min(Decimal(limit), ask)
+        tick = upbit_krw_tick(price)
+        price = (price / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+        if price < 1 or price != price.to_integral_value():
+            raise ValueError("unrepresentable price")
+        return int(price), observed
+    except LevelPlanRefused:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a missing quote cannot issue
+        raise LevelPlanRefused("quote_unavailable") from exc
+
+
+async def _upbit_buy_fee(symbol: str) -> Decimal:
+    """The conservative current taker/maker buy fee for this account and market."""
+    from app.services.brokers.upbit.client import order_chance
+
+    try:
+        async with asyncio.timeout(5):
+            chance = await order_chance(symbol)
+        if not isinstance(chance, dict) or not isinstance(chance.get("market"), dict):
+            raise ValueError("missing chance")
+        if chance["market"].get("id") != symbol:
+            raise ValueError("market mismatch")
+        rates = []
+        for key in ("bid_fee", "maker_bid_fee"):
+            value = chance.get(key)
+            if value is None or isinstance(value, bool):
+                raise ValueError("missing fee")
+            rate = Decimal(str(value))
+            if not rate.is_finite() or not 0 <= rate <= 1:
+                raise ValueError("invalid fee")
+            rates.append(rate)
+        return max(rates)
+    except Exception as exc:  # noqa: BLE001 - a fee that cannot be read is unknown cash
+        raise CashUnknown("cash_read_failed") from exc
+
+
+def _with_buy_fee(principal: int, rate: Decimal) -> int:
+    return int(
+        (Decimal(principal) * (1 + rate)).to_integral_value(rounding=ROUND_CEILING)
+    )
 
 
 async def _prepare(
@@ -1772,6 +1874,7 @@ async def _prepare(
     live: LiveFacts | None = None,
     toss: TossFacts | None = None,
     reduce_quantities: ReduceQuantityReader | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Prepared | IssueResult:
     """Everything an issue checks before it needs the account's cash.
 
@@ -1853,6 +1956,8 @@ async def _prepare(
         ):
             raise LevelPlanRefused("position_invalid")
         delivery, leg = check_delivery(request)
+        if account == UPBIT_LIVE_ACCOUNT and delivery != "trigger":
+            raise LevelPlanRefused("delivery_mode_unsupported", {"delivery": delivery})
         if not resolve:
             sellable = check_sellable(position, request.sellable, account=account)
 
@@ -1905,7 +2010,15 @@ async def _prepare(
                 },
             )
         return IssueResult(
-            intent_id=intent_id, created=False, intent=None, snapshot=existing
+            intent_id=intent_id,
+            created=False,
+            intent=None,
+            snapshot=existing,
+            order_price=(
+                existing.limit_price_krw
+                if reduce and account == UPBIT_LIVE_ACCOUNT
+                else None
+            ),
         )
 
     if scope.p2_pilot:
@@ -1927,7 +2040,7 @@ async def _prepare(
             delivery=delivery,
             leg=leg,
             quote=request.quote,
-            now=now,
+            now=clock() if account in LIVE_ACCOUNTS else now,
         )
 
     if resolve:
@@ -2018,6 +2131,24 @@ async def _prepare(
         )
     if reduce:
         assert leg is not None and delivery is not None and parsed_reduce is not None
+        quote_observed_at = None
+        quote_max_age_seconds = None
+        if account in LIVE_ACCOUNTS and not (
+            delivery == "pre_submit" and leg == "target"
+        ):
+            # Account, holdings and prior-order reads may all wait after the
+            # first trigger check. Recheck at the time the result is prepared.
+            order_price = decide_order_price(
+                row,
+                parsed_reduce,
+                delivery=delivery,
+                leg=leg,
+                quote=request.quote,
+                now=clock(),
+            )
+            assert request.quote is not None
+            quote_observed_at = request.quote.observed_at
+            quote_max_age_seconds = int(row.trigger_params["max_quote_age_seconds"])
         reduce_intent = build_reduce_intent(
             row=row,
             parsed=parsed_reduce,
@@ -2030,6 +2161,7 @@ async def _prepare(
             delivery=delivery,
             leg=leg,
             account=account,
+            order_price=order_price,
         )
         return Prepared(
             request=request,
@@ -2038,8 +2170,16 @@ async def _prepare(
             intent=reduce_intent,
             prior_filled_quantity=prior_filled,
             order_price=order_price,
+            quote_observed_at=quote_observed_at,
+            quote_max_age_seconds=quote_max_age_seconds,
         )
     assert parsed_buy is not None
+    upbit_price: int | None = None
+    quote_observed_at: datetime | None = None
+    if account == UPBIT_LIVE_ACCOUNT:
+        upbit_price, quote_observed_at = await _upbit_buy_quote(
+            row.symbol, limit=parsed_buy.limit, clock=clock
+        )
     intent = build_level_plan_intent(
         row=row,
         parsed=parsed_buy,
@@ -2049,6 +2189,7 @@ async def _prepare(
         issue_day=issue_day,
         session_close=close,
         account=account,
+        upbit_price=upbit_price,
     )
     return Prepared(
         request=request,
@@ -2056,6 +2197,7 @@ async def _prepare(
         account_ref=account_ref,
         intent=intent,
         prior_filled_quantity=prior_filled,
+        quote_observed_at=quote_observed_at,
     )
 
 
@@ -2581,6 +2723,7 @@ def _funding_entry(
     reserved: int | None,
     available: int | None,
     funded: bool,
+    requested: int | None = None,
 ) -> FundingEntry:
     row = prepared.row
     return FundingEntry(
@@ -2592,7 +2735,9 @@ def _funding_entry(
         scoring_run_id=row.scoring_run_id,
         scoring_rank=row.scoring_rank,
         scoring_score=row.scoring_score,
-        requested_krw=prepared.intent.max_notional_krw,
+        requested_krw=prepared.intent.max_notional_krw
+        if requested is None
+        else requested,
         outcome=outcome,
         reason=reason,
         cash_krw=None if cash is None else cash.orderable_krw,
@@ -2633,7 +2778,7 @@ async def _fund_round(
     cash: CashRead | None = None
     cash_error: CashUnknown | None = None
     account = pending[0][1].request.account
-    before: dict[UUID, int] = {}
+    before: dict[UUID, Held] = {}
     reserved = 0
     if account == UPBIT_LIVE_ACCOUNT:
         # An existing order can settle while cash is being read. Keep the earlier
@@ -2643,7 +2788,7 @@ async def _fund_round(
             book = await reserved_for_account(
                 source, evidence, now=now, account=account, live=live, toss=toss
             )
-            before = {item.intent_id: item.amount_krw for item in book.held}
+            before = {item.intent_id: item for item in book.held}
         except LevelPlanRefused:
             cash_error = CashUnknown("cash_read_failed")
     if cash_error is None:
@@ -2659,16 +2804,42 @@ async def _fund_round(
             if account == UPBIT_LIVE_ACCOUNT:
                 # Also include an intent first seen after the cash read; preserve
                 # each earlier hold separately when other intents appear or settle.
-                after = {item.intent_id: item.amount_krw for item in book.held}
-                reserved = sum(
-                    max(before.get(key, 0), after.get(key, 0))
-                    for key in before.keys() | after.keys()
-                )
+                after = {item.intent_id: item for item in book.held}
+                holds = []
+                for key in before.keys() | after.keys():
+                    one, two = before.get(key), after.get(key)
+                    if one is not None and two is not None and one.symbol != two.symbol:
+                        raise LevelPlanRefused("prior_order_status_unknown")
+                    item = one or two
+                    assert item is not None
+                    holds.append(
+                        (
+                            item.symbol,
+                            max(
+                                0 if one is None else one.amount_krw,
+                                0 if two is None else two.amount_krw,
+                            ),
+                        )
+                    )
             else:
                 reserved = book.total_krw
         except LevelPlanRefused:
             # A live hold that cannot be read is not zero: fund nobody.
             cash, cash_error = None, CashUnknown("cash_read_failed")
+    fees: dict[str, Decimal] = {}
+    if cash is not None and account == UPBIT_LIVE_ACCOUNT:
+        try:
+            symbols = {item.row.symbol for _, item in pending}
+            symbols.update(symbol for symbol, amount in holds if amount > 0)
+            for symbol in sorted(symbols):
+                fees[symbol] = await _upbit_buy_fee(symbol)
+            reserved = sum(
+                _with_buy_fee(amount, fees[symbol])
+                for symbol, amount in holds
+                if amount > 0
+            )
+        except CashUnknown as unknown:
+            cash, cash_error = None, unknown
     available = None if cash is None else cash.orderable_krw - reserved
     # One trigger delivered twice in one round is one plan and one intent.
     ordered = order_candidates(
@@ -2694,6 +2865,7 @@ async def _fund_round(
                         created=False,
                         intent=None,
                         snapshot=first.result.snapshot,
+                        order_price=first.result.order_price,
                     )
                 ),
                 refusal=first.refusal,
@@ -2710,6 +2882,8 @@ async def _fund_round(
             results[index] = entry
             continue
         need = prepared.intent.max_notional_krw
+        if account == UPBIT_LIVE_ACCOUNT and cash is not None:
+            need = _with_buy_fee(need, fees[prepared.row.symbol])
         if cash_error is not None or cash is None or available is None:
             reason = "cash_read_failed" if cash_error is None else cash_error.reason
             records.append(
@@ -2723,6 +2897,7 @@ async def _fund_round(
                     reserved=None,
                     available=None,
                     funded=False,
+                    requested=need,
                 )
             )
             entry = BatchEntry(
@@ -2744,6 +2919,7 @@ async def _fund_round(
                         reserved=reserved,
                         available=available,
                         funded=False,
+                        requested=need,
                     )
                 )
                 entry = BatchEntry(
@@ -2763,7 +2939,14 @@ async def _fund_round(
             else:
                 try:
                     await lease.check()
-                    await writer.store_intent(prepared.intent, now=now)
+                    if isinstance(prepared.intent, UpbitLevelPlanIntentV3):
+                        await writer.store_intent(
+                            prepared.intent,
+                            now=now,
+                            quote_observed_at=prepared.quote_observed_at,
+                        )
+                    else:
+                        await writer.store_intent(prepared.intent, now=now)
                 except AccountLockLost:
                     lost = True
                     entry = BatchEntry(
@@ -2790,6 +2973,7 @@ async def _fund_round(
                         reserved=reserved,
                         available=available + need,
                         funded=True,
+                        requested=need,
                     )
                     records.append(record)
                     entry = BatchEntry(
@@ -2841,6 +3025,7 @@ async def _store_reduces(
                         created=False,
                         intent=None,
                         snapshot=first.result.snapshot,
+                        order_price=first.result.order_price,
                     )
                 ),
                 refusal=first.refusal,
@@ -2849,7 +3034,15 @@ async def _store_reduces(
         try:
             if isinstance(intent, UpbitLevelPlanIntentV3):
                 await lease.check()
-            await writer.store_intent(intent, now=now)
+            if prepared.quote_observed_at is not None:
+                await writer.store_intent(
+                    intent,
+                    now=now,
+                    quote_observed_at=prepared.quote_observed_at,
+                    quote_max_age_seconds=prepared.quote_max_age_seconds,
+                )
+            else:
+                await writer.store_intent(intent, now=now)
         except AccountLockLost:
             entry = BatchEntry(
                 prepared.request,
@@ -2860,7 +3053,12 @@ async def _store_reduces(
                 prepared.request, refusal=LevelPlanRefused("intent_conflict")
             )
         except IntentNotStorable as exc:
-            entry = BatchEntry(prepared.request, refusal=_not_storable(exc))
+            refusal = (
+                LevelPlanRefused("trigger_not_fired", {"reason": "quote_stale"})
+                if str(exc) == "quote_stale"
+                else _not_storable(exc)
+            )
+            entry = BatchEntry(prepared.request, refusal=refusal)
         else:
             if isinstance(intent, UpbitLevelPlanIntentV3):
                 snapshot = snapshot_of_upbit_level_plan(intent)
@@ -2900,6 +3098,7 @@ async def issue_level_plan_intents(
     live: LiveFacts | None = None,
     toss: TossFacts | None = None,
     reduce_quantities: ReduceQuantityReader | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[BatchEntry]:
     """Issue the intents of plans that triggered together, funded in rank order.
 
@@ -2965,6 +3164,7 @@ async def issue_level_plan_intents(
                     live=live,
                     toss=toss,
                     reduce_quantities=reduce_quantities,
+                    clock=clock,
                 )
             except LevelPlanRefused as refused:
                 entries[index] = BatchEntry(request, refusal=refused)

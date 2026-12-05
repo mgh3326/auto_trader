@@ -734,7 +734,7 @@ class UpbitGatewayStore:
         request_digest: str,
         decide: UpbitDecide,
         now_fn: Callable[[], datetime],
-        before_decide: Callable[[], Awaitable[None]] | None = None,
+        before_decide: Callable[[Any], Awaitable[None]] | None = None,
     ) -> UpbitReservation:
         key = request.idempotency_key
         async with self._session_factory() as session:
@@ -794,7 +794,17 @@ class UpbitGatewayStore:
                         refusal_without_row=Refusal.STRATEGY_UNAVAILABLE
                     )
                 if plan_refusal is None and before_decide is not None:
-                    await before_decide()
+                    try:
+                        await before_decide(session)
+                    except Exception as exc:  # noqa: BLE001 - failed DB reads cannot authorize
+                        logger.error(
+                            "upbit account reservation failed: error_class=%s",
+                            type(exc).__name__,
+                        )
+                        await session.rollback()
+                        return UpbitReservation(
+                            refusal_without_row=Refusal.SUBMISSIONS_KILLED
+                        )
 
             rows = await session.scalars(
                 select(ExecutionChildRequest)

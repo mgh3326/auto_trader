@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -238,6 +238,9 @@ def _v2_intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
         origin=row.origin,
         operator_exit_id=row.operator_exit_id,
         max_quantity_decimal=_exact(row.max_quantity_decimal),
+        cap_remaining_quantity_decimal=_exact(
+            getattr(row, "cap_remaining_quantity_decimal", None)
+        ),
         position_at_authorization_decimal=_exact(row.position_at_authorization_decimal),
         min_position_after_decimal=_exact(row.min_position_after_decimal),
         max_position_after_decimal=_exact(row.max_position_after_decimal),
@@ -298,6 +301,8 @@ class SqlAlchemyGatewayStore:
         ),
         *,
         now: datetime,
+        quote_observed_at: datetime | None = None,
+        quote_max_age_seconds: int | None = None,
     ) -> None:
         """Insert an authorized intent. Same contents again is a no-op.
 
@@ -495,6 +500,12 @@ class SqlAlchemyGatewayStore:
                     max_quantity_decimal=(
                         Decimal(intent.max_quantity_decimal) if live_upbit else None
                     ),
+                    cap_remaining_quantity_decimal=(
+                        Decimal(intent.cap_remaining_quantity_decimal)
+                        if live_upbit
+                        and intent.cap_remaining_quantity_decimal is not None
+                        else None
+                    ),
                     position_at_authorization_decimal=(
                         Decimal(inventory.position_at_authorization)
                         if live_upbit
@@ -529,6 +540,33 @@ class SqlAlchemyGatewayStore:
                 raise IntentNotStorable(Refusal.TOSS_LIVE_US_DISABLED.value)
             if live_upbit and not live_enabled(self._environment):
                 raise IntentNotStorable(Refusal.UPBIT_LIVE_DISABLED.value)
+            needs_quote = (live_upbit and intent.side == "buy") or (
+                (live_upbit or live_kis)
+                and intent.side == "sell"
+                and intent.level_plan is not None
+                and not (
+                    intent.level_plan.delivery == "pre_submit"
+                    and intent.level_plan.leg == "target"
+                )
+            )
+            if needs_quote:
+                # Recheck after all database waits, before commit. A once-fresh
+                # quote must not become an authorization after a long lock wait.
+                observed = quote_observed_at
+                current = await session.scalar(select(func.clock_timestamp()))
+                max_age = 5 if intent.side == "buy" else quote_max_age_seconds
+                if (
+                    observed is None
+                    or observed.utcoffset() is None
+                    or current is None
+                    or current.utcoffset() is None
+                    or max_age is None
+                    or max_age < 0
+                    or not timedelta(0)
+                    <= current - observed
+                    <= timedelta(seconds=max_age)
+                ):
+                    raise IntentNotStorable("quote_stale")
             await session.commit()
         if stored != digest:
             raise IntentConflict("intent id is stored with different contents")

@@ -515,6 +515,9 @@ def test_the_refusal_vocabulary_is_closed_and_every_code_is_exercised() -> None:
         "toss_live_us_disabled",
         # hk 8500: exercised through the Upbit level-plan issue route.
         "upbit_live_disabled",
+        "delivery_mode_unsupported",
+        "quote_unavailable",
+        "quote_stale",
         # hk 8217/8354: a Toss order beyond the per-order stage-one bound
         "stage_one_cap_exceeded",
     }

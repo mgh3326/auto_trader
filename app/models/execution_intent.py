@@ -287,6 +287,13 @@ class ExecutionIntent(Base):
         CheckConstraint(INTENT_V2_SHAPE_SQL, name="v2_shape"),
         CheckConstraint(INTENT_V3_WITH_UPBIT_SQL, name="v3_shape"),
         CheckConstraint(INTENT_PLAN_COLUMNS_V3_ONLY_SQL, name="plan_columns_v3_only"),
+        CheckConstraint(
+            "cap_remaining_quantity_decimal IS NULL OR "
+            "(schema_version = 3 AND account = 'upbit_live' AND side = 'sell' "
+            "AND cap_remaining_quantity_decimal > 0 "
+            "AND cap_remaining_quantity_decimal <= 1000000)",
+            name="upbit_cap_remaining",
+        ),
         Index(
             "ix_execution_intents_plan_lock", "plan_account_ref", "symbol", "plan_venue"
         ),
@@ -326,6 +333,9 @@ class ExecutionIntent(Base):
         ForeignKey("review.execution_operator_exits.id", ondelete="RESTRICT"),
     )
     max_quantity_decimal: Mapped[Decimal | None] = mapped_column(Numeric(28, 8))
+    cap_remaining_quantity_decimal: Mapped[Decimal | None] = mapped_column(
+        Numeric(28, 8)
+    )
     position_at_authorization_decimal: Mapped[Decimal | None] = mapped_column(
         Numeric(28, 8)
     )

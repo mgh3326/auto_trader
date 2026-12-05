@@ -26,6 +26,7 @@ from uuid import UUID
 
 from app.schemas.execution_intent import (
     MAX_UPBIT_IDEMPOTENCY_KEY_LENGTH,
+    MIN_UPBIT_NOTIONAL_KRW,
     UPBIT_LIVE_ACCOUNT,
     AmendChild,
     AnyChild,
@@ -720,7 +721,11 @@ def _decide_upbit_plan_child(
         return UpbitDecision(refusal=refusal)
     if not _price_within_bound(intent, price):
         return UpbitDecision(refusal=Refusal.PRICE_OUTSIDE_BOUND)
+    if price != intent.limit_price_krw:
+        return UpbitDecision(refusal=Refusal.PRICE_OUTSIDE_BOUND)
     notional = child_notional(quantity, price)
+    if notional < MIN_UPBIT_NOTIONAL_KRW:
+        return UpbitDecision(refusal=Refusal.MIN_NOTIONAL_NOT_MET)
     if notional > LOCKED_ENVELOPE.max_single_notional_krw:
         return UpbitDecision(refusal=Refusal.LOCKED_ENVELOPE_CAP_EXCEEDED)
     sent_quantity, sent_notional = sent_exposure(children)

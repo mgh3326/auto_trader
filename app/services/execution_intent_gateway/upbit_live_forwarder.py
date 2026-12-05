@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
@@ -449,34 +450,79 @@ class UpbitLiveForwarder:
             )
         gate = _PlanSendGate(self, intent)
         quantity = Decimal(request.quantity_decimal)
+        stack = AsyncExitStack()
+        acknowledged: str | None = None
+
+        async def broker_completed(raw: Any) -> None:
+            nonlocal acknowledged
+            if gate.passed and isinstance(raw, Mapping) and not raw.get("error"):
+                value = raw.get("uuid")
+                if type(value) is str and 0 < len(value.strip()) <= 64:
+                    acknowledged = value.strip()
+            # Both authority transactions remain held until the HTTP attempt has
+            # ended, but must not consume pool connections while recording the ACK.
+            await gate.close()
+            try:
+                async with asyncio.timeout(_PLAN_CLEANUP_TIMEOUT):
+                    await stack.aclose()
+            except Exception:  # noqa: BLE001 - preserve an observed ACK
+                logger.warning("upbit plan guard cleanup failed")
+
         try:
             async with asyncio.timeout(_PLAN_SEND_TIMEOUT):
-                async with self._plan_guard.pre_send(intent, "submit") as refusal:
-                    if refusal is not None:
-                        return ForwardResult(
-                            False,
-                            None,
-                            {"success": False},
-                            not_sent_reason=_plan_not_sent_reason(refusal),
-                        )
-                    result = await _place_order_impl(
-                        symbol=intent.symbol,
-                        side=intent.side,
-                        market=_MARKET,
-                        order_type="limit",
-                        quantity=float(quantity),
-                        price=float(request.limit_price_krw),
-                        dry_run=False,
-                        reason=f"intent_gateway:{intent.intent_id}",
-                        thesis=buy_thesis(intent),
-                        strategy=intent.strategy,
-                        client_order_id=request.idempotency_key,
-                        pre_send_hook=gate,
-                        prevalidated_wire=PrevalidatedCryptoWire(
-                            price_krw=request.limit_price_krw, volume=quantity
-                        ),
+                refusal = await stack.enter_async_context(
+                    self._plan_guard.pre_send(intent, "submit")
+                )
+                if refusal is not None:
+                    return ForwardResult(
+                        False,
+                        None,
+                        {"success": False},
+                        not_sent_reason=_plan_not_sent_reason(refusal),
                     )
+                result = await _place_order_impl(
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    market=_MARKET,
+                    order_type="limit",
+                    quantity=float(quantity),
+                    price=float(request.limit_price_krw),
+                    dry_run=False,
+                    reason=f"intent_gateway:{intent.intent_id}",
+                    thesis=buy_thesis(intent),
+                    strategy=intent.strategy,
+                    client_order_id=request.idempotency_key,
+                    pre_send_hook=gate,
+                    on_broker_completed=broker_completed,
+                    prevalidated_wire=PrevalidatedCryptoWire(
+                        price_krw=request.limit_price_krw, volume=quantity
+                    ),
+                )
+        except asyncio.CancelledError:
+            if acknowledged is None:
+                raise
+            return ForwardResult(
+                True,
+                acknowledged,
+                {
+                    "success": True,
+                    "broker_status": "accepted",
+                    "order_id": acknowledged,
+                    "warning": "post_ack_record_unconfirmed",
+                },
+            )
         except Exception as exc:  # noqa: BLE001 - the hook decides whether a send is possible
+            if acknowledged is not None:
+                return ForwardResult(
+                    True,
+                    acknowledged,
+                    {
+                        "success": True,
+                        "broker_status": "accepted",
+                        "order_id": acknowledged,
+                        "warning": "post_ack_record_unconfirmed",
+                    },
+                )
             if gate.passed:
                 return ForwardResult(False, None, {"error_class": type(exc).__name__})
             reason = _plan_not_sent_reason(gate.refusal)
@@ -485,6 +531,22 @@ class UpbitLiveForwarder:
             )
         finally:
             await gate.close()
+            try:
+                async with asyncio.timeout(_PLAN_CLEANUP_TIMEOUT):
+                    await stack.aclose()
+            except Exception:  # noqa: BLE001 - preserve the broker outcome
+                logger.warning("upbit plan guard cleanup failed")
+        if acknowledged is not None and result.get("success") is not True:
+            return ForwardResult(
+                True,
+                acknowledged,
+                {
+                    "success": True,
+                    "broker_status": "accepted",
+                    "order_id": acknowledged,
+                    "warning": "post_ack_record_unconfirmed",
+                },
+            )
         if not gate.passed:
             reason = _plan_not_sent_reason(gate.refusal)
             return ForwardResult(False, None, result, not_sent_reason=reason)

@@ -15,7 +15,7 @@ from typing import Any
 from alembic import op
 
 revision: str = "20261205_hk8500_upbit_level"
-down_revision: str | None = "20261205_hk8471_order_requests"
+down_revision: str | None = "20261205_hk8497_accumulation"
 branch_labels: str | None = None
 depends_on: str | None = None
 
@@ -126,6 +126,14 @@ def _guard() -> str:
 
 GUARD_DDL = (_guard(),)
 ALTER_DDL = (
+    "ALTER TABLE review.execution_intents "
+    "ADD COLUMN cap_remaining_quantity_decimal numeric(28, 8)",
+    "ALTER TABLE review.execution_intents ADD CONSTRAINT "
+    "ck_execution_intents_upbit_cap_remaining CHECK "
+    "(cap_remaining_quantity_decimal IS NULL OR "
+    "(schema_version = 3 AND account = 'upbit_live' AND side = 'sell' "
+    "AND cap_remaining_quantity_decimal > 0 "
+    "AND cap_remaining_quantity_decimal <= 1000000))",
     *_TOSS._swap_check(
         "ck_execution_intents_account_by_version", INTENT_ACCOUNT_BY_VERSION_SQL
     ),
@@ -164,3 +172,6 @@ def downgrade() -> None:
         ),
     ):
         op.execute(statement)
+    op.execute(
+        "ALTER TABLE review.execution_intents DROP COLUMN cap_remaining_quantity_decimal"
+    )

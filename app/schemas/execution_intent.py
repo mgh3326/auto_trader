@@ -670,6 +670,7 @@ class UpbitLevelPlanIntentV3(_Contract):
     symbol: _UpbitSymbol
     side: Literal["buy", "sell"]
     max_quantity_decimal: UpbitQuantity
+    cap_remaining_quantity_decimal: UpbitQuantity | None = None
     max_notional_krw: Annotated[
         StrictInt, Field(ge=MIN_UPBIT_NOTIONAL_KRW, le=MAX_INTENT_NOTIONAL_KRW)
     ]
@@ -695,6 +696,7 @@ class UpbitLevelPlanIntentV3(_Contract):
         if plan.side == "buy":
             if (
                 self.side != "buy"
+                or self.cap_remaining_quantity_decimal is not None
                 or plan.leg is not None
                 or plan.delivery is not None
                 or plan.invalidation_price_krw is None

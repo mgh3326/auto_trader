@@ -18,6 +18,7 @@ The order of work is E1's (``gateway.py``), with the account's own gates:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable, Mapping
@@ -60,6 +61,7 @@ from app.services.kis_mock_runner.control import (
 )
 
 logger = logging.getLogger(__name__)
+_PLAN_READ_TIMEOUT = 5.0
 
 #: The account's average buy price for a KRW market symbol, or ``None`` when it
 #: is missing or could not be read (B9).
@@ -82,7 +84,7 @@ class UpbitJournal(Protocol):
         request_digest: str,
         decide: Callable[[IntentSnapshot, Any, UpbitFacts], UpbitDecision],
         now_fn: Callable[[], datetime],
-        before_decide: Callable[[], Awaitable[None]] | None = None,
+        before_decide: Callable[[Any], Awaitable[None]] | None = None,
     ) -> UpbitReservation: ...
 
     async def finish(
@@ -121,6 +123,7 @@ class UpbitGatewayPath:
         live_forwarder: LiveForwarder | None,
         avg_price_reader: AvgPriceReader,
         cooldown_reader: CooldownReader,
+        plan_avg_price_reader: AvgPriceReader | None = None,
         account_ref: Callable[[], str | None] = lambda: None,
         environment: Mapping[str, str] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -130,6 +133,7 @@ class UpbitGatewayPath:
         self._shadow = shadow_forwarder
         self._live = live_forwarder
         self._avg_price_reader = avg_price_reader
+        self._plan_avg_price_reader = plan_avg_price_reader or avg_price_reader
         self._cooldown_reader = cooldown_reader
         self._account_ref = account_ref
         self._environment = os.environ if environment is None else environment
@@ -147,12 +151,23 @@ class UpbitGatewayPath:
         intent: IntentSnapshot | None,
         *,
         read_order_inputs: bool = True,
+        session: Any = None,
     ) -> AccountReads:
         kill_mode: KillMode | None = None
         if request.action != "cancel" or (
             intent is not None and intent.schema_version == 3
         ):
-            kill_mode = (await read_effective_kill_switch(self._kill_switch)).mode
+            if session is None:
+                kill_mode = (await read_effective_kill_switch(self._kill_switch)).mode
+            else:
+                # Reuse the reservation transaction. A read failure aborts it;
+                # never journal an answer in a failed transaction.
+                async with asyncio.timeout(_PLAN_READ_TIMEOUT):
+                    kill_mode = (
+                        await self._kill_switch.read_for_send(
+                            session, account="upbit_live"
+                        )
+                    ).mode
         try:
             account_ref = (
                 self._account_ref()
@@ -178,7 +193,19 @@ class UpbitGatewayPath:
             and intent is not None
             and isinstance(request, UpbitSubmitChild)
         ):
-            if intent.side == "sell":
+            if intent.schema_version == 3:
+                try:
+                    async with asyncio.timeout(_PLAN_READ_TIMEOUT):
+                        if intent.side == "sell":
+                            avg_price = await self._read_avg_price(
+                                intent.symbol, plan=True
+                            )
+                        elif intent.side == "buy":
+                            cooldown = await self._read_cooldown(intent.symbol)
+                except TimeoutError:
+                    # Unknown prices and cooldowns cannot authorize a child.
+                    cooldown = intent.side == "buy"
+            elif intent.side == "sell":
                 avg_price = await self._read_avg_price(intent.symbol)
             elif intent.side == "buy":
                 cooldown = await self._read_cooldown(intent.symbol)
@@ -190,9 +217,12 @@ class UpbitGatewayPath:
             account_ref=account_ref,
         )
 
-    async def _read_avg_price(self, symbol: str) -> Decimal | None:
+    async def _read_avg_price(
+        self, symbol: str, *, plan: bool = False
+    ) -> Decimal | None:
         try:
-            value = await self._avg_price_reader(symbol)
+            reader = self._plan_avg_price_reader if plan else self._avg_price_reader
+            value = await reader(symbol)
         except Exception as exc:  # noqa: BLE001 - an unread price is unproven (B9)
             logger.warning(
                 "intent gateway avg price read failed: error_class=%s",
@@ -226,9 +256,9 @@ class UpbitGatewayPath:
             request, intent, read_order_inputs=not plan_bound
         )
 
-        async def before_decide() -> None:
+        async def before_decide(session: Any) -> None:
             nonlocal reads
-            reads = await self._account_reads(request, intent)
+            reads = await self._account_reads(request, intent, session=session)
 
         reservation = await self._store.reserve(
             request,
@@ -339,7 +369,7 @@ class UpbitGatewayPath:
         result = _bounded_result(forwarded.result)
 
         try:
-            recorded = await self._store.finish(
+            finish = self._store.finish(
                 child.child_id,
                 state=state,
                 broker_order_id=broker_order_id,
@@ -347,6 +377,14 @@ class UpbitGatewayPath:
                 now=self._clock(),
                 refusal_reason=reason,
             )
+            if intent.schema_version == 3 and state is ChildState.ACCEPTED:
+                # Only post-ACK journal work outlives a disconnected caller;
+                # pre-send cancellation must still stop the order attempt.
+                from app.services.brokers.kis.live_tasks import track_live_task
+
+                recorded = await asyncio.shield(track_live_task(finish))
+            else:
+                recorded = await finish
         except Exception as exc:  # noqa: BLE001 - the row stays sending, not resent
             logger.error(
                 "intent gateway upbit outcome not recorded: child_id=%s error_class=%s",

@@ -15,7 +15,7 @@ import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 from uuid import UUID
 
@@ -355,6 +355,145 @@ class SqlLiveFacts:
         )
 
 
+def select_upbit_ledger_rows(
+    rows: Sequence[Any],
+    *,
+    order_uuid: str,
+    symbol: str,
+    side: str,
+    final: Decimal | None,
+    final_state: str | None,
+) -> list[Any]:
+    """Select one proven representation of an Upbit final aggregate and its trades.
+
+    The ledger keeps both forms. Only a complete, matching broker trade list can
+    prove that a reconciler aggregate and its individual rows are the same fills.
+    """
+    from app.services.execution_ledger.normalizers import (
+        _parse_filled_at,
+        _upbit_trade_fill_seq,
+    )
+    from app.services.execution_ledger.supersede import supersede_provisional
+
+    effective, _ = supersede_provisional(rows)
+    if len(effective) < 2:
+        return effective
+
+    def raw_header(row: Any) -> dict[str, Any] | None:
+        raw = getattr(row, "raw_payload_json", None)
+        if not isinstance(raw, dict) or getattr(row, "source", None) != "reconciler":
+            return None
+        try:
+            quantity = Decimal(str(raw.get("executed_volume")))
+        except (ValueError, ArithmeticError):
+            return None
+        if (
+            raw.get("uuid") != order_uuid
+            or raw.get("market") != symbol
+            or raw.get("side") != ("bid" if side == "buy" else "ask")
+            or final_state not in {"done", "cancel"}
+            or raw.get("state") != final_state
+            or final is None
+            or not final.is_finite()
+            or quantity != final
+        ):
+            return None
+        return raw
+
+    aggregates = []
+    for row in effective:
+        if getattr(row, "fill_seq", None) != 0:
+            continue
+        raw = getattr(row, "raw_payload_json", None)
+        if getattr(row, "source", None) == "reconciler" and isinstance(raw, dict):
+            trades = raw.get("trades")
+            if trades is not None and not isinstance(trades, list):
+                raise ValueError("invalid Upbit trade list")
+            if not trades:
+                if raw_header(row) is None:
+                    raise ValueError("unproven Upbit aggregate")
+                aggregates.append(row)
+    if not aggregates:
+        # A seq=0 reconciler with an unreadable payload might be an aggregate;
+        # do not silently add it to other rows.
+        if any(
+            getattr(row, "fill_seq", None) == 0
+            and getattr(row, "source", None) == "reconciler"
+            and not isinstance(getattr(row, "raw_payload_json", None), dict)
+            for row in effective
+        ):
+            raise ValueError("ambiguous Upbit aggregate")
+        return effective
+    if len(aggregates) != 1 or final is None:
+        raise ValueError("ambiguous Upbit aggregate")
+    aggregate = aggregates[0]
+    if Decimal(str(aggregate.filled_qty)) != final:
+        raise ValueError("aggregate does not match final broker quantity")
+
+    details = [row for row in effective if row is not aggregate]
+    reference: dict[int, tuple[str, Decimal, Decimal, str | None]] | None = None
+    seen: set[int] = set()
+    for row in details:
+        raw = raw_header(row)
+        trades = None if raw is None else raw.get("trades")
+        if not isinstance(trades, list) or not trades:
+            raise ValueError("missing Upbit trade detail")
+        parsed: dict[int, tuple[str, Decimal, Decimal, str | None]] = {}
+        for trade in trades:
+            if not isinstance(trade, dict) or not isinstance(trade.get("uuid"), str):
+                raise ValueError("invalid Upbit trade")
+            trade_id = trade["uuid"].strip()
+            try:
+                volume = Decimal(str(trade.get("volume")))
+                funds = Decimal(str(trade.get("funds")))
+            except (ValueError, ArithmeticError) as exc:
+                raise ValueError("invalid Upbit trade volume") from exc
+            seq = _upbit_trade_fill_seq(trade_id)
+            trade_time = trade.get("created_at")
+            if (
+                not trade_id
+                or not volume.is_finite()
+                or volume <= 0
+                or not funds.is_finite()
+                or funds <= 0
+                or (trade_time is not None and not isinstance(trade_time, str))
+                or seq in parsed
+            ):
+                raise ValueError("ambiguous Upbit trades")
+            parsed[seq] = (trade_id, volume, funds, trade_time)
+        if sum((value[1] for value in parsed.values()), Decimal(0)) != final:
+            raise ValueError("incomplete Upbit trades")
+        if reference is not None and parsed != reference:
+            raise ValueError("inconsistent Upbit trade lists")
+        reference = parsed
+        seq = getattr(row, "fill_seq", None)
+        if (
+            seq not in parsed
+            or seq in seen
+            or Decimal(str(row.filled_qty)) != parsed[seq][1]
+        ):
+            raise ValueError("Upbit ledger trade mismatch")
+        _, volume, funds, trade_time = parsed[seq]
+        try:
+            # Match the existing normalizer's float calculation and the ledger's
+            # Numeric(20, 8) storage, then verify the exposed price and timestamp.
+            expected_price = Decimal(str(float(funds) / float(volume))).quantize(
+                Decimal("0.00000001"), rounding=ROUND_HALF_UP
+            )
+            expected_time = _parse_filled_at(trade_time or raw.get("created_at"))
+            if (
+                Decimal(str(row.filled_price)) != expected_price
+                or row.filled_at != expected_time
+            ):
+                raise ValueError("Upbit ledger trade mismatch")
+        except (ArithmeticError, TypeError, ValueError) as exc:
+            raise ValueError("Upbit ledger trade mismatch") from exc
+        seen.add(seq)
+    if reference is None or seen != set(reference):
+        raise ValueError("incomplete Upbit ledger trades")
+    return details
+
+
 async def upbit_settled_in_session(
     session: AsyncSession, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
 ) -> dict[str, Decimal]:
@@ -376,27 +515,55 @@ async def upbit_settled_in_session(
     )
     by_id = {row.child_id: row for row in evidence}
     uuids = [str(row.order_uuid) for row in by_id.values() if row.order_uuid]
-    ledger = []
-    if uuids:
-        ledger = list(
-            await session.scalars(
-                select(ExecutionLedger).where(
-                    ExecutionLedger.broker == "upbit",
-                    ExecutionLedger.account_mode == "live",
-                    ExecutionLedger.currency == "KRW",
-                    ExecutionLedger.broker_order_id.in_(uuids),
-                    execution_ledger_in_effect(),
-                )
+    ambiguous_uuids: set[str] = set()
+    if uuids and intent.schema_version == 3:
+        from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+
+        owners: dict[str, set[int]] = {}
+        evidence_owners = await session.scalars(
+            select(ExecutionChildOrderEvidence).where(
+                ExecutionChildOrderEvidence.order_uuid.in_(uuids)
             )
         )
+        for owner in evidence_owners:
+            owners.setdefault(str(owner.order_uuid), set()).add(owner.child_id)
+        journal_owners = await session.scalars(
+            select(ExecutionChildRequest)
+            .join(
+                ExecutionIntent, ExecutionIntent.id == ExecutionChildRequest.intent_id
+            )
+            .where(
+                ExecutionIntent.account == "upbit_live",
+                ExecutionChildRequest.broker_order_id.in_(uuids),
+                ExecutionChildRequest.action == "submit",
+            )
+        )
+        for owner in journal_owners:
+            owners.setdefault(str(owner.broker_order_id), set()).add(owner.id)
+        ambiguous_uuids = {
+            uuid for uuid, child_ids in owners.items() if len(child_ids) > 1
+        }
+    ledger = []
+    if uuids:
+        statement = select(ExecutionLedger).where(
+            ExecutionLedger.broker == "upbit",
+            ExecutionLedger.account_mode == "live",
+            ExecutionLedger.broker_order_id.in_(uuids),
+            execution_ledger_in_effect(),
+        )
+        if intent.schema_version != 3:
+            statement = statement.where(ExecutionLedger.currency == "KRW")
+        ledger = list(await session.scalars(statement))
     settled: dict[str, Decimal] = {}
     for child in submits:
         row = by_id.get(child.child_id)
         if row is None or row.broker_state not in {"done", "cancel"}:
             continue
         order_uuid = str(row.order_uuid or "").strip()
-        if not order_uuid or (
-            child.broker_order_id and child.broker_order_id != order_uuid
+        if (
+            not order_uuid
+            or (child.broker_order_id and child.broker_order_id != order_uuid)
+            or order_uuid in ambiguous_uuids
         ):
             continue
         try:
@@ -415,6 +582,7 @@ async def upbit_settled_in_session(
         ]
         if any(
             item.side != intent.side
+            or item.currency != "KRW"
             or str(getattr(item.instrument_type, "value", item.instrument_type))
             != "crypto"
             or intent.symbol
@@ -423,10 +591,31 @@ async def upbit_settled_in_session(
                 for value in (item.symbol, item.raw_symbol)
                 if value
             }
+            or (
+                intent.schema_version == 3
+                and any(
+                    sleeve_symbol(value, "crypto") != intent.symbol
+                    for value in (item.symbol, item.raw_symbol)
+                    if value
+                )
+            )
             for item in order_rows
         ):
             continue
-        effective, _ = supersede_provisional(order_rows)
+        try:
+            if intent.schema_version == 3:
+                effective = select_upbit_ledger_rows(
+                    order_rows,
+                    order_uuid=order_uuid,
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    final=filled,
+                    final_state=row.broker_state,
+                )
+            else:
+                effective, _ = supersede_provisional(order_rows)
+        except ValueError:
+            continue
         total = sum((Decimal(str(item.filled_qty)) for item in effective), Decimal(0))
         if total != filled:
             continue
