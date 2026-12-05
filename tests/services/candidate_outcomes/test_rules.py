@@ -334,3 +334,32 @@ def test_the_fill_block_shows_the_quantity_the_class_was_judged_against():
     block = rules.fill_facts(fx.candidate(), verdict).block
     assert verdict.outcome == "partially_filled"
     assert (block.quantity, block.order_quantity) == (Decimal(4), Decimal(10))
+
+
+@pytest.mark.parametrize("arm", ["price_only", "recovery_cross", "bar_retest"])
+def test_a_filled_comparison_book_does_not_outrank_the_default_arm(arm):
+    def leg(ident, name):
+        row = {
+            "id": ident,
+            "strategy_id": f"level_plan.v1.{name}",
+            "venue": "alpaca_paper",
+            "symbol": "123456",
+            "side": "buy",
+            "qty": Decimal(10),
+            "status": "filled",
+            "opened_at": fx.FILLED,
+            "entry_price": Decimal(10000),
+            "meta": {
+                "plan_id": "812",
+                "arm": name,
+                "filled_qty": "10",
+                "recorded_at": fx.SENT.isoformat(),
+            },
+        }
+        return records.mock_record(row, None)
+
+    verdict = fx.classify([fx.plan()], [leg(1, arm), leg(2, "full_score")])
+    assert (verdict.outcome, verdict.evidence.ref) == (
+        "filled",
+        "mock_strategy_orders:2",
+    )

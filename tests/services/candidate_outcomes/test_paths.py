@@ -142,6 +142,10 @@ def test_mirrored_names_match_their_owners():
     assert paths.UPBIT_P1 == upbit_execution_pilot.ENABLE
     assert paths.P2_NXT == kis_live_p2_dispatch.GATE
     assert paths.MOCK_EXECUTOR == mock_constants.GATE_ENV
+    assert records.COMPARISON_ARMS == (
+        mock_constants.PRICE_ONLY,
+        *mock_constants.ENTRY_STYLES,
+    )
     assert paths.GATEWAY == gateway.GATEWAY_ENABLED_ENV
     assert paths.GATEWAY_KIS_LIVE == live_authority.KIS_LIVE_ENABLED_ENV
     assert paths.GATEWAY_TOSS_US == live_authority.TOSS_LIVE_US_ENABLED_ENV

@@ -30,6 +30,10 @@ _KIS_MOCK_TERMINAL = frozenset({"cancelled", "expired", "reconciled", "failed"})
 _KIS_LIVE_TERMINAL = frozenset({"filled", "cancelled", "expired", "rejected"})
 _TOSS_TERMINAL = frozenset({"filled", "cancelled", "expired", "rejected"})
 _UNSENT_STATES = frozenset({"refused", "not_sent"})
+#: Mock executor comparison books (price-only ranking, paired entry styles);
+#: their strategy ids end in the arm name. A test keeps these equal to the
+#: executor's own constants.
+COMPARISON_ARMS = ("price_only", "recovery_cross", "bar_retest")
 
 
 @dataclass(frozen=True)
@@ -257,7 +261,7 @@ def mock_record(row: Mapping[str, Any], execs: Executions | None) -> OrderRecord
         "state": status,
         "order_qty": order_qty,
         "at": recorded_at,
-        "secondary": str(row["strategy_id"]).endswith(".price_only"),
+        "secondary": str(row["strategy_id"]).rsplit(".", 1)[-1] in COMPARISON_ARMS,
     }
     if status == "planned":
         return OrderRecord(**common, sent=False)

@@ -2538,7 +2538,8 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
 | null | 저장 증거로 정할 수 없음 — 미체결·미도달로 읽지 않는다 | `collection_coverage_unproven`·`collection_gap`·`no_minute_bars`·`unreconciled_close`·`order_evidence_unavailable`·`fill_quantity_unproven` |
 
   live 증거가 mock 보다 우선하고, 같은 등급 안에서는 `filled` > `partially_filled` > 미증명 > `unfilled` >
-  `order_refused`(동률은 기본 arm). 결속된 모든 행은 `order_rows` 에 남고 `evidence` 는 판정한 행이다.
+  `order_refused`(동률은 기본 arm — `price_only` 와 진입 A/B arm `recovery_cross`·`bar_retest` 는 밀린다).
+  결속된 모든 행은 `order_rows` 에 남고 `evidence` 는 판정한 행이다.
   주문 원천 하나라도 읽지 못하면 증명된 전량 체결 외의 주문 판정은 null(`order_evidence_unavailable`)이다.
   `final=false` 는 이후 증거가 바꿀 수 있다는 뜻이다. 주문 저널·원장 행은 현재 상태를 읽는다 —
   `evaluated_at` 은 시각 필터이며 과거의 저널 상태를 재생하지 않는다.
