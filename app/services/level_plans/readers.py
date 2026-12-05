@@ -827,6 +827,16 @@ _REMAINING = (
     "ELSE greatest(quantity - coalesce(filled_qty, 0), 0) END"
 )
 
+#: ``_REMAINING`` over the aliased ledger ``l``. The Upbit branch leaves out the
+#: sells E1 itself placed for an ``upbit_live`` level-plan reduce intent (hk 8500),
+#: for the reason the kis_mock branch below gives: a resting target counted as
+#: reserved turns the next build into a ``held_fully_reserved`` watch row and
+#: strands the stop leg as ``plan_version_stale``.
+_REMAINING_L = (
+    "CASE WHEN l.quantity IS NULL THEN NULL "
+    "ELSE greatest(l.quantity - coalesce(l.filled_qty, 0), 0) END"
+)
+
 #: The mock account's open sell orders, less the ones the E1 issuer itself placed for a
 #: level plan *reduce* intent (hk 8063): a resting take-profit (``pre_submit``) or a
 #: stop order. A plan must not count them as reserved. Counted, the next build would
@@ -896,11 +906,16 @@ _RESERVATION_SQL: dict[str, str] = {
            AND created_at >= :since AND status IN {_OPEN_ORDER_STATES}
     """,
     "upbit": f"""
-        SELECT market_symbol AS symbol,
-               {_REMAINING} AS remaining
-          FROM review.live_order_ledger
-         WHERE side = 'sell' AND market = 'crypto' AND created_at >= :since
-           AND (status IN {_OPEN_ORDER_STATES} OR lifecycle_state IN {_OPEN_ORDER_STATES})
+        SELECT l.market_symbol AS symbol,
+               {_REMAINING_L} AS remaining
+          FROM review.live_order_ledger l
+          LEFT JOIN review.execution_intents i
+            ON i.account = 'upbit_live' AND i.level_plan_side = 'reduce'
+           AND l.reason = 'intent_gateway:' || CAST(i.id AS TEXT)
+         WHERE l.side = 'sell' AND l.market = 'crypto' AND l.created_at >= :since
+           AND (l.status IN {_OPEN_ORDER_STATES}
+                OR l.lifecycle_state IN {_OPEN_ORDER_STATES})
+           AND i.id IS NULL
     """,
 }
 

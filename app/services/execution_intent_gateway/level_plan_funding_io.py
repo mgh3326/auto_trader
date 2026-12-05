@@ -61,9 +61,9 @@ from app.services.execution_intent_gateway.level_plan_funding import (
 )
 from app.services.execution_intent_gateway.level_plan_issuer import LevelPlanRefused
 from app.services.execution_intent_gateway.plan_binding import ledger_row_settled
+from app.services.execution_intent_gateway.store import account_barrier_key
 from app.services.kis_mock_level_plan_holdings import read_confirmed_mock_quantities
 from app.services.order_proposals.callback_inbox.locks import PostgresJobAdvisoryLock
-from app.services.execution_intent_gateway.store import account_barrier_key
 
 logger = logging.getLogger(__name__)
 
