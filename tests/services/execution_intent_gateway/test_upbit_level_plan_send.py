@@ -1,9 +1,11 @@
 """Upbit plan send authority and replay, with a fake transport and fake locks."""
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -17,7 +19,11 @@ from app.services.execution_intent_gateway import (
     plan_binding,
     upbit_store,
 )
-from app.services.execution_intent_gateway.decisions import Refusal
+from app.services.execution_intent_gateway.decisions import (
+    ChildSnapshot,
+    ChildState,
+    Refusal,
+)
 from app.services.execution_intent_gateway.gateway import IntentGateway
 from app.services.execution_intent_gateway.plan_binding import (
     snapshot_of_upbit_level_plan,
@@ -282,6 +288,129 @@ async def test_plan_reservation_checks_registry_under_the_plan_guard(
     guard = plan_binding.SqlPlanGuard(lambda: None)
     assert await guard.at_reservation(object(), intent, "submit") is expected
     assert events == ["plan", "registry"]
+
+
+def reduce_siblings():
+    data = upbit_plan_intent()
+    data["side"] = "sell"
+    data["inventory"] = {
+        "position_at_authorization": "0.02000000",
+        "min_position_after": "0.01000000",
+        "max_position_after": "0.02000000",
+    }
+    data["level_plan"].update(
+        side="reduce", invalidation_price_krw=None, leg="target", delivery="trigger"
+    )
+    target = snapshot_of_upbit_level_plan(UpbitLevelPlanIntentV3.model_validate(data))
+    sibling = replace(target, intent_id=uuid4(), level_plan_leg="stop")
+    child = ChildSnapshot(
+        child_id=1,
+        idempotency_key="lps:stop-filled",
+        request_digest="digest",
+        action="submit",
+        target_idempotency_key=None,
+        quantity=None,
+        quantity_decimal=Decimal("0.01000000"),
+        limit_price_krw=100_000_000,
+        state=ChildState.ACCEPTED,
+        refusal_reason=None,
+        broker_order_id="stop-order",
+        result=None,
+        created_at=NOW,
+    )
+    return target, sibling, child
+
+
+class ReduceSession(Session):
+    """The real SQL facts with a fake journal and broker/ledger evidence."""
+
+    def __init__(self, sibling, child):
+        super().__init__()
+        self.sibling = SimpleNamespace(id=sibling.intent_id, snapshot=sibling)
+        self.child = child
+
+    async def scalar(self, statement):
+        return Decimal("0.01000000")  # The bound plan's approved reduce quantity.
+
+    async def scalars(self, statement):
+        description = statement.column_descriptions[0]
+        if description["name"] == "id":
+            return [self.sibling.id]
+        if description["name"] == "ExecutionIntent":
+            return [self.sibling]
+        if description["name"] == "ExecutionChildRequest":
+            return [self.child]
+        raise AssertionError(str(statement))
+
+    async def get(self, model, identity):
+        assert identity == self.sibling.id
+        return self.sibling
+
+
+def wire_reduce_facts(monkeypatch, session, fill):
+    from app.services.execution_intent_gateway import store
+
+    async def lock(*args):
+        return None
+
+    async def latest(*args):
+        return 4
+
+    async def settled(_session, _intent, children):
+        return {child.idempotency_key: Decimal(fill) for child in children}
+
+    monkeypatch.setattr(plan_binding, "lock_plan_row", lock)
+    monkeypatch.setattr(plan_binding.SqlPlanFacts, "latest_change_seq", latest)
+    monkeypatch.setattr(level_plan_source, "upbit_settled_in_session", settled)
+    monkeypatch.setattr(store, "_intent_snapshot", lambda row: row.snapshot)
+    monkeypatch.setattr(store, "_child_snapshot", lambda row: row)
+    return plan_binding.SqlPlanFacts(plan_binding.KisMockLedgerSettlement())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filled", "authorized", "expected"),
+    [
+        ("0.01000000", "0.01000000", Refusal.QUANTITY_CAP_EXCEEDED),
+        ("0.00300000", "0.01000000", Refusal.QUANTITY_CAP_EXCEEDED),
+        ("0.00300000", "0.00700000", None),
+        ("0", "0.01000000", None),
+    ],
+)
+async def test_reduce_legs_share_the_original_plan_quantity(
+    monkeypatch, filled, authorized, expected
+):
+    target, sibling, child = reduce_siblings()
+    target = replace(target, max_quantity_decimal=Decimal(authorized))
+    session = ReduceSession(sibling, child)
+    facts = wire_reduce_facts(monkeypatch, session, filled)
+    assert (
+        await plan_binding.decide_under_lock(session, facts, target, "submit")
+        is expected
+    )
+
+
+@pytest.mark.asyncio
+async def test_preissued_reduce_leg_does_not_send_after_sibling_fills(monkeypatch):
+    target, sibling, child = reduce_siblings()
+    session = ReduceSession(sibling, child)
+    facts = wire_reduce_facts(monkeypatch, session, "0.01000000")
+    _, request, forwarder, _, _, _, _, _ = setup_send(monkeypatch)
+    # setup_send replaces the SQL latest-version read only on the source, while
+    # the guard below uses the real SqlPlanFacts and journal checks.
+    guard = plan_binding.SqlPlanGuard(lambda: session, facts=facts)
+    forwarder._plan_guard = guard
+    sent = []
+
+    async def broker(**kwargs):
+        sent.append(kwargs)
+        return {"success": True}
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", broker)
+    request = request.model_copy(update={"intent_id": target.intent_id})
+    result = await forwarder.submit(target, request, child_id=2)
+    assert result.not_sent_reason == "quantity_cap_exceeded"
+    assert sent == []
 
 
 @pytest.mark.asyncio

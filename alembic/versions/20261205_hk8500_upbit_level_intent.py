@@ -92,6 +92,7 @@ INTENT_V3_WITH_UPBIT_SQL = (
 UPBIT_NOT_SENT_REASONS = (
     "plan_version_stale",
     "prior_intent_unsettled",
+    "quantity_cap_exceeded",
     "account_mismatch",
     "authorization_expired",
     "lower_guard_refused",

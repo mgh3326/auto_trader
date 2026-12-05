@@ -1005,7 +1005,7 @@ def check_reduce_row(
         raise LevelPlanRefused("scoring_run_missing")
     _check_account_type(row, account)
     scope = scope_for(account, row.market)
-    if row.market != scope.market:
+    if row.market != scope.market or scope.p2_pilot:
         raise LevelPlanRefused("market_not_supported")
     if row.venue != scope.plan_venue:
         raise LevelPlanRefused("venue_not_supported")
@@ -2632,20 +2632,40 @@ async def _fund_round(
     round_id = uuid4()
     cash: CashRead | None = None
     cash_error: CashUnknown | None = None
-    try:
-        cash = check_fresh(await funding.cash.read(), now=now)
-    except CashUnknown as unknown:
-        cash_error = unknown
+    account = pending[0][1].request.account
+    before: dict[UUID, int] = {}
     reserved = 0
-    if cash is not None:
-        # One account per round: the account references are account-specific.
-        account = pending[0][1].request.account
+    if account == UPBIT_LIVE_ACCOUNT:
+        # An existing order can settle while cash is being read. Keep the earlier
+        # hold even if a later evidence read releases it, otherwise an older cash
+        # balance could fund money already spent by that order.
         try:
-            reserved = (
-                await reserved_for_account(
-                    source, evidence, now=now, account=account, live=live, toss=toss
+            book = await reserved_for_account(
+                source, evidence, now=now, account=account, live=live, toss=toss
+            )
+            before = {item.intent_id: item.amount_krw for item in book.held}
+        except LevelPlanRefused:
+            cash_error = CashUnknown("cash_read_failed")
+    if cash_error is None:
+        try:
+            cash = check_fresh(await funding.cash.read(), now=now)
+        except CashUnknown as unknown:
+            cash_error = unknown
+    if cash is not None:
+        try:
+            book = await reserved_for_account(
+                source, evidence, now=now, account=account, live=live, toss=toss
+            )
+            if account == UPBIT_LIVE_ACCOUNT:
+                # Also include an intent first seen after the cash read; preserve
+                # each earlier hold separately when other intents appear or settle.
+                after = {item.intent_id: item.amount_krw for item in book.held}
+                reserved = sum(
+                    max(before.get(key, 0), after.get(key, 0))
+                    for key in before.keys() | after.keys()
                 )
-            ).total_krw
+            else:
+                reserved = book.total_krw
         except LevelPlanRefused:
             # A live hold that cannot be read is not zero: fund nobody.
             cash, cash_error = None, CashUnknown("cash_read_failed")

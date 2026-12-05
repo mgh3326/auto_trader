@@ -61,6 +61,7 @@ _PLAN_NOT_SENT_REASONS: Final = frozenset(
     {
         "plan_version_stale",
         "prior_intent_unsettled",
+        "quantity_cap_exceeded",
         "account_mismatch",
         "authorization_expired",
         "lower_guard_refused",

@@ -1,6 +1,7 @@
 """The real issue route with in-memory journal and fake Upbit account reads."""
 
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from app.execution_intent_gateway_server import create_app
 from app.routers import execution_intent_gateway as route
+from app.services.execution_intent_gateway.level_plan_funding import Held, reserved_book
 from app.services.execution_intent_gateway.level_plan_issue_http import (
     IssueDeps,
     UpbitLiveIssueDeps,
@@ -246,3 +248,31 @@ def test_issue_refuses_unknown_orderable_cash():
     assert response.status_code == 200
     assert response.json()["intents"][0]["reason"] == "cash_unknown"
     assert client.writer.stored == []
+
+
+@pytest.mark.parametrize("crossing_intents", [False, True])
+def test_cash_round_retains_holds_across_a_broker_balance_read(
+    monkeypatch, crossing_intents
+):
+    from app.services.execution_intent_gateway import level_plan_issuer
+
+    client = Client(upbit_row(quantity=Decimal("0.00500000")))
+    client.cash.krw = 1_000_000
+    old_id, new_id = uuid4(), uuid4()
+    observations = []
+
+    async def reservations(*args, **kwargs):
+        observations.append(client.cash.reads)
+        if client.cash.reads == 0:
+            old_amount = 300_000 if crossing_intents else 600_000
+            return reserved_book([Held(old_id, old_amount, "open")])
+        if crossing_intents:
+            return reserved_book([Held(new_id, 300_000, "unsent")])
+        return reserved_book([Held(old_id, 0, "released")])
+
+    monkeypatch.setattr(level_plan_issuer, "reserved_for_account", reservations)
+    response = client.issue()
+    assert response.status_code == 200
+    assert response.json()["intents"][0]["reason"] == "not_funded"
+    assert client.writer.stored == []
+    assert observations == [0, 1]
