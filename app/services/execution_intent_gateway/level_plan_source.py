@@ -11,6 +11,7 @@ the caller.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -32,7 +33,8 @@ from app.services.execution_intent_gateway.store import (
 )
 
 #: The level plan markets an E1 v3 intent can bind, by the plan venue it stores.
-#: ``US`` is the Toss live regular session (hk 8354).
+#: ``US`` is the Toss live regular session (hk 8354). ``NXT`` (market ``kr_nxt``)
+#: is bound by a live KIS intent only (hk 8288/8459) and is mapped beside it.
 MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr", "US": "us"}
 
 _PLAN = text(
@@ -283,8 +285,14 @@ class SqlLiveFacts:
     registry's own advisory lock (``live_authority.SqlStrategyReader``).
     """
 
-    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: Callable[[], AsyncSession],
+        *,
+        environment: Mapping[str, str] | None = None,
+    ) -> None:
         self._session_factory = session_factory
+        self._environment = os.environ if environment is None else environment
 
     async def strategy_live(self, strategy: str, *, market: str) -> bool:
         from app.services.execution_intent_gateway.live_authority import (
@@ -311,6 +319,40 @@ class SqlLiveFacts:
                 return await read_live_settlement(session, roots)
             finally:
                 await session.rollback()
+
+    def nxt_send_enabled(self) -> bool:
+        """hk 8459: both default-off NXT send switches, read at each issue."""
+        from app.services.execution_intent_gateway.live_authority import (
+            kis_live_nxt_sendable,
+        )
+
+        return kis_live_nxt_sendable(self._environment)
+
+    async def pilot_killed(self, *, now: datetime) -> bool:
+        """hk 8459: the P2 journal's own read of its permanent ``kill`` event."""
+        from app.services.kis_live_p2_journal import PilotJournal
+
+        journal = PilotJournal(session_factory=self._session_factory)
+        return (await journal.snapshot(now)).killed
+
+    async def nxt_eligible(self, symbol: str, *, now: datetime) -> bool:
+        """hk 8459: the P2 runner's rule (``kis_live_p2_adapter.nxt_eligible``),
+        read here without the order adapter; a test keeps the two answers equal.
+        """
+        from app.services.kr_symbol_universe_service import get_kr_nxt_tradability
+
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            try:
+                found = await get_kr_nxt_tradability([symbol], db=session)
+            finally:
+                await session.rollback()
+        evidence = found.get(symbol)
+        return (
+            evidence is not None
+            and evidence.nxt_tradable
+            and not evidence.is_stale(now=now)
+        )
 
 
 class SqlTossFacts:

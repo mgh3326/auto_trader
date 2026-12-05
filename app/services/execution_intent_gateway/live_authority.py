@@ -19,6 +19,9 @@ TOSS_LIVE_US_SESSIONS_ENV = "EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_SESSIONS"
 TOSS_LIVE_US_EXTENDED_SESSIONS: frozenset[str] = frozenset({"pre", "post"})
 #: hk 8288: the NXT switch, required in addition to the KIS live one.
 KIS_LIVE_NXT_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_KIS_LIVE_NXT_ENABLED"
+#: hk 8459: the P2 pilot's own switch, the second one every NXT send needs. The
+#: same name as ``kis_live_p2_dispatch.GATE``; a test keeps the two equal.
+P2_NXT_ENABLED_ENV = "KIS_LIVE_P2_NXT_ENABLED"
 #: hk 8288: the reasons an NXT child is proven unsent (the claim never happened).
 KIS_LIVE_NXT_NOT_SENT_REASONS = (
     "kis_live_nxt_disabled",
@@ -60,6 +63,17 @@ def kis_live_enabled(environment: Mapping[str, str]) -> bool:
 def kis_live_nxt_enabled(environment: Mapping[str, str]) -> bool:
     """The NXT switch is off unless its value is exactly ``true`` (hk 8288)."""
     return environment.get(KIS_LIVE_NXT_ENABLED_ENV) == "true"
+
+
+def kis_live_nxt_sendable(environment: Mapping[str, str]) -> bool:
+    """Both default-off NXT send switches are exactly ``true`` (hk 8459).
+
+    The E1 NXT forwarder refuses every send otherwise, so an NXT intent is neither
+    issued nor stored without them: nothing is held while no path can send it.
+    """
+    return kis_live_nxt_enabled(environment) and (
+        environment.get(P2_NXT_ENABLED_ENV) == "true"
+    )
 
 
 def toss_live_us_enabled(environment: Mapping[str, str]) -> bool:

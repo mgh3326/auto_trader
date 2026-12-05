@@ -141,6 +141,46 @@ def test_a_live_row_is_issued_for_kis_live_with_the_live_accounts_own_reads() ->
     assert harness.cancels == []
 
 
+def test_a_live_kr_nxt_row_is_issued_as_an_nxt_intent_over_the_route() -> None:
+    # hk 8459: NOW is 10:00 KST, so the day's NXT after session is still ahead.
+    row = live_row(
+        market="kr_nxt",
+        venue="NXT",
+        session="nxt_after",
+        symbol="005930",
+        quantity=150,
+    )
+    harness = Harness(row)
+    client = Client(harness)
+
+    answer = client.issue()
+
+    assert answer.status_code == 200, answer.text
+    (entry,) = answer.json()["intents"]
+    assert entry["status"] == "issued", entry
+    assert (entry["max_quantity"], entry["expires_at"][:19]) == (
+        100,
+        "2026-12-02T11:00:00",
+    )
+    (stored,) = harness.writer.stored
+    assert (stored.account, stored.venue, stored.level_plan.session) == (
+        "kis_live",
+        "nxt",
+        "nxt_after",
+    )
+    assert harness.cancels == []
+
+
+def test_a_live_kr_nxt_row_outside_the_p2_list_is_refused_over_the_route() -> None:
+    harness = Harness(live_row(market="kr_nxt", venue="NXT", session="nxt_after"))
+    client = Client(harness)
+
+    (entry,) = client.issue().json()["intents"]
+
+    assert (entry["status"], entry["reason"]) == ("refused", "pilot_envelope_refused")
+    assert harness.writer.stored == []
+
+
 def test_issuing_the_live_version_again_returns_the_same_intent() -> None:
     harness = Harness()
     client = Client(harness)
