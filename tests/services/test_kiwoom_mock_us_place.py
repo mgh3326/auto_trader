@@ -163,6 +163,21 @@ async def test_accepted_place_writes_signal_reservation_and_ledger_row() -> None
     ]
 
 
+async def test_board_request_binding_is_written_without_changing_the_send_key() -> None:
+    original_deps, _, _ = _deps([ACK])
+    board_deps, board_stub, board_ledger = _deps([ACK])
+
+    original = await _place(original_deps)
+    reason = "order_request orq-test"
+    board = await _place(board_deps, ledger_reason=reason)
+
+    assert board["client_order_id"] == original["client_order_id"]
+    assert board_ledger.rows[0]["reason"] == reason
+    assert board_ledger.rows[0]["idempotency_key"] == original["client_order_id"]
+    assert len(board_stub.posts) == 1
+    assert "reason" not in board_stub.posts[0]
+
+
 async def test_market_order_carries_no_price() -> None:
     deps, stub, place = _deps([ACK])
 
