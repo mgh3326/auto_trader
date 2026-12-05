@@ -195,6 +195,33 @@ def test_issue_reduce_uses_broker_sellable_decimal():
     assert client.position_reads == 1 and client.cash.reads == 0
 
 
+def test_issue_stop_leg_uses_the_trigger_quote_and_broker_sellable():
+    client = Client(reduce_row())
+    response = client.issue(
+        {
+            "delivery": "trigger",
+            "legs": [
+                {
+                    "leg": "stop",
+                    "quote": {
+                        "session": "crypto_24h",
+                        "venue": "UPBIT",
+                        "observed_at": NOW.isoformat(),
+                        "best_bid": "97000000",
+                        "bid_depth": "0.00750000",
+                    },
+                }
+            ],
+        }
+    )
+    assert response.status_code == 200
+    entry = response.json()["intents"][0]
+    assert entry["status"] == "issued", entry
+    assert entry["max_quantity_decimal"] == "0.00750000"
+    assert client.writer.stored[0].side == "sell"
+    assert client.position_reads == 1 and client.cash.reads == 0
+
+
 @pytest.mark.parametrize(
     ("state", "enabled", "reason"),
     [
