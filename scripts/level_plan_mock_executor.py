@@ -12,6 +12,12 @@ nothing and sends nothing. ``--confirm`` additionally needs
 account suffixes, or the KIS mock config). Every gate refuses before any DB or
 network access. The KIS mock venue only trades the KRX regular session: passes
 are skipped outside it (``--loop`` keeps running for the next session).
+
+``--entry-ab`` (hk 8466, Alpaca paper only) replaces the ranking arms with the two
+entry styles ``recovery_cross`` and ``bar_retest`` for SPY and QQQ; each takes
+its recovery line from ``--recovery-line SYMBOL=PRICE`` (default: the plan's
+``buy_max_price``). Signals count only from data read after the first pass of a
+session; with ``--loop`` the interval must stay below the 150 s restart gap.
 """
 
 from __future__ import annotations
@@ -23,8 +29,10 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from datetime import time as day_time
+from decimal import Decimal, InvalidOperation
 
 from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperConfigurationError,
@@ -38,6 +46,8 @@ from app.services.level_plan_mock_executor.alpaca_adapter import (
 from app.services.level_plan_mock_executor.constants import (
     ARMS,
     ARMS_NOT_APPLICABLE,
+    ENTRY_AB_SYMBOLS,
+    ENTRY_STYLES,
     FULL_SCORE,
     GATE_ENV,
     MOCK_VENUES,
@@ -47,6 +57,11 @@ from app.services.level_plan_mock_executor.constants import (
     VENUE_KIS_MOCK,
     assert_limits_locked,
     require_executor_enabled,
+)
+from app.services.level_plan_mock_executor.entry_ab import MAX_WATCH_GAP
+from app.services.level_plan_mock_executor.entry_ab_runner import (
+    EntryStyleBook,
+    run_entry_ab,
 )
 from app.services.level_plan_mock_executor.kis_adapter import (
     KST,
@@ -66,6 +81,28 @@ from app.services.mock_strategy.recorder import MockStrategyRecorder
 VENUES = MOCK_VENUES
 ALPACA_START = day_time(4, 0)
 ALPACA_END = day_time(20, 0)
+ENTRY_AB_VENUE_REQUIRED = "entry A/B runs on alpaca_paper only"
+
+
+def parse_recovery_lines(values: Sequence[str]) -> dict[str, Decimal]:
+    """``SYMBOL=PRICE`` inputs; symbols are the entry A/B set, each at most once."""
+    lines: dict[str, Decimal] = {}
+    for value in values:
+        symbol, separator, price_text = value.partition("=")
+        if not separator or symbol not in ENTRY_AB_SYMBOLS or symbol in lines:
+            raise ValueError(
+                f"--recovery-line SYMBOL=PRICE, once per symbol of {ENTRY_AB_SYMBOLS}"
+            )
+        try:
+            price = Decimal(price_text)
+        except InvalidOperation:
+            raise ValueError(
+                f"recovery line price of {symbol} is not a number"
+            ) from None
+        if not price.is_finite() or price <= 0:
+            raise ValueError(f"recovery line price of {symbol} must be positive")
+        lines[symbol] = price
+    return lines
 
 
 async def run(
@@ -74,12 +111,18 @@ async def run(
     venue: str = VENUE_BINANCE_SPOT_DEMO,
     arm: str | None = None,
     manage_only: bool = False,
+    entry_ab: bool = False,
+    recovery_lines: Mapping[str, Decimal] | None = None,
 ) -> dict:
     require_executor_enabled()
     assert_limits_locked()
     arm = FULL_SCORE if arm is None else arm
     if arm not in (*ARMS, "both"):
         raise ValueError("unsupported arm")
+    if entry_ab and venue != VENUE_ALPACA_PAPER:
+        raise ValueError(ENTRY_AB_VENUE_REQUIRED)
+    if recovery_lines and not entry_ab:
+        raise ValueError("recovery lines belong to the entry A/B mode")
     if venue == VENUE_ALPACA_PAPER:
         adapter = await build_alpaca_paper_adapter(
             confirm=confirm, read_only=not confirm
@@ -111,6 +154,19 @@ async def run(
                 manage_only=manage_only,
             )
 
+        if entry_ab:
+            books = [
+                EntryStyleBook(
+                    style=style,
+                    adapter=adapter,
+                    recorder=recorder,
+                    read_plans=read_plans,
+                    confirm=confirm,
+                    dry_run=not confirm,
+                )
+                for style in ENTRY_STYLES
+            ]
+            return await run_entry_ab(books, lines=recovery_lines or {})
         if venue == VENUE_BINANCE_SPOT_DEMO:
             return {"arm_status": ARMS_NOT_APPLICABLE, **await executor(None).run()}
         if arm != "both":
@@ -150,7 +206,12 @@ async def run_loop(
     arm: str,
     interval: int,
     stop: asyncio.Event,
+    entry_ab: bool = False,
+    recovery_lines: Mapping[str, Decimal] | None = None,
 ) -> int:
+    entry_options = (
+        {"entry_ab": True, "recovery_lines": recovery_lines} if entry_ab else {}
+    )
     iteration = 0
     while not stop.is_set():
         # The top-level gate is intentionally re-read before every pass. `run`
@@ -168,6 +229,7 @@ async def run_loop(
                     venue=venue,
                     arm=arm,
                     manage_only=venue == VENUE_KIS_MOCK and not _krx_is_open(),
+                    **entry_options,
                 )
                 print(json.dumps(report, indent=2, sort_keys=True))
             except RunAborted:
@@ -186,11 +248,24 @@ async def run_loop(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--venue", required=True, choices=list(VENUES))
-    parser.add_argument(
+    experiment = parser.add_mutually_exclusive_group()
+    experiment.add_argument(
         "--arm",
         choices=(*ARMS, "both"),
         default="both",
         help="comparison arm (default: both)",
+    )
+    experiment.add_argument(
+        "--entry-ab",
+        action="store_true",
+        help="SPY·QQQ 진입 방식 A/B 비교 실행 (alpaca_paper 전용)",
+    )
+    parser.add_argument(
+        "--recovery-line",
+        action="append",
+        default=[],
+        metavar="SYMBOL=PRICE",
+        help="--entry-ab 의 회복선 (기본값: 플랜 buy_max_price)",
     )
     parser.add_argument(
         "--once",
@@ -219,6 +294,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.loop and args.interval < 1:
         print(json.dumps({"error": "interval은 1 이상이어야 합니다"}))
         return 2
+    try:
+        recovery_lines = parse_recovery_lines(args.recovery_line)
+        if recovery_lines and not args.entry_ab:
+            raise ValueError("--recovery-line은 --entry-ab와 함께만 씁니다")
+        if args.entry_ab and args.venue != VENUE_ALPACA_PAPER:
+            raise ValueError(ENTRY_AB_VENUE_REQUIRED)
+        gap = int(MAX_WATCH_GAP.total_seconds())
+        if args.entry_ab and args.loop and args.interval >= gap:
+            raise ValueError(f"--entry-ab의 interval은 {gap}초 미만이어야 합니다")
+    except ValueError as exc:
+        print(json.dumps({"error": type(exc).__name__, "detail": str(exc)}))
+        return 2
+    entry_options = (
+        {"entry_ab": True, "recovery_lines": recovery_lines} if args.entry_ab else {}
+    )
     if args.loop:
         stop = asyncio.Event()
 
@@ -234,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
                     arm=args.arm,
                     interval=args.interval,
                     stop=stop,
+                    **entry_options,
                 )
             )
         except RunAborted as exc:
@@ -242,7 +333,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             signal.signal(signal.SIGTERM, previous_handler)
     try:
-        report = asyncio.run(run(confirm=args.confirm, venue=args.venue, arm=args.arm))
+        report = asyncio.run(
+            run(confirm=args.confirm, venue=args.venue, arm=args.arm, **entry_options)
+        )
     except (
         ValueError,
         RunAborted,
