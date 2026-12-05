@@ -2951,14 +2951,33 @@ async def _fund_round(
             else:
                 try:
                     await lease.check()
+                    # The store commits only while the lock's backend still holds
+                    # it (hk 8500): a lease lost after this check stores nothing.
+                    lock_proof = getattr(lease, "proof", None)
+                    proof = lock_proof() if callable(lock_proof) else None
+                    extra: dict[str, Any] = (
+                        {} if proof is None else {"account_lock": proof}
+                    )
                     if isinstance(prepared.intent, UpbitLevelPlanIntentV3):
                         await writer.store_intent(
                             prepared.intent,
                             now=now,
                             quote_observed_at=prepared.quote_observed_at,
+                            **extra,
                         )
                     else:
-                        await writer.store_intent(prepared.intent, now=now)
+                        await writer.store_intent(prepared.intent, now=now, **extra)
+                except IntentNotStorable as exc:
+                    if str(exc) != "account_lock_lost":
+                        entry = BatchEntry(prepared.request, refusal=_not_storable(exc))
+                    else:
+                        lost = True
+                        entry = BatchEntry(
+                            prepared.request,
+                            refusal=LevelPlanRefused(
+                                "account_busy", {"reason": "lock_lost"}
+                            ),
+                        )
                 except AccountLockLost:
                     lost = True
                     entry = BatchEntry(
@@ -2971,8 +2990,6 @@ async def _fund_round(
                     entry = BatchEntry(
                         prepared.request, refusal=LevelPlanRefused("intent_conflict")
                     )
-                except IntentNotStorable as exc:
-                    entry = BatchEntry(prepared.request, refusal=_not_storable(exc))
                 else:
                     available = step.available_krw
                     record = _funding_entry(

@@ -274,6 +274,22 @@ def _replay_or_conflict(existing: ChildSnapshot, request_digest: str) -> Reserva
     return Reservation(child=existing, is_new=False)
 
 
+def account_barrier_key(lock_key: int) -> int:
+    """The barrier between a funding round's lock and its intent commits."""
+    return lock_key ^ 0x5A5A5A5A5A5A5A5A
+
+
+ACCOUNT_BARRIER_SHARED = text(
+    "SELECT pg_advisory_xact_lock_shared(CAST(:key AS bigint))"
+)
+ACCOUNT_LOCK_HELD = text(
+    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+    "AND granted AND pid = :pid AND objsubid = 1 "
+    "AND classid = CAST(:classid AS bigint)::oid "
+    "AND objid = CAST(:objid AS bigint)::oid)"
+)
+
+
 class SqlAlchemyGatewayStore:
     def __init__(
         self,
@@ -303,8 +319,15 @@ class SqlAlchemyGatewayStore:
         now: datetime,
         quote_observed_at: datetime | None = None,
         quote_max_age_seconds: int | None = None,
+        account_lock: tuple[int, int] | None = None,
     ) -> None:
         """Insert an authorized intent. Same contents again is a no-op.
+
+        ``account_lock`` is ``(key, backend pid)`` of a funding round's account
+        lock: the insert commits only while that backend still holds the key. A
+        shared barrier lock is held to the commit, and a round that takes the
+        account lock waits on it before reading reservations, so a lease lost
+        between the check and the commit cannot let another round miss this row.
 
         This is Python's side of the contract: no child request and no executor
         path reaches it.
@@ -567,6 +590,21 @@ class SqlAlchemyGatewayStore:
                     <= timedelta(seconds=max_age)
                 ):
                     raise IntentNotStorable("quote_stale")
+            if account_lock is not None:
+                key, pid = account_lock
+                await session.execute(
+                    ACCOUNT_BARRIER_SHARED, {"key": account_barrier_key(key)}
+                )
+                held = await session.scalar(
+                    ACCOUNT_LOCK_HELD,
+                    {
+                        "pid": pid,
+                        "classid": (key >> 32) & 0xFFFFFFFF,
+                        "objid": key & 0xFFFFFFFF,
+                    },
+                )
+                if not held:
+                    raise IntentNotStorable("account_lock_lost")
             await session.commit()
         if stored != digest:
             raise IntentConflict("intent id is stored with different contents")

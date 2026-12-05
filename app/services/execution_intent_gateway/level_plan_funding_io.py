@@ -63,12 +63,14 @@ from app.services.execution_intent_gateway.level_plan_issuer import LevelPlanRef
 from app.services.execution_intent_gateway.plan_binding import ledger_row_settled
 from app.services.kis_mock_level_plan_holdings import read_confirmed_mock_quantities
 from app.services.order_proposals.callback_inbox.locks import PostgresJobAdvisoryLock
+from app.services.execution_intent_gateway.store import account_barrier_key
 
 logger = logging.getLogger(__name__)
 
 LOCK_PREFIX: Final = "review.level_plan_funding:"
 
 _BACKEND_PID = text("SELECT pg_backend_pid()")
+_BARRIER_WAIT = text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))")
 
 _INSERT = text(
     """
@@ -115,6 +117,13 @@ class AccountLockBackend(PostgresJobAdvisoryLock):
     def __init__(self) -> None:
         super().__init__()
         self._pid: int | None = None
+        self._key: int | None = None
+
+    def proof(self) -> tuple[int, int] | None:
+        """``(key, backend pid)`` of the held lock, for the store's commit check."""
+        if self._key is None or self._pid is None:
+            return None
+        return self._key, self._pid
 
     async def _read_pid(self) -> int:
         connection = self._connection
@@ -129,7 +138,15 @@ class AccountLockBackend(PostgresJobAdvisoryLock):
         if not await super().try_acquire(key):
             return False
         try:
+            # Wait out any intent insert of a round that lost this lock: it holds
+            # the shared barrier until its commit, so reservations read after this
+            # include it (or it found the lock gone and stored nothing).
+            connection = self._connection
+            if connection is None:
+                raise RuntimeError("the lock is not held")
+            await connection.execute(_BARRIER_WAIT, {"key": account_barrier_key(key)})
             self._pid = await self._read_pid()
+            self._key = key
         except BaseException:
             # The lock is taken but its owner is unknown: give it back, never keep it.
             try:
@@ -158,6 +175,10 @@ class _Lease:
     async def check(self) -> None:
         if not await self._backend.holds():
             raise AccountLockLost(self._account_ref)
+
+    def proof(self) -> tuple[int, int] | None:
+        proof = getattr(self._backend, "proof", None)
+        return proof() if callable(proof) else None
 
 
 class SqlAccountLock:

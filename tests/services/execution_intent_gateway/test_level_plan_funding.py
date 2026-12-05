@@ -1001,6 +1001,9 @@ class _Connection:
         if "pg_advisory_unlock" in sql:
             self.log.append("unlock")
             return _Scalar(True)
+        if "pg_advisory_xact_lock" in sql:
+            self.log.append("barrier")
+            return _Scalar(None)
         raise AssertionError(sql)
 
     async def commit(self) -> None:
@@ -1032,8 +1035,10 @@ async def test_the_lock_commits_right_after_taking_it_so_no_backend_idles_in_a_t
     _engine(monkeypatch, _Connection(log, [4242, 4242]))
     backend = AccountLockBackend()
     assert await backend.try_acquire(7) is True
-    # Taken, committed (the session-level lock survives it), then the pid, committed.
-    assert log == ["acquire", "commit", "pid", "commit"]
+    # Taken, committed (the session-level lock survives it), then the barrier wait
+    # and the pid in one transaction, committed.
+    assert log == ["acquire", "commit", "barrier", "pid", "commit"]
+    assert backend.proof() == (7, 4242)
     assert await backend.holds() is True
     assert log[-2:] == ["pid", "commit"]  # the check leaves no transaction open
     await backend.release(7)
@@ -1282,3 +1287,48 @@ async def test_the_latest_version_is_read_once_per_symbol_in_a_round() -> None:
     r.source.latest_version = counting  # type: ignore[method-assign]
     await reserved_for_account(r.source, r.evidence, now=NOW)
     assert reads["n"] == 1  # two intents of one symbol, one read
+
+
+@pytest.mark.asyncio
+async def test_a_lease_lost_before_the_store_commit_stores_nothing() -> None:
+    """hk 8500: the store's own transaction proves the lock before it commits."""
+    from app.services.execution_intent_gateway import store as store_module
+
+    executed: list[str] = []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, statement, params=None):
+            executed.append(str(statement))
+
+        async def scalar(self, statement, params=None):
+            sql = str(statement)
+            executed.append(sql)
+            if "pg_locks" in sql:
+                assert params == {"pid": 4242, "classid": 0, "objid": 7}
+                return False  # the backend that took the lock is gone
+            return None
+
+        async def commit(self):
+            executed.append("commit")
+
+    from app.schemas.execution_intent import ExecutionIntentV1
+    from tests.services.execution_intent_gateway.test_intent_schema import (
+        intent_payload,
+    )
+
+    intent = ExecutionIntentV1.model_validate(intent_payload())
+    gateway_store = store_module.SqlAlchemyGatewayStore(lambda: Session())
+    with pytest.raises(store_module.IntentNotStorable, match="account_lock_lost"):
+        await gateway_store.store_intent(
+            intent, now=intent.expires_at - timedelta(hours=1), account_lock=(7, 4242)
+        )
+    assert "commit" not in executed
+    barrier = next(i for i, sql in enumerate(executed) if "xact_lock_shared" in sql)
+    check = next(i for i, sql in enumerate(executed) if "pg_locks" in sql)
+    assert barrier < check
