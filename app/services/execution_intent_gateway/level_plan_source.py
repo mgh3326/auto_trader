@@ -35,7 +35,7 @@ from app.services.execution_intent_gateway.store import (
 #: The level plan markets an E1 v3 intent can bind, by the plan venue it stores.
 #: ``US`` is the Toss live regular session (hk 8354). ``NXT`` (market ``kr_nxt``)
 #: is bound by a live KIS intent only (hk 8288/8459) and is mapped beside it.
-MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr", "US": "us"}
+MARKET_OF_VENUE: Final[dict[str, str]] = {"KRX": "kr", "US": "us", "UPBIT": "upbit"}
 
 _PLAN = text(
     """
@@ -353,6 +353,62 @@ class SqlLiveFacts:
             and evidence.nxt_tradable
             and not evidence.is_stale(now=now)
         )
+
+
+async def upbit_settled_in_session(
+    session: AsyncSession, children: Sequence[ChildSnapshot]
+) -> dict[str, Decimal]:
+    """Only final, identity-bound broker evidence can settle an Upbit submit."""
+    from app.models.execution_mandates import ExecutionChildOrderEvidence
+
+    submits = [child for child in children if child.action == "submit"]
+    if not submits:
+        return {}
+    evidence = await session.scalars(
+        select(ExecutionChildOrderEvidence).where(
+            ExecutionChildOrderEvidence.child_id.in_(
+                [child.child_id for child in submits]
+            )
+        )
+    )
+    by_id = {row.child_id: row for row in evidence}
+    settled: dict[str, Decimal] = {}
+    for child in submits:
+        row = by_id.get(child.child_id)
+        if row is None or row.broker_state not in {"done", "cancel"}:
+            continue
+        order_uuid = str(row.order_uuid or "").strip()
+        if not order_uuid or (
+            child.broker_order_id and child.broker_order_id != order_uuid
+        ):
+            continue
+        try:
+            filled = Decimal(str(row.executed_volume))
+        except (ArithmeticError, ValueError):
+            continue
+        if (
+            child.quantity_decimal is None
+            or not filled.is_finite()
+            or filled < 0
+            or filled > child.quantity_decimal
+        ):
+            continue
+        settled[child.idempotency_key] = filled
+    return settled
+
+
+class SqlUpbitFacts(SqlLiveFacts):
+    """Registry authority and final Upbit broker evidence for the issuer."""
+
+    async def upbit_settled(
+        self, children: Sequence[ChildSnapshot]
+    ) -> dict[str, Decimal]:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            try:
+                return await upbit_settled_in_session(session, children)
+            finally:
+                await session.rollback()
 
 
 class SqlTossFacts:

@@ -59,11 +59,13 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     LIVE_ACCOUNT,
     REDUCE_SIDE,
     TOSS_LIVE_ACCOUNT,
+    UPBIT_LIVE_ACCOUNT,
     BatchEntry,
     CancelSender,
     EvidenceReader,
     IntentWriter,
     IssueRequest,
+    LevelPlanRefused,
     LiveFacts,
     PlanSource,
     ReduceQuantityReader,
@@ -172,6 +174,17 @@ class TossLiveIssueDeps:
 
 
 @dataclass(frozen=True, slots=True)
+class UpbitLiveIssueDeps:
+    """Upbit's own account, funding, strategy facts and broker quantities."""
+
+    funding: Funding
+    account_ref: Callable[[], str | None]
+    facts: LiveFacts
+    reduce_quantities: ReduceQuantityReader
+    enabled: Callable[[], bool]
+
+
+@dataclass(frozen=True, slots=True)
 class IssueDeps:
     """Everything the issuance needs; the route builds it, a test replaces it."""
 
@@ -190,6 +203,7 @@ class IssueDeps:
     #: a ``kis_live`` request, which refuses ``market_not_supported`` as before.
     toss: TossLiveIssueDeps | None = None
     reduce_quantities: ReduceQuantityReader | None = None
+    upbit: UpbitLiveIssueDeps | None = None
 
 
 class VersionNotFound(Exception):
@@ -288,10 +302,17 @@ def _entry_json(request: IssueRequest, entry: BatchEntry) -> dict[str, Any]:
         intent_id=str(result.intent_id),
         journal_key=submit_key(result.intent_id),
         expires_at=result.snapshot.expires_at.astimezone(UTC).isoformat(),
-        max_quantity=result.snapshot.max_quantity,
+        max_quantity=(
+            format(result.snapshot.max_quantity_decimal, "f")
+            if result.snapshot.account == UPBIT_LIVE_ACCOUNT
+            and result.snapshot.max_quantity_decimal is not None
+            else result.snapshot.max_quantity
+        ),
         limit_price_krw=result.snapshot.limit_price_krw,
         order_price=result.order_price,
     )
+    if result.snapshot.account == UPBIT_LIVE_ACCOUNT:
+        out["max_quantity_decimal"] = out["max_quantity"]
     return out
 
 
@@ -314,11 +335,21 @@ async def issue_version(
     # is a ``toss_live`` issuance when this route carries the Toss dependencies
     # (hk 8354), any other ``live`` row a ``kis_live`` one when it carries the KIS
     # dependencies, and every other row a ``kis_mock`` one exactly as before.
+    upbit_row = row.account_type == "live" and row.market == "upbit"
+    upbit = deps.upbit if upbit_row else None
     toss = (
         deps.toss if row.account_type == "live" and row.market == TOSS_MARKET else None
     )
-    live = deps.live if row.account_type == "live" and toss is None else None
-    if toss is not None:
+    live = (
+        deps.live
+        if row.account_type == "live" and toss is None and not upbit_row
+        else None
+    )
+    if upbit_row:
+        account = UPBIT_LIVE_ACCOUNT
+        account_ref = upbit.account_ref if upbit is not None else lambda: None
+        funding = upbit.funding if upbit is not None else deps.funding
+    elif toss is not None:
         account, account_ref, funding = (
             TOSS_LIVE_ACCOUNT,
             toss.account_ref,
@@ -335,6 +366,23 @@ async def issue_version(
         account_ref=account_ref(),
         account=account,
     )
+    if upbit_row and (upbit is None or not upbit.enabled()):
+        reason = "strategy_unavailable" if upbit is None else "upbit_live_disabled"
+        entries = [
+            BatchEntry(request, refusal=LevelPlanRefused(reason))
+            for request in requests
+        ]
+        return {
+            "plan_id": plan_id,
+            "plan_version": version,
+            "market": row.market,
+            "symbol": row.symbol,
+            "side": row.side,
+            "intents": [
+                _entry_json(request, entry)
+                for request, entry in zip(requests, entries, strict=True)
+            ],
+        }
     entries: Sequence[BatchEntry] = await issue_level_plan_intents(
         deps.source,
         deps.evidence,
@@ -345,9 +393,15 @@ async def issue_version(
         cancel=deps.cancel,
         session_close=deps.session_close,
         session_open=deps.session_open,
-        live=live.facts if live is not None else None,
+        live=upbit.facts
+        if upbit is not None
+        else live.facts
+        if live is not None
+        else None,
         toss=toss.facts if toss is not None else None,
-        reduce_quantities=deps.reduce_quantities,
+        reduce_quantities=upbit.reduce_quantities
+        if upbit is not None
+        else deps.reduce_quantities,
     )
     return {
         "plan_id": plan_id,
@@ -372,6 +426,7 @@ __all__ = [
     "QuoteBody",
     "TOSS_MARKET",
     "TossLiveIssueDeps",
+    "UpbitLiveIssueDeps",
     "VersionNotFound",
     "confirm_text",
     "issue_version",

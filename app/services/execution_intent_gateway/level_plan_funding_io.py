@@ -268,7 +268,7 @@ def _upbit_balance(value: Any) -> Decimal:
         raise ValueError("invalid Upbit balance")
     if number != number.quantize(Decimal("0.00000001")):
         raise ValueError("unrepresentable Upbit balance")
-    return number
+    return number.quantize(Decimal("0.00000001"))
 
 
 class UpbitCashReader:

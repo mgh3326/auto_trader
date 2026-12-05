@@ -65,6 +65,8 @@ from app.services.execution_intent_gateway.level_plan_funding_io import (
     SqlAccountLock,
     SqlFundingRecorder,
     TossLiveCashReader,
+    UpbitCashReader,
+    UpbitPositionReader,
 )
 from app.services.execution_intent_gateway.level_plan_issue_http import (
     InvalidIssueRequest,
@@ -72,6 +74,7 @@ from app.services.execution_intent_gateway.level_plan_issue_http import (
     IssueDeps,
     LiveIssueDeps,
     TossLiveIssueDeps,
+    UpbitLiveIssueDeps,
     VersionNotFound,
     confirm_text,
     issue_version,
@@ -86,6 +89,7 @@ from app.services.execution_intent_gateway.level_plan_source import (
     SqlLevelPlanSource,
     SqlLiveFacts,
     SqlTossFacts,
+    SqlUpbitFacts,
 )
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import (
@@ -111,6 +115,7 @@ from app.services.execution_intent_gateway.upbit_decisions import UPBIT_ACCOUNTS
 from app.services.execution_intent_gateway.upbit_gateway import UpbitGatewayPath
 from app.services.execution_intent_gateway.upbit_live_forwarder import (
     UpbitLiveForwarder,
+    live_enabled,
 )
 from app.services.execution_intent_gateway.upbit_query import (
     build_upbit_reconciliation,
@@ -277,6 +282,18 @@ def get_level_plan_issue_deps(
             ),
             account_ref=toss_live_account_ref,
             facts=SqlTossFacts(AsyncSessionLocal),
+        ),
+        upbit=UpbitLiveIssueDeps(
+            funding=Funding(
+                cash=UpbitCashReader(),
+                lock=SqlAccountLock(),
+                recorder=SqlFundingRecorder(AsyncSessionLocal),
+                account=UPBIT_LIVE_ACCOUNT,
+            ),
+            account_ref=configured_upbit_account_ref,
+            facts=SqlUpbitFacts(AsyncSessionLocal),
+            reduce_quantities=UpbitPositionReader(),
+            enabled=lambda: live_enabled(os.environ),
         ),
     )
 

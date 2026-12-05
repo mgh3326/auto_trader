@@ -4,6 +4,9 @@ import importlib.util
 import re
 import sqlite3
 from copy import deepcopy
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,12 +19,17 @@ from app.models.execution_intent import (
 )
 from app.schemas.execution_intent import UpbitLevelPlanIntentV3, contract_digest
 from app.services.execution_intent_gateway import level_plan_source, live_authority
+from app.services.execution_intent_gateway.decisions import ChildSnapshot, ChildState
 from app.services.execution_intent_gateway.level_plan_funding import CashUnknown
 from app.services.execution_intent_gateway.level_plan_funding_io import (
     UpbitCashReader,
     UpbitPositionReader,
 )
-from app.services.execution_intent_gateway.level_plan_issuer import LevelPlanRefused
+from app.services.execution_intent_gateway.level_plan_issuer import (
+    LevelPlanRefused,
+    _held_upbit,
+)
+from app.services.execution_intent_gateway.level_plan_source import PriorIntent
 from app.services.execution_intent_gateway.plan_binding import (
     snapshot_of_upbit_level_plan,
 )
@@ -398,8 +406,8 @@ async def test_upbit_reduce_uses_broker_orderable_quantity_not_caller_assertions
         return [{"currency": "BTC", "balance": "0.0075", "locked": "0.0025"}]
 
     position, sellable = await UpbitPositionReader(fetch=fetch)("KRW-BTC", 50, 50)
-    assert str(position) == "0.0100"
-    assert str(sellable) == "0.0075"
+    assert str(position) == "0.01000000"
+    assert str(sellable) == "0.00750000"
 
 
 @pytest.mark.asyncio
@@ -409,3 +417,37 @@ async def test_upbit_reduce_refuses_unreadable_broker_quantity():
 
     with pytest.raises(LevelPlanRefused, match="sellable_unproven"):
         await UpbitPositionReader(fetch=fetch)("KRW-BTC")
+
+
+@pytest.mark.asyncio
+async def test_uncertain_upbit_order_keeps_rounded_up_cash_even_after_expiry():
+    now = datetime(2026, 12, 7, tzinfo=UTC)
+    intent = UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    snapshot = replace(
+        snapshot_of_upbit_level_plan(intent), expires_at=now - timedelta(days=5)
+    )
+    child = ChildSnapshot(
+        child_id=1,
+        idempotency_key="lps:uncertain",
+        request_digest="digest",
+        action="submit",
+        target_idempotency_key=None,
+        quantity=None,
+        quantity_decimal=Decimal("0.00000001"),
+        limit_price_krw=100_000_001,
+        state=ChildState.UNCERTAIN,
+        refusal_reason=None,
+        broker_order_id=None,
+        result=None,
+        created_at=now - timedelta(days=6),
+    )
+
+    class Facts:
+        async def upbit_settled(self, children):
+            return {}
+
+    held = await _held_upbit(
+        PriorIntent(snapshot, (child,), None), now=now, superseded=True, facts=Facts()
+    )
+    assert held.open_krw == 2
+    assert held.unsent_krw == 0
