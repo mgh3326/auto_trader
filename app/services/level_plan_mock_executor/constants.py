@@ -18,6 +18,14 @@ ARMS_NOT_APPLICABLE: Final = "arms not applicable (no scoring run)"
 ARMS: Final = (FULL_SCORE, PRICE_ONLY)
 MOCK_VENUES: Final = (VENUE_BINANCE_SPOT_DEMO, VENUE_ALPACA_PAPER, VENUE_KIS_MOCK)
 
+#: Paired entry methods on the same plan (hk 8466, Alpaca paper only). Each style is
+#: its own journal arm, so its client ids and fills never mix with another book.
+RECOVERY_CROSS: Final = "recovery_cross"
+BAR_RETEST: Final = "bar_retest"
+ENTRY_STYLES: Final = (RECOVERY_CROSS, BAR_RETEST)
+#: Symbols the entry comparison reads from the ``us`` plan batch.
+ENTRY_AB_SYMBOLS: Final = ("SPY", "QQQ")
+
 #: Plan market a Binance spot demo run executes (always ``mock_only``).
 PLAN_MARKET_BINANCE: Final = "binance"
 #: Plan market an Alpaca paper run executes (US regular, pre and post sessions;

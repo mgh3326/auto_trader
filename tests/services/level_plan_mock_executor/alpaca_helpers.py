@@ -96,6 +96,12 @@ class AlpacaFake:
         self.open_order_queries: list[tuple[str, str]] = []
         self.open_orders_malformed = False
         self.position_reads = 0
+        #: symbol -> raw 5-minute bar objects the data API serves
+        self.bars: dict[str, list[dict]] = {}
+        self.bar_requests: list[dict] = []
+        self.bars_error: Exception | None = None
+        #: extra top-level keys of the next bars answers (a page token, ...)
+        self.bars_extra: dict = {}
 
     # ----- trading service ---------------------------------------------
     async def get_account(self):
@@ -242,9 +248,28 @@ class AlpacaFake:
         return self
 
     # ----- the data API -------------------------------------------------
+    def _bars_answer(self, symbol: str, params: dict):
+        self.bar_requests.append({"symbol": symbol, **params})
+        if self.bars_error is not None:
+            raise self.bars_error
+        rows = [
+            raw
+            for raw in self.bars.get(symbol, [])
+            if params["start"] <= raw["t"] <= params["end"]
+        ]
+        payload = {
+            "symbol": symbol,
+            "bars": rows or None,
+            "next_page_token": None,
+            **self.bars_extra,
+        }
+        return SimpleNamespace(raise_for_status=lambda: None, text=json.dumps(payload))
+
     async def get(self, url, params=None):
-        self.quote_calls += 1
         symbol = url.split("/")[3]
+        if url.endswith("/bars"):
+            return self._bars_answer(symbol, params)
+        self.quote_calls += 1
         stamp = (self.quote_time or self.now - timedelta(seconds=1)).strftime(
             "%Y-%m-%dT%H:%M:%S.123456789Z"
         )
@@ -273,6 +298,15 @@ def REGULAR_OPEN(now: datetime) -> bool:
 
 
 class AlpacaRecorder(FakeRecorder):
+    async def record_entry_signal_state(self, cid, *, account_ref, state):
+        row = self.rows[cid]
+        assert row.account_ref == account_ref
+        if row.status != "planned":
+            raise ValueError("entry signal state requires a planned entry")
+        self.writes += 1
+        # the journal column is JSON: anything not serialisable fails here
+        row.meta = {**row.meta, "entry_ab": json.loads(json.dumps(state))}
+
     async def confirm_alpaca_absence(self, cid, *, account_ref):
         row = self.rows[cid]
         self.writes += 1

@@ -289,6 +289,7 @@ tests/services/level_plan_mock_executor/test_alpaca_gates.py
 tests/services/level_plan_mock_executor/test_alpaca_runner.py
 tests/services/level_plan_mock_executor/test_arms.py
 tests/services/level_plan_mock_executor/test_core.py
+tests/services/level_plan_mock_executor/test_entry_ab.py
 tests/services/level_plan_mock_executor/test_gates_and_boundary.py
 tests/services/level_plan_mock_executor/test_kis_runner.py
 tests/services/level_plan_mock_executor/test_runner.py
