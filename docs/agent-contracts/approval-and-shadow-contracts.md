@@ -214,6 +214,22 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 - **POST 본문**: GET 에서 읽은 `nonce`·`approval_hash`(손절 두 번째 단계는 첫 클릭 응답의 `confirmation_token` 도). 사용된 nonce 는 `nonce_used`, 바뀐 바인딩은 `binding_stale`, 바인딩 없음은 `binding_missing`(409), 없는 제안은 `proposal_not_found`(404) — 코어를 부르기 전에 거부한다. 승인 기록의 주체는 `board:<email>` 이다(`approved_by_channel` 은 `web`).
 - **범위 밖**: 계획에서 제안 만들기, 보드 UI, 게이트 켜기. 자동승인 veto 알림·재확인(`reconfirm`) 카드는 기존 Telegram 경로 그대로다.
 
+### 보드 주문 요청 (hk 8471)
+
+결정 `decision/2026-12-05/at-board-order-approval` 2항. 보드 후보 상세의 주문안(저장된 레벨 플랜 한 행)을 주문으로 만드는 유일한 입구다. 🔴 조회·미리보기에서는 제안도 주문도 생기지 않는다. 게이트·상한·손실매도 가드·E1·자동승인 규칙은 바뀌지 않는다.
+
+- **표면** `/trading/api/order-requests`: `GET /preview?plan_id=<id>[&account=]`(읽기 전용 트랜잭션), `POST` 본문 `{plan_id, account, request_id}`(닫힌 본문, `request_id` 는 `[A-Za-z0-9][A-Za-z0-9_.:-]{7,63}`). 구현 `app/routers/order_requests.py`, `app/services/order_requests/`.
+- 🔴 **게이트(DB 접근 전, `AuthMiddleware`)**: `ORDER_REQUESTS_ENABLED` 정확히 `"true"`(아니면 404) → hk 8469 와 같은 보드 토큰·운영자 이메일 규칙(같은 함수 `_refuse_board_operator`; `ORDER_APPROVAL_BOARD_TOKEN`/`ORDER_APPROVAL_OPERATOR_EMAILS`). `ORDER_APPROVAL_BOARD_ENABLED` 는 이 게이트에 필요 없고 실계좌 생성에만 필요하다.
+- **계좌(플랜 시장별)**: `kr` 실계좌 `kis_live`·`toss_live`, 모의 `kis_mock`·`kiwoom_mock`; `kr_nxt` `kis_live`·`toss_live`; `us` 실계좌 `kis_live`·`toss_live`, 모의 `kiwoom_mock_us`·`alpaca_paper`(매수만); `upbit` `upbit`. `us_day` 와 바이낸스 데모 시장에는 계좌가 없다. 계좌 전용 플랜 묶음(`params.account`, hk 8051)은 그 계좌만 받는다.
+- **주문 형태**: 저장된 v2 `active` 행만. 매수 행은 매수 지정가(`order_price.lower_bound`) 지정가 매수, 감축 행은 익절 목표(`upper_bound`) 지정가 매도다(손절 다리는 표시만 하고 주문하지 않는다). 수량은 플랜 수량, 만료는 플랜 `valid_until`, 귀속 `strategy` 는 `level_plan.<rule_version>`. 예상 비용은 정책 `order_proposals.auto_approve.round_trip_cost_bps` 를 명목에 곱한 값이고 `basis="estimated"` 와 정책 버전·hash 를 싣는다(읽기 실패는 null + `policy_unreadable`). 시세는 **저장된** 1분봉 종가(KR research KRX/NTX, US 상장 거래소, Upbit `crypto_candles_1m`; 7일 이내, backfill·promote 제외)와 `first_received_at` 이며 없으면 null + `no_recent_stored_quote`·`quote_read_failed`·`quote_source_unsupported`. 라이브 호가 조회는 없다.
+- **거절 코드(모두 쓰기 전, HTTP 409, `plan_not_found` 만 404)**: `plan_not_found`, `plan_not_executable`(v2 이전·주문 규칙 없음), `plan_not_active`, `plan_expired`, `plan_superseded`(같은 시장·종목의 더 높은 `plan_version`), `plan_order_incomplete`, `account_not_allowed_for_market`, `plan_side_not_supported`, `plan_mock_only`, `board_channel_disabled`, `order_proposals_disabled`, `proposal_refused`(기존 제안 서비스의 가드, 사유 동봉), `mock_account_disabled`(누락 env **이름만**), `mock_preflight_refused`, `mock_account_busy`, `request_id_conflict`.
+- 🔴 **`plan_mock_only`**(ESC 755137): `mock_only=true` 플랜의 실계좌 요청은 쓰기 없이 거절한다. 실계좌 자격은 워치리스트가 정한다(레벨 플랜 계약, 종목 예산 포함). 응답 `remedies` 는 `watchlist_add_enables_live_next_plan`(US 는 `us_plan_strategy_must_be_live_in_registry` 추가). 모의 계좌 요청은 허용한다.
+- **실계좌**: 한 트랜잭션에서 기존 유일 writer `create_proposal(approval_channel="board", proposer="board:<email>", strategy, thesis, valid_until=min(플랜 만료, 다음 KST 자정))` 와 요청 행을 쓰고 커밋한 뒤 `send_proposal_for_approval`(메시지 없음)로 게시한다. 🔴 자동승인이 있는 `dispatch_proposal` 을 부르지 않으며 브로커 호출은 0이다. 결과 `pending_operator_approval` · `not_published`(승인창 코드 등; 제안은 남아 있고 `order_proposal_redispatch` 가 다시 게시할 수 있으나 그 도구는 `ORDER_PROPOSALS_TELEGRAM_ENABLED` 를 요구한다) · `unresolved`(게시 중 예외).
+- **모의**: 쓰기 전에 계좌 게이트와 사전 점검(Alpaca paper: 기존 env 게이트·paper URL·예상 계좌, 계좌 `ACTIVE`·권한 필드, 호가 단위, 거래 가능, 같은 종목의 열린 매도 없음, buying power, 계좌 advisory lock)을 하고, 요청 행(claim)을 커밋한 뒤 **한 번** 보낸다. KIS 모의는 공개 mock 도구와 같은 `_place_order_impl(is_mock=True, reserve_mock_derived_idempotency=True)`, 키움 모의는 기존 `place_kiwoom_mock_order`/`_us`(둘 다 같은 날 동일 내용 주문은 하나), Alpaca paper 는 `MockStrategyRecorder` journal(`planned`→`sending` CAS) 뒤 지정가 DAY 매수 하나(`meta.source="order_request"`; 레벨 플랜 모의 실행기가 가져가지 않으며 이후 대사·손절 관리는 자동이 아니다). 결과 `accepted`·`rejected`(전송 전 거부가 증명됨)·`uncertain`. 🔴 `uncertain` 과 결과 행 없는 claim(`unresolved`)은 다시 보내지 않는다. 응답에는 브로커 메시지·주문번호가 없다.
+- **멱등**: 같은 `request_id` 는 저장된 결과를 `replayed=true` 로 돌려주고 아무것도 쓰거나 보내지 않는다. 다른 `plan_id`·`account` 면 `request_id_conflict`.
+- **저장**: `review.order_requests`·`review.order_request_results`(마이그레이션 `20261205_hk8471_order_requests`, 추가형, UPDATE·DELETE·TRUNCATE 모든 역할 거부, `at_app` 조건부 SELECT·INSERT, 행이 있으면 downgrade 거부). 유일 writer `app/services/order_requests/store.py`. 마이그레이션 적용과 게이트 켜기는 운영자 몫이다.
+- **범위 밖**: 보드 UI(hk 8472), 자동승인 변경, 게이트 켜기, 모의 주문의 이후 관리.
+
 ### 자동승인 가격 폴백 (#1067)
 
 `toss_live` preview 의 `current_price` 가 없거나 null/blank 일 때만 자동승인

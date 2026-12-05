@@ -1405,3 +1405,16 @@ terminal proposal state.
 - 보드 라우트 `/trading/api/order-approvals/` 는 `ORDER_APPROVAL_BOARD_ENABLED=true`, 다른 토큰과 다른 `ORDER_APPROVAL_BOARD_TOKEN`, `ORDER_APPROVAL_OPERATOR_EMAILS` 가 모두 있어야 열린다(기본 off, 켜기는 운영자). 요청 헤더는 `X-Order-Approval-Token` 과 `X-Operator-Email` 하나.
 - 승인 흐름: `GET /pending` → 행의 `nonce`·`approval_hash` 를 `POST /{id}/approve|deny` 본문에 그대로 보낸다. 손절은 `approve` 응답의 `confirmation_token` 을 받고, `GET /{id}` 로 새 `nonce`·`approval_hash` 를 읽어 `POST /{id}/loss-cut-confirm` 을 보낸다. 409 `nonce_used`/`binding_stale` 은 다시 GET 해서 현재 바인딩을 확인한다.
 - 승인 주체 기록: `approved_by_subject = board:<email>`.
+
+## 보드 주문 요청 (hk 8471)
+
+- 켜기(운영자): 마이그레이션 `20261205_hk8471_order_requests` 적용 → `ORDER_REQUESTS_ENABLED=true`. 인증은 보드 승인과 같은 `ORDER_APPROVAL_BOARD_TOKEN`·`ORDER_APPROVAL_OPERATOR_EMAILS`. 실계좌 요청은 추가로 `ORDER_APPROVAL_BOARD_ENABLED=true` 와 `ORDER_PROPOSALS_ENABLED=true` 가 필요하다. 기본은 모두 꺼짐.
+- 미리보기: `GET /trading/api/order-requests/preview?plan_id=<id>&account=<계좌>` — 주문안, 예상 비용(추정), 저장 시세와 수신 시각, 계좌별 거절 사유를 본다. 아무것도 만들지 않는다.
+- 만들기: `POST /trading/api/order-requests` 본문 `{"plan_id": <id>, "account": "<계좌>", "request_id": "<요청 식별자>"}`. `request_id` 는 의도 하나에 하나만 만든다. 응답을 못 받았으면 같은 `request_id` 로 다시 보내면 저장된 결과가 돌아온다.
+- `outcome` 별 조치:
+  - `pending_operator_approval`: 보드 승인 대기함(`/trading/api/order-approvals/pending`)에서 승인하거나 거절한다.
+  - `not_published`: 제안은 저장됐지만 게시되지 않았다(`detail.code`, 예: 장 마감). 세션 안에서 `order_proposal_redispatch`(dry_run 먼저, 현재 `ORDER_PROPOSALS_TELEGRAM_ENABLED` 필요)로 다시 게시하거나 `order_proposal_void` 한다.
+  - `accepted`: 모의 접수. 체결은 아니다. 해당 모의 계좌의 대사 절차로 확인한다.
+  - `rejected`: 보내지 않았거나 브로커가 거절했다(`detail`).
+  - `uncertain`·`unresolved`: 다시 보내지 말고 해당 계좌의 주문 조회·대사로 `mock_ref`/`correlation_id` 를 확인한다.
+- 409 `plan_mock_only`: 실계좌로 쓰려면 워치리스트에 종목(예산 포함)을 추가한다. 다음 플랜부터 실계좌가 가능하다(US 는 계획 전략이 레지스트리에서 `live` 여야 한다).
