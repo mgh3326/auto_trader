@@ -126,7 +126,7 @@ async def _ensure_ledger_row(order: IntentChildOrder, reading: OrderReading) -> 
 
     async with AsyncSessionLocal() as session:
         existing = await session.scalar(
-            select(LiveOrderLedger.id).where(
+            select(LiveOrderLedger.status).where(
                 LiveOrderLedger.broker == LEDGER_BROKER,
                 LiveOrderLedger.account_scope == ORDER_LEDGER_ACCOUNT_SCOPE,
                 LiveOrderLedger.order_no == reading.order_uuid,
@@ -134,7 +134,7 @@ async def _ensure_ledger_row(order: IntentChildOrder, reading: OrderReading) -> 
         )
         await session.rollback()
     if existing is not None:
-        return "present"
+        return "present_open" if existing in OPEN_LEDGER_STATUSES else "present"
     await _save_live_order_ledger(
         broker=LEDGER_BROKER,
         account_scope=ORDER_LEDGER_ACCOUNT_SCOPE,
@@ -166,6 +166,12 @@ async def _ensure_ledger_row(order: IntentChildOrder, reading: OrderReading) -> 
         idempotency_key=order.idempotency_key,
     )
     return "recorded"
+
+
+#: Ledger statuses that still reserve the order's full quantity. A recovered
+#: order the broker already ended must leave these through live reconcile before
+#: its child is resolved, or the row keeps reserving what is no longer open.
+OPEN_LEDGER_STATUSES = frozenset({"accepted", "pending", "partial"})
 
 
 #: Writes the missing ``live_order_ledger`` row of a recovered order.
@@ -270,6 +276,18 @@ async def _resolve_orders(
                 entry["live_order_ledger"] = f"failed:{type(exc).__name__}"
                 entry["result"] = "unresolved"
                 entry["detail"] = "live_order_ledger_not_written"
+                report.append(entry)
+                continue
+            if (
+                plan_account is not None
+                and reading.final
+                and entry["live_order_ledger"] in ("recorded", "present_open")
+            ):
+                # The broker ended this order but the ledger row still reads it
+                # as open. Run live_reconcile_orders first; this child stays
+                # pending so the next run records its evidence after that.
+                entry["result"] = "unresolved"
+                entry["detail"] = "live_order_ledger_awaits_reconcile"
                 report.append(entry)
                 continue
         async with session_factory() as session:

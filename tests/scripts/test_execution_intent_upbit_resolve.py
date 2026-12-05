@@ -289,3 +289,74 @@ def test_only_the_two_order_reads_are_imported_from_the_broker() -> None:
         for alias in node.names
     }
     assert imported == {"fetch_order_by_identifier", "fetch_order_detail"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger", ["recorded", "present_open"])
+async def test_a_terminal_plan_order_waits_for_ledger_reconcile(monkeypatch, ledger):
+    order = SimpleNamespace(
+        is_shadow=False,
+        resolved=False,
+        child_id=1,
+        idempotency_key="lps:one",
+        symbol="KRW-BTC",
+        side="sell",
+        quantity=Decimal("0.01"),
+        limit_price=Decimal("100000000"),
+        state="accepted",
+        order_uuid="uuid-1",
+        broker_order_id="uuid-1",
+    )
+    ref = "upbit:upbit:approved"
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def scalars(self, statement):
+            return SimpleNamespace(all=lambda: [])
+
+        async def execute(self, statement):
+            return SimpleNamespace(all=lambda: [("intent", ref)])
+
+        async def rollback(self):
+            return None
+
+        async def commit(self):
+            return None
+
+    async def orders(session, intent_id):
+        return [order]
+
+    async def ledger_writer(found, reading):
+        return ledger
+
+    recorded = []
+
+    async def record(*args, **kwargs):
+        recorded.append(kwargs)
+        return "recorded"
+
+    detail = {
+        **ORDER,
+        "market": "KRW-BTC",
+        "side": "ask",
+        "volume": "0.01",
+        "price": "100000000",
+        "identifier": "lps:one",
+        "executed_volume": "0.002",
+        "remaining_volume": "0.008",
+    }
+    reader, _ = _reader(detail)
+    monkeypatch.setattr(resolve, "load_child_orders_for_intent", orders)
+    monkeypatch.setattr(resolve, "record_child_order_evidence", record)
+    monkeypatch.setattr(account_binding, "configured_upbit_account_ref", lambda: ref)
+    report = await resolve._resolve_orders(
+        Session, reader=reader, commit=True, now=None, ledger_writer=ledger_writer
+    )
+    assert recorded == []
+    assert report[0]["result"] == "unresolved"
+    assert report[0]["detail"] == "live_order_ledger_awaits_reconcile"

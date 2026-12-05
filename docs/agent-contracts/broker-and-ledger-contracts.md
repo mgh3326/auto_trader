@@ -720,7 +720,7 @@ hk 8004/8063 발급기를 loopback 라우트에서 부른다. 게이트·`LOCKED
 - **예약과 송신**: 저장 후에도 child 예약과 실제 송신 직전에 전략 `live`, 최신 plan 버전, 계좌 kill 행 `upbit_live=ACTIVE`, 설정된 계좌 지문, live 게이트와 호출별 confirm을 확인한다. 레지스트리·발행자·kill 잠금은 실제 송신 경계까지 유지한다. `LOCKED_ENVELOPE` 주문별 상한, 지정가·호가 단위 검사, `PrevalidatedCryptoWire`, 손실매도 가드와 쿨다운을 그대로 적용한다. 실제 child 명목액이 Upbit 최소 주문 금액 미만이면 송신 전에 거부한다. 발급·전송 시 미해결 이전 주문은 새 진입을 막고, 최종 브로커 증거와 유효한 execution ledger 체결이 일치하기 전에는 정산된 것으로 보지 않는다. 미리 발급한 감축 레그라도 같은 버전의 다른 레그 체결량과 자기 최대 수량의 합이 계획 수량을 넘으면 행 잠금 아래 `quantity_cap_exceeded`로 거부한다. 한 claim은 한 번만 보내고 같은 키는 첫 답을 재생하며 결과가 불명확하면 재전송하지 않는다.
 - **알려진 한계(hk 8512)**: 같은 버전의 형제 다리가 경합으로 다시 열리는 경우는 fail-closed로 거부하며 재개하지 않는다.
 - **알려진 한계(hk 8512)**: Upbit의 400 `insufficient_funds` 응답은 미전송 증명으로 종결하지 않고 fail-closed(`uncertain`)로 남긴다.
-- **기존 경로**: hk 5441의 v2 위임장·sleeve 경로와 shadow 동작은 유지한다. v3는 위임장 대신 승인된 전략을 권한으로 쓰며 마이그레이션 `20261205_hk8500_upbit_level_intent`가 v3 Upbit 형태와 미전송 거부를 추가한다. 조회·복구 CLI도 v3 주문의 계좌와 주문 증거를 검증한다. 게이트 활성화나 스케줄러 등록은 없다.
+- **기존 경로**: hk 5441의 v2 위임장·sleeve 경로와 shadow 동작은 유지한다. v3는 위임장 대신 승인된 전략을 권한으로 쓰며 마이그레이션 `20261205_hk8500_upbit_level_intent`가 v3 Upbit 형태와 미전송 거부를 추가한다. 조회·복구 CLI도 v3 주문의 계좌와 주문 증거를 검증한다. 브로커가 이미 종결(`done`/`cancel`)한 v3 주문의 원장 행이 열린 상태(`accepted`·`pending`·`partial`)이면 복구 CLI는 child를 해결하지 않고 `live_order_ledger_awaits_reconcile`로 남기며, `live_reconcile_orders`가 원장을 종결한 뒤 다음 실행이 증거를 기록한다. 게이트 활성화나 스케줄러 등록은 없다.
 
 **v3 의도 — level plan 의 kis_live NXT 발급 (hk 8459, `decision/2026-12-05/at-8288-nxt-shared-journal` D7)**:
 

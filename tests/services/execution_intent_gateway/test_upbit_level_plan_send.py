@@ -732,7 +732,7 @@ async def test_plan_average_reads_the_broker_account_without_a_db_projection(
     ("state", "expected"),
     [
         ("paused", Refusal.STRATEGY_NOT_LIVE),
-        ("unavailable", Refusal.STRATEGY_UNAVAILABLE),
+        ("unavailable", OSError),
     ],
 )
 async def test_plan_reservation_checks_registry_under_the_plan_guard(
@@ -757,7 +757,12 @@ async def test_plan_reservation_checks_registry_under_the_plan_guard(
     monkeypatch.setattr(plan_binding, "decide_under_lock", plan_lock)
     monkeypatch.setattr(live_authority, "check_live_strategy", strategy)
     guard = plan_binding.SqlPlanGuard(lambda: None)
-    assert await guard.at_reservation(object(), intent, "submit") is expected
+    if expected is OSError:
+        # Raised to the store, whose handler rolls back and refuses without a row.
+        with pytest.raises(OSError):
+            await guard.at_reservation(object(), intent, "submit")
+    else:
+        assert await guard.at_reservation(object(), intent, "submit") is expected
     assert events == ["plan", "registry"]
 
 

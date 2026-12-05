@@ -488,15 +488,11 @@ class SqlPlanGuard:
                 check_live_strategy,
             )
 
-            try:
-                live = await check_live_strategy(
-                    SqlStrategyReader(session), strategy=intent.strategy, market="upbit"
-                )
-            except Exception as exc:  # noqa: BLE001 - unreadable is not approval
-                logger.error(
-                    "strategy check failed: error_class=%s", type(exc).__name__
-                )
-                return Refusal.STRATEGY_UNAVAILABLE
+            # An unreadable registry raises to the Upbit store, which rolls the
+            # failed transaction back and refuses without a row.
+            live = await check_live_strategy(
+                SqlStrategyReader(session), strategy=intent.strategy, market="upbit"
+            )
             if not live:
                 return Refusal.STRATEGY_NOT_LIVE
             return None
