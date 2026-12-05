@@ -14,8 +14,9 @@ so importing the order request service loads no order surface.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 from app.services.order_requests.plan import PlanOrder
@@ -28,6 +29,16 @@ MockResult = tuple[str, dict[str, Any]]
 Send = Callable[[], Awaitable[MockResult]]
 
 _ALPACA_VENUE = "alpaca_paper"
+#: hk 8493 — a KIS mock send refused because the same order already holds the
+#: day's reservation. It never proves that no order exists.
+DUPLICATE_INTENT = "duplicate_order_intent"
+#: Our reservation marker in a stored result: the key this send still holds.
+RESERVED_INTENT_KEY = "reserved_intent_key"
+DUPLICATE_INTENT_KEY = "duplicate_intent_key"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 @asynccontextmanager
@@ -65,6 +76,11 @@ def _disabled(missing: list[str]) -> OrderRequestRefused:
 
 
 # --------------------------------------------------------------------- KIS ---
+
+
+def kis_send_reason(request_id: str, plan_id: int) -> str:
+    """The ``reason`` our KIS mock send writes on its ledger row."""
+    return f"order_request {request_id} plan {plan_id}"
 
 
 def classify_kis(result: Mapping[str, Any], disposition: str) -> MockResult:
@@ -114,7 +130,7 @@ async def _kis_mock(order: PlanOrder, request_id: str) -> AsyncIterator[Send]:
                 price=float(order.limit_price),
                 dry_run=False,
                 is_mock=True,
-                reason=f"order_request {request_id} plan {order.plan_id}",
+                reason=kis_send_reason(request_id, order.plan_id),
                 strategy=order.strategy,
                 reserve_mock_derived_idempotency=True,
                 send_outcome=tracker,
@@ -124,11 +140,26 @@ async def _kis_mock(order: PlanOrder, request_id: str) -> AsyncIterator[Send]:
             proven = tracker.disposition.value == "not_created"
             return (
                 "rejected" if proven else "uncertain",
-                {"error_class": type(exc).__name__},
+                {"error_class": type(exc).__name__, **_reservation(tracker)},
             )
-        return classify_kis(result, tracker.disposition.value)
+        if (
+            tracker.duplicate_intent_key is not None
+            and result.get("success") is not True
+        ):
+            # The service replays the first outcome when it is one of ours.
+            return "uncertain", {
+                "reason": DUPLICATE_INTENT,
+                DUPLICATE_INTENT_KEY: tracker.duplicate_intent_key,
+            }
+        outcome, detail = classify_kis(result, tracker.disposition.value)
+        return outcome, {**detail, **_reservation(tracker)}
 
     yield send
+
+
+def _reservation(tracker: Any) -> dict[str, str]:
+    key = tracker.reserved_intent_key
+    return {} if key is None else {RESERVED_INTENT_KEY: key}
 
 
 # ------------------------------------------------------------------ Kiwoom ---
@@ -233,7 +264,59 @@ async def _kiwoom_us(order: PlanOrder) -> AsyncIterator[Send]:
 # ------------------------------------------------------------------ Alpaca ---
 
 
-async def _alpaca_problem(service: Any, order: PlanOrder) -> str | None:
+def _window_refusal(order: PlanOrder, now: datetime) -> OrderRequestRefused | None:
+    """A DAY limit order may only leave inside an open regular session and
+    before the plan expires: sent otherwise, it queues for a later session."""
+    from app.services.level_plan_mock_executor.alpaca_adapter import (
+        SESSION_REGULAR,
+        us_session,
+    )
+
+    if order.expiry <= now:
+        return OrderRequestRefused("plan_expired")
+    if us_session(now) != SESSION_REGULAR:
+        return OrderRequestRefused("mock_preflight_refused", reason="us_session_closed")
+    return None
+
+
+async def _paper_clock_problem(service: Any) -> str | None:
+    from app.services.level_plan_mock_executor.alpaca_adapter import CLOCK_MAX_AGE
+
+    clock = await service.get_clock()
+    if (
+        clock.timestamp.utcoffset() is None
+        or abs(_now() - clock.timestamp) > CLOCK_MAX_AGE
+    ):
+        return "paper_clock_stale"
+    return None if clock.is_open else "paper_market_closed"
+
+
+def _journal_opposition(rows: Sequence[Any], symbol: str) -> str | None:
+    """Another strategy's open short, or a sell whose send is unresolved, of
+    ``symbol`` in this account's journal (this path only ever buys)."""
+    from app.services.mock_strategy.us_symbol_change import open_quantity
+
+    short_state = open_quantity(
+        [row for row in rows if row.side in {"short", "cover"}], symbol
+    )
+    if isinstance(short_state, tuple):
+        return "opposite_open_short"
+    if short_state != "no_open_quantity":
+        return "opposite_short_unresolved"
+    if any(
+        row.symbol == symbol
+        and row.side == "sell"
+        and row.status in {"sending", "uncertain"}
+        for row in rows
+    ):
+        # A POST that may be resting before the open-orders read lists it.
+        return "opposite_open_order"
+    return None
+
+
+async def _alpaca_problem(
+    service: Any, order: PlanOrder, *, recorder: Any, account_ref: str
+) -> str | None:
     """Read-only refusal reason of a paper buy, under the account lock."""
     from app.services.level_plan_mock_executor.alpaca_adapter import us_tick
 
@@ -247,12 +330,21 @@ async def _alpaca_problem(service: Any, order: PlanOrder) -> str | None:
     ):
         return "asset_not_tradable"
     # Netting guard: a resting sell (another strategy's short or exit) on this
-    # shared paper account would cross this buy.
+    # shared paper account would cross this buy; a short already filled would be
+    # covered by it, so the journal is read after the resting orders.
     if await service.list_open_orders(symbol=order.symbol, side="sell"):
         return "opposite_open_order"
+    try:
+        rows = await recorder.list_orders(venue=_ALPACA_VENUE, account_ref=account_ref)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("order request alpaca journal read: %s", type(exc).__name__)
+        return "journal_read_failed"
+    problem = _journal_opposition(rows, order.symbol)
+    if problem is not None:
+        return problem
     if (await service.get_cash()).buying_power < order.notional:
         return "insufficient_buying_power"
-    return None
+    return await _paper_clock_problem(service)
 
 
 @asynccontextmanager
@@ -294,13 +386,22 @@ async def _alpaca_paper(
     try:
         async with recorder.account_lock(venue=_ALPACA_VENUE, account_ref=account_ref):
             entered = True
+            refusal = _window_refusal(order, _now())
+            if refusal is not None:
+                raise refusal
             try:
-                problem = await _alpaca_problem(broker.service, order)
+                problem = await _alpaca_problem(
+                    broker.service, order, recorder=recorder, account_ref=account_ref
+                )
             except Exception as exc:  # noqa: BLE001
                 problem = "broker_read_failed"
                 logger.warning("order request alpaca preflight: %s", type(exc).__name__)
             if problem is not None:
                 raise OrderRequestRefused("mock_preflight_refused", reason=problem)
+            # The reads above may have taken a while.
+            refusal = _window_refusal(order, _now())
+            if refusal is not None:
+                raise refusal
 
             async def send() -> MockResult:
                 return await _send_alpaca(
@@ -364,6 +465,25 @@ async def _send_alpaca(
         return "rejected", {**detail, "reason": "journal_write_failed"}
     if not claimed:
         return "uncertain", {**detail, "reason": "already_claimed"}
+    # Right before the POST: the claim commit may have crossed the close or the
+    # plan expiry. Nothing has been sent, so this is a proven no-order.
+    refusal = _window_refusal(order, _now())
+    if refusal is not None:
+        detail["reason"] = refusal.reason or refusal.code
+        await _journal_outcome(
+            recorder,
+            mock_ref,
+            "rejected",
+            None,
+            detail,
+            meta={
+                "no_order_proven": True,
+                "broker_terminal": True,
+                "filled_qty": "0",
+                "broker_status": "pre_dispatch_refused",
+            },
+        )
+        return "rejected", detail
     try:
         reply = await service.submit_order(
             OrderRequest(
@@ -397,10 +517,17 @@ async def _journal_outcome(
     status: str,
     broker_order_id: str | None,
     detail: dict[str, Any],
+    *,
+    meta: dict[str, Any] | None = None,
 ) -> None:
     """A lost outcome write leaves the leg ``sending``: lookup-only afterwards."""
     try:
-        await recorder.update(mock_ref, status=status, broker_order_id=broker_order_id)
+        await recorder.update(
+            mock_ref,
+            status=status,
+            broker_order_id=broker_order_id,
+            **({} if meta is None else {"meta": meta}),
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("order request alpaca outcome write: %s", type(exc).__name__)
         detail["journal_outcome_unrecorded"] = True

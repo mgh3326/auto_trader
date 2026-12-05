@@ -7,15 +7,22 @@ gateway (gates, preflight, attribution, outcome classification) is real.
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.core import config as config_module
 from app.mcp_server.tooling import order_execution
 from app.services import kiwoom_mock_place
-from app.services.brokers.alpaca.schemas import AccountSnapshot, Asset, CashBalance
+from app.services.brokers.alpaca.schemas import (
+    AccountSnapshot,
+    Asset,
+    CashBalance,
+    MarketClock,
+)
 from app.services.mock_strategy import recorder as recorder_module
 from app.services.mock_strategy import us_broker as us_broker_module
 from app.services.order_requests import mock as mock_paths
@@ -33,6 +40,8 @@ from tests.services.order_proposals.order_request_support import (
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 REF = "orq-" + "a" * 32
+#: Monday inside the US regular session, before the plan expiry.
+US_NOW = datetime(2026, 12, 7, 11, 0, tzinfo=ZoneInfo("America/New_York"))
 
 
 async def _order(plan_id: int):
@@ -277,6 +286,9 @@ class _Paper:
             account_blocked=False,
         )
 
+    async def get_clock(self):
+        return MarketClock(timestamp=US_NOW, is_open=True)
+
     async def get_asset(self, symbol):
         return Asset(id="a", symbol=symbol, status="active", tradable=True)
 
@@ -314,6 +326,9 @@ class _Journal:
         self.calls.append(("lock", venue))
         yield
 
+    async def list_orders(self, *, venue, account_ref):
+        return []
+
     async def record(self, intent):
         self.calls.append(("record", intent))
 
@@ -330,6 +345,7 @@ def _alpaca(monkeypatch, paper: _Paper, journal: _Journal) -> None:
         us_broker_module, "UsPaperBroker", lambda: SimpleNamespace(service=paper)
     )
     monkeypatch.setattr(recorder_module, "MockStrategyRecorder", journal)
+    monkeypatch.setattr(mock_paths, "_now", lambda: US_NOW, raising=False)
 
 
 async def test_alpaca_paper_journals_claims_and_posts_one_limit_day_buy(

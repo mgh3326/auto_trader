@@ -1271,7 +1271,11 @@ async def _execute_and_record(
                         side=side,
                     )
                     intent_reserved = True
+                    if send_outcome is not None and intent_account_scope == "kis_mock":
+                        send_outcome.reserved_intent_key = intent_key
                 except DuplicateOrderIntent:
+                    if send_outcome is not None and intent_account_scope == "kis_mock":
+                        send_outcome.duplicate_intent_key = intent_key
                     logger.warning(
                         "KIS duplicate order intent blocked: scope=%s symbol=%s side=%s key=%s",
                         intent_account_scope,
@@ -1363,6 +1367,8 @@ async def _execute_and_record(
             return False
 
         if deleted:
+            if send_outcome is not None and release_is_mock_scope:
+                send_outcome.reserved_intent_key = None
             logger.info(
                 "KIS mock mirror intent released after send failure: "
                 "symbol=%s side=%s key=%s send_error=%s",

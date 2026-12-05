@@ -225,6 +225,10 @@ class OrderSendOutcomeTracker:
     disposition: OrderSendDisposition = OrderSendDisposition.NOT_CREATED
     last_http_status: int | None = None
     protocol_evidence: dict[str, Any] | None = None
+    #: hk 8493 — the ``kis_mock`` idempotency reservation this call still holds,
+    #: or the one that refused it as a duplicate. Mock scope only.
+    reserved_intent_key: str | None = None
+    duplicate_intent_key: str | None = None
 
     def mark_dispatched(self) -> None:
         """A POST is crossing the HTTP boundary; its outcome is now uncertain."""
