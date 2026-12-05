@@ -214,6 +214,39 @@ def test_an_unknown_btc_minute_leaves_the_alt_unknown():
     assert (result.outcome, result.reason) == ("data_missing", "btc_minute_missing")
 
 
+@pytest.mark.parametrize(
+    ("bars", "btc_bars", "reason"),
+    [
+        (
+            series(range(0, 60), 78500, m16=bar(16, 78500, low=73000)),
+            btc_series(range(0, 60), m16=None),
+            "new_day_low",
+        ),
+        (
+            series(range(0, 60), 78500, m16=None),
+            btc_series(range(0, 60), m16=bar(16, 59000000)),
+            "btc_new_day_low",
+        ),
+    ],
+)
+def test_a_known_break_cancels_even_if_the_other_series_has_a_gap(
+    bars, btc_bars, reason
+):
+    result = retest(bars, window(60), btc_bars=btc_bars)
+
+    assert (result.outcome, result.reason) == ("cancelled_new_low", reason)
+
+
+def test_a_minute_still_awaited_is_not_reported_as_a_gap():
+    result = retest(
+        series(range(0, 10), 78500, m9=None),
+        window(60, evaluated=11),
+        btc_bars=btc_series(range(0, 10)),
+    )
+
+    assert (result.outcome, result.reason) == ("signal_not_fired", "window_open")
+
+
 def test_a_new_low_between_decision_and_window_start_cancels():
     bars = series(range(0, 60), 78500, m3=bar(3, 78500, low=73000))
 

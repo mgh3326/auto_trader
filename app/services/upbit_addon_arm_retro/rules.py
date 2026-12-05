@@ -302,24 +302,21 @@ def recovery_retest(
     start = ceil_minute(window.decided_at)
     while start + MINUTE <= window.end:
         bar = _minute(bars, start, window)
-        if bar == "pending":
+        btc_bar = _minute(btc_bars, start, window) if is_alt else None
+        # A break that is known cancels, whatever the other series still lacks.
+        if isinstance(bar, Bar):
+            if bar.low < plan.day_low:
+                return stop("cancelled_new_low", "new_day_low", start)
+            if plan.hold_off_line is not None and bar.low < plan.hold_off_line:
+                return stop("cancelled_new_low", "hold_off_line_broken", start)
+        if isinstance(btc_bar, Bar) and btc_bar.low < btc.day_low:
+            return stop("cancelled_new_low", "btc_new_day_low", start)
+        if "pending" in (bar, btc_bar):
             return stop("signal_not_fired", "window_open")
         if isinstance(bar, str):
             return stop("data_missing", "coin_minute_missing", start)
-        btc_bar: Bar | None = None
-        if is_alt:
-            found = _minute(btc_bars, start, window)
-            if found == "pending":
-                return stop("signal_not_fired", "window_open")
-            if isinstance(found, str):
-                return stop("data_missing", "btc_minute_missing", start)
-            btc_bar = found
-        if bar.low < plan.day_low:
-            return stop("cancelled_new_low", "new_day_low", start)
-        if plan.hold_off_line is not None and bar.low < plan.hold_off_line:
-            return stop("cancelled_new_low", "hold_off_line_broken", start)
-        if btc_bar is not None and btc_bar.low < btc.day_low:
-            return stop("cancelled_new_low", "btc_new_day_low", start)
+        if isinstance(btc_bar, str):
+            return stop("data_missing", "btc_minute_missing", start)
         zone = plan.first_zone
         if (
             recovery is not None
