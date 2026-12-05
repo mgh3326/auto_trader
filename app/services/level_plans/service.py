@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.level_plans import v2
 from app.services.level_plans.vocabulary import live_batch_predicate
 
-__all__ = ["read_as_of", "read_current", "read_current_v2", "read_derived_for_run"]
+__all__ = [
+    "read_as_of",
+    "read_current",
+    "read_current_v2",
+    "read_derived_for_run",
+    "read_plan_v2",
+]
 
 _BATCH = text(
     f"""
@@ -283,6 +289,57 @@ async def read_account_v2(
     if batch is None:
         return None
     return await _payload_v2(db, batch, state=state, symbol=symbol)
+
+
+_PLAN_BY_ID = text(
+    f"""
+    SELECT {_V2_PLAN_COLUMNS}, market
+      FROM public.level_plans
+     WHERE id = :plan_id
+    """
+)
+
+_BATCH_BY_ID = text(
+    """
+    SELECT id, market, observed_at, cutoff_at, session_date, rules_version,
+           params, watchlist_state, warnings, plan_count
+      FROM public.level_plan_batches
+     WHERE id = :batch_id
+    """
+)
+
+#: Newest version stored for the symbol: active or watch, any batch (the same
+#: rule the E1 level plan issuer supersedes by).
+_LATEST_VERSION = text(
+    """
+    SELECT max(plan_version) FROM public.level_plans
+     WHERE market = :market AND symbol = :symbol
+    """
+)
+
+
+async def read_plan_v2(db: AsyncSession, plan_id: int) -> dict[str, Any] | None:
+    """One stored plan row by id in the v2 shape, or ``None`` (hk 8471).
+
+    Returns ``{"market", "batch_account", "latest_version", "plan"}`` where
+    ``batch_account`` is the account of an account-scoped plan set (hk 8051) and
+    ``None`` for a normal batch.
+    """
+    row = (await db.execute(_PLAN_BY_ID, {"plan_id": plan_id})).first()
+    if row is None:
+        return None
+    batch = (await db.execute(_BATCH_BY_ID, {"batch_id": row.batch_id})).first()
+    if batch is None:
+        return None
+    latest = (
+        await db.execute(_LATEST_VERSION, {"market": row.market, "symbol": row.symbol})
+    ).scalar()
+    return {
+        "market": row.market,
+        "batch_account": (batch.params or {}).get("account"),
+        "latest_version": int(latest),
+        "plan": _plan_v2(row, batch),
+    }
 
 
 async def _payload_v2(

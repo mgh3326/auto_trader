@@ -1167,6 +1167,11 @@ class Settings(BaseSettings):
     ORDER_APPROVAL_OPERATOR_EMAILS: str = ""
     ORDER_PROPOSALS_DEFAULT_APPROVAL_CHANNEL: Literal["telegram", "board"] = "telegram"
 
+    # hk 8471 — order requests built from level plans (preview and create).
+    # Default off; the gate refuses before any database access and then applies
+    # the same board token and operator email rule as hk 8469.
+    ORDER_REQUESTS_ENABLED: bool = False
+
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
     TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
@@ -1192,6 +1197,7 @@ class Settings(BaseSettings):
         "STRATEGY_REGISTRY_READ_ENABLED",
         "STRATEGY_APPROVAL_ENABLED",
         "ORDER_APPROVAL_BOARD_ENABLED",
+        "ORDER_REQUESTS_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         "LEVEL_PLANS_ENABLED",
