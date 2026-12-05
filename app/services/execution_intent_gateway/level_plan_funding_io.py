@@ -61,6 +61,7 @@ from app.services.execution_intent_gateway.level_plan_funding import (
 )
 from app.services.execution_intent_gateway.level_plan_issuer import LevelPlanRefused
 from app.services.execution_intent_gateway.plan_binding import ledger_row_settled
+from app.services.execution_intent_gateway.store import account_barrier_key
 from app.services.kis_mock_level_plan_holdings import read_confirmed_mock_quantities
 from app.services.order_proposals.callback_inbox.locks import PostgresJobAdvisoryLock
 
@@ -69,6 +70,7 @@ logger = logging.getLogger(__name__)
 LOCK_PREFIX: Final = "review.level_plan_funding:"
 
 _BACKEND_PID = text("SELECT pg_backend_pid()")
+_BARRIER_WAIT = text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))")
 
 _INSERT = text(
     """
@@ -115,6 +117,13 @@ class AccountLockBackend(PostgresJobAdvisoryLock):
     def __init__(self) -> None:
         super().__init__()
         self._pid: int | None = None
+        self._key: int | None = None
+
+    def proof(self) -> tuple[int, int] | None:
+        """``(key, backend pid)`` of the held lock, for the store's commit check."""
+        if self._key is None or self._pid is None:
+            return None
+        return self._key, self._pid
 
     async def _read_pid(self) -> int:
         connection = self._connection
@@ -129,7 +138,15 @@ class AccountLockBackend(PostgresJobAdvisoryLock):
         if not await super().try_acquire(key):
             return False
         try:
+            # Wait out any intent insert of a round that lost this lock: it holds
+            # the shared barrier until its commit, so reservations read after this
+            # include it (or it found the lock gone and stored nothing).
+            connection = self._connection
+            if connection is None:
+                raise RuntimeError("the lock is not held")
+            await connection.execute(_BARRIER_WAIT, {"key": account_barrier_key(key)})
             self._pid = await self._read_pid()
+            self._key = key
         except BaseException:
             # The lock is taken but its owner is unknown: give it back, never keep it.
             try:
@@ -158,6 +175,10 @@ class _Lease:
     async def check(self) -> None:
         if not await self._backend.holds():
             raise AccountLockLost(self._account_ref)
+
+    def proof(self) -> tuple[int, int] | None:
+        proof = getattr(self._backend, "proof", None)
+        return proof() if callable(proof) else None
 
 
 class SqlAccountLock:
@@ -239,6 +260,93 @@ class KisMockCashReader:
             raise CashUnknown("cash_read_failed") from exc
         raw = summary.get("raw") if isinstance(summary, dict) else None
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
+
+
+async def _upbit_account_rows(
+    fetch: Callable[[], Awaitable[Any]] | None,
+) -> list[dict[str, Any]]:
+    if fetch is None:
+        from app.services.brokers.upbit.client import fetch_my_coins
+
+        fetch = fetch_my_coins
+    rows = await fetch()
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("currency"), str)
+        for row in rows
+    ):
+        raise ValueError("unreadable Upbit accounts")
+    return rows
+
+
+def _upbit_balance(value: Any) -> Decimal:
+    if value is None or isinstance(value, (bool, float)):
+        raise ValueError("unreadable Upbit balance")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("unreadable Upbit balance") from exc
+    if not number.is_finite() or number < 0 or number > Decimal("9000000000000000000"):
+        raise ValueError("invalid Upbit balance")
+    if number != number.quantize(Decimal("0.00000001")):
+        raise ValueError("unrepresentable Upbit balance")
+    return number.quantize(Decimal("0.00000001"))
+
+
+class UpbitCashReader:
+    """Read the raw KRW orderable balance, never a missing-as-zero summary."""
+
+    def __init__(
+        self,
+        *,
+        fetch: Callable[[], Awaitable[Any]] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._fetch = fetch
+        self._clock = clock
+
+    async def read(self) -> CashRead:
+        try:
+            rows = await _upbit_account_rows(self._fetch)
+        except Exception as exc:  # noqa: BLE001 - failed read is unknown
+            raise CashUnknown("cash_read_failed") from exc
+        krw = [row for row in rows if row["currency"] == "KRW"]
+        if not krw:
+            raise CashUnknown("cash_field_missing")
+        if len(krw) != 1:
+            raise CashUnknown("cash_value_invalid")
+        try:
+            balance = _upbit_balance(krw[0].get("balance"))
+        except (ValueError, InvalidOperation) as exc:
+            raise CashUnknown("cash_value_invalid") from exc
+        return CashRead(orderable_krw=int(balance), read_at=self._clock())
+
+
+class UpbitPositionReader:
+    """Read total and broker-orderable coin quantity from the configured account."""
+
+    def __init__(self, *, fetch: Callable[[], Awaitable[Any]] | None = None) -> None:
+        self._fetch = fetch
+
+    async def __call__(
+        self, symbol: str, position: Any = None, sellable: Any = None
+    ) -> tuple[Decimal, Decimal]:
+        del position, sellable  # Caller assertions do not prove broker holdings.
+        try:
+            rows = await _upbit_account_rows(self._fetch)
+            currency = symbol.removeprefix("KRW-")
+            matches = [row for row in rows if row["currency"] == currency]
+            if not matches:
+                return Decimal(0), Decimal(0)
+            if len(matches) != 1:
+                raise ValueError("ambiguous Upbit balance")
+            available = _upbit_balance(matches[0].get("balance"))
+            locked = _upbit_balance(matches[0].get("locked"))
+            total = available + locked
+            if total > Decimal("1000000000"):
+                raise ValueError("invalid Upbit position")
+            return total, available
+        except Exception as exc:  # noqa: BLE001 - unknown is not sellable
+            raise LevelPlanRefused("sellable_unproven") from exc
 
 
 def _whole_shares(raw: object) -> int:

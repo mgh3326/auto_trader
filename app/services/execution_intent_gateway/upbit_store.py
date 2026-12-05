@@ -22,11 +22,11 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import func, select, text, update
@@ -81,6 +81,7 @@ from app.services.strategy_sleeves.exit_handoffs import (
 from app.services.strategy_sleeves.intent_orders import (
     IntentChildOrder,
     child_order_key,
+    load_child_orders_for_intent,
     load_intent_child_orders,
     shadow_book_inputs,
     unresolved_orders,
@@ -96,6 +97,9 @@ from app.services.strategy_sleeves.store import (
 )
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from app.services.execution_intent_gateway.plan_binding import PlanGuard
 
 ZERO = Decimal("0")
 #: Who opened a handoff the gateway opened on a refused sell.
@@ -247,9 +251,11 @@ class UpbitGatewayStore:
         session_factory: Callable[[], AsyncSession],
         *,
         mark_fn: MarkFn = latest_close_marks,
+        plan_guard: PlanGuard | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._mark_fn = mark_fn
+        self._plan_guard = plan_guard
 
     # ------------------------------------------------------------------ reads
 
@@ -318,15 +324,21 @@ class UpbitGatewayStore:
         self, intent: IntentSnapshot
     ) -> list[IntentChildOrder]:
         """This intent's orders with their evidence. Takes no lock, writes nothing."""
-        if intent.sleeve_id is None:
+        if intent.sleeve_id is None and intent.schema_version != 3:
             return []
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
-            orders = [
-                order
-                for order in await load_intent_child_orders(session, intent.sleeve_id)
-                if order.intent_id == intent.intent_id
-            ]
+            if intent.schema_version == 3:
+                orders = await load_child_orders_for_intent(session, intent.intent_id)
+            else:
+                assert intent.sleeve_id is not None
+                orders = [
+                    order
+                    for order in await load_intent_child_orders(
+                        session, intent.sleeve_id
+                    )
+                    if order.intent_id == intent.intent_id
+                ]
             await session.rollback()
             return orders
 
@@ -722,6 +734,7 @@ class UpbitGatewayStore:
         request_digest: str,
         decide: UpbitDecide,
         now_fn: Callable[[], datetime],
+        before_decide: Callable[[Any], Awaitable[None]] | None = None,
     ) -> UpbitReservation:
         key = request.idempotency_key
         async with self._session_factory() as session:
@@ -760,6 +773,39 @@ class UpbitGatewayStore:
                 await session.rollback()
                 return _replay_or_conflict(existing, request_digest)
 
+            plan_refusal = None
+            if intent.schema_version == 3:
+                if self._plan_guard is None:
+                    await session.rollback()
+                    return UpbitReservation(
+                        refusal_without_row=Refusal.PLAN_GUARD_UNAVAILABLE
+                    )
+                try:
+                    plan_refusal = await self._plan_guard.at_reservation(
+                        session, intent, request.action
+                    )
+                except Exception as exc:  # noqa: BLE001 - unreadable authority refuses
+                    logger.error(
+                        "upbit plan reservation failed: error_class=%s",
+                        type(exc).__name__,
+                    )
+                    await session.rollback()
+                    return UpbitReservation(
+                        refusal_without_row=Refusal.STRATEGY_UNAVAILABLE
+                    )
+                if plan_refusal is None and before_decide is not None:
+                    try:
+                        await before_decide(session)
+                    except Exception as exc:  # noqa: BLE001 - failed DB reads cannot authorize
+                        logger.error(
+                            "upbit account reservation failed: error_class=%s",
+                            type(exc).__name__,
+                        )
+                        await session.rollback()
+                        return UpbitReservation(
+                            refusal_without_row=Refusal.SUBMISSIONS_KILLED
+                        )
+
             rows = await session.scalars(
                 select(ExecutionChildRequest)
                 .where(ExecutionChildRequest.intent_id == request.intent_id)
@@ -770,7 +816,11 @@ class UpbitGatewayStore:
             # expired authorization pass on a stale time.
             now = now_fn()
             facts = await self._load_facts(session, intent, now=now)
-            decision = decide(intent, children, facts)
+            decision = (
+                UpbitDecision(refusal=plan_refusal)
+                if plan_refusal is not None
+                else decide(intent, children, facts)
+            )
             if not decision.journal:
                 await session.rollback()
                 return UpbitReservation(
@@ -870,7 +920,7 @@ def intent_json(intent: IntentSnapshot) -> dict[str, Any]:
     def exact(value: Decimal | None) -> str | None:
         return None if value is None else format(value, "f")
 
-    return {
+    result = {
         "intent_id": str(intent.intent_id),
         "schema_version": intent.schema_version,
         "account": intent.account,
@@ -894,3 +944,18 @@ def intent_json(intent: IntentSnapshot) -> dict[str, Any]:
         "origin": intent.origin,
         "decision_ref": intent.decision_ref,
     }
+    if intent.schema_version == 3:
+        result["level_plan"] = {
+            "plan_id": intent.level_plan_id,
+            "plan_version": intent.plan_version,
+            "batch_id": intent.level_plan_batch_id,
+            "scoring_run_id": str(intent.scoring_run_id)
+            if intent.scoring_run_id
+            else None,
+            "side": intent.level_plan_side,
+            "leg": intent.level_plan_leg,
+            "delivery": intent.level_plan_delivery,
+            "venue": intent.plan_venue,
+            "session": intent.plan_session,
+        }
+    return result

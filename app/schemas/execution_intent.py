@@ -639,6 +639,85 @@ class ExecutionIntentV2(_Contract):
         return self
 
 
+class UpbitLevelPlanBinding(_Contract):
+    """The Upbit plan row and account fingerprint authorizing a v3 intent."""
+
+    scoring_run_id: UUID
+    batch_id: Annotated[StrictInt, Field(ge=1)]
+    plan_id: Annotated[StrictInt, Field(ge=1)]
+    plan_version: Annotated[StrictInt, Field(ge=1)]
+    market: Literal["upbit"]
+    side: Literal["buy", "reduce"]
+    account_ref: Annotated[
+        str, StringConstraints(strict=True, pattern=r"^upbit:upbit:[0-9a-f]{64}$")
+    ]
+    venue: Literal["UPBIT"]
+    session: Literal["crypto_24h"]
+    invalidation_price_krw: _UpbitPriceKrw | None = None
+    leg: Literal["target", "stop"] | None = None
+    delivery: Literal["pre_submit", "trigger"] | None = None
+
+
+class UpbitLevelPlanIntentV3(_Contract):
+    """A registry-authorized Upbit intent with exact decimal quantities."""
+
+    schema_version: Literal[3]
+    intent_id: UUID
+    strategy: _Strategy
+    account: Literal["upbit_live"]
+    venue: Literal["upbit"]
+    execution_mode: Literal["live"]
+    symbol: _UpbitSymbol
+    side: Literal["buy", "sell"]
+    max_quantity_decimal: UpbitQuantity
+    cap_remaining_quantity_decimal: UpbitQuantity | None = None
+    max_notional_krw: Annotated[
+        StrictInt, Field(ge=MIN_UPBIT_NOTIONAL_KRW, le=MAX_INTENT_NOTIONAL_KRW)
+    ]
+    limit_price_krw: Annotated[_UpbitPriceKrw, AfterValidator(_upbit_price_on_tick)]
+    max_slippage_bps: Annotated[StrictInt, Field(ge=0, le=MAX_SLIPPAGE_BPS)]
+    expires_at: AwareDatetime
+    inventory: DecimalInventoryConstraint
+    policy_version: _Reference
+    model_version: _Reference | None = None
+    authorization_ref: _Reference
+    decision_ref: _Reference
+    level_plan: UpbitLevelPlanBinding
+
+    @model_validator(mode="after")
+    def _binding_and_inventory_are_consistent(self) -> UpbitLevelPlanIntentV3:
+        plan = self.level_plan
+        quantity = Decimal(self.max_quantity_decimal)
+        position = Decimal(self.inventory.position_at_authorization)
+        minimum = Decimal(self.inventory.min_position_after)
+        maximum = Decimal(self.inventory.max_position_after)
+        if quantity * self.limit_price_krw > self.max_notional_krw:
+            raise ValueError("notional ceiling is below quantity times limit")
+        if plan.side == "buy":
+            if (
+                self.side != "buy"
+                or self.cap_remaining_quantity_decimal is not None
+                or plan.leg is not None
+                or plan.delivery is not None
+                or plan.invalidation_price_krw is None
+                or plan.invalidation_price_krw >= self.limit_price_krw
+                or minimum != position
+                or maximum != position + quantity
+            ):
+                raise ValueError("buy intent and plan binding disagree")
+        elif (
+            self.side != "sell"
+            or plan.leg is None
+            or plan.delivery is None
+            or plan.invalidation_price_krw is not None
+            or self.max_slippage_bps != 0
+            or minimum != position - quantity
+            or maximum != position
+        ):
+            raise ValueError("reduce intent and plan binding disagree")
+        return self
+
+
 class UpbitSubmitChild(_Contract):
     """A submit against an ``upbit_live`` intent. ``quantity`` (integer) is not a
     field here, and ``quantity_decimal`` is not a field of :class:`SubmitChild`:

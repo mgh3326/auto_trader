@@ -514,8 +514,8 @@ def build_upbit_exposure(
     """The exposure of an ``upbit_live`` intent. Quantities are exact decimals.
 
     Every submit not refused and not proven unsent counts in full (E1 "How caps
-    count"), cancelled ones included. A sell has a quantity cap only (B7), so its
-    notional cap and remainder are ``null``.
+    count"), cancelled ones included. A v2 sell has a quantity cap only (B7); a
+    v3 plan sell has both quantity and notional caps.
     """
     order_by_key = {order.idempotency_key: order for order in orders}
     listed: list[dict[str, Any]] = []
@@ -542,7 +542,7 @@ def build_upbit_exposure(
         )
     total_quantity, total_notional = sent_exposure(children)
     max_quantity = intent.max_quantity_decimal
-    notional_capped = intent.side == "buy"
+    notional_capped = intent.side == "buy" or intent.schema_version == 3
     return {
         "basis": BASIS,
         "release": RELEASE,

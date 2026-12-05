@@ -8,7 +8,8 @@ locks and triggers run in ``test_upbit_db.py`` against the run-owned database.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import inspect
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -299,6 +300,7 @@ class MemoryUpbitStore:
         request_digest: str,
         decide: Callable[[IntentSnapshot, Any, UpbitFacts], UpbitDecision],
         now_fn: Callable[[], datetime],
+        before_decide: Callable[[Any], Awaitable[None]] | None = None,
     ) -> UpbitReservation:
         key = request.idempotency_key
         existing = next((r for r in self.children if r.idempotency_key == key), None)
@@ -311,6 +313,13 @@ class MemoryUpbitStore:
             if existing.request_digest != request_digest:
                 return UpbitReservation(conflict=True)
             return UpbitReservation(child=existing, is_new=False)
+        if before_decide is not None:
+            # The fake supports both the previous zero-argument callback and the
+            # current held-session callback in regression comparisons.
+            if inspect.signature(before_decide).parameters:
+                await before_decide(None)
+            else:
+                await before_decide()
         own = [
             r
             for r in self.children

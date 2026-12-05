@@ -39,7 +39,8 @@ INTENT_ACCOUNT_BY_VERSION_SQL = (
     "OR (schema_version = 2 AND account = 'upbit_live' AND venue = 'upbit') "
     "OR (schema_version = 3 AND account = 'kis_mock' AND venue = 'krx') "
     "OR (schema_version = 3 AND account = 'kis_live' AND venue IN ('krx', 'nxt')) "
-    "OR (schema_version = 3 AND account = 'toss_live' AND venue = 'us')"
+    "OR (schema_version = 3 AND account = 'toss_live' AND venue = 'us') "
+    "OR (schema_version = 3 AND account = 'upbit_live' AND venue = 'upbit')"
 )
 INTENT_V1_SHAPE_SQL = (
     "schema_version <> 1 OR ("
@@ -197,6 +198,59 @@ INTENT_V3_WITH_LIVE_KIS_SQL = (
     + _TOSS_LIVE_BRANCH
     + ")"
 )
+# The existing v3 branches remain unchanged. An Upbit plan instead uses the
+# decimal columns and binds its own account fingerprint and plan identity.
+UPBIT_LEVEL_PLAN_BRANCH_SQL = (
+    "account = 'upbit_live' AND venue = 'upbit' AND schema_version = 3 "
+    "AND execution_mode IS NOT NULL AND execution_mode = 'live' "
+    "AND mandate_id IS NULL AND sleeve_id IS NULL "
+    "AND strategy_code_sha IS NULL AND origin IS NULL AND operator_exit_id IS NULL "
+    "AND decision_ref IS NOT NULL AND char_length(decision_ref) BETWEEN 1 AND 128 "
+    "AND symbol ~ '^KRW-[A-Z0-9]{2,10}$' "
+    "AND max_quantity IS NULL AND position_at_authorization IS NULL "
+    "AND min_position_after IS NULL AND max_position_after IS NULL "
+    "AND max_quantity_decimal IS NOT NULL "
+    "AND max_quantity_decimal > 0 AND max_quantity_decimal <= 1000000 "
+    "AND max_notional_krw BETWEEN 5000 AND 5000000 "
+    "AND limit_price_krw BETWEEN 1 AND 10000000000 "
+    "AND max_notional_krw >= max_quantity_decimal * limit_price_krw "
+    "AND position_at_authorization_decimal IS NOT NULL "
+    "AND min_position_after_decimal IS NOT NULL "
+    "AND max_position_after_decimal IS NOT NULL "
+    "AND position_at_authorization_decimal BETWEEN 0 AND 1000000000 "
+    "AND min_position_after_decimal BETWEEN 0 AND 1000000000 "
+    "AND max_position_after_decimal BETWEEN 0 AND 1000000000 "
+    "AND max_position_after_decimal >= min_position_after_decimal "
+    "AND plan_head_id IS NULL AND plan_row_key IS NULL AND plan_action IS NULL "
+    "AND plan_version IS NOT NULL AND plan_version > 0 "
+    "AND plan_account_ref IS NOT NULL "
+    "AND plan_account_ref ~ '^upbit:upbit:[0-9a-f]{64}$' "
+    "AND plan_venue IS NOT NULL AND plan_venue = 'UPBIT' "
+    "AND plan_session IS NOT NULL AND plan_session = 'crypto_24h' "
+    "AND level_plan_id IS NOT NULL AND level_plan_id > 0 "
+    "AND level_plan_batch_id IS NOT NULL AND level_plan_batch_id > 0 "
+    "AND scoring_run_id IS NOT NULL AND level_plan_side IS NOT NULL "
+    "AND ((level_plan_side = 'buy' AND side = 'buy' "
+    "AND level_plan_leg IS NULL AND level_plan_delivery IS NULL "
+    "AND invalidation_price_krw IS NOT NULL "
+    "AND invalidation_price_krw BETWEEN 1 AND limit_price_krw - 1 "
+    "AND min_position_after_decimal = position_at_authorization_decimal "
+    "AND max_position_after_decimal = position_at_authorization_decimal + max_quantity_decimal) "
+    "OR (level_plan_side = 'reduce' AND side = 'sell' "
+    "AND level_plan_leg IS NOT NULL AND level_plan_leg IN ('target', 'stop') "
+    "AND level_plan_delivery IS NOT NULL "
+    "AND level_plan_delivery IN ('pre_submit', 'trigger') "
+    "AND invalidation_price_krw IS NULL AND max_slippage_bps = 0 "
+    "AND min_position_after_decimal = position_at_authorization_decimal - max_quantity_decimal "
+    "AND max_position_after_decimal = position_at_authorization_decimal))"
+)
+INTENT_V3_WITH_UPBIT_SQL = (
+    "((account <> 'upbit_live' OR schema_version <> 3) AND ("
+    + INTENT_V3_WITH_LIVE_KIS_SQL
+    + ")) OR ("
+    + UPBIT_LEVEL_PLAN_BRANCH_SQL
+    + ")"
+)
 INTENT_PLAN_COLUMNS_V3_ONLY_SQL = (
     "schema_version = 3 OR (plan_head_id IS NULL AND plan_version IS NULL "
     "AND plan_row_key IS NULL AND plan_account_ref IS NULL "
@@ -231,8 +285,15 @@ class ExecutionIntent(Base):
         ),
         CheckConstraint(INTENT_V1_SHAPE_SQL, name="v1_shape"),
         CheckConstraint(INTENT_V2_SHAPE_SQL, name="v2_shape"),
-        CheckConstraint(INTENT_V3_WITH_LIVE_KIS_SQL, name="v3_shape"),
+        CheckConstraint(INTENT_V3_WITH_UPBIT_SQL, name="v3_shape"),
         CheckConstraint(INTENT_PLAN_COLUMNS_V3_ONLY_SQL, name="plan_columns_v3_only"),
+        CheckConstraint(
+            "cap_remaining_quantity_decimal IS NULL OR "
+            "(schema_version = 3 AND account = 'upbit_live' AND side = 'sell' "
+            "AND cap_remaining_quantity_decimal > 0 "
+            "AND cap_remaining_quantity_decimal <= 1000000)",
+            name="upbit_cap_remaining",
+        ),
         Index(
             "ix_execution_intents_plan_lock", "plan_account_ref", "symbol", "plan_venue"
         ),
@@ -272,6 +333,9 @@ class ExecutionIntent(Base):
         ForeignKey("review.execution_operator_exits.id", ondelete="RESTRICT"),
     )
     max_quantity_decimal: Mapped[Decimal | None] = mapped_column(Numeric(28, 8))
+    cap_remaining_quantity_decimal: Mapped[Decimal | None] = mapped_column(
+        Numeric(28, 8)
+    )
     position_at_authorization_decimal: Mapped[Decimal | None] = mapped_column(
         Numeric(28, 8)
     )

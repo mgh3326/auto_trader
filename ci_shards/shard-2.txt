@@ -300,6 +300,9 @@ tests/services/execution_intent_gateway/test_live_toss_gateway.py
 tests/services/execution_intent_gateway/test_toss_live_final_fill.py
 tests/services/execution_intent_gateway/test_toss_live_gateway_forwarder.py
 tests/services/execution_intent_gateway/test_upbit_invariants.py
+tests/services/execution_intent_gateway/test_upbit_level_plan.py
+tests/services/execution_intent_gateway/test_upbit_level_plan_route.py
+tests/services/execution_intent_gateway/test_upbit_level_plan_send.py
 tests/services/execution_ledger/test_fill_event_sanitizer.py
 tests/services/execution_ledger/test_kis_lots_db.py
 tests/services/execution_ledger/test_kis_lots_sell_evidence_db.py

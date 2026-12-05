@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Sequence
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -395,6 +396,14 @@ def test_an_upbit_sell_has_a_quantity_cap_only() -> None:
     assert block["cap"]["max_notional_krw"] is None
     assert block["remaining"]["notional_krw"] is None
     assert block["remaining"]["quantity"] == "150"
+
+
+def test_an_upbit_v3_sell_exposes_its_notional_cap() -> None:
+    intent = replace(upbit_intent(side="sell"), schema_version=3)
+    block = build_upbit_exposure(intent, [child_row("k1")], [], {})
+    assert block["cap"]["max_notional_krw"] == "480000"
+    assert block["counted"]["notional_krw"] == "30000"
+    assert block["remaining"]["notional_krw"] == "450000"
 
 
 def test_an_upbit_cancelled_order_with_no_fill_is_evidence_and_frees_nothing() -> None:

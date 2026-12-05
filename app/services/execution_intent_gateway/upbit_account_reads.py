@@ -33,6 +33,30 @@ async def upbit_avg_buy_price(symbol: str) -> Decimal | None:
     return value if value.is_finite() and value > 0 else None
 
 
+async def upbit_plan_avg_buy_price(symbol: str) -> Decimal | None:
+    """Read the account average without a second DB checkout under a plan lock.
+
+    This is only the gateway's early loss-sell check. The existing order path
+    still performs its own holdings/protection and loss-sell checks before send.
+    """
+    from app.services.execution_intent_gateway.level_plan_funding_io import (
+        _upbit_account_rows,
+    )
+
+    rows = await _upbit_account_rows(None)
+    matches = [row for row in rows if row["currency"] == symbol.removeprefix("KRW-")]
+    if len(matches) != 1:
+        return None
+    raw = matches[0].get("avg_buy_price")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        return None
+    return value if value.is_finite() and value > 0 else None
+
+
 async def upbit_cooldown_active(symbol: str) -> bool:
     from app.mcp_server.tooling.order_execution import (
         _get_crypto_trade_cooldown_service,

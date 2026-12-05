@@ -29,6 +29,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from decimal import Decimal
 from typing import Any, Final, Protocol
 
 from sqlalchemy import select
@@ -39,6 +40,7 @@ from app.schemas.execution_intent import (
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
     LiveKisLevelPlanIntentV3,
+    UpbitLevelPlanIntentV3,
 )
 from app.services.daily_plan.row_lock import lock_plan_row
 from app.services.execution_intent_gateway.decisions import (
@@ -152,6 +154,10 @@ class PlanFacts(Protocol):
     ) -> int | None: ...
 
     async def prior_unsettled(
+        self, session: AsyncSession, intent: IntentSnapshot
+    ) -> bool: ...
+
+    async def upbit_reduce_exceeds_plan(
         self, session: AsyncSession, intent: IntentSnapshot
     ) -> bool: ...
 
@@ -291,6 +297,27 @@ class SqlPlanFacts:
                     .order_by(ExecutionChildRequest.id)
                 )
             ]
+            if intent.account == "upbit_live":
+                from app.services.execution_intent_gateway.level_plan_source import (
+                    upbit_settled_in_session,
+                )
+
+                submits = [
+                    child
+                    for child in children
+                    if child.action == "submit" and child.state not in NEVER_SENT_STATES
+                ]
+                other_row = await session.get(ExecutionIntent, other)
+                if other_row is None:
+                    return True
+                from app.services.execution_intent_gateway.store import _intent_snapshot
+
+                settled = await upbit_settled_in_session(
+                    session, _intent_snapshot(other_row), submits
+                )
+                if any(child.idempotency_key not in settled for child in submits):
+                    return True
+                continue
             if intent.account == "kis_live":
                 from app.services.execution_intent_gateway.kis_live_final_fill import (
                     live_intent_unsettled,
@@ -326,6 +353,84 @@ class SqlPlanFacts:
                 return True
         return False
 
+    async def upbit_reduce_exceeds_plan(
+        self, session: AsyncSession, intent: IntentSnapshot
+    ) -> bool:
+        """An already issued sibling leg cannot reuse this plan's filled quantity.
+
+        The current intent's entire cap is reserved against the original plan, so
+        a leg issued before a sibling filled cannot spend that fill again. A leg
+        issued afterwards has already had those fills subtracted by the issuer.
+        This runs under the same row lock as the unsettled-order check and send.
+        """
+        from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+        from app.models.level_plan import plans
+        from app.services.execution_intent_gateway.level_plan_source import (
+            upbit_settled_in_session,
+        )
+        from app.services.execution_intent_gateway.store import (
+            _child_snapshot,
+            _intent_snapshot,
+        )
+
+        approved = await session.scalar(
+            select(plans.c.quantity).where(
+                plans.c.id == intent.level_plan_id,
+                plans.c.market == "upbit",
+                plans.c.symbol == intent.symbol,
+                plans.c.plan_version == intent.plan_version,
+                plans.c.account_type == "live",
+                plans.c.side == "reduce",
+            )
+        )
+        current = intent.max_quantity_decimal
+        if (
+            not isinstance(approved, Decimal)
+            or not approved.is_finite()
+            or approved <= 0
+            or current is None
+            or not current.is_finite()
+            or current <= 0
+        ):
+            return True
+        siblings = list(
+            await session.scalars(
+                select(ExecutionIntent).where(
+                    ExecutionIntent.schema_version == 3,
+                    ExecutionIntent.account == "upbit_live",
+                    ExecutionIntent.plan_account_ref == intent.plan_account_ref,
+                    ExecutionIntent.symbol == intent.symbol,
+                    ExecutionIntent.plan_venue == intent.plan_venue,
+                    ExecutionIntent.plan_version == intent.plan_version,
+                    ExecutionIntent.level_plan_side == "reduce",
+                    ExecutionIntent.side == "sell",
+                    ExecutionIntent.id != intent.intent_id,
+                )
+            )
+        )
+        filled = Decimal(0)
+        for row in siblings:
+            children = [
+                _child_snapshot(child)
+                for child in await session.scalars(
+                    select(ExecutionChildRequest)
+                    .where(ExecutionChildRequest.intent_id == row.id)
+                    .order_by(ExecutionChildRequest.id)
+                )
+            ]
+            submits = [
+                child
+                for child in children
+                if child.action == "submit" and child.state not in NEVER_SENT_STATES
+            ]
+            settled = await upbit_settled_in_session(
+                session, _intent_snapshot(row), submits
+            )
+            if any(child.idempotency_key not in settled for child in submits):
+                return True
+            filled += sum((settled[c.idempotency_key] for c in submits), Decimal(0))
+        return filled + current > approved
+
 
 async def decide_under_lock(
     session: AsyncSession, facts: PlanFacts, intent: IntentSnapshot, action: str
@@ -340,9 +445,19 @@ async def decide_under_lock(
     )
     latest = await facts.latest_change_seq(session, intent)
     prior = action == "submit" and await facts.prior_unsettled(session, intent)
-    return plan_refusal(
+    refusal = plan_refusal(
         intent, action=action, latest_change_seq=latest, prior_unsettled=prior
     )
+    if refusal is not None:
+        return refusal
+    if (
+        action == "submit"
+        and intent.account == "upbit_live"
+        and intent.level_plan_side == "reduce"
+        and await facts.upbit_reduce_exceeds_plan(session, intent)
+    ):
+        return Refusal.QUANTITY_CAP_EXCEEDED
+    return None
 
 
 class SqlPlanGuard:
@@ -362,6 +477,25 @@ class SqlPlanGuard:
     async def at_reservation(
         self, session: AsyncSession, intent: IntentSnapshot, action: str
     ) -> Refusal | None:
+        if intent.account == "upbit_live":
+            if intent.level_plan_id is None:
+                return Refusal.STRATEGY_UNAVAILABLE
+            refusal = await decide_under_lock(session, self._facts, intent, action)
+            if refusal is not None:
+                return refusal
+            from app.services.execution_intent_gateway.live_authority import (
+                SqlStrategyReader,
+                check_live_strategy,
+            )
+
+            # An unreadable registry raises to the Upbit store, which rolls the
+            # failed transaction back and refuses without a row.
+            live = await check_live_strategy(
+                SqlStrategyReader(session), strategy=intent.strategy, market="upbit"
+            )
+            if not live:
+                return Refusal.STRATEGY_NOT_LIVE
+            return None
         refusal = await decide_under_lock(session, self._facts, intent, action)
         live_market = {"kis_live": "kr", "toss_live": "us"}.get(intent.account)
         if refusal is not None or action == "cancel" or live_market is None:
@@ -389,7 +523,10 @@ class SqlPlanGuard:
         self, intent: IntentSnapshot, action: str
     ) -> AsyncIterator[Refusal | None]:
         async with self._session_factory() as session:
-            if intent.account in ("kis_live", "toss_live") and action == "submit":
+            if (
+                intent.account in ("kis_live", "toss_live", "upbit_live")
+                and action == "submit"
+            ):
                 from app.services.execution_intent_gateway.live_authority import (
                     arm_transaction_timeouts,
                 )
@@ -511,6 +648,51 @@ def snapshot_of_level_plan_reduce(intent: LevelPlanReduceIntentV3) -> IntentSnap
         plan_account_ref=binding.account_ref,
         plan_venue=binding.venue,
         plan_session=binding.session,
+        level_plan_id=binding.plan_id,
+        level_plan_batch_id=binding.batch_id,
+        scoring_run_id=binding.scoring_run_id,
+        level_plan_side=binding.side,
+        level_plan_leg=binding.leg,
+        level_plan_delivery=binding.delivery,
+    )
+
+
+def snapshot_of_upbit_level_plan(intent: UpbitLevelPlanIntentV3) -> IntentSnapshot:
+    """The decimal Upbit plan intent as the journal reads it."""
+    binding = intent.level_plan
+    inventory = intent.inventory
+    return IntentSnapshot(
+        intent_id=intent.intent_id,
+        strategy=intent.strategy,
+        account=intent.account,
+        venue=intent.venue,
+        symbol=intent.symbol,
+        side=intent.side,
+        max_quantity=0,
+        max_notional_krw=intent.max_notional_krw,
+        limit_price_krw=intent.limit_price_krw,
+        max_slippage_bps=intent.max_slippage_bps,
+        position_at_authorization=0,
+        min_position_after=0,
+        max_position_after=0,
+        expires_at=intent.expires_at,
+        schema_version=3,
+        execution_mode="live",
+        decision_ref=intent.decision_ref,
+        max_quantity_decimal=Decimal(intent.max_quantity_decimal),
+        cap_remaining_quantity_decimal=(
+            Decimal(intent.cap_remaining_quantity_decimal)
+            if intent.cap_remaining_quantity_decimal is not None
+            else None
+        ),
+        position_at_authorization_decimal=Decimal(inventory.position_at_authorization),
+        min_position_after_decimal=Decimal(inventory.min_position_after),
+        max_position_after_decimal=Decimal(inventory.max_position_after),
+        plan_version=binding.plan_version,
+        plan_account_ref=binding.account_ref,
+        plan_venue=binding.venue,
+        plan_session=binding.session,
+        invalidation_price_krw=binding.invalidation_price_krw,
         level_plan_id=binding.plan_id,
         level_plan_batch_id=binding.batch_id,
         scoring_run_id=binding.scoring_run_id,

@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import UUID
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +32,7 @@ from app.schemas.execution_intent import (
     LevelPlanReduceIntentV3,
     LiveKisLevelPlanIntentV3,
     TossLiveLevelPlanIntentV3,
+    UpbitLevelPlanIntentV3,
     contract_digest,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -149,7 +150,7 @@ async def shadow_child_key_exists(session: AsyncSession, key: str) -> bool:
 
 
 def _intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
-    if row.schema_version == 2:
+    if row.account == "upbit_live":
         return _v2_intent_snapshot(row)
     plan: dict[str, Any] = {}
     if row.schema_version == 3:
@@ -198,6 +199,21 @@ def _v2_intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
     """An upbit_live row. Its whole-share fields are NULL and are read as 0;
     no rule for this account reads them.
     """
+    plan: dict[str, Any] = {}
+    if row.schema_version == 3:
+        plan = {
+            "plan_version": row.plan_version,
+            "plan_account_ref": row.plan_account_ref,
+            "plan_venue": row.plan_venue,
+            "plan_session": row.plan_session,
+            "invalidation_price_krw": row.invalidation_price_krw,
+            "level_plan_id": row.level_plan_id,
+            "level_plan_batch_id": row.level_plan_batch_id,
+            "scoring_run_id": row.scoring_run_id,
+            "level_plan_side": row.level_plan_side,
+            "level_plan_leg": row.level_plan_leg,
+            "level_plan_delivery": row.level_plan_delivery,
+        }
     return IntentSnapshot(
         intent_id=row.id,
         strategy=row.strategy,
@@ -222,10 +238,14 @@ def _v2_intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
         origin=row.origin,
         operator_exit_id=row.operator_exit_id,
         max_quantity_decimal=_exact(row.max_quantity_decimal),
+        cap_remaining_quantity_decimal=_exact(
+            getattr(row, "cap_remaining_quantity_decimal", None)
+        ),
         position_at_authorization_decimal=_exact(row.position_at_authorization_decimal),
         min_position_after_decimal=_exact(row.min_position_after_decimal),
         max_position_after_decimal=_exact(row.max_position_after_decimal),
         created_at=row.created_at,
+        **plan,
     )
 
 
@@ -254,6 +274,22 @@ def _replay_or_conflict(existing: ChildSnapshot, request_digest: str) -> Reserva
     return Reservation(child=existing, is_new=False)
 
 
+def account_barrier_key(lock_key: int) -> int:
+    """The barrier between a funding round's lock and its intent commits."""
+    return lock_key ^ 0x5A5A5A5A5A5A5A5A
+
+
+ACCOUNT_BARRIER_SHARED = text(
+    "SELECT pg_advisory_xact_lock_shared(CAST(:key AS bigint))"
+)
+ACCOUNT_LOCK_HELD = text(
+    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+    "AND granted AND pid = :pid AND objsubid = 1 "
+    "AND classid = CAST(:classid AS bigint)::oid "
+    "AND objid = CAST(:objid AS bigint)::oid)"
+)
+
+
 class SqlAlchemyGatewayStore:
     def __init__(
         self,
@@ -277,11 +313,21 @@ class SqlAlchemyGatewayStore:
             | LevelPlanReduceIntentV3
             | LiveKisLevelPlanIntentV3
             | TossLiveLevelPlanIntentV3
+            | UpbitLevelPlanIntentV3
         ),
         *,
         now: datetime,
+        quote_observed_at: datetime | None = None,
+        quote_max_age_seconds: int | None = None,
+        account_lock: tuple[int, int] | None = None,
     ) -> None:
         """Insert an authorized intent. Same contents again is a no-op.
+
+        ``account_lock`` is ``(key, backend pid)`` of a funding round's account
+        lock: the insert commits only while that backend still holds the key. A
+        shared barrier lock is held to the commit, and a round that takes the
+        account lock waits on it before reading reservations, so a lease lost
+        between the check and the commit cannot let another round miss this row.
 
         This is Python's side of the contract: no child request and no executor
         path reaches it.
@@ -309,6 +355,13 @@ class SqlAlchemyGatewayStore:
         live_toss = isinstance(intent, TossLiveLevelPlanIntentV3)
         if live_toss and not toss_live_us_enabled(self._environment):
             raise IntentNotStorable(Refusal.TOSS_LIVE_US_DISABLED.value)
+        from app.services.execution_intent_gateway.upbit_live_forwarder import (
+            live_enabled,
+        )
+
+        live_upbit = isinstance(intent, UpbitLevelPlanIntentV3)
+        if live_upbit and not live_enabled(self._environment):
+            raise IntentNotStorable(Refusal.UPBIT_LIVE_DISABLED.value)
         digest = contract_digest(intent)
         inventory = intent.inventory
         plan_values: dict[str, Any] = {}
@@ -369,7 +422,7 @@ class SqlAlchemyGatewayStore:
                 "plan_session": toss_binding.session,
                 "invalidation_price_krw": toss_binding.invalidation_price_krw,
             }
-        elif isinstance(intent, LiveKisLevelPlanIntentV3):
+        elif isinstance(intent, (LiveKisLevelPlanIntentV3, UpbitLevelPlanIntentV3)):
             binding = intent.level_plan
             plan_values = {
                 "level_plan_id": binding.plan_id,
@@ -385,6 +438,30 @@ class SqlAlchemyGatewayStore:
                 "invalidation_price_krw": binding.invalidation_price_krw,
             }
         async with self._session_factory() as session:
+            if live_upbit:
+                try:
+                    live = await check_live_strategy(
+                        SqlStrategyReader(session),
+                        strategy=intent.strategy,
+                        market="upbit",
+                    )
+                except Exception as exc:  # noqa: BLE001 - unreadable is not approval
+                    raise IntentNotStorable(Refusal.STRATEGY_UNAVAILABLE.value) from exc
+                if not live:
+                    raise IntentNotStorable(Refusal.STRATEGY_NOT_LIVE.value)
+                from app.services.execution_intent_gateway.level_plan_source import (
+                    latest_level_plan_version,
+                )
+
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+                    {"key": f"level-plan:upbit:{intent.symbol}"},
+                )
+                latest = await latest_level_plan_version(
+                    session, market="upbit", symbol=intent.symbol
+                )
+                if latest != intent.level_plan.plan_version:
+                    raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
             if live_toss:
                 # hk 8354: the issuer checked the version before it waited on the
                 # broker's cash and settlement, so the publisher may have committed
@@ -430,13 +507,41 @@ class SqlAlchemyGatewayStore:
                     venue=intent.venue,
                     symbol=intent.symbol,
                     side=intent.side,
-                    max_quantity=intent.max_quantity,
+                    max_quantity=None if live_upbit else intent.max_quantity,
                     max_notional_krw=intent.max_notional_krw,
                     limit_price_krw=intent.limit_price_krw,
                     max_slippage_bps=intent.max_slippage_bps,
-                    position_at_authorization=inventory.position_at_authorization,
-                    min_position_after=inventory.min_position_after,
-                    max_position_after=inventory.max_position_after,
+                    position_at_authorization=(
+                        None if live_upbit else inventory.position_at_authorization
+                    ),
+                    min_position_after=None
+                    if live_upbit
+                    else inventory.min_position_after,
+                    max_position_after=None
+                    if live_upbit
+                    else inventory.max_position_after,
+                    max_quantity_decimal=(
+                        Decimal(intent.max_quantity_decimal) if live_upbit else None
+                    ),
+                    cap_remaining_quantity_decimal=(
+                        Decimal(intent.cap_remaining_quantity_decimal)
+                        if live_upbit
+                        and intent.cap_remaining_quantity_decimal is not None
+                        else None
+                    ),
+                    position_at_authorization_decimal=(
+                        Decimal(inventory.position_at_authorization)
+                        if live_upbit
+                        else None
+                    ),
+                    min_position_after_decimal=(
+                        Decimal(inventory.min_position_after) if live_upbit else None
+                    ),
+                    max_position_after_decimal=(
+                        Decimal(inventory.max_position_after) if live_upbit else None
+                    ),
+                    execution_mode="live" if live_upbit else None,
+                    decision_ref=intent.decision_ref if live_upbit else None,
                     policy_version=intent.policy_version,
                     model_version=intent.model_version,
                     authorization_ref=intent.authorization_ref,
@@ -456,6 +561,50 @@ class SqlAlchemyGatewayStore:
                 raise IntentNotStorable(Refusal.KIS_LIVE_NXT_DISABLED.value)
             if live_toss and not toss_live_us_enabled(self._environment):
                 raise IntentNotStorable(Refusal.TOSS_LIVE_US_DISABLED.value)
+            if live_upbit and not live_enabled(self._environment):
+                raise IntentNotStorable(Refusal.UPBIT_LIVE_DISABLED.value)
+            needs_quote = (live_upbit and intent.side == "buy") or (
+                (live_upbit or live_kis)
+                and intent.side == "sell"
+                and intent.level_plan is not None
+                and not (
+                    intent.level_plan.delivery == "pre_submit"
+                    and intent.level_plan.leg == "target"
+                )
+            )
+            if needs_quote:
+                # Recheck after all database waits, before commit. A once-fresh
+                # quote must not become an authorization after a long lock wait.
+                observed = quote_observed_at
+                current = await session.scalar(select(func.clock_timestamp()))
+                max_age = 5 if intent.side == "buy" else quote_max_age_seconds
+                if (
+                    observed is None
+                    or observed.utcoffset() is None
+                    or current is None
+                    or current.utcoffset() is None
+                    or max_age is None
+                    or max_age < 0
+                    or not timedelta(0)
+                    <= current - observed
+                    <= timedelta(seconds=max_age)
+                ):
+                    raise IntentNotStorable("quote_stale")
+            if account_lock is not None:
+                key, pid = account_lock
+                await session.execute(
+                    ACCOUNT_BARRIER_SHARED, {"key": account_barrier_key(key)}
+                )
+                held = await session.scalar(
+                    ACCOUNT_LOCK_HELD,
+                    {
+                        "pid": pid,
+                        "classid": (key >> 32) & 0xFFFFFFFF,
+                        "objid": key & 0xFFFFFFFF,
+                    },
+                )
+                if not held:
+                    raise IntentNotStorable("account_lock_lost")
             await session.commit()
         if stored != digest:
             raise IntentConflict("intent id is stored with different contents")

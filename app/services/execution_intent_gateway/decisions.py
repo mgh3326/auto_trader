@@ -62,6 +62,7 @@ class Refusal(StrEnum):
     AMEND_UNSUPPORTED_FOR_ACCOUNT = "amend_unsupported_for_account"
     PRICE_OFF_TICK = "price_off_tick"
     PRICE_TICK_UNSUPPORTED = "price_tick_unsupported"
+    MIN_NOTIONAL_NOT_MET = "min_notional_not_met"
     MANDATE_MISSING = "mandate_missing"
     MANDATE_EXPIRED = "mandate_expired"
     MANDATE_REVOKED = "mandate_revoked"
@@ -147,6 +148,7 @@ class IntentSnapshot:
     origin: str | None = None
     operator_exit_id: UUID | None = None
     max_quantity_decimal: Decimal | None = None
+    cap_remaining_quantity_decimal: Decimal | None = None
     position_at_authorization_decimal: Decimal | None = None
     min_position_after_decimal: Decimal | None = None
     max_position_after_decimal: Decimal | None = None
@@ -171,6 +173,17 @@ class IntentSnapshot:
     # (``target`` or ``stop``) and how its plan version is delivered.
     level_plan_leg: str | None = None
     level_plan_delivery: str | None = None
+
+
+def upbit_cap_detail(intent: IntentSnapshot) -> dict[str, str] | None:
+    """The immutable portion of an Upbit reduce deferred by the per-order cap."""
+    remaining = intent.cap_remaining_quantity_decimal
+    if remaining is None:
+        return None
+    return {
+        "reason": "cap_limited",
+        "remaining_quantity_decimal": format(remaining, "f"),
+    }
 
 
 @dataclass(frozen=True, slots=True)

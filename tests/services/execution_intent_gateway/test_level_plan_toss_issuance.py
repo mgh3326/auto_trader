@@ -342,7 +342,7 @@ def test_a_toss_reduce_row_is_not_a_shape_the_toss_path_issues() -> None:
 
 
 def test_us_venue_maps_to_the_us_market_for_the_staleness_read() -> None:
-    assert MARKET_OF_VENUE == {"KRX": "kr", "US": "us"}
+    assert MARKET_OF_VENUE == {"KRX": "kr", "US": "us", "UPBIT": "upbit"}
 
 
 # --- the stage-one order bound (hk 8217, in cents) ---------------------------------

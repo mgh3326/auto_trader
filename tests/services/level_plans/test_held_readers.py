@@ -507,3 +507,65 @@ async def test_report_age_partition_checks_older_open_sells() -> None:
     )
     assert recent.by_symbol == {"123456": Decimal(1)}
     assert older.by_symbol == {"234567": Decimal(2)}
+
+
+class SqliteUpbitReservationDb(_Db):
+    """The Upbit reservation SQL text on sqlite3 (``greatest`` registered)."""
+
+    def __init__(self, ledger, intents):
+        super().__init__()
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.create_function("greatest", -1, max)
+        self.conn.execute("ATTACH DATABASE ':memory:' AS review")
+        self.conn.execute(
+            "CREATE TABLE review.live_order_ledger (market_symbol TEXT, side TEXT, "
+            "market TEXT, created_at TEXT, status TEXT, lifecycle_state TEXT, "
+            "quantity REAL, filled_qty REAL, reason TEXT)"
+        )
+        self.conn.execute(
+            "CREATE TABLE review.execution_intents "
+            "(id TEXT, account TEXT, level_plan_side TEXT)"
+        )
+        for symbol, quantity, reason in ledger:
+            self.conn.execute(
+                "INSERT INTO review.live_order_ledger VALUES "
+                "(?, 'sell', 'crypto', ?, 'accepted', 'accepted', ?, 0, ?)",
+                (symbol, CUTOFF.isoformat(), quantity, reason),
+            )
+        for row in intents:
+            self.conn.execute(
+                "INSERT INTO review.execution_intents VALUES (?, ?, ?)", row
+            )
+
+    async def execute(self, statement, params=None):
+        bound = {
+            key: value.isoformat() if isinstance(value, datetime) else value
+            for key, value in (params or {}).items()
+        }
+        cursor = self.conn.execute(str(statement), bound)
+        names = [column[0] for column in cursor.description]
+        return _Rows(
+            [
+                SimpleNamespace(**dict(zip(names, row, strict=True)))
+                for row in cursor.fetchall()
+            ]
+        )
+
+
+async def test_an_upbit_plan_reduce_order_does_not_reserve_its_own_position() -> None:
+    """hk 8500: a resting v3 target must not turn the next build into a watch row."""
+    reduce_id, buy_id = "11111111-1111-1111-1111-111111111111", "22"
+    db = SqliteUpbitReservationDb(
+        ledger=[
+            ("KRW-BTC", 0.01, f"intent_gateway:{reduce_id}"),  # our resting target
+            ("KRW-BTC", 0.002, "manual"),  # someone else's sell
+            ("KRW-BTC", 0.003, f"intent_gateway:{buy_id}"),  # not a reduce intent
+        ],
+        intents=[
+            (reduce_id, "upbit_live", "reduce"),
+            (buy_id, "upbit_live", "buy"),
+        ],
+    )
+    result = await readers.sell_reservations(db, "upbit", CUTOFF)
+    assert result.known
+    assert round(result.by_symbol["KRW-BTC"], 8) == Decimal("0.005")

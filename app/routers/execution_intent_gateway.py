@@ -65,6 +65,8 @@ from app.services.execution_intent_gateway.level_plan_funding_io import (
     SqlAccountLock,
     SqlFundingRecorder,
     TossLiveCashReader,
+    UpbitCashReader,
+    UpbitPositionReader,
 )
 from app.services.execution_intent_gateway.level_plan_issue_http import (
     InvalidIssueRequest,
@@ -72,6 +74,7 @@ from app.services.execution_intent_gateway.level_plan_issue_http import (
     IssueDeps,
     LiveIssueDeps,
     TossLiveIssueDeps,
+    UpbitLiveIssueDeps,
     VersionNotFound,
     confirm_text,
     issue_version,
@@ -86,6 +89,7 @@ from app.services.execution_intent_gateway.level_plan_source import (
     SqlLevelPlanSource,
     SqlLiveFacts,
     SqlTossFacts,
+    SqlUpbitFacts,
 )
 from app.services.execution_intent_gateway.plan_binding import SqlPlanGuard
 from app.services.execution_intent_gateway.query import (
@@ -106,11 +110,13 @@ from app.services.execution_intent_gateway.toss_live_gateway_forwarder import (
 from app.services.execution_intent_gateway.upbit_account_reads import (
     upbit_avg_buy_price,
     upbit_cooldown_active,
+    upbit_plan_avg_buy_price,
 )
 from app.services.execution_intent_gateway.upbit_decisions import UPBIT_ACCOUNTS
 from app.services.execution_intent_gateway.upbit_gateway import UpbitGatewayPath
 from app.services.execution_intent_gateway.upbit_live_forwarder import (
     UpbitLiveForwarder,
+    live_enabled,
 )
 from app.services.execution_intent_gateway.upbit_query import (
     build_upbit_reconciliation,
@@ -157,7 +163,9 @@ router = APIRouter(
 
 
 def get_upbit_store() -> UpbitGatewayStore:
-    return UpbitGatewayStore(AsyncSessionLocal)
+    return UpbitGatewayStore(
+        AsyncSessionLocal, plan_guard=SqlPlanGuard(AsyncSessionLocal)
+    )
 
 
 def get_upbit_path() -> UpbitGatewayPath:
@@ -177,9 +185,13 @@ def get_upbit_path() -> UpbitGatewayPath:
             environment=os.environ,
             clock=lambda: datetime.now(UTC),
             account_ref=configured_upbit_account_ref,
+            session_factory=AsyncSessionLocal,
+            plan_guard=SqlPlanGuard(AsyncSessionLocal),
         ),
         avg_price_reader=upbit_avg_buy_price,
+        plan_avg_price_reader=upbit_plan_avg_buy_price,
         cooldown_reader=upbit_cooldown_active,
+        account_ref=configured_upbit_account_ref,
     )
 
 
@@ -277,6 +289,18 @@ def get_level_plan_issue_deps(
             ),
             account_ref=toss_live_account_ref,
             facts=SqlTossFacts(AsyncSessionLocal),
+        ),
+        upbit=UpbitLiveIssueDeps(
+            funding=Funding(
+                cash=UpbitCashReader(),
+                lock=SqlAccountLock(),
+                recorder=SqlFundingRecorder(AsyncSessionLocal),
+                account=UPBIT_LIVE_ACCOUNT,
+            ),
+            account_ref=configured_upbit_account_ref,
+            facts=SqlUpbitFacts(AsyncSessionLocal),
+            reduce_quantities=UpbitPositionReader(),
+            enabled=lambda: live_enabled(os.environ),
         ),
     )
 
@@ -478,14 +502,18 @@ async def get_intent(
         if journal is None:
             raise HTTPException(status_code=404, detail="intent_not_found")
         if journal.intent.account in UPBIT_ACCOUNTS:
+            from app.services.execution_intent_gateway.decisions import upbit_cap_detail
+
             fills = await fills_reader.read_fills(journal.intent, journal.children)
             upbit_orders = await upbit_store.read_intent_orders(journal.intent)
             upbit = build_upbit_reconciliation(
                 journal.children, upbit_orders, filled_by_uuid(fills)
             )
+            detail = upbit_cap_detail(journal.intent)
             return JSONResponse(
                 {
                     **upbit_reconciliation_json(intent_id, journal.children, upbit),
+                    **({"detail": detail} if detail is not None else {}),
                     "exposure": build_upbit_exposure(
                         journal.intent,
                         journal.children,

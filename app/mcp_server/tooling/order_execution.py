@@ -1012,6 +1012,7 @@ async def _execute_and_record(
     mirror_cohort: str | None = None,
     mirror_source_bucket: str | None = None,
     pre_send_hook: Callable[[], Awaitable[None]] | None = None,
+    on_broker_completed: Callable[[Any], Awaitable[None]] | None = None,
     send_outcome: OrderSendOutcomeTracker | None = None,
     prevalidated_wire: PrevalidatedCryptoWire | None = None,
 ) -> dict[str, Any]:
@@ -1486,6 +1487,7 @@ async def _execute_and_record(
                 else nullcontext(None)
             )
             with broker_stage as broker_observation:
+                broker_result = None
                 try:
                     broker_result = await _execute_order(
                         symbol=normalized_symbol,
@@ -1525,6 +1527,9 @@ async def _execute_and_record(
                     if broker_observation is not None:
                         broker_observation.mark("failure")
                     raise
+                finally:
+                    if on_broker_completed is not None:
+                        await on_broker_completed(broker_result)
         except BaseException:
             if protection_lease is not None:
                 cleanup = release_live_sell_lease_preserving_outcome(
@@ -2218,6 +2223,7 @@ async def _place_order_impl(
     cash_funding_shortfall: Decimal | None = None,
     parking_sell_ctx: ParkingSellContext | None = None,
     pre_send_hook: Callable[[], Awaitable[None]] | None = None,
+    on_broker_completed: Callable[[Any], Awaitable[None]] | None = None,
     send_outcome: OrderSendOutcomeTracker | None = None,
     reserve_mock_derived_idempotency: bool = False,
     prevalidated_wire: PrevalidatedCryptoWire | None = None,
@@ -2764,6 +2770,11 @@ async def _place_order_impl(
                 pre_send_hook=attempt_hook
                 if attempt_hook is not None
                 else pre_send_hook,
+                **(
+                    {"on_broker_completed": on_broker_completed}
+                    if on_broker_completed is not None
+                    else {}
+                ),
                 send_outcome=send_outcome,
                 **(
                     {"prevalidated_wire": prevalidated_wire}

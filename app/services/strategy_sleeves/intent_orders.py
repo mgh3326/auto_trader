@@ -293,3 +293,28 @@ async def load_intent_child_orders(
         )
         evidence = list(found.scalars().all())
     return build_child_orders(rows, evidence)
+
+
+async def load_child_orders_for_intent(
+    session: AsyncSession, intent_id: UUID
+) -> list[IntentChildOrder]:
+    """Read one intent's Upbit children, including registry-authorized plans."""
+    result = await session.execute(
+        select(ExecutionIntent, ExecutionChildRequest)
+        .join(
+            ExecutionChildRequest, ExecutionChildRequest.intent_id == ExecutionIntent.id
+        )
+        .where(ExecutionIntent.id == intent_id, ExecutionIntent.account == "upbit_live")
+        .order_by(ExecutionChildRequest.id)
+    )
+    rows = [(intent, child) for intent, child in result.all()]
+    child_ids = [child.id for _intent, child in rows]
+    evidence: list[ExecutionChildOrderEvidence] = []
+    if child_ids:
+        found = await session.execute(
+            select(ExecutionChildOrderEvidence).where(
+                ExecutionChildOrderEvidence.child_id.in_(child_ids)
+            )
+        )
+        evidence = list(found.scalars().all())
+    return build_child_orders(rows, evidence)

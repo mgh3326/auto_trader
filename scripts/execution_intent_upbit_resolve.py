@@ -31,10 +31,12 @@ import json
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import select
 
+from app.models.execution_intent import ExecutionIntent
 from app.models.execution_mandates import ExecutionExitHandoff
 from app.models.review import LiveOrderLedger
 from app.models.strategy_sleeves import StrategySleeve
@@ -57,6 +59,7 @@ from app.services.strategy_sleeves.exit_handoffs import (
 from app.services.strategy_sleeves.intent_orders import (
     IntentChildOrder,
     live_orders,
+    load_child_orders_for_intent,
     load_intent_child_orders,
 )
 
@@ -83,7 +86,11 @@ async def read_upbit_order(order_uuid: str | None, identifier: str | None) -> An
 
 
 async def _reading(
-    reader: OrderReader, order_uuid: str | None, identifier: str | None
+    reader: OrderReader,
+    order_uuid: str | None,
+    identifier: str | None,
+    *,
+    plan_order: IntentChildOrder | None = None,
 ) -> tuple[OrderReading | None, str | None]:
     try:
         detail = await reader(order_uuid, identifier)
@@ -94,6 +101,21 @@ async def _reading(
         return None, "not_found_or_unreadable"
     if order_uuid and reading.order_uuid != order_uuid:
         return None, "uuid_mismatch"
+    if plan_order is not None:
+        try:
+            returned_identifier = detail.get("identifier")
+            same = (
+                detail.get("market") == plan_order.symbol
+                and detail.get("side") == ("bid" if plan_order.side == "buy" else "ask")
+                and Decimal(str(detail.get("volume"))) == plan_order.quantity
+                and Decimal(str(detail.get("price"))) == plan_order.limit_price
+                and (returned_identifier is None or returned_identifier == identifier)
+                and (order_uuid is not None or returned_identifier == identifier)
+            )
+        except (AttributeError, InvalidOperation, ValueError):
+            same = False
+        if not same:
+            return None, "order_mismatch"
     return reading, None
 
 
@@ -104,7 +126,7 @@ async def _ensure_ledger_row(order: IntentChildOrder, reading: OrderReading) -> 
 
     async with AsyncSessionLocal() as session:
         existing = await session.scalar(
-            select(LiveOrderLedger.id).where(
+            select(LiveOrderLedger.status).where(
                 LiveOrderLedger.broker == LEDGER_BROKER,
                 LiveOrderLedger.account_scope == ORDER_LEDGER_ACCOUNT_SCOPE,
                 LiveOrderLedger.order_no == reading.order_uuid,
@@ -112,7 +134,7 @@ async def _ensure_ledger_row(order: IntentChildOrder, reading: OrderReading) -> 
         )
         await session.rollback()
     if existing is not None:
-        return "present"
+        return "present_open" if existing in OPEN_LEDGER_STATUSES else "present"
     await _save_live_order_ledger(
         broker=LEDGER_BROKER,
         account_scope=ORDER_LEDGER_ACCOUNT_SCOPE,
@@ -146,6 +168,12 @@ async def _ensure_ledger_row(order: IntentChildOrder, reading: OrderReading) -> 
     return "recorded"
 
 
+#: Ledger statuses that still reserve the order's full quantity. A recovered
+#: order the broker already ended must leave these through live reconcile before
+#: its child is resolved, or the row keeps reserving what is no longer open.
+OPEN_LEDGER_STATUSES = frozenset({"accepted", "pending", "partial"})
+
+
 #: Writes the missing ``live_order_ledger`` row of a recovered order.
 LedgerWriter = Callable[[IntentChildOrder, OrderReading], Awaitable[str]]
 
@@ -158,6 +186,12 @@ async def _resolve_orders(
     now: datetime,
     ledger_writer: LedgerWriter,
 ) -> list[dict[str, Any]]:
+    from app.services.strategy_sleeves.account_binding import (
+        configured_upbit_account_ref,
+    )
+
+    blocked: list[dict[str, Any]] = []
+    plan_accounts: dict[int, str] = {}
     async with session_factory() as session:
         sleeves = (
             await session.scalars(
@@ -168,9 +202,31 @@ async def _resolve_orders(
         for sleeve in sleeves:
             orders = await load_intent_child_orders(session, sleeve.id)
             pending.extend(order for order in live_orders(orders) if not order.resolved)
+        plan_intents = (
+            await session.execute(
+                select(ExecutionIntent.id, ExecutionIntent.plan_account_ref).where(
+                    ExecutionIntent.schema_version == 3,
+                    ExecutionIntent.account == "upbit_live",
+                    ExecutionIntent.execution_mode == "live",
+                )
+            )
+        ).all()
+        account_ref = configured_upbit_account_ref()
+        for intent_id, approved_ref in plan_intents:
+            orders = await load_child_orders_for_intent(session, intent_id)
+            for order in live_orders(orders):
+                if order.resolved:
+                    continue
+                if not account_ref or approved_ref != account_ref:
+                    blocked.append(
+                        {"child_id": order.child_id, "result": "account_mismatch"}
+                    )
+                else:
+                    pending.append(order)
+                    plan_accounts[order.child_id] = approved_ref
         await session.rollback()
 
-    report: list[dict[str, Any]] = []
+    report: list[dict[str, Any]] = blocked
     for order in pending:
         entry: dict[str, Any] = {
             "child_id": order.child_id,
@@ -178,9 +234,21 @@ async def _resolve_orders(
             "symbol": order.symbol,
             "journal_state": order.state,
         }
+        plan_account = plan_accounts.get(order.child_id)
+        if plan_account is not None and configured_upbit_account_ref() != plan_account:
+            entry["result"] = "account_mismatch"
+            report.append(entry)
+            continue
         reading, problem = await _reading(
-            reader, order.order_uuid, order.idempotency_key
+            reader,
+            order.order_uuid,
+            order.idempotency_key,
+            plan_order=order if plan_account is not None else None,
         )
+        if plan_account is not None and configured_upbit_account_ref() != plan_account:
+            entry["result"] = "account_mismatch"
+            report.append(entry)
+            continue
         if reading is None:
             # Not evidence of anything: the child stays unresolved (§1.5).
             entry["result"] = "unresolved"
@@ -197,7 +265,7 @@ async def _resolve_orders(
             entry["result"] = "would_record"
             report.append(entry)
             continue
-        if order.broker_order_id is None:
+        if order.broker_order_id is None or plan_account is not None:
             # B3: the ledger row first. Final evidence makes the child resolved,
             # and a resolved child is never looked at again -- so if the row is
             # missing and cannot be written now, no evidence is recorded and the
@@ -208,6 +276,18 @@ async def _resolve_orders(
                 entry["live_order_ledger"] = f"failed:{type(exc).__name__}"
                 entry["result"] = "unresolved"
                 entry["detail"] = "live_order_ledger_not_written"
+                report.append(entry)
+                continue
+            if (
+                plan_account is not None
+                and reading.final
+                and entry["live_order_ledger"] in ("recorded", "present_open")
+            ):
+                # The broker ended this order but the ledger row still reads it
+                # as open. Run live_reconcile_orders first; this child stays
+                # pending so the next run records its evidence after that.
+                entry["result"] = "unresolved"
+                entry["detail"] = "live_order_ledger_awaits_reconcile"
                 report.append(entry)
                 continue
         async with session_factory() as session:
@@ -309,7 +389,9 @@ async def run(
         "orders": orders,
         "handoffs": handoffs,
         "unresolved_orders": sum(
-            1 for entry in orders if entry.get("result") == "unresolved"
+            1
+            for entry in orders
+            if entry.get("result") in {"unresolved", "account_mismatch"}
         ),
     }
 
