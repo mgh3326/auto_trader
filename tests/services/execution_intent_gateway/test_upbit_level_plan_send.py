@@ -1106,3 +1106,138 @@ def test_plan_child_checks_actual_upbit_minimum_notional(side):
         ).refusal
         is None
     )
+
+
+def test_bootstrap_ddl_tolerates_columns_created_by_the_model() -> None:
+    from tests import _schema_bootstrap as bootstrap
+
+    statements = bootstrap._hk8500_upbit_level_intent_ddl()
+    column = [s for s in statements if "cap_remaining_quantity_decimal numeric" in s]
+    assert column and all("ADD COLUMN IF NOT EXISTS" in s for s in column)
+    adds = [
+        i
+        for i, s in enumerate(statements)
+        if "ADD CONSTRAINT ck_execution_intents_upbit_cap_remaining" in s
+    ]
+    drops = [
+        i
+        for i, s in enumerate(statements)
+        if "DROP CONSTRAINT IF EXISTS ck_execution_intents_upbit_cap_remaining" in s
+    ]
+    assert len(adds) == 1 and len(drops) == 1 and drops[0] < adds[0]
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_the_send_hook_is_a_proven_non_send(monkeypatch):
+    intent, request, forwarder, *_ = setup_send(monkeypatch)
+    entered = asyncio.Event()
+
+    async def place(**kwargs):
+        entered.set()
+        await asyncio.sleep(60)  # e.g. a preview read, before the hook
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    task = asyncio.create_task(forwarder.submit(intent, request, child_id=1))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(upbit_live_forwarder.PlanSendCancelledBeforeSend) as raised:
+        await task
+    assert raised.value.result.accepted is False
+    assert raised.value.result.not_sent_reason is not None
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_the_hook_passed_stays_unresolved(monkeypatch):
+    intent, request, forwarder, *_ = setup_send(monkeypatch)
+    entered = asyncio.Event()
+
+    async def place(**kwargs):
+        await kwargs["pre_send_hook"]()
+        entered.set()
+        await asyncio.sleep(60)  # the HTTP attempt is in flight
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    task = asyncio.create_task(forwarder.submit(intent, request, child_id=1))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_cleanup_keeps_the_captured_ack(monkeypatch):
+    intent, request, forwarder, *_ = setup_send(monkeypatch)
+    cleanup_started = asyncio.Event()
+    real_close = upbit_live_forwarder._PlanSendGate.close
+    calls = 0
+
+    async def slow_close(self):
+        nonlocal calls
+        calls += 1
+        await real_close(self)
+        if calls > 1:
+            cleanup_started.set()
+            await asyncio.sleep(60)
+
+    async def place(**kwargs):
+        await kwargs["pre_send_hook"]()
+        await kwargs["on_broker_completed"]({"uuid": "uuid-ack"})
+        raise RuntimeError("ledger write lost")
+
+    monkeypatch.setattr(upbit_live_forwarder._PlanSendGate, "close", slow_close)
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    task = asyncio.create_task(forwarder.submit(intent, request, child_id=1))
+    await cleanup_started.wait()
+    task.cancel()
+    result = await task
+    assert result.accepted is True and result.broker_order_id == "uuid-ack"
+
+
+@pytest.mark.asyncio
+async def test_gateway_finishes_a_cancelled_unsent_child_then_cancels():
+    from types import SimpleNamespace
+
+    from app.services.execution_intent_gateway.upbit_live_forwarder import (
+        ForwardResult,
+    )
+
+    finished = []
+
+    class Store:
+        async def finish(self, child_id, **kwargs):
+            finished.append((child_id, kwargs["state"], kwargs["refusal_reason"]))
+            return True
+
+    class Live:
+        async def submit(self, intent, request, *, child_id):
+            raise upbit_live_forwarder.PlanSendCancelledBeforeSend(
+                ForwardResult(
+                    False,
+                    None,
+                    {"success": False},
+                    not_sent_reason="lower_guard_refused",
+                )
+            )
+
+    path = UpbitGatewayPath(
+        store=Store(),
+        kill_switch=None,
+        shadow_forwarder=None,
+        live_forwarder=Live(),
+        avg_price_reader=None,
+        cooldown_reader=None,
+        clock=lambda: NOW,
+    )
+    intent = SimpleNamespace(execution_mode="live", schema_version=3)
+    request = UpbitSubmitChild(
+        action="submit",
+        intent_id=uuid4(),
+        idempotency_key="lps:cancel-test",
+        quantity_decimal="0.01000000",
+        limit_price_krw=100_000_000,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await path._forward_and_record(
+            request, intent, SimpleNamespace(child_id=7), SimpleNamespace()
+        )
+    assert finished == [(7, ChildState.NOT_SENT, "lower_guard_refused")]

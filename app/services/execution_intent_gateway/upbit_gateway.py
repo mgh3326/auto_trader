@@ -52,7 +52,10 @@ from app.services.execution_intent_gateway.upbit_decisions import (
     UpbitFacts,
     decide_upbit_child,
 )
-from app.services.execution_intent_gateway.upbit_live_forwarder import live_enabled
+from app.services.execution_intent_gateway.upbit_live_forwarder import (
+    PlanSendCancelledBeforeSend,
+    live_enabled,
+)
 from app.services.execution_intent_gateway.upbit_store import UpbitReservation
 from app.services.kis_mock_runner.control import (
     KillMode,
@@ -333,8 +336,13 @@ class UpbitGatewayPath:
         child: ChildSnapshot,
         decision: UpbitDecision,
     ) -> GatewayOutcome:
+        cancelled_before_send = False
         try:
             forwarded = await self._forward(request, intent, child, decision)
+        except PlanSendCancelledBeforeSend as exc:
+            # Finish the child as not sent, then let the cancellation proceed.
+            forwarded = exc.result
+            cancelled_before_send = True
         except Exception as exc:  # noqa: BLE001 - the send may have crossed the wire
             logger.error(
                 "intent gateway upbit forward raised: child_id=%s error_class=%s",
@@ -377,7 +385,9 @@ class UpbitGatewayPath:
                 now=self._clock(),
                 refusal_reason=reason,
             )
-            if intent.schema_version == 3 and state is ChildState.ACCEPTED:
+            if cancelled_before_send:
+                recorded = await asyncio.shield(finish)
+            elif intent.schema_version == 3 and state is ChildState.ACCEPTED:
                 # Only post-ACK journal work outlives a disconnected caller;
                 # pre-send cancellation must still stop the order attempt.
                 from app.services.brokers.kis.live_tasks import track_live_task
@@ -392,6 +402,8 @@ class UpbitGatewayPath:
                 type(exc).__name__,
             )
             recorded = False
+        if cancelled_before_send:
+            raise asyncio.CancelledError
         if not recorded:
             return GatewayOutcome(
                 status="sending",

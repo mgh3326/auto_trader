@@ -80,6 +80,14 @@ def live_enabled(environment: Mapping[str, str]) -> bool:
     return environment.get(UPBIT_LIVE_ENABLED_ENV) == "true"
 
 
+class PlanSendCancelledBeforeSend(Exception):
+    """The caller was cancelled before the send hook admitted the POST."""
+
+    def __init__(self, result: ForwardResult) -> None:
+        super().__init__("cancelled before send")
+        self.result = result
+
+
 def _plan_not_sent_reason(refusal: Refusal | None) -> str:
     if refusal is not None and refusal.value in _PLAN_NOT_SENT_REASONS:
         return refusal.value
@@ -500,7 +508,18 @@ class UpbitLiveForwarder:
                 )
         except asyncio.CancelledError:
             if acknowledged is None:
-                raise
+                if gate.passed:
+                    raise
+                # The hook never admitted the POST: no order exists. Hand the
+                # proven non-send back so the child is finished, not left sending.
+                raise PlanSendCancelledBeforeSend(
+                    ForwardResult(
+                        False,
+                        None,
+                        {"success": False, "error_class": "CancelledError"},
+                        not_sent_reason=_plan_not_sent_reason(gate.refusal),
+                    )
+                ) from None
             return ForwardResult(
                 True,
                 acknowledged,
@@ -530,10 +549,16 @@ class UpbitLiveForwarder:
                 False, None, {"error_class": type(exc).__name__}, not_sent_reason=reason
             )
         finally:
-            await gate.close()
             try:
+                await gate.close()
                 async with asyncio.timeout(_PLAN_CLEANUP_TIMEOUT):
                     await stack.aclose()
+            except asyncio.CancelledError:
+                # A captured ACK outlives a cancel that lands during cleanup;
+                # the guard sessions are closed by their own context exits.
+                if acknowledged is None:
+                    raise
+                logger.warning("upbit plan guard cleanup cancelled after ACK")
             except Exception:  # noqa: BLE001 - preserve the broker outcome
                 logger.warning("upbit plan guard cleanup failed")
         if acknowledged is not None and result.get("success") is not True:

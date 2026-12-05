@@ -2906,7 +2906,19 @@ def _hk8500_upbit_level_intent_ddl() -> tuple[str, ...]:
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return (*module.ALTER_DDL, *module.GUARD_DDL)
+    # create_all already made the column and the cap CHECK from the model, so
+    # the bootstrap adds the column only when absent and reinstalls the CHECK.
+    alter: list[str] = []
+    for statement in module.ALTER_DDL:
+        if "ADD COLUMN cap_remaining_quantity_decimal" in statement:
+            statement = statement.replace("ADD COLUMN ", "ADD COLUMN IF NOT EXISTS ")
+        elif "ADD CONSTRAINT ck_execution_intents_upbit_cap_remaining" in statement:
+            alter.append(
+                "ALTER TABLE review.execution_intents DROP CONSTRAINT IF EXISTS "
+                "ck_execution_intents_upbit_cap_remaining"
+            )
+        alter.append(statement)
+    return (*alter, *module.GUARD_DDL)
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk8500_upbit_level_intent_ddl()
