@@ -549,7 +549,9 @@ async def test_cache_first_us_returns_none_when_symbol_not_resolved():
 
 def test_cache_is_fresh_equity_true_when_row_matches_latest_session():
     """Row timestamped ON the latest session date → fresh."""
-    today = dt.datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    # A real XKRX session: on a weekend "today" is not a session and the
+    # settled-session step-back has no previous session to find.
+    today = dt.datetime.combine(_krx_latest_and_prev_session()[0], dt.time(12), UTC)
     rows = [_make_row("005930", "KRX", today, 70000.0)]
 
     with patch(
@@ -620,7 +622,7 @@ def test_cache_is_fresh_equity_false_for_empty_rows():
 
 def test_cache_is_fresh_equity_uses_newest_row_when_multiple():
     """When multiple rows exist, freshness uses the newest (max time)."""
-    today = dt.datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    today = dt.datetime.combine(_krx_latest_and_prev_session()[0], dt.time(12), UTC)
     old = today - timedelta(days=10)
     rows = [
         _make_row("005930", "KRX", old, 70000.0),
@@ -638,8 +640,8 @@ def test_cache_is_fresh_equity_after_krx_close_same_session():
     """Simulates the 15:35 KST scenario: after the 15:30 close, a row
     timestamped with today's session is fresh (latest_session == today)."""
     # 06:30 UTC = 15:30 KST (XKRX close)
-    after_close_utc = dt.datetime.now(UTC).replace(
-        hour=7, minute=0, second=0, microsecond=0
+    after_close_utc = dt.datetime.combine(
+        _krx_latest_and_prev_session()[0], dt.time(7), UTC
     )
     rows = [_make_row("005930", "KRX", after_close_utc, 70000.0)]
 
