@@ -267,6 +267,46 @@ async def test_board_kis_replays_before_mutable_checks_or_at_insert_conflict(
         order_execution._build_preview.assert_awaited_once()
 
 
+@pytest.mark.parametrize("refusal", ["holdings", "preview"])
+async def test_board_kis_rechecks_reservation_after_mutable_refusal(
+    kis_path, monkeypatch, refusal
+):
+    post, store = kis_path(None), FakeStore()
+    monkeypatch.setattr(
+        "app.mcp_server.tooling.kis_mock_ledger._record_kis_mock_order",
+        AsyncMock(return_value={"success": True, "status": "accepted"}),
+    )
+    real_place = order_execution._place_order_impl
+
+    async def place(**kwargs):
+        kwargs["side"] = "sell" if refusal == "holdings" else "buy"
+        return await real_place(**kwargs)
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    sell = AsyncMock(return_value=(10.0, 60000.0, None))
+    monkeypatch.setattr(order_execution, "_validate_sell_side", sell)
+    deps = _deps(store)
+    first = await service.create(
+        command(KR_MOCK_ID, "kis_mock", "req-00000001"), deps=deps
+    )
+    probe = AsyncMock(side_effect=[None, first["detail"]["reserved_intent_id"]])
+    monkeypatch.setattr(_Intents, "reservation_id", probe)
+    if refusal == "holdings":
+        sell.return_value = (0, 0, {"success": False})
+    else:
+        order_execution._build_preview.side_effect = ValueError("quote moved")
+
+    second = await service.create(
+        command(KR_MOCK_ID, "kis_mock", "req-00000002"), deps=deps
+    )
+
+    assert first["outcome"] == second["outcome"] == "accepted"
+    assert second["detail"]["replayed_from"] == "req-00000001"
+    assert probe.await_count == 2
+    assert probe.await_args_list[0] == probe.await_args_list[1]
+    assert post.posts == 1
+
+
 @pytest.mark.parametrize("first_outcome", ["accepted", "rejected"])
 async def test_a_kis_duplicate_replays_the_stored_result_of_the_holder(
     monkeypatch, first_outcome

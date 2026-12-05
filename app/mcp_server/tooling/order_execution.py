@@ -2372,6 +2372,20 @@ async def _place_order_impl(
                 "Symbol is in stop-loss cooldown until re-entry window expires"
             )
 
+    board_intent_key: str | None = None
+
+    async def _board_duplicate_error() -> dict[str, Any] | None:
+        if board_intent_key is None or send_outcome is None:
+            return None
+        existing_id = await _mock_order_intent_id(board_intent_key)
+        if existing_id is None:
+            return None
+        send_outcome.duplicate_intent_key = board_intent_key
+        send_outcome.duplicate_intent_id = existing_id
+        return _order_error(
+            _duplicate_order_intent_message("kis_mock", is_mirror=False)
+        )
+
     try:
         mock_key_time = None
         idempotency_key = client_order_id
@@ -2391,7 +2405,7 @@ async def _place_order_impl(
             # Explicit limit terms are already known. A repeat must not
             # depend on the position, quote, or cash left by its first send.
             mock_key_time = now_kst()
-            idempotency_key = order_approval.derive_client_order_id(
+            board_intent_key = order_approval.derive_client_order_id(
                 order_approval.build_order_canonical_payload(
                     market_type=market_type,
                     symbol=normalized_symbol,
@@ -2404,13 +2418,10 @@ async def _place_order_impl(
                 now=mock_key_time,
                 rung=rung,
             )
-            existing_id = await _mock_order_intent_id(idempotency_key)
-            if existing_id is not None:
-                send_outcome.duplicate_intent_key = idempotency_key
-                send_outcome.duplicate_intent_id = existing_id
-                return _order_error(
-                    _duplicate_order_intent_message("kis_mock", is_mirror=False)
-                )
+            idempotency_key = board_intent_key
+            duplicate_error = await _board_duplicate_error()
+            if duplicate_error is not None:
+                return duplicate_error
 
         current_price = await _fetch_current_price(
             normalized_symbol,
@@ -2495,7 +2506,7 @@ async def _place_order_impl(
                 parking_sell_ctx=parking_sell_ctx,
             )
             if sell_error is not None:
-                return sell_error
+                return await _board_duplicate_error() or sell_error
 
         # Build preview
         try:
@@ -2517,7 +2528,9 @@ async def _place_order_impl(
             )
         except ValueError as preview_exc:
             preview_error = str(preview_exc) or preview_exc.__class__.__name__
-            return _order_error(f"Order preview failed: {preview_error}")
+            return await _board_duplicate_error() or _order_error(
+                f"Order preview failed: {preview_error}"
+            )
 
         order_amount = _to_float(dry_run_result.get("estimated_value"), default=0.0)
 
@@ -2546,19 +2559,10 @@ async def _place_order_impl(
             )
 
         if balance_error is not None:
-            # A concurrent send can take the reservation during the cash read.
-            if (
-                mock_key_time is not None
-                and send_outcome is not None
-                and idempotency_key is not None
-            ):
-                existing_id = await _mock_order_intent_id(idempotency_key)
-                if existing_id is not None:
-                    send_outcome.duplicate_intent_key = idempotency_key
-                    send_outcome.duplicate_intent_id = existing_id
-                    return _order_error(
-                        _duplicate_order_intent_message("kis_mock", is_mirror=False)
-                    )
+            # A concurrent send may reserve the order during a mutable check.
+            duplicate_error = await _board_duplicate_error()
+            if duplicate_error is not None:
+                return duplicate_error
             # ROB-625 — dry_run도 잔액부족을 차단하되 프리뷰 본문은 유지한다.
             # (dry_run에서 balance_error가 set되는 경우는 잔액부족 분기뿐: mock 미지원/
             #  조회불가 등은 (warning, None)으로 반환되어 balance_warning 경로로 빠진다.)
