@@ -58,11 +58,21 @@ async def _bindings(
 
 def _binding_fields(group: OrderProposal | None) -> dict[str, Any]:
     if group is None:
-        return {"nonce": None, "approval_hash": None, "approval_channel": None}
+        return {
+            "nonce": None,
+            "approval_hash": None,
+            "approval_channel": None,
+            "target_broker_order_id": None,
+            "target_order_snapshot": None,
+        }
+    source_asof = group.source_asof if isinstance(group.source_asof, dict) else {}
     return {
         "nonce": group.approval_nonce if group.approval_nonce_used_at is None else None,
         "approval_hash": group.approval_dispatch_membership_digest,
         "approval_channel": group.approval_channel or "telegram",
+        # cancel/replace: the order the approval acts on and its frozen state.
+        "target_broker_order_id": group.target_broker_order_id,
+        "target_order_snapshot": source_asof.get("target_order_snapshot"),
     }
 
 

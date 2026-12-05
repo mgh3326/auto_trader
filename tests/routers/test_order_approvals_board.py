@@ -52,6 +52,8 @@ def _group(**overrides):
         "approval_dispatch_membership_digest": "digest-1",
         "approval_channel": "board",
         "exit_intent": None,
+        "target_broker_order_id": None,
+        "source_asof": {},
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -277,3 +279,38 @@ async def test_router_passes_the_reviewed_binding_to_the_core(configured, core):
         FakeDb(state["group"]), "POST", f"/{PID}/approve", headers=HEADERS, json=BODY
     )
     assert calls[0]["expected_binding"] == ("n1", "digest-1")
+
+
+def test_board_headers_are_filtered_from_the_access_log():
+    from pathlib import Path
+
+    access_log = Path("Caddyfile").read_text().split("# Access logs for this site")[1]
+    filters = access_log.split("format filter {", 1)[1].split("}", 1)[0]
+    assert "request>headers>X-Order-Approval-Token delete" in filters
+    assert "request>headers>X-Operator-Email delete" in filters
+
+
+async def test_get_one_shows_the_cancel_or_replace_target(
+    configured, core, monkeypatch
+):
+    from types import SimpleNamespace as NS
+
+    snapshot = {"broker_order_id": "B-1", "limit_price": "100", "remaining": "3"}
+    group = _group(
+        target_broker_order_id="B-1",
+        source_asof={"target_order_snapshot": snapshot},
+    )
+
+    class _Inbox:
+        def __init__(self, db, *, now):
+            pass
+
+        async def get_item(self, proposal_id):
+            item = NS(model_dump=lambda mode: {"proposal_id": str(PID)})
+            return NS(as_of=datetime(2026, 12, 5, tzinfo=UTC), item=item)
+
+    monkeypatch.setattr(order_approvals_board, "TraderApprovalInboxService", _Inbox)
+    response, _ = await call(FakeDb(group), "GET", f"/{PID}", headers=HEADERS)
+    item = response.json()["item"]
+    assert item["target_broker_order_id"] == "B-1"
+    assert item["target_order_snapshot"] == snapshot
