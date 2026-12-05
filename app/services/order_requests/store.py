@@ -31,6 +31,19 @@ _READ = text(
     """
 )
 
+# hk 8493 — the mock send that held this exact reservation instance.
+_READ_INTENT_OWNER = text(
+    """
+    SELECT r.request_id, res.outcome, res.detail
+      FROM review.order_request_results res
+      JOIN review.order_requests r ON r.request_id = res.request_id
+     WHERE r.account = :account
+       AND res.detail ->> 'reserved_intent_id' = :intent_id
+     ORDER BY res.id DESC
+     LIMIT 1
+    """
+)
+
 _INSERT_REQUEST = text(
     """
     INSERT INTO review.order_requests (
@@ -108,6 +121,27 @@ async def read_request(db: AsyncSession, request_id: str) -> StoredRequest | Non
         outcome=row.outcome,
         detail=row.detail,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class IntentOwner:
+    request_id: str
+    outcome: str
+    detail: Mapping[str, Any]
+
+
+async def read_intent_owner(
+    db: AsyncSession, *, account: str, intent_id: int
+) -> IntentOwner | None:
+    """The stored result of the send that held ``intent_id``, if one of ours."""
+    row = (
+        await db.execute(
+            _READ_INTENT_OWNER, {"account": account, "intent_id": str(intent_id)}
+        )
+    ).first()
+    if row is None:
+        return None
+    return IntentOwner(row.request_id, row.outcome, row.detail)
 
 
 async def insert_request(db: AsyncSession, request: NewRequest) -> None:
