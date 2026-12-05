@@ -276,13 +276,13 @@ class FakeStore:
             detail=None if result is None else dict(result[2]),
         )
 
-    async def read_intent_owner(self, db: Any, *, account: str, intent_key: str) -> Any:
+    async def read_intent_owner(self, db: Any, *, account: str, intent_id: int) -> Any:
         from app.services.order_requests.store import IntentOwner
 
         for request_id, (_, outcome, detail) in reversed(self.results.items()):
             if (
                 self.requests[request_id].account == account
-                and detail.get("reserved_intent_key") == intent_key
+                and detail.get("reserved_intent_id") == intent_id
             ):
                 return IntentOwner(request_id, outcome, dict(detail))
         return None

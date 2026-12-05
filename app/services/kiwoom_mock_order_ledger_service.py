@@ -282,16 +282,19 @@ async def place_outcomes_for_idempotency_keys(
     return list((await session.execute(stmt)).all())
 
 
+PLACE_EVIDENCE_LEDGER = "review.kiwoom_mock_order_ledger"
+
+
 async def place_evidence_for_order_request(
     session: AsyncSession,
     *,
     account_mode: str,
-    client_order_id: str | None,
+    ledger_id: int | None,
     reason: str | None,
 ) -> list[Any]:
-    """Read the place row via a stored client ID or the ledger's request binding."""
-    if client_order_id is not None:
-        match = KiwoomMockOrderLedger.client_order_id == client_order_id
+    """Read the place row by the recorded row ID or the ledger's request binding."""
+    if ledger_id is not None:
+        match = KiwoomMockOrderLedger.id == ledger_id
     elif reason is not None:
         match = KiwoomMockOrderLedger.reason == reason
     else:

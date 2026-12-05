@@ -31,14 +31,14 @@ _READ = text(
     """
 )
 
-# hk 8493 — the newest mock send that still held this reservation.
+# hk 8493 — the mock send that held this exact reservation instance.
 _READ_INTENT_OWNER = text(
     """
     SELECT r.request_id, res.outcome, res.detail
       FROM review.order_request_results res
       JOIN review.order_requests r ON r.request_id = res.request_id
      WHERE r.account = :account
-       AND res.detail ->> 'reserved_intent_key' = :intent_key
+       AND res.detail ->> 'reserved_intent_id' = :intent_id
      ORDER BY res.id DESC
      LIMIT 1
     """
@@ -131,12 +131,12 @@ class IntentOwner:
 
 
 async def read_intent_owner(
-    db: AsyncSession, *, account: str, intent_key: str
+    db: AsyncSession, *, account: str, intent_id: int
 ) -> IntentOwner | None:
-    """The stored result of the send that holds ``intent_key``, if one of ours."""
+    """The stored result of the send that held ``intent_id``, if one of ours."""
     row = (
         await db.execute(
-            _READ_INTENT_OWNER, {"account": account, "intent_key": intent_key}
+            _READ_INTENT_OWNER, {"account": account, "intent_id": str(intent_id)}
         )
     ).first()
     if row is None:

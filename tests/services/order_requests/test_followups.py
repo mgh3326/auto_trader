@@ -67,6 +67,9 @@ class _Intents:
         self.held[(account_scope, idempotency_key)] = len(self.held) + 1
         return self.held[(account_scope, idempotency_key)]
 
+    async def reservation_id(self, *, account_scope, idempotency_key):
+        return self.held.get((account_scope, idempotency_key))
+
     async def release_if_matches(self, *, account_scope, idempotency_key, **kwargs):
         return 1 if self.held.pop((account_scope, idempotency_key), None) else 0
 
@@ -74,7 +77,7 @@ class _Intents:
 class _KisBroker:
     """The one KIS broker POST; every call is recorded."""
 
-    def __init__(self, error: Exception) -> None:
+    def __init__(self, error: Exception | None) -> None:
         self.error = error
         self.posts = 0
 
@@ -82,7 +85,9 @@ class _KisBroker:
         self.posts += 1
         if not isinstance(self.error, PreSendFreshnessError):
             kwargs["send_outcome"].mark_dispatched()
-        raise self.error
+        if self.error is not None:
+            raise self.error
+        return {"rt_cd": "0", "odno": "0000123"}
 
 
 @pytest.fixture
@@ -131,7 +136,7 @@ def kis_path(monkeypatch):
         AsyncMock(return_value=None),
     )
 
-    def broker(error: Exception) -> _KisBroker:
+    def broker(error: Exception | None) -> _KisBroker:
         post = _KisBroker(error)
         monkeypatch.setattr(order_execution, "_execute_order", post)
         return post
@@ -158,7 +163,11 @@ async def test_a_kis_duplicate_replays_the_first_outcome(kis_path) -> None:
     assert second["outcome"] == "uncertain"  # never "rejected": it may rest
     assert second["detail"]["reason"] == "duplicate_order_intent"
     assert second["detail"]["replayed_from"] == "req-00000001"
-    held = {k: v for k, v in first["detail"].items() if k != "reserved_intent_key"}
+    held = {
+        k: v
+        for k, v in first["detail"].items()
+        if k not in {"reserved_intent_key", "reserved_intent_id"}
+    }
     assert held.items() <= second["detail"].items()
     assert post.posts == 1
     # A third request still answers from the send that holds the reservation.
@@ -167,6 +176,42 @@ async def test_a_kis_duplicate_replays_the_first_outcome(kis_path) -> None:
     )
     assert third["detail"]["replayed_from"] == "req-00000001"
     assert post.posts == 1
+
+
+@pytest.mark.parametrize("reservation_visible_before_cash", [True, False])
+async def test_kis_duplicate_replays_when_first_order_reserved_the_cash(
+    kis_path, monkeypatch, reservation_visible_before_cash
+) -> None:
+    post, store = kis_path(None), FakeStore()
+    balance = AsyncMock(side_effect=[(None, None), (None, {"success": False})])
+    monkeypatch.setattr(order_execution, "_check_balance_and_warn", balance)
+    record = AsyncMock(return_value={"success": True, "status": "accepted"})
+    monkeypatch.setattr(
+        "app.mcp_server.tooling.kis_mock_ledger._record_kis_mock_order", record
+    )
+    deps = _deps(store)
+
+    first = await service.create(
+        command(KR_MOCK_ID, "kis_mock", "req-00000001"), deps=deps
+    )
+    if not reservation_visible_before_cash:
+        monkeypatch.setattr(
+            _Intents,
+            "reservation_id",
+            AsyncMock(side_effect=[None, first["detail"]["reserved_intent_id"]]),
+        )
+    second = await service.create(
+        command(KR_MOCK_ID, "kis_mock", "req-00000002"), deps=deps
+    )
+
+    assert first["outcome"] == second["outcome"] == "accepted"
+    assert second["detail"]["replayed_from"] == "req-00000001"
+    assert post.posts == 1
+    assert (
+        record.await_args.kwargs["extra_metadata"]["board_request_ref"]
+        == first["mock_ref"]
+    )
+    assert balance.await_count == (1 if reservation_visible_before_cash else 2)
 
 
 @pytest.mark.parametrize("first_outcome", ["accepted", "rejected"])
@@ -180,6 +225,7 @@ async def test_a_kis_duplicate_replays_the_stored_result_of_the_holder(
         sends.append(kwargs["reason"])
         if len(sends) == 1:
             tracker.reserved_intent_key = "day-key"
+            tracker.reserved_intent_id = 1
             return {
                 "success": first_outcome == "accepted",
                 "correlation_id": "c1",
@@ -187,6 +233,7 @@ async def test_a_kis_duplicate_replays_the_stored_result_of_the_holder(
                 "error_code": None if first_outcome == "accepted" else "broker",
             }
         tracker.duplicate_intent_key = "day-key"
+        tracker.duplicate_intent_id = 1
         return {"success": False, "error": "duplicate order intent"}
 
     monkeypatch.setattr(config_module, "validate_kis_mock_config", lambda *a: [])
@@ -289,6 +336,22 @@ class _BookJournal(_Journal):
                 _row("cover", "sending"),
             ],
             "opposite_short_unresolved",
+        ),
+        (
+            [
+                _row("short", "filled", symbol="OLD", filled_qty="5"),
+                _row(
+                    "cover",
+                    "filled",
+                    symbol="OLD",
+                    filled_qty="5",
+                    symbol_change={"from": "OLD", "to": "AAPL"},
+                ),
+                _row(
+                    "short", "filled", symbol="OLD", filled_qty="2", episode_id="ep-2"
+                ),
+            ],
+            "opposite_open_short",
         ),
         ([_row("sell", "sending")], "opposite_open_order"),
         (
@@ -394,7 +457,11 @@ async def _refusal(monkeypatch, paper: _Paper, now: datetime) -> OrderRequestRef
     ],
 )
 async def test_a_closed_session_refuses_before_any_send(monkeypatch, now) -> None:
-    refused = await _refusal(monkeypatch, _Paper(), now)
+    paper = _Paper()
+    account = AsyncMock(wraps=paper.get_account)
+    monkeypatch.setattr(paper, "get_account", account)
+    refused = await _refusal(monkeypatch, paper, now)
+    account.assert_not_awaited()
     assert (refused.code, refused.reason) == (
         "mock_preflight_refused",
         "us_session_closed",
@@ -659,9 +726,9 @@ async def test_status_cli_reads_in_a_read_only_transaction(monkeypatch) -> None:
 class _BoundLedgerDb(_LedgerDb):
     """A row is visible only if the SELECT binds it to its owning request."""
 
-    def __init__(self, row, expected_reason):
+    def __init__(self, row, expected_binding):
         super().__init__([row])
-        self.expected_reason = expected_reason
+        self.expected_binding = expected_binding
 
     async def scalars(self, stmt):
         return await self.execute(stmt)
@@ -670,9 +737,8 @@ class _BoundLedgerDb(_LedgerDb):
         sql = str(stmt)
         self.statements.append(sql)
         if (
-            ".reason =" in sql
-            and self.expected_reason in stmt.compile().params.values()
-        ):
+            ".reason =" in sql or ".extra_metadata" in sql
+        ) and self.expected_binding in stmt.compile().params.values():
             return _Rows(self.rows)
         if ".correlation_id =" in sql:
             return _Rows(self.rows)
@@ -701,30 +767,43 @@ async def test_status_does_not_bind_a_kis_order_by_shared_correlation(broker_tra
 
 
 @pytest.mark.parametrize("replayed", [False, True])
-async def test_status_uses_the_kis_reservation_owner_reason(broker_traps, replayed):
+async def test_status_uses_the_kis_reservation_owner_binding(broker_traps, replayed):
     from dataclasses import replace
 
-    detail = {"duplicate_intent_key": "day-key"}
+    detail = {"duplicate_intent_key": "day-key", "duplicate_intent_id": 1}
     if replayed:
         detail.update(replayed_from="owner-0000001", correlation_id="same-day-key")
     store = await _stored("kis_mock", "uncertain", detail)
     duplicate = store.requests["req-00000001"]
     await store.insert_request(
-        None, replace(duplicate, request_id="owner-0000001", plan_id=101)
+        None,
+        replace(
+            duplicate, request_id="owner-0000001", plan_id=101, mock_ref="orq-owner"
+        ),
     )
     await store.insert_result(
         None,
         request_id="owner-0000001",
         kind="mock_send",
         outcome="accepted",
-        detail={"reserved_intent_key": "day-key"},
+        detail={"reserved_intent_key": "day-key", "reserved_intent_id": 1},
     )
-    db = _BoundLedgerDb(_kis_row(), "order_request owner-0000001 plan 101")
+    await store.insert_request(
+        None, replace(duplicate, request_id="later-0000001", mock_ref="orq-later")
+    )
+    await store.insert_result(
+        None,
+        request_id="later-0000001",
+        kind="mock_send",
+        outcome="accepted",
+        detail={"reserved_intent_key": "day-key", "reserved_intent_id": 2},
+    )
+    db = _BoundLedgerDb(_kis_row(), "orq-owner")
 
     found = await _status_module().read_status(db, "req-00000001", store=store)
 
     assert found["evidence"][0]["ledger_id"] == 41
-    assert ".reason =" in db.statements[-1]
+    assert ".extra_metadata" in db.statements[-1]
     assert broker_traps == []
 
 
@@ -750,3 +829,50 @@ async def test_status_finds_kiwoom_place_evidence_without_a_result(
     assert found["evidence"][0]["ledger_id"] == 19
     assert store.writes == [("request", "req-00000001")]
     assert broker_traps == []
+
+
+async def test_status_does_not_attach_a_reused_kiwoom_client_id(broker_traps):
+    store = await _stored("kiwoom_mock", "rejected", {"client_order_id": "kwoomm-1"})
+    db = _LedgerDb([])
+    await _status_module().read_status(db, "req-00000001", store=store)
+    assert ".reason =" in db.statements[-1]
+    assert ".client_order_id =" not in db.statements[-1]
+
+
+@pytest.mark.parametrize("has_result", [True, False])
+async def test_status_does_not_treat_kis_reason_text_as_ownership(
+    broker_traps, has_result
+):
+    store = await _stored(
+        "kis_mock",
+        "accepted" if has_result else None,
+        {"ledger_id": 41} if has_result else {},
+    )
+    db = _LedgerDb([])
+    await _status_module().read_status(db, "req-00000001", store=store)
+    sql = db.statements[-1]
+    assert ".reason =" not in sql
+    assert (".id =" if has_result else ".extra_metadata") in sql
+
+
+async def test_status_leaves_a_key_only_duplicate_unbound_after_reuse(broker_traps):
+    from dataclasses import replace
+
+    store = await _stored("kis_mock", "uncertain", {"duplicate_intent_key": "day-key"})
+    later = replace(store.requests["req-00000001"], request_id="later-0000001")
+    await store.insert_request(None, later)
+    await store.insert_result(
+        None,
+        request_id=later.request_id,
+        kind="mock_send",
+        outcome="accepted",
+        detail={"reserved_intent_key": "day-key"},
+    )
+    db = _BoundLedgerDb(
+        _kis_row(), f"order_request {later.request_id} plan {later.plan_id}"
+    )
+
+    found = await _status_module().read_status(db, "req-00000001", store=store)
+
+    assert found["evidence"] == []
+    assert db.statements == []

@@ -35,6 +35,8 @@ DUPLICATE_INTENT = "duplicate_order_intent"
 #: Our reservation marker in a stored result: the key this send still holds.
 RESERVED_INTENT_KEY = "reserved_intent_key"
 DUPLICATE_INTENT_KEY = "duplicate_intent_key"
+RESERVED_INTENT_ID = "reserved_intent_id"
+DUPLICATE_INTENT_ID = "duplicate_intent_id"
 
 
 def _now() -> datetime:
@@ -47,7 +49,7 @@ async def prepared_mock_send(
 ) -> AsyncIterator[Send]:
     """Gate and preflight ``account``; refusals are raised on entry."""
     if account == "kis_mock":
-        prepared = _kis_mock(order, request_id)
+        prepared = _kis_mock(order, request_id, mock_ref)
     elif account == "kiwoom_mock":
         prepared = _kiwoom_kr(order, mock_ref)
     elif account == "kiwoom_mock_us":
@@ -108,7 +110,9 @@ def classify_kis(result: Mapping[str, Any], disposition: str) -> MockResult:
 
 
 @asynccontextmanager
-async def _kis_mock(order: PlanOrder, request_id: str) -> AsyncIterator[Send]:
+async def _kis_mock(
+    order: PlanOrder, request_id: str, mock_ref: str
+) -> AsyncIterator[Send]:
     from app.core.config import validate_kis_mock_config
 
     missing = validate_kis_mock_config()
@@ -119,7 +123,7 @@ async def _kis_mock(order: PlanOrder, request_id: str) -> AsyncIterator[Send]:
         from app.mcp_server.tooling.order_execution import _place_order_impl
         from app.services.brokers.kis.send_outcome import OrderSendOutcomeTracker
 
-        tracker = OrderSendOutcomeTracker()
+        tracker = OrderSendOutcomeTracker(board_request_ref=mock_ref)
         try:
             result = await _place_order_impl(
                 symbol=order.symbol,
@@ -150,6 +154,7 @@ async def _kis_mock(order: PlanOrder, request_id: str) -> AsyncIterator[Send]:
             return "uncertain", {
                 "reason": DUPLICATE_INTENT,
                 DUPLICATE_INTENT_KEY: tracker.duplicate_intent_key,
+                DUPLICATE_INTENT_ID: tracker.duplicate_intent_id,
             }
         outcome, detail = classify_kis(result, tracker.disposition.value)
         return outcome, {**detail, **_reservation(tracker)}
@@ -157,9 +162,13 @@ async def _kis_mock(order: PlanOrder, request_id: str) -> AsyncIterator[Send]:
     yield send
 
 
-def _reservation(tracker: Any) -> dict[str, str]:
-    key = tracker.reserved_intent_key
-    return {} if key is None else {RESERVED_INTENT_KEY: key}
+def _reservation(tracker: Any) -> dict[str, Any]:
+    if tracker.reserved_intent_id is None:
+        return {}
+    return {
+        RESERVED_INTENT_KEY: tracker.reserved_intent_key,
+        RESERVED_INTENT_ID: tracker.reserved_intent_id,
+    }
 
 
 # ------------------------------------------------------------------ Kiwoom ---
@@ -306,15 +315,15 @@ def _journal_opposition(rows: Sequence[Any], symbol: str) -> str | None:
     )
 
     episodes: dict[str, list[Any]] = {}
+    mapped_sources = {row.symbol for row in rows if effective_symbol(row) == symbol}
     for row in rows:
         if row.side in {"short", "cover"}:
             episodes.setdefault(row.episode_id, []).append(row)
     for episode in episodes.values():
-        # Covers can be sent under a new ticker while their journal rows
-        # retain the entry ticker. Count fills under the original episode.
-        mapped_symbols = {effective_symbol(row) for row in episode}
+        # A verified ticker change covers the account position, while fills
+        # and remaining quantity must still be attributed to each episode.
         for entry_symbol in {row.symbol for row in episode if row.side == "short"}:
-            if symbol not in mapped_symbols:
+            if entry_symbol != symbol and entry_symbol not in mapped_sources:
                 continue
             short_state = open_quantity(episode, entry_symbol)
             if isinstance(short_state, tuple):
@@ -383,6 +392,9 @@ async def _alpaca_paper(
         raise OrderRequestRefused(
             "mock_account_disabled", reason=type(exc).__name__
         ) from exc
+    refusal = _window_refusal(order, _now())
+    if refusal is not None:
+        raise refusal
     try:
         account = await broker.service.get_account()
     except Exception as exc:  # noqa: BLE001

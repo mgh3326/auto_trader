@@ -953,6 +953,13 @@ def _build_dry_run_blocked_response(
     }
 
 
+async def _mock_order_intent_id(key: str) -> int | None:
+    async with _order_session_factory()() as db:
+        return await OrderSendIntentService(db).reservation_id(
+            account_scope="kis_mock", idempotency_key=key
+        )
+
+
 def _duplicate_order_intent_message(account_scope: str, *, is_mirror: bool) -> str:
     if account_scope == "kis_mock" and is_mirror:
         return (
@@ -1273,8 +1280,11 @@ async def _execute_and_record(
                     intent_reserved = True
                     if send_outcome is not None and intent_account_scope == "kis_mock":
                         send_outcome.reserved_intent_key = intent_key
+                        send_outcome.reserved_intent_id = intent_row_id
                 except DuplicateOrderIntent:
                     if send_outcome is not None and intent_account_scope == "kis_mock":
+                        # The failed insert proves a conflict, but a later read
+                        # could see a replacement row. Keep this duplicate unbound.
                         send_outcome.duplicate_intent_key = intent_key
                     logger.warning(
                         "KIS duplicate order intent blocked: scope=%s symbol=%s side=%s key=%s",
@@ -1369,6 +1379,7 @@ async def _execute_and_record(
         if deleted:
             if send_outcome is not None and release_is_mock_scope:
                 send_outcome.reserved_intent_key = None
+                send_outcome.reserved_intent_id = None
             logger.info(
                 "KIS mock mirror intent released after send failure: "
                 "symbol=%s side=%s key=%s send_error=%s",
@@ -1747,7 +1758,7 @@ async def _execute_and_record(
         )
     except Exception:  # noqa: BLE001 - observability must not alter execution
         logger.debug("order performance telemetry unavailable", exc_info=True)
-    performance_metadata = {
+    performance_metadata: dict[str, Any] = {
         key: value
         for key, value in {
             "submit_path": submit_path,
@@ -1761,6 +1772,8 @@ async def _execute_and_record(
     if is_mock:
         from app.mcp_server.tooling.kis_mock_ledger import _record_kis_mock_order
 
+        if send_outcome is not None and send_outcome.board_request_ref is not None:
+            performance_metadata["board_request_ref"] = send_outcome.board_request_ref
         fill_stage = (
             execution_stage(
                 venue=metric_venue,
@@ -2458,6 +2471,45 @@ async def _place_order_impl(
 
         order_amount = _to_float(dry_run_result.get("estimated_value"), default=0.0)
 
+        # ROB-653 P6-B — bind previewed↔placed content with an approval hash.
+        # Canonical uses post-normalization wire values (tick-snap, amount→qty).
+        canonical = order_approval.build_order_canonical_payload(
+            market_type=market_type,
+            symbol=normalized_symbol,
+            side=side_lower,
+            order_type=order_type_lower,
+            quantity=None if order_quantity is None else str(order_quantity),
+            price=None if price is None else str(price),
+        )
+        mock_key_time = None
+        idempotency_key = client_order_id
+        if (
+            is_mock
+            and not dry_run
+            and reserve_mock_derived_idempotency
+            and send_outcome is not None
+            and client_order_id is None
+            and mirror_cohort != "mock_counterfactual"
+            and market_type in ("equity_kr", "equity_us")
+        ):
+            # A prior board send can already reserve this buy's cash. Resolve
+            # replays before checking mutable buying power. A miss still goes
+            # through the atomic reservation before any new POST.
+            mock_key_time = now_kst()
+            idempotency_key = order_approval.derive_client_order_id(
+                canonical,
+                market=order_approval.salt_market_for(market_type),
+                now=mock_key_time,
+                rung=rung,
+            )
+            existing_id = await _mock_order_intent_id(idempotency_key)
+            if existing_id is not None:
+                send_outcome.duplicate_intent_key = idempotency_key
+                send_outcome.duplicate_intent_id = existing_id
+                return _order_error(
+                    _duplicate_order_intent_message("kis_mock", is_mirror=False)
+                )
+
         # Balance pre-check for buy orders
         balance_warning: str | None = None
         balance_error: dict[str, Any] | None = None
@@ -2473,6 +2525,19 @@ async def _place_order_impl(
             )
 
         if balance_error is not None:
+            # A concurrent send can take the reservation during the cash read.
+            if (
+                mock_key_time is not None
+                and send_outcome is not None
+                and idempotency_key is not None
+            ):
+                existing_id = await _mock_order_intent_id(idempotency_key)
+                if existing_id is not None:
+                    send_outcome.duplicate_intent_key = idempotency_key
+                    send_outcome.duplicate_intent_id = existing_id
+                    return _order_error(
+                        _duplicate_order_intent_message("kis_mock", is_mirror=False)
+                    )
             # ROB-625 — dry_run도 잔액부족을 차단하되 프리뷰 본문은 유지한다.
             # (dry_run에서 balance_error가 set되는 경우는 잔액부족 분기뿐: mock 미지원/
             #  조회불가 등은 (warning, None)으로 반환되어 balance_warning 경로로 빠진다.)
@@ -2502,21 +2567,10 @@ async def _place_order_impl(
             if sector_conc.get("verdict") == "over" and not balance_warning:
                 balance_warning = sector_conc.get("warning")
 
-        # ROB-653 P6-B — bind previewed↔placed content with an approval hash.
-        # Canonical uses post-normalization wire values (tick-snap, amount→qty).
-        canonical = order_approval.build_order_canonical_payload(
-            market_type=market_type,
-            symbol=normalized_symbol,
-            side=side_lower,
-            order_type=order_type_lower,
-            quantity=None if order_quantity is None else str(order_quantity),
-            price=None if price is None else str(price),
-        )
-        now = now_kst()
-        salt_market = order_approval.salt_market_for(market_type)
-        idempotency_key = client_order_id or order_approval.derive_client_order_id(
+        now = mock_key_time or now_kst()
+        idempotency_key = idempotency_key or order_approval.derive_client_order_id(
             canonical,
-            market=salt_market,
+            market=order_approval.salt_market_for(market_type),
             now=now,
             rung=rung,
         )

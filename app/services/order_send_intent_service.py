@@ -158,6 +158,17 @@ class OrderSendIntentService:
         )
         return [k for (k,) in rows.all()]
 
+    async def reservation_id(
+        self, *, account_scope: str, idempotency_key: str
+    ) -> int | None:
+        """Read the current reservation instance without taking ownership."""
+        return await self._db.scalar(
+            select(OrderSendIntent.id).where(
+                OrderSendIntent.account_scope == account_scope,
+                OrderSendIntent.idempotency_key == idempotency_key,
+            )
+        )
+
     async def existing_keys(
         self, *, account_scope: str, idempotency_keys: list[str]
     ) -> set[str]:

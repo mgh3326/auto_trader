@@ -474,13 +474,13 @@ async def _replay_duplicate(
     """A KIS mock duplicate sent nothing: answer with the first send's stored
     outcome. Unknown (in flight, another surface, a failed read) stays
     ``uncertain`` and is never sent again."""
-    key = detail.get(mock_paths.DUPLICATE_INTENT_KEY)
-    if key is None:
+    intent_id = detail.get(mock_paths.DUPLICATE_INTENT_ID)
+    if type(intent_id) is not int:
         return outcome, detail
     try:
         async with deps.sessions() as db:
             owner = await deps.store.read_intent_owner(
-                db, account=command.account, intent_key=key
+                db, account=command.account, intent_id=intent_id
             )
     except Exception as exc:  # noqa: BLE001 - an unread owner is unknown
         logger.warning("order request duplicate lookup: %s", type(exc).__name__)
@@ -490,7 +490,7 @@ async def _replay_duplicate(
     first = {
         name: value
         for name, value in owner.detail.items()
-        if name != mock_paths.RESERVED_INTENT_KEY
+        if name not in {mock_paths.RESERVED_INTENT_KEY, mock_paths.RESERVED_INTENT_ID}
     }
     return owner.outcome, {**first, **detail, "replayed_from": owner.request_id}
 

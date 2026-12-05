@@ -229,6 +229,9 @@ class OrderSendOutcomeTracker:
     #: or the one that refused it as a duplicate. Mock scope only.
     reserved_intent_key: str | None = None
     duplicate_intent_key: str | None = None
+    reserved_intent_id: int | None = None
+    duplicate_intent_id: int | None = None
+    board_request_ref: str | None = None
 
     def mark_dispatched(self) -> None:
         """A POST is crossing the HTTP boundary; its outcome is now uncertain."""
