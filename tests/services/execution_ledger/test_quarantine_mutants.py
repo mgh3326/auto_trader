@@ -402,6 +402,14 @@ EXEMPT_READERS: dict[tuple[str, str], str] = {
         "quarantined included, refuses the Q-46 close (the safe direction)"
     ),
     (
+        "app/services/execution_intent_gateway/level_plan_source.py",
+        "upbit_settled_in_session",
+    ): (
+        "reads broker='upbit' rows only, and the quarantine CHECK confines a "
+        "quarantined row to source='websocket', broker='kis'; the in-effect "
+        "predicate is still ANDed for a future Upbit quarantine (hk 8500)"
+    ),
+    (
         "app/services/execution_intent_gateway/toss_live_final_fill.py",
         "_booked_qty",
     ): (
