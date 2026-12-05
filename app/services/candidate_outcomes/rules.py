@@ -135,6 +135,8 @@ class Verdict:
     chosen: tuple[OrderRecord, ...] = ()
     order_rows: tuple[Evidence, ...] = field(default_factory=tuple)
     touch: Touch | None = None
+    #: Intent decision times of the plan when no order path was reached.
+    intent_times: tuple[datetime, ...] = ()
 
 
 # --------------------------------------------------------------------------
@@ -386,7 +388,12 @@ def classify(
         return Verdict(
             "no_plan", batch_exists, reason, run_evidence, order_rows=order_rows
         )
-    common = {"plan": plan, "order_rows": order_rows}
+    intent_times = tuple(
+        record.decided_at
+        for record, bound in pairs
+        if record.decided_at is not None and bound.plan_id == plan.plan_id
+    )
+    common = {"plan": plan, "order_rows": order_rows, "intent_times": intent_times}
     if plan.state != "active":
         if plan.is_hold:
             return Verdict("held", True, "hold_decision", plan.evidence(), **common)
@@ -416,6 +423,11 @@ class FillFacts:
     block: Fill
     at: datetime | None
     basis: str | None
+
+    @property
+    def measured_from(self) -> datetime | None:
+        """The instant returns are measured from; an order time is not one."""
+        return None if self.basis == "broker_order_time" else self.at
 
 
 def fill_facts(candidate: Candidate, verdict: Verdict) -> FillFacts | None:
@@ -465,7 +477,7 @@ def fill_facts(candidate: Candidate, verdict: Verdict) -> FillFacts | None:
         Fill(
             side=candidate.side,
             quantity=quantity,
-            order_quantity=_order_quantity(filled),
+            order_quantity=_order_quantity(verdict.chosen),
             price=price,
             plan_price=plan_price,
             plan_price_kind=None if plan_price is None else kind,
@@ -488,6 +500,7 @@ def timestamps(
         missing["first_received_at"] = "no_factor_observation_time"
     decided = basis = None
     intents = [r.decided_at for r in verdict.chosen if r.decided_at is not None]
+    intents = intents or list(verdict.intent_times)
     if intents:
         decided, basis = min(intents), "execution_intent"
     elif verdict.plan is not None:

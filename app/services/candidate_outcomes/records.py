@@ -27,7 +27,7 @@ E1_CORRELATION_PREFIX = "intent-gateway:"
 
 _KIS_MOCK_CLAIMS_FILL = frozenset({"fill", "reconciled"})
 _KIS_MOCK_TERMINAL = frozenset({"cancelled", "expired", "reconciled", "failed"})
-_KIS_LIVE_TERMINAL = frozenset({"filled", "cancelled", "rejected"})
+_KIS_LIVE_TERMINAL = frozenset({"filled", "cancelled", "expired", "rejected"})
 _TOSS_TERMINAL = frozenset({"filled", "cancelled", "expired", "rejected"})
 _UNSENT_STATES = frozenset({"refused", "not_sent"})
 
@@ -195,6 +195,26 @@ def execution_evidence(rows: Sequence[Any]) -> Executions | None:
     )
 
 
+def _first_fill(
+    execs: Executions | None, observed: datetime | None
+) -> tuple[datetime | None, str | None]:
+    """The earliest fill instant two views of one order support.
+
+    A broker fill time wins; otherwise the earliest observation. An order time is
+    returned only when nothing observed the fill, and it keeps its own basis.
+    """
+    if execs is not None and execs.basis == "broker_fill_time":
+        return execs.at, execs.basis
+    seen = [] if observed is None else [observed]
+    if execs is not None and execs.basis == "observed_at" and execs.at is not None:
+        seen.append(execs.at)
+    if seen:
+        return min(seen), "observed_at"
+    if execs is not None and execs.at is not None:
+        return execs.at, execs.basis
+    return None, None
+
+
 def _recorded_fee(rows: Sequence[Any]) -> Decimal | None:
     total = Decimal(0)
     for row in rows:
@@ -220,8 +240,13 @@ def mock_record(row: Mapping[str, Any], execs: Executions | None) -> OrderRecord
     arm = meta.get("arm")
     venue = row["venue"]
     status = row["status"]
-    filled = decimal_or_none(meta.get("filled_qty"))
+    journal = decimal_or_none(meta.get("filled_qty"))
+    filled = Decimal(0) if journal is None else journal
+    order_qty = decimal_or_none(row["qty"])
     recorded_at = parse_instant(meta.get("recorded_at"))
+    # The in-effect ledger of this exact order may prove more than the journal's
+    # last pass. The two are views of one order, so the larger one is used.
+    ledger_ahead = execs is not None and execs.quantity > filled
     common = {
         "source": "mock_strategy_orders",
         "ref": f"mock_strategy_orders:{row['id']}",
@@ -230,14 +255,13 @@ def mock_record(row: Mapping[str, Any], execs: Executions | None) -> OrderRecord
         "side": row["side"],
         "plan_id": plan_id,
         "state": status,
-        "order_qty": decimal_or_none(row["qty"]),
+        "order_qty": order_qty,
         "at": recorded_at,
         "secondary": str(row["strategy_id"]).endswith(".price_only"),
     }
     if status == "planned":
         return OrderRecord(**common, sent=False)
-    filled = Decimal(0) if filled is None else filled
-    if status == "rejected" and filled <= 0:
+    if status == "rejected" and filled <= 0 and not ledger_ahead:
         broker_status = meta.get("broker_status")
         before = broker_status in ("pre_dispatch_refused", "broker_confirmed_absent")
         return OrderRecord(
@@ -248,38 +272,46 @@ def mock_record(row: Mapping[str, Any], execs: Executions | None) -> OrderRecord
             refusal="refused_before_send" if before else "rejected_by_venue",
             reason=safe_code(broker_status),
         )
-    fill_known = filled > 0
-    if (
-        status in ("filled", "closed")
-        and decimal_or_none(meta.get("filled_qty")) is None
-    ):
+    if status in ("filled", "closed") and journal is None:
         filled = None
-    price = decimal_or_none(row["entry_price"]) if fill_known else None
-    fill_at = parse_instant(meta.get("fill_observed_at")) or parse_instant(
-        row["opened_at"]
-    )
-    basis = "observed_at"
-    if execs is not None and fill_known:
-        if execs.basis == "broker_fill_time":
+    # ``opened_at`` is set by the first positive observation and never moved;
+    # ``meta.fill_observed_at`` moves on every later fill, so it is not used.
+    observed = parse_instant(row["opened_at"])
+    price = fee = fill_at = basis = None
+    if ledger_ahead:
+        # More than the order asked for means the two do not describe one order.
+        if order_qty is not None and execs.quantity > order_qty:
+            filled = None
+        else:
+            filled, price, fee = execs.quantity, execs.price, execs.fee
+            fill_at, basis = _first_fill(execs, observed)
+    elif filled is not None and filled > 0:
+        price = decimal_or_none(row["entry_price"])
+        fee = decimal_or_none(meta.get("fee_amount"))
+        if meta.get("fee_currency") not in (None, "USD"):
+            fee = None
+        if execs is not None and execs.basis == "broker_fill_time":
             fill_at, basis = execs.at, execs.basis
-    fee = decimal_or_none(meta.get("fee_amount"))
-    if meta.get("fee_currency") not in (None, "USD"):
-        fee = None
+        elif observed is not None:
+            fill_at, basis = observed, "observed_at"
+    complete = filled is not None and order_qty is not None and filled >= order_qty
     # The send claim stores its own time on comparison entries; other legs only
     # keep when the journal row was recorded, just before the claim.
     claimed_at = parse_instant(meta.get("entry_claimed_at"))
     return OrderRecord(
         **common,
         sent=True,
-        terminal=status in ("filled", "closed", "canceled", "rejected")
+        terminal=complete
+        or status in ("filled", "closed", "canceled", "rejected")
         or bool(meta.get("terminal")),
-        unresolved=status in ("sending", "uncertain"),
+        # A proven fill shows the order reached the venue.
+        unresolved=status in ("sending", "uncertain") and not ledger_ahead,
         reason=safe_code(meta.get("broker_status"), fallback=None),
         filled_qty=filled,
         price=price,
-        fill_at=fill_at if fill_known else None,
-        fill_time_basis=basis if fill_known and fill_at is not None else None,
-        fee=fee if fill_known else None,
+        fill_at=fill_at,
+        fill_time_basis=basis,
+        fee=fee,
         sent_at=claimed_at or recorded_at,
         sent_basis="mock_send_claimed" if claimed_at else "mock_journal_recorded",
     )
@@ -334,12 +366,14 @@ def e1_record(
         "leg": child.get("level_plan_leg"),
     }
     if state in _UNSENT_STATES:
+        # ``broker_rejected`` is the venue's refusal, proven to create no order.
+        venue = state == "not_sent" and child["refusal_reason"] == "broker_rejected"
         return OrderRecord(
             **common,
             sent=False,
             refused=True,
             terminal=True,
-            refusal="refused_before_send",
+            refusal="rejected_by_venue" if venue else "refused_before_send",
             reason=safe_code(child["refusal_reason"]),
         )
     if state == "shadowed":
@@ -459,7 +493,19 @@ def upbit_pilot_records(
         terminal = by_kind.get("terminal")
         sent_at = None if sent_entry is None else parse_instant(sent_entry[1].get("at"))
         if terminal is None:
-            if sent_entry is None:
+            accepted = by_kind.get("submitted")
+            if accepted is not None:
+                records.append(
+                    OrderRecord(
+                        **common,
+                        ref=f"upbit_execution_pilot_events:{accepted[0]}",
+                        state="submitted",
+                        sent=True,
+                        sent_at=sent_at,
+                        sent_basis="pilot_send_entered" if sent_at else None,
+                    )
+                )
+            elif sent_entry is None:
                 records.append(
                     OrderRecord(
                         **common,
@@ -484,7 +530,7 @@ def upbit_pilot_records(
         tid, end = terminal
         state = str(end.get("state"))
         ref = f"upbit_execution_pilot_events:{tid}"
-        if state in ("not_sent", "not_sent_after_marker"):
+        if state in ("not_sent", "not_sent_after_marker", "rejected"):
             records.append(
                 OrderRecord(
                     **common,
@@ -493,7 +539,9 @@ def upbit_pilot_records(
                     sent=False,
                     refused=True,
                     terminal=True,
-                    refusal="refused_before_send",
+                    refusal="rejected_by_venue"
+                    if state == "rejected"
+                    else "refused_before_send",
                     reason=safe_code(end.get("reason") or state),
                 )
             )

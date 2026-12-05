@@ -2507,7 +2507,9 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
 - **응답**: `candidates`, `candidate_total`, `candidate_next_offset`, `candidate_counts`(결과가 null 인
   후보는 `undetermined`), `candidate_unavailable_reason`(`cohort_too_large`: 회차 300개 또는 후보
   2,000개 초과 / `scoring_runs_unavailable`), `candidate_sources`(원천별 `ok|unavailable`).
-  `candidate_offset`(기본 0)과 `limit` 이 후보 페이지를 나눈다. CLI 는 후보 전부를 낸다.
+  `candidate_offset`(기본 0)과 `limit` 이 후보 페이지를 나눈다. CLI 는 후보 전부를 낸다. 다음 후보 페이지는
+  처음의 `from`·`to`·`run_id` 와 `evaluated_at` 을 그대로 보낸다. 날짜 필터가 있으면 `batch_id` 를 함께
+  보내도 날짜가 후보 회차를 고른다.
 - **후보 단위**: 점수 회차의 `buy`·`sell` 보드 한 행(회차, 보드, 종목, `row_kind`). 회차는 선택된 플랜
   배치가 가리키는 회차이고, 날짜 필터는 그 날짜의 변경 트리거가 아닌 회차도 넣는다(플랜이 없는 회차도
   보인다). 그 회차의 live 배치와 `kis_mock` 계정 배치의 플랜을 모두 읽는다. `sell` 행은 감축(`reduce`)
@@ -2518,6 +2520,9 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
   journal 의 진입 leg, E1 intent 의 submit child(`kis_mock`·`kis_live`·`toss_live`)와 각 주문 원장 및
   `execution_ledger`(`execution_ledger_in_effect()`), Upbit P1 파일럿 저널(`upbit`), KIS P2 NXT
   저널(`kr_nxt`). KIS 체결 수량은 합산하지 않는 하한(권위 누적 행 또는 가장 큰 단일 websocket 통지)이다.
+  모의 실행기 leg 는 같은 주문의 `execution_ledger` 가 저널보다 많은 수량을 증명하면 그 수량·가격·수수료를
+  쓴다(저널과 합산하지 않는다. 주문 수량을 넘으면 수량 미증명). E1 `broker_rejected` 와 Upbit P1
+  `rejected` 종결은 `rejected_by_venue` 이고, Upbit `submitted` 만 있는 주문은 접수되어 작업 중이다.
   🔴 **봉이 가격에 닿은 것은 체결이 아니다.**
 - **결과(`outcome`, 후보마다 하나)**:
 
@@ -2540,10 +2545,12 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
 - **체결(`fill`)**: 수량, 체결 평균가, 계획가(매수 = 매수 지정가, 감축 = 첫 체결 다리의 목표 또는 손절),
   `fill_vs_plan_bps` = (체결가 − 계획가) / 계획가 × 10000(부호 그대로). 비용은 모든 체결에 브로커가 준
   수수료·세금이 있으면 `recorded`, 아니면 후보 점수 왕복 bp 의 절반을 체결 금액에 곱한
-  `estimated`(`model_bps`)다.
+  `estimated`(`model_bps`)다. `order_quantity` 는 판정에 쓴 경로의 가장 큰 주문 수량이다.
 - **수익(`horizons`: `15m`·`1h`·`close`)**: 첫 체결 시각부터이며 체결 이후에 시작하는 온전한 1분봉만
   쓴다. `return_pct` 는 매수 (가격−체결)/체결×100, 매도는 부호 반대. `mae_pct` 는 0 이하의 최대 불리
-  움직임이다. 종가: `kr` 15:30 단일가 봉(15:20–15:30 분은 요구하지 않음), `kr_nxt` 체결 세션의 끝, `us`
+  움직임이다. 체결 시각은 브로커 체결 시각, 없으면 최초 관측(모의 leg 는 `opened_at`)이다.
+  `broker_order_time` 만 있으면 시각은 남기되 수익은 `fill_time_unknown` 이다. 종가: `kr` 정규장 단일가
+  봉(보통 15:30, 수능일 16:30; 단일가 앞 10분은 요구하지 않음), `kr_nxt` 체결 세션의 끝, `us`
   정규·프리 체결은 정규장 마감(조기 폐장 반영)·애프터 체결은 20:00 ET(조기 폐장일 17:00), `upbit` 다음
   UTC 자정. 아직 끝나지 않으면 `pending`(`horizon_not_closed`), 분이 빠지거나 증명되지 않으면
   `unavailable` + 사유(`missing_bars`·`collection_coverage_unproven`·`closing_auction_bar_missing`·
@@ -2551,8 +2558,8 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
   `fill_price_unknown`·`listing_venue_unproven`·`session_calendar_unknown`·`bars_unavailable`)이며 값은
   null 이다.
 - **시각 5개는 서로 다른 필드다**: `market_event_at`(점수 행이 사용한 요인 관측 중 가장 늦은
-  `event_at`), `first_received_at`(그 관측의 최초 수신), `decided_at`(E1 intent 생성, 없으면 플랜 배치
-  관측 시각 — `decision_basis`), `order_sent_at`(`order_sent_basis`: child 저널·모의 송신 claim·모의 저널
+  `event_at`), `first_received_at`(그 관측의 최초 수신), `decided_at`(E1 intent 생성 — 송신한 주문이 없는
+  발급 intent 도 포함, 없으면 플랜 배치 관측 시각 — `decision_basis`), `order_sent_at`(`order_sent_basis`: child 저널·모의 송신 claim·모의 저널
   기록·파일럿 송신 진입·파일럿 claim), `filled_at`(`fill_time_basis`: `broker_fill_time`·
   `broker_order_time`·`observed_at`). null 은 `timestamps.missing` 에 사유가 있다.
 - **못 돌린 경로(`not_run`, 송신한 주문이 없는 후보)**: `reason`·`next_condition`(다음 장에 돌 조건)·

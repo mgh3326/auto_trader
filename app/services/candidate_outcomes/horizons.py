@@ -25,9 +25,14 @@ _ET = ZoneInfo("America/New_York")
 _ONE_MINUTE = timedelta(minutes=1)
 _PCT = Decimal("0.000001")
 
-#: KR regular session, including the closing single-price auction minute. The
-#: auction bar starts at 15:30; 15:20-15:30 has no continuous trading.
-KR_OPEN, KR_CONTINUOUS_END, KR_CLOSE = time(9), time(15, 20), time(15, 30)
+#: KR regular session. The closing single-price auction runs for the last ten
+#: minutes without continuous trading and its bar starts at the close.
+KR_OPEN, KR_CLOSE = time(9), time(15, 30)
+KR_AUCTION = timedelta(minutes=10)
+#: CSAT days trade an hour later, which XKRX omits. Mirrors the dated window of
+#: ``research_candles.session_segment`` (importing it would load broker
+#: packages here); a test keeps the two equal.
+KRX_CSAT_DAYS = frozenset({date(2024, 11, 14), date(2025, 11, 13), date(2026, 11, 19)})
 NXT_SEGMENTS = (
     (time(8), time(8, 50)),
     (time(9), time(15, 20)),
@@ -63,6 +68,21 @@ def _at(day: date, moment: time, zone: ZoneInfo) -> datetime:
     return datetime.combine(day, moment, zone).astimezone(UTC)
 
 
+def _krx_regular(day: date) -> tuple[datetime, datetime] | None:
+    """Open and close (UTC) of a KRX regular session day."""
+    bounds = regular_session_bounds("kr", day)
+    if bounds is None:
+        return None
+    opens, closes = bounds
+    if day in KRX_CSAT_DAYS:
+        # Shift only while the calendar still reports the normal hours.
+        if opens.astimezone(_KST).time() == KR_OPEN:
+            opens += timedelta(hours=1)
+        if closes.astimezone(_KST).time() == KR_CLOSE:
+            closes += timedelta(hours=1)
+    return opens.astimezone(UTC), closes.astimezone(UTC)
+
+
 def session_of(market: OutcomeMarket, fill_at: datetime) -> Session | HorizonReason:
     """The session a fill instant belongs to, or why there is none."""
     if market == "upbit":
@@ -78,12 +98,13 @@ def session_of(market: OutcomeMarket, fill_at: datetime) -> Session | HorizonRea
     if status != "open":
         return "session_calendar_unknown"
     if market == "kr":
-        opens, closes = _at(day, KR_OPEN, zone), _at(day, KR_CLOSE, zone)
+        bounds = _krx_regular(day)
+        if bounds is None:
+            return "session_calendar_unknown"
+        opens, closes = bounds
         if not opens <= fill_at < closes + _ONE_MINUTE:
             return "fill_outside_session"
-        return Session(
-            closes, ((opens, _at(day, KR_CONTINUOUS_END, zone)),), auction_at=closes
-        )
+        return Session(closes, ((opens, closes - KR_AUCTION),), auction_at=closes)
     if market == "kr_nxt":
         windows = tuple(
             (_at(day, opens, zone), _at(day, closes, zone))

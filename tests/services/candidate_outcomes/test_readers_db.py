@@ -26,6 +26,8 @@ FROM_CREATE_STATEMENT = (
     ("public.upbit_minute_collection_coverage", "20261129_hk7266_squeeze_timing.py"),
 )
 FROM_UPGRADE = (
+    ("review.candidate_scoring_runs", "20261130_hk7457_candidate_scoring.py"),
+    ("public.strategy_registry_current", "20261130_hk7454_registry.py"),
     ("public.upbit_execution_pilot_events", "20261129_hk7372_upbit_pilot.py"),
     ("review.kis_live_p2_nxt_events", "20261129_hk7373_kis_live_p2_nxt.py"),
 )
@@ -110,8 +112,7 @@ async def test_every_candidate_read_runs_against_the_schema(db_session):
         await readers.read_ledger_fills(db_session, {key}, NOW)
         await readers.read_upbit_pilot(db_session, [1], NOW)
         await readers.read_nxt_pilot(db_session, [1], NOW)
-        if not await _absent(db_session, "public.strategy_registry_current"):
-            await readers.read_live_strategies(db_session, "us")
+        await readers.read_live_strategies(db_session, "us")
     finally:
         await db_session.rollback()
 

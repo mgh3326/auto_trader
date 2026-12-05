@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from sqlalchemy.exc import OperationalError
@@ -50,6 +51,7 @@ class FakeDb:
     async def execute(self, statement, params=None):
         for known, rows in self.answers.items():
             if statement is known:
+                rows = rows(params) if callable(rows) else rows
                 return SimpleNamespace(
                     mappings=lambda rows=rows: SimpleNamespace(all=lambda: rows)
                 )
@@ -188,6 +190,80 @@ async def test_a_reduce_plan_whose_target_was_touched_is_unfilled():
     assert item.touch_label == "touch, not a fill" and item.fill is None
     assert item.horizons == []
     assert item.not_run is not None
+
+
+def mock_leg(**changes):
+    row = {
+        "id": 71,
+        "strategy_id": "level_plan.level-plan-v2-rule-1",
+        "venue": "kis_mock",
+        "symbol": "123456",
+        "side": "buy",
+        "qty": Decimal(10),
+        "status": "accepted",
+        "opened_at": None,
+        "entry_price": None,
+        "broker_order_id": "0000012345",
+        "meta": {
+            "executor": "level_plan_mock",
+            "leg": "entry",
+            "plan_id": "812",
+            "recorded_at": fx.SENT.isoformat(),
+        },
+    }
+    row.update(changes)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_proven_ledger_fill_outranks_an_accepted_journal_leg():
+    stored = answers("buy", plan_row())
+    stored[readers._MOCK_LEGS] = [mock_leg()]
+    (item,) = (await section(FakeDb(stored, ledger=[fx.execution(10)])))["candidates"]
+    assert (item.outcome, item.evidence.ref) == ("filled", "mock_strategy_orders:71")
+    assert (item.fill.quantity, item.fill.price) == (Decimal(10), Decimal(10050))
+    assert item.timestamps.filled_at == fx.FILLED
+    assert [h.horizon for h in item.horizons] == ["15m", "1h", "close"]
+
+
+@pytest.mark.asyncio
+async def test_an_order_time_is_kept_but_no_return_is_measured_from_it():
+    ordered = fx.execution(10, filled_at=fx.SENT, filled_at_basis="broker_order_time")
+    db = FakeDb(answers("buy", plan_row(), [fx.child()]), ledger=[ordered])
+    (item,) = (await section(db))["candidates"]
+    assert item.outcome == "filled"
+    assert (item.timestamps.filled_at, item.timestamps.fill_time_basis) == (
+        fx.SENT,
+        "broker_order_time",
+    )
+    assert {(h.reason, h.return_pct) for h in item.horizons} == {
+        ("fill_time_unknown", None)
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_dated_candidate_page_keeps_its_runs_when_a_batch_id_is_sent():
+    stored = answers("buy", plan_row())
+    (planned,) = stored[readers._RUNS]
+    unplanned = {**planned, "id": UUID("22222222-2222-4222-8222-222222222222")}
+    stored[readers._RUNS] = lambda params: (
+        [planned, unplanned] if params["dated"] else [planned]
+    )
+    day = fx.DAY.date()
+    found = await report.candidate_section(
+        FakeDb(stored),
+        "kr",
+        Cohort([], {41}),
+        NOW,
+        start_date=day,
+        end_date=day,
+        run_id=None,
+        batch_id=41,
+        limit=1,
+        offset=1,
+    )
+    assert found["candidate_total"] == 2
+    assert [c.scoring_run_id for c in found["candidates"]] == [unplanned["id"]]
 
 
 class AttributeRow(dict):

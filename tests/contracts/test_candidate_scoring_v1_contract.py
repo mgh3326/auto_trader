@@ -999,7 +999,7 @@ def _filled_candidate(db):
             "side": "buy",
             "qty": Decimal(10),
             "status": "filled",
-            "opened_at": None,
+            "opened_at": day + timedelta(minutes=5, seconds=30),
             "entry_price": Decimal("100.5"),
             "broker_order_id": None,
             "meta": {

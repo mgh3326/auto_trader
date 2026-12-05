@@ -349,8 +349,9 @@ async def _fill_horizons(
     sources: dict[str, str],
 ) -> list:
     data = horizons.FillBars()
-    if fill.at is not None:
-        session = horizons.session_of(candidate.market, fill.at)
+    since = fill.measured_from
+    if since is not None:
+        session = horizons.session_of(candidate.market, since)
         if isinstance(session, horizons.Session):
             data = await _guarded(
                 db,
@@ -360,7 +361,7 @@ async def _fill_horizons(
                     db,
                     candidate.market,
                     candidate.symbol,
-                    start=horizons.ceil_minute(fill.at),
+                    start=horizons.ceil_minute(since),
                     end=session.end + timedelta(minutes=1),
                     cutoff_at=plan.batch_cutoff_at,
                     evaluated_at=now,
@@ -368,7 +369,7 @@ async def _fill_horizons(
                 horizons.FillBars(unavailable="bars_unavailable"),
             )
     return horizons.compute(
-        candidate.market, candidate.side, fill.block.price, fill.at, data, now
+        candidate.market, candidate.side, fill.block.price, since, data, now
     )
 
 
@@ -409,6 +410,10 @@ async def candidate_section(
             "candidate_sources": sources,
         }
 
+    # With a date filter the dates select the candidates, so a later page that
+    # also sends the report's ``batch_id`` reads the same runs.
+    dated = run_id is None and (start_date is not None or end_date is not None)
+
     async def load_runs():
         run_ids = await readers.read_batch_run_ids(
             db,
@@ -417,18 +422,13 @@ async def candidate_section(
             start_date=start_date,
             end_date=end_date,
             run_id=run_id,
-            batch_id=batch_id,
+            batch_id=None if dated else batch_id,
         )
         run_ids |= {
             str(row.scoring_run_id) for row in cohort.rows if row.scoring_run_id
         }
         if run_id is not None:
             run_ids.add(run_id)
-        dated = (
-            batch_id is None
-            and run_id is None
-            and (start_date is not None or end_date is not None)
-        )
         if not run_ids and not dated:
             return []
         return await readers.read_runs(

@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from app.services.candidate_outcomes import horizons
 from app.services.level_plans.outcomes import Minute
+from app.services.research_candles import session_segment
 
 #: 10:00 KST on 2026-12-01; the fill is 30 seconds into the 10:05 minute.
 OPEN = datetime(2026, 12, 1, 0, tzinfo=UTC)
@@ -134,3 +135,16 @@ def test_the_us_close_follows_an_early_close_session():
     assert horizons.session_of("kr", OPEN - timedelta(days=2)) == (
         "fill_outside_session"
     )
+
+
+def test_a_delayed_csat_session_is_measured_in_its_own_hours():
+    # 2026-11-19 trades 10:00-16:30 KST; the fill is at 15:45.
+    fill = datetime(2026, 11, 19, 6, 45, tzinfo=UTC)
+    session = horizons.session_of("kr", fill)
+    opens, closes = session_segment.krx_equity_window(
+        fill.date(), session_segment.KRX_REGULAR
+    )
+    assert closes == datetime(2026, 11, 19, 7, 30, tzinfo=UTC)
+    assert (session.end, session.auction_at) == (closes, closes)
+    assert session.continuous == ((opens, closes - timedelta(minutes=10)),)
+    assert horizons.KRX_CSAT_DAYS == session_segment._KRX_CSAT_DAYS

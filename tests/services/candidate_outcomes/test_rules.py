@@ -303,3 +303,34 @@ def test_a_p1_pilot_buy_is_read_from_its_journal():
     assert record.fill_time_basis == "broker_fill_time"
     (unresolved,) = records.upbit_pilot_records([(1, claim), (2, sent)])
     assert unresolved.sent and unresolved.unresolved and unresolved.filled_qty == 0
+
+
+def test_an_intent_without_a_submit_still_dates_the_decision():
+    issued = fx.e1({"child_id": None, "state": None, "requested_at": None})
+    verdict = fx.classify([fx.plan()], [issued])
+    found = rules.timestamps(fx.candidate(), verdict, None)
+    assert (found.decided_at, found.decision_basis) == (fx.ISSUED, "execution_intent")
+    assert found.order_sent_at is None
+
+
+def test_the_fill_block_shows_the_quantity_the_class_was_judged_against():
+    def attempt(ref, quantity, filled):
+        return records.OrderRecord(
+            source="execution_child_request",
+            ref=ref,
+            path="e1:kis_mock",
+            account_class="mock",
+            side="buy",
+            plan_id=812,
+            state="accepted",
+            sent=True,
+            terminal=True,
+            order_qty=Decimal(quantity),
+            filled_qty=Decimal(filled),
+            at=fx.SENT,
+        )
+
+    verdict = fx.classify([fx.plan()], [attempt("a", 10, 0), attempt("b", 4, 4)])
+    block = rules.fill_facts(fx.candidate(), verdict).block
+    assert verdict.outcome == "partially_filled"
+    assert (block.quantity, block.order_quantity) == (Decimal(4), Decimal(10))
