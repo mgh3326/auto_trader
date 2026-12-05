@@ -49,9 +49,9 @@ async def prepared_mock_send(
     if account == "kis_mock":
         prepared = _kis_mock(order, request_id)
     elif account == "kiwoom_mock":
-        prepared = _kiwoom_kr(order)
+        prepared = _kiwoom_kr(order, mock_ref)
     elif account == "kiwoom_mock_us":
-        prepared = _kiwoom_us(order)
+        prepared = _kiwoom_us(order, mock_ref)
     elif account == "alpaca_paper":
         prepared = _alpaca_paper(order, mock_ref, request_id)
     else:
@@ -203,8 +203,12 @@ async def _run_kiwoom(call: Callable[[], Awaitable[dict[str, Any]]]) -> MockResu
     return classify_kiwoom(response)
 
 
+def kiwoom_send_reason(mock_ref: str) -> str:
+    return f"order_request {mock_ref}"
+
+
 @asynccontextmanager
-async def _kiwoom_kr(order: PlanOrder) -> AsyncIterator[Send]:
+async def _kiwoom_kr(order: PlanOrder, mock_ref: str) -> AsyncIterator[Send]:
     from app.core.config import validate_kiwoom_mock_config
     from app.services.brokers.kiwoom.validation import normalize_krx_symbol
 
@@ -228,6 +232,7 @@ async def _kiwoom_kr(order: PlanOrder) -> AsyncIterator[Send]:
                 exchange=None,
                 dry_run=False,
                 strategy=order.strategy,
+                ledger_reason=kiwoom_send_reason(mock_ref),
             )
         )
 
@@ -235,7 +240,7 @@ async def _kiwoom_kr(order: PlanOrder) -> AsyncIterator[Send]:
 
 
 @asynccontextmanager
-async def _kiwoom_us(order: PlanOrder) -> AsyncIterator[Send]:
+async def _kiwoom_us(order: PlanOrder, mock_ref: str) -> AsyncIterator[Send]:
     from app.core.config import validate_kiwoom_mock_us_config
 
     missing = validate_kiwoom_mock_us_config()
@@ -255,6 +260,7 @@ async def _kiwoom_us(order: PlanOrder) -> AsyncIterator[Send]:
                 market="us",
                 dry_run=False,
                 strategy=order.strategy,
+                ledger_reason=kiwoom_send_reason(mock_ref),
             )
         )
 
@@ -294,18 +300,30 @@ async def _paper_clock_problem(service: Any) -> str | None:
 def _journal_opposition(rows: Sequence[Any], symbol: str) -> str | None:
     """Another strategy's open short, or a sell whose send is unresolved, of
     ``symbol`` in this account's journal (this path only ever buys)."""
-    from app.services.mock_strategy.us_symbol_change import open_quantity
-
-    short_state = open_quantity(
-        [row for row in rows if row.side in {"short", "cover"}], symbol
+    from app.services.mock_strategy.us_symbol_change import (
+        effective_symbol,
+        open_quantity,
     )
-    if isinstance(short_state, tuple):
-        return "opposite_open_short"
-    if short_state != "no_open_quantity":
-        return "opposite_short_unresolved"
+
+    episodes: dict[str, list[Any]] = {}
+    for row in rows:
+        if row.side in {"short", "cover"}:
+            episodes.setdefault(row.episode_id, []).append(row)
+    for episode in episodes.values():
+        # Covers can be sent under a new ticker while their journal rows
+        # retain the entry ticker. Count fills under the original episode.
+        mapped_symbols = {effective_symbol(row) for row in episode}
+        for entry_symbol in {row.symbol for row in episode if row.side == "short"}:
+            if symbol not in mapped_symbols:
+                continue
+            short_state = open_quantity(episode, entry_symbol)
+            if isinstance(short_state, tuple):
+                return "opposite_open_short"
+            if short_state != "no_open_quantity":
+                return "opposite_short_unresolved"
     if any(
-        row.symbol == symbol
-        and row.side == "sell"
+        row.side == "sell"
+        and effective_symbol(row) == symbol
         and row.status in {"sending", "uncertain"}
         for row in rows
     ):

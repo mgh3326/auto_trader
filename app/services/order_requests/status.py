@@ -62,22 +62,13 @@ async def _alpaca_evidence(
 async def _kis_evidence(
     db: AsyncSession,
     request: request_store.StoredRequest,
-    detail: Mapping[str, Any],
 ) -> tuple[list[dict[str, Any]], str | None]:
-    ledger_id = detail.get("ledger_id")
-    correlation_id = detail.get("correlation_id")
-    if isinstance(ledger_id, int):
-        match = KISMockOrderLedger.id == ledger_id
-    elif isinstance(correlation_id, str):
-        match = KISMockOrderLedger.correlation_id == correlation_id
-    else:
-        # No stored reference (a lost result): our send names itself.
-        match = KISMockOrderLedger.reason == mock_paths.kis_send_reason(
-            request.request_id, request.plan_id
-        )
+    reason = mock_paths.kis_send_reason(request.request_id, request.plan_id)
     rows = (
         await db.scalars(
-            select(KISMockOrderLedger).where(match).order_by(KISMockOrderLedger.id)
+            select(KISMockOrderLedger)
+            .where(KISMockOrderLedger.reason == reason)
+            .order_by(KISMockOrderLedger.id)
         )
     ).all()
     evidence = [
@@ -96,17 +87,24 @@ async def _kis_evidence(
 
 
 async def _kiwoom_evidence(
-    db: AsyncSession, account: str, detail: Mapping[str, Any]
+    db: AsyncSession, request: request_store.StoredRequest, detail: Mapping[str, Any]
 ) -> tuple[list[dict[str, Any]], str | None]:
     from app.services.kiwoom_mock_order_ledger_service import (
-        place_evidence_for_client_order_ids,
+        place_evidence_for_order_request,
     )
 
     client_order_id = detail.get("client_order_id")
     if not isinstance(client_order_id, str):
+        client_order_id = None
+    if client_order_id is None and request.mock_ref is None:
         return [], "no_stored_reference"
-    rows = await place_evidence_for_client_order_ids(
-        db, account_mode=_KIWOOM_ACCOUNTS[account], client_order_ids=[client_order_id]
+    rows = await place_evidence_for_order_request(
+        db,
+        account_mode=_KIWOOM_ACCOUNTS[request.account],
+        client_order_id=client_order_id,
+        reason=mock_paths.kiwoom_send_reason(request.mock_ref)
+        if request.mock_ref
+        else None,
     )
     evidence = [
         {
@@ -124,6 +122,29 @@ async def _kiwoom_evidence(
     return evidence, None if evidence else "no_ledger_row"
 
 
+async def _kis_evidence_request(
+    db: AsyncSession,
+    store: Any,
+    request: request_store.StoredRequest,
+    detail: Mapping[str, Any],
+) -> request_store.StoredRequest | None:
+    owner_id = detail.get("replayed_from")
+    key = detail.get(mock_paths.DUPLICATE_INTENT_KEY)
+    if not isinstance(owner_id, str):
+        if not isinstance(key, str):
+            return request
+        owner = await store.read_intent_owner(
+            db, account=request.account, intent_key=key
+        )
+        if owner is None:
+            return None
+        owner_id = owner.request_id
+    owner_request = await store.read_request(db, owner_id)
+    if owner_request is None or owner_request.account != request.account:
+        return None
+    return owner_request
+
+
 async def read_status(
     db: AsyncSession, request_id: str, *, store: Any = request_store
 ) -> dict[str, Any] | None:
@@ -138,9 +159,14 @@ async def read_status(
         if request.account == "alpaca_paper":
             evidence, reason = await _alpaca_evidence(db, request)
         elif request.account == "kis_mock":
-            evidence, reason = await _kis_evidence(db, request, detail)
+            source = await _kis_evidence_request(db, store, request, detail)
+            evidence, reason = (
+                ([], "no_stored_reference")
+                if source is None
+                else await _kis_evidence(db, source)
+            )
         else:
-            evidence, reason = await _kiwoom_evidence(db, request.account, detail)
+            evidence, reason = await _kiwoom_evidence(db, request, detail)
         state = "found" if evidence else "not_found"
     return {
         "request_id": request.request_id,

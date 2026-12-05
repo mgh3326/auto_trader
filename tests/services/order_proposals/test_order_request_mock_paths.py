@@ -199,6 +199,7 @@ async def test_kiwoom_mock_sends_once_with_plan_attribution(
 
     ((_, kwargs),) = place.calls
     assert kwargs["strategy"] == STRATEGY
+    assert kwargs["ledger_reason"] == f"order_request {REF}"
     assert (kwargs["dry_run"], kwargs["side"]) == (False, "buy")
     assert kwargs["price"] == price
     assert isinstance(kwargs["quantity"], int)

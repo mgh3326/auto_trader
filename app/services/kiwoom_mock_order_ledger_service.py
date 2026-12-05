@@ -282,11 +282,19 @@ async def place_outcomes_for_idempotency_keys(
     return list((await session.execute(stmt)).all())
 
 
-async def place_evidence_for_client_order_ids(
-    session: AsyncSession, *, account_mode: str, client_order_ids: list[str]
+async def place_evidence_for_order_request(
+    session: AsyncSession,
+    *,
+    account_mode: str,
+    client_order_id: str | None,
+    reason: str | None,
 ) -> list[Any]:
-    """Read-only (hk 8493): the place rows behind an order request leg."""
-    if not client_order_ids:
+    """Read the place row via a stored client ID or the ledger's request binding."""
+    if client_order_id is not None:
+        match = KiwoomMockOrderLedger.client_order_id == client_order_id
+    elif reason is not None:
+        match = KiwoomMockOrderLedger.reason == reason
+    else:
         return []
     stmt = (
         select(
@@ -302,7 +310,7 @@ async def place_evidence_for_client_order_ids(
             KiwoomMockOrderLedger.broker == "kiwoom",
             KiwoomMockOrderLedger.account_mode == account_mode,
             KiwoomMockOrderLedger.operation_kind == "place",
-            KiwoomMockOrderLedger.client_order_id.in_(client_order_ids),
+            match,
         )
         .order_by(KiwoomMockOrderLedger.id)
     )

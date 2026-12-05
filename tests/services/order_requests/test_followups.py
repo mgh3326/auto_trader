@@ -291,6 +291,31 @@ class _BookJournal(_Journal):
             "opposite_short_unresolved",
         ),
         ([_row("sell", "sending")], "opposite_open_order"),
+        (
+            [
+                _row("short", "filled", symbol="OLD", filled_qty="5"),
+                _row(
+                    "cover",
+                    "partially_filled",
+                    symbol="OLD",
+                    filled_qty="2",
+                    broker_terminal=True,
+                    symbol_change={"from": "OLD", "to": "AAPL"},
+                ),
+            ],
+            "opposite_open_short",
+        ),
+        (
+            [
+                _row(
+                    "sell",
+                    "uncertain",
+                    symbol="OLD",
+                    symbol_change={"from": "OLD", "to": "AAPL"},
+                )
+            ],
+            "opposite_open_order",
+        ),
     ],
 )
 async def test_an_open_short_or_unresolved_sell_refuses_before_any_send(
@@ -629,3 +654,99 @@ async def test_status_cli_reads_in_a_read_only_transaction(monkeypatch) -> None:
     assert await cli.read("req-00000001", sessions=sessions) is None
     assert statements[0] == "SET TRANSACTION READ ONLY"
     assert statements[-1] == "rollback"
+
+
+class _BoundLedgerDb(_LedgerDb):
+    """A row is visible only if the SELECT binds it to its owning request."""
+
+    def __init__(self, row, expected_reason):
+        super().__init__([row])
+        self.expected_reason = expected_reason
+
+    async def scalars(self, stmt):
+        return await self.execute(stmt)
+
+    async def execute(self, stmt):
+        sql = str(stmt)
+        self.statements.append(sql)
+        if (
+            ".reason =" in sql
+            and self.expected_reason in stmt.compile().params.values()
+        ):
+            return _Rows(self.rows)
+        if ".correlation_id =" in sql:
+            return _Rows(self.rows)
+        return _Rows([])
+
+
+def _kis_row():
+    return SimpleNamespace(
+        id=41,
+        correlation_id="same-day-key",
+        status="accepted",
+        lifecycle_state="accepted",
+        order_no="0000123",
+        quantity=Decimal("10"),
+    )
+
+
+async def test_status_does_not_bind_a_kis_order_by_shared_correlation(broker_traps):
+    store = await _stored("kis_mock", "uncertain", {"correlation_id": "same-day-key"})
+    db = _BoundLedgerDb(_kis_row(), "order_request unrelated plan 1")
+
+    found = await _status_module().read_status(db, "req-00000001", store=store)
+
+    assert found["evidence"] == []
+    assert broker_traps == []
+
+
+@pytest.mark.parametrize("replayed", [False, True])
+async def test_status_uses_the_kis_reservation_owner_reason(broker_traps, replayed):
+    from dataclasses import replace
+
+    detail = {"duplicate_intent_key": "day-key"}
+    if replayed:
+        detail.update(replayed_from="owner-0000001", correlation_id="same-day-key")
+    store = await _stored("kis_mock", "uncertain", detail)
+    duplicate = store.requests["req-00000001"]
+    await store.insert_request(
+        None, replace(duplicate, request_id="owner-0000001", plan_id=101)
+    )
+    await store.insert_result(
+        None,
+        request_id="owner-0000001",
+        kind="mock_send",
+        outcome="accepted",
+        detail={"reserved_intent_key": "day-key"},
+    )
+    db = _BoundLedgerDb(_kis_row(), "order_request owner-0000001 plan 101")
+
+    found = await _status_module().read_status(db, "req-00000001", store=store)
+
+    assert found["evidence"][0]["ledger_id"] == 41
+    assert ".reason =" in db.statements[-1]
+    assert broker_traps == []
+
+
+@pytest.mark.parametrize("account", ["kiwoom_mock", "kiwoom_mock_us"])
+async def test_status_finds_kiwoom_place_evidence_without_a_result(
+    broker_traps, account
+):
+    store = await _stored(account, None, {})
+    row = SimpleNamespace(
+        id=19,
+        client_order_id="kwoomm-1",
+        status="accepted",
+        lifecycle_state="accepted",
+        broker_order_id="000012",
+        filled_qty=Decimal("0"),
+        trading_day="20261207",
+    )
+    db = _BoundLedgerDb(row, f"order_request {REF}")
+
+    found = await _status_module().read_status(db, "req-00000001", store=store)
+
+    assert found["outcome"] == "unresolved"
+    assert found["evidence"][0]["ledger_id"] == 19
+    assert store.writes == [("request", "req-00000001")]
+    assert broker_traps == []
