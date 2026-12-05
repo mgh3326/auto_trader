@@ -241,6 +241,93 @@ class KisMockCashReader:
         return CashRead(orderable_krw=parse_orderable_cash(raw), read_at=self._clock())
 
 
+async def _upbit_account_rows(
+    fetch: Callable[[], Awaitable[Any]] | None,
+) -> list[dict[str, Any]]:
+    if fetch is None:
+        from app.services.brokers.upbit.client import fetch_my_coins
+
+        fetch = fetch_my_coins
+    rows = await fetch()
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("currency"), str)
+        for row in rows
+    ):
+        raise ValueError("unreadable Upbit accounts")
+    return rows
+
+
+def _upbit_balance(value: Any) -> Decimal:
+    if value is None or isinstance(value, (bool, float)):
+        raise ValueError("unreadable Upbit balance")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("unreadable Upbit balance") from exc
+    if not number.is_finite() or number < 0 or number > Decimal("9000000000000000000"):
+        raise ValueError("invalid Upbit balance")
+    if number != number.quantize(Decimal("0.00000001")):
+        raise ValueError("unrepresentable Upbit balance")
+    return number
+
+
+class UpbitCashReader:
+    """Read the raw KRW orderable balance, never a missing-as-zero summary."""
+
+    def __init__(
+        self,
+        *,
+        fetch: Callable[[], Awaitable[Any]] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._fetch = fetch
+        self._clock = clock
+
+    async def read(self) -> CashRead:
+        try:
+            rows = await _upbit_account_rows(self._fetch)
+        except Exception as exc:  # noqa: BLE001 - failed read is unknown
+            raise CashUnknown("cash_read_failed") from exc
+        krw = [row for row in rows if row["currency"] == "KRW"]
+        if not krw:
+            raise CashUnknown("cash_field_missing")
+        if len(krw) != 1:
+            raise CashUnknown("cash_value_invalid")
+        try:
+            balance = _upbit_balance(krw[0].get("balance"))
+        except (ValueError, InvalidOperation) as exc:
+            raise CashUnknown("cash_value_invalid") from exc
+        return CashRead(orderable_krw=int(balance), read_at=self._clock())
+
+
+class UpbitPositionReader:
+    """Read total and broker-orderable coin quantity from the configured account."""
+
+    def __init__(self, *, fetch: Callable[[], Awaitable[Any]] | None = None) -> None:
+        self._fetch = fetch
+
+    async def __call__(
+        self, symbol: str, position: Any = None, sellable: Any = None
+    ) -> tuple[Decimal, Decimal]:
+        del position, sellable  # Caller assertions do not prove broker holdings.
+        try:
+            rows = await _upbit_account_rows(self._fetch)
+            currency = symbol.removeprefix("KRW-")
+            matches = [row for row in rows if row["currency"] == currency]
+            if not matches:
+                return Decimal(0), Decimal(0)
+            if len(matches) != 1:
+                raise ValueError("ambiguous Upbit balance")
+            available = _upbit_balance(matches[0].get("balance"))
+            locked = _upbit_balance(matches[0].get("locked"))
+            total = available + locked
+            if total > Decimal("1000000000"):
+                raise ValueError("invalid Upbit position")
+            return total, available
+        except Exception as exc:  # noqa: BLE001 - unknown is not sellable
+            raise LevelPlanRefused("sellable_unproven") from exc
+
+
 def _whole_shares(raw: object) -> int:
     value = Decimal(str(raw))
     if not value.is_finite() or value < 0 or value != value.to_integral_value():

@@ -16,6 +16,12 @@ from app.models.execution_intent import (
 )
 from app.schemas.execution_intent import UpbitLevelPlanIntentV3, contract_digest
 from app.services.execution_intent_gateway import level_plan_source, live_authority
+from app.services.execution_intent_gateway.level_plan_funding import CashUnknown
+from app.services.execution_intent_gateway.level_plan_funding_io import (
+    UpbitCashReader,
+    UpbitPositionReader,
+)
+from app.services.execution_intent_gateway.level_plan_issuer import LevelPlanRefused
 from app.services.execution_intent_gateway.plan_binding import (
     snapshot_of_upbit_level_plan,
 )
@@ -357,3 +363,49 @@ async def test_upbit_plan_storage_writes_decimal_shape_after_registry_and_versio
     assert values["max_quantity"] is None
     assert values["plan_account_ref"] == intent.level_plan.account_ref
     assert calls[0] == "strategy" and calls[-1] == "commit"
+
+
+@pytest.mark.asyncio
+async def test_upbit_cash_reads_raw_orderable_balance_and_rounds_down():
+    async def fetch():
+        return [{"currency": "KRW", "balance": "1000000.99", "locked": "3"}]
+
+    assert (await UpbitCashReader(fetch=fetch).read()).orderable_krw == 1_000_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"currency": "KRW"}],
+        [{"currency": "KRW", "balance": "NaN"}],
+        [{"currency": "KRW", "balance": True}],
+        [{"currency": "KRW", "balance": "1"}, {"currency": "KRW", "balance": "2"}],
+    ],
+)
+async def test_upbit_cash_unknown_never_becomes_zero(rows):
+    async def fetch():
+        return rows
+
+    with pytest.raises(CashUnknown):
+        await UpbitCashReader(fetch=fetch).read()
+
+
+@pytest.mark.asyncio
+async def test_upbit_reduce_uses_broker_orderable_quantity_not_caller_assertions():
+    async def fetch():
+        return [{"currency": "BTC", "balance": "0.0075", "locked": "0.0025"}]
+
+    position, sellable = await UpbitPositionReader(fetch=fetch)("KRW-BTC", 50, 50)
+    assert str(position) == "0.0100"
+    assert str(sellable) == "0.0075"
+
+
+@pytest.mark.asyncio
+async def test_upbit_reduce_refuses_unreadable_broker_quantity():
+    async def fetch():
+        return [{"currency": "BTC", "balance": "0.01", "locked": None}]
+
+    with pytest.raises(LevelPlanRefused, match="sellable_unproven"):
+        await UpbitPositionReader(fetch=fetch)("KRW-BTC")
