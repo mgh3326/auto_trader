@@ -1,6 +1,6 @@
 """hk 8494: a plan whose computation raised is recorded as ``plan_computation_failed``.
 
-Revision ID: 20261205_hk8494_plan_failed_reason
+Revision ID: hk8494_plan_failed
 Revises: 20261205_hk8471_order_requests
 
 One symbol's plan computation that raises must not abort its market batch. The
@@ -16,13 +16,15 @@ Downgrade refuses while any row carries the new code, because the older CHECK
 would reject it and the row is the only record of why that symbol had no plan.
 """
 
+# expand-contract: contract-step 8494
+
 from __future__ import annotations
 
 from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "20261205_hk8494_plan_failed_reason"
+revision: str = "hk8494_plan_failed"
 down_revision: str | Sequence[str] | None = "20261205_hk8471_order_requests"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
