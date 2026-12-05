@@ -14,6 +14,14 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.account_value.report import account_total
+from app.services.candidate_scoring.add_on_account import (
+    WEIGHT_CAP_SOURCE,
+    AccountState,
+    BuyPlan,
+    LossCut,
+    StoredBook,
+    build_add_on_plan,
+)
 from app.services.candidate_scoring.add_on_budget import (
     AccountCash,
     EntryLevels,
@@ -62,6 +70,8 @@ class AccountHoldings:
     complete: bool
     holdings: Mapping[str, Mapping[str, Any]]
     identity: str | None = None
+    cash: Mapping[str, Any] = field(default_factory=dict)
+    reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +97,12 @@ class AddOnInputs:
     loss_budgets: dict[str, Fraction] = field(default_factory=dict)
     # A missing account means unknown coverage. An empty mapping proves no orders.
     open_orders: dict[str, dict[str, OpenOrderExposure]] = field(default_factory=dict)
+    # hk 8467, Upbit only: inputs of the stored add-on account labels.
+    buy_plans: dict[str, BuyPlan] = field(default_factory=dict)
+    plan_stops: dict[str, dict[str, Decimal]] = field(default_factory=dict)
+    weight_cap_pct: Decimal | None = None
+    books: dict[str, StoredBook] = field(default_factory=dict)
+    loss_cuts: dict[str, LossCut] = field(default_factory=dict)
 
 
 _PLAN = text(f"""
@@ -104,7 +120,8 @@ _PLAN = text(f"""
 
 _BUY_ZONE = text(f"""
     SELECT DISTINCT ON (p.symbol) p.symbol, p.price_lower, p.price_upper,
-           p.stop_price, p.invalidation_price, p.valid_until, p.state, p.price_method
+           p.stop_price, p.invalidation_price, p.valid_until, p.state, p.price_method,
+           p.quantity
     FROM public.level_plans p
     JOIN public.level_plan_batches b ON b.id = p.batch_id AND b.market = p.market
     WHERE p.market = :market AND p.symbol IN :symbols AND p.side = 'buy'
@@ -125,6 +142,32 @@ _ACCOUNT_VALUES = text("""
                THEN pg_xact_commit_timestamp(xmin) < :cutoff ELSE false END
     ORDER BY account, observed_at DESC, id DESC
 """).bindparams(bindparam("accounts", expanding=True))
+
+# Upbit only. The same 30-second stored-book window early detection uses.
+_BOOK_MAX_AGE = timedelta(seconds=30)
+
+_UPBIT_BOOKS = text("""
+    SELECT DISTINCT ON (r.market) r.market AS symbol, r.executable, r.reasons,
+           r.best_bid, r.book_received_at
+    FROM public.upbit_exec_candidate_rows r
+    JOIN public.upbit_exec_candidate_snapshots s ON s.id = r.snapshot_id
+    WHERE r.market IN :symbols
+      AND r.book_received_at >= :floor AND r.book_received_at < :cutoff
+      AND s.observed_at < :cutoff AND s.created_at < :cutoff
+      AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+               THEN pg_xact_commit_timestamp(r.xmin) < :cutoff ELSE false END
+    ORDER BY r.market, r.book_received_at DESC, r.snapshot_id DESC
+""").bindparams(bindparam("symbols", expanding=True))
+
+_UPBIT_LOSS_CUTS = text("""
+    SELECT DISTINCT ON (symbol) symbol, mode, session, stop_price, evaluated_at
+    FROM review.mechanical_loss_cut_decisions
+    WHERE account_mode = 'upbit' AND market = 'crypto' AND symbol IN :symbols
+      AND evaluated_at < :cutoff AND created_at < :cutoff
+      AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+               THEN pg_xact_commit_timestamp(xmin) < :cutoff ELSE false END
+    ORDER BY symbol, session DESC, evaluated_at DESC, id DESC
+""").bindparams(bindparam("symbols", expanding=True))
 
 _SECTOR = {
     market: text(f"""
@@ -174,6 +217,8 @@ async def load_add_on_evidence(
             else []
         )
         stop = max(levels, default=None)
+        if market == "upbit" and stop is not None:
+            inputs.plan_stops.setdefault(symbol, {})["level_plan_reduce"] = stop
         reason: AddOnReason | None = None
         if price is None:
             reason = "price_stale" if symbol in latest else "price_missing"
@@ -209,6 +254,14 @@ async def load_add_on_evidence(
         support = positive(zone["price_lower"])
         stop = positive(zone["stop_price"])
         invalidation = positive(zone["invalidation_price"])
+        if market == "upbit":
+            inputs.buy_plans[zone["symbol"]] = BuyPlan(
+                first, positive(zone.get("quantity")), invalidation
+            )
+            bounds = [level for level in (stop, invalidation) if level is not None]
+            if bounds:
+                stops = inputs.plan_stops.setdefault(zone["symbol"], {})
+                stops["level_plan_buy"] = max(bounds)
         if stop is None or invalidation is None:
             inputs.stop_missing.add(zone["symbol"])
             continue
@@ -223,7 +276,74 @@ async def load_add_on_evidence(
         elif first is not None and support is not None and boundary < support <= first:
             inputs.levels[symbol] = EntryLevels(first, support, boundary)
 
+    if market == "upbit":
+        cap = policy.thresholds.get(WEIGHT_CAP_SOURCE)
+        inputs.weight_cap_pct = positive(cap.value) if cap else None
+        await _load_upbit_signals(db, cutoff, held, inputs)
     await _load_sizing_limits(db, market, cutoff, held, inputs, policy)
+
+
+async def _load_upbit_signals(
+    db: AsyncSession, cutoff: datetime, held: set[str], inputs: AddOnInputs
+) -> None:
+    """Stored books and recorded loss-cut decisions. No fill of any kind is read."""
+    params = {"symbols": sorted(held), "cutoff": cutoff}
+    books = await db.execute(_UPBIT_BOOKS, {**params, "floor": cutoff - _BOOK_MAX_AGE})
+    for row in books.mappings():
+        inputs.books[row["symbol"]] = StoredBook(
+            bool(row["executable"]),
+            tuple(row["reasons"]),
+            positive(row["best_bid"]),
+            row["book_received_at"],
+        )
+    for row in (await db.execute(_UPBIT_LOSS_CUTS, params)).mappings():
+        inputs.loss_cuts[row["symbol"]] = LossCut(
+            row["mode"], row["session"], row["stop_price"], row["evaluated_at"]
+        )
+
+
+def attach_add_on_plans(
+    buy: Sequence[dict[str, Any]],
+    sell: Sequence[Mapping[str, Any]],
+    inputs: AddOnInputs,
+    cutoff: datetime,
+) -> None:
+    """Store each Upbit add-on row's account effect, conflict and status (hk 8467)."""
+    marks = {
+        symbol: positive(evidence["close"])
+        for symbol, evidence in inputs.evidence.items()
+    }
+    sells = {row["symbol"]: row for row in sell}
+    for row in buy:
+        if row.get("row_kind") != "add_on":
+            continue
+        symbol = row["symbol"]
+        accounts = {}
+        for ref in row["add_on_evidence"]["post_add_concentration"]:
+            account = inputs.accounts[ref]
+            accounts[ref] = AccountState(
+                account.observed_at,
+                {
+                    key: Decimal(str(holding["quantity"]))
+                    for key, holding in account.holdings.items()
+                },
+                account.cash,
+                account.reasons,
+            )
+        row["add_on_plan"] = build_add_on_plan(
+            symbol,
+            cutoff,
+            add_row=row,
+            sell_row=sells.get(symbol),
+            mark=Decimal(row["add_on_evidence"]["close"]),
+            marks=marks,
+            accounts=accounts,
+            plan=inputs.buy_plans.get(symbol),
+            stop_levels=inputs.plan_stops.get(symbol, {}),
+            cap_pct=inputs.weight_cap_pct,
+            book=inputs.books.get(symbol),
+            loss_cut=inputs.loss_cuts.get(symbol),
+        )
 
 
 async def _load_sizing_limits(
