@@ -2246,18 +2246,18 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   `latest` 는 매핑된 점수 시장의 **컷오프가 6시간 이내**인 최신 회차만 쓰고, 없으면 기존
   워치리스트·스크리너 후보로 그대로 폴백한다(사유 `no_recent_scoring_run`; 명시 RUN_ID 는
   `scoring_run_not_found`/`scoring_run_market_mismatch`). 매수 규칙(`level-plan-v1`)은 바뀌지 않는다. 매도 보드(보유) 종목은
-  hk 8024 부터 매수 구간을 받지 않고 보유 종목 전용 규칙(아래 「보유 종목의 감축·보류 행」)을 받는다. 계획 행의 `inputs` 에
+  hk 8024의 보유 종목 전용 규칙을 받는다(hk 8497 예외는 아래 「보유 종목의 감축·보류 행」 참조). 계획 행의 `inputs` 에
   `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score` 가 실리고(회차에서 온 종목만),
   배치 `params.scoring_run_id` 가 그 회차를 가리킨다. 이 키들은 읽기 API 의 `derived_level_plan`
   연결의 정본이다.
 - **점수 회차의 매수 제외와 보유 읽기 상태 (hk 8005)**: 회차가 매수 보드에서 순위를 주지 않은 행
   (`rank` 없음: 시장 위험·자산군 제외·필수 요인 누락·준비도 미달)의 종목은 **어느 경로로 들어와도
-  매수 계획을 만들지 않는다.** 워치리스트가 강제로 넣은 종목이 이런 행이고 매도 보드에 없으면 계획
+  매수 계획을 만들지 않는다.** 아래 hk 8497의 Upbit 운영자 선언은 예외다. 워치리스트가 강제로 넣은 종목이 이런 행이고 매도 보드에 없으면 계획
   행은 `watch`, `reason_code="scoring_run_excluded"`, `reason_detail` = 회차가 저장한 이유
   (`exclusion_reason`, 없으면 `score_unavailable_reason`, 둘 다 없으면 `not_ranked`: `market_risk`·
   `stable_list`·`required_factor_missing:<요인>` 등)이고 가격·수량 필드는 비어 있다. 워치리스트에도
   없는 제외 행은 전과 같이 후보가 아니며 행도 없다. 🔴 같은 종목이 매도 보드(보유)에도 있으면
-  감축 결정은 매수 제외와 별개이므로 기존대로 매도 보드 행으로 계획이 만들어진다. 이때 매수 제외는
+  감축 결정은 매수 제외와 별개이므로 기존대로 매도 보드 행으로 계획이 만들어진다(hk 8497 예외는 아래 참조). 이때 매수 제외는
   계획 행의 `inputs.scoring_buy_exclusion = {scoring_run_id, reason, outcome}` 에만 기록되고
   (`outcome` = 계획이 막힌 `watch`, 보유라 계획이 유지된 `reduce`) 계획 필드는 바뀌지 않는다.
   새 닫힌 코드 `scoring_run_excluded` 는 `RATIONALE_CODES`·`WATCH_REASONS` 에 더해졌고 마이그레이션
@@ -2360,7 +2360,7 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 **장기 판단** — 단기 목표 도달은 단기 감축 행의 `target` 다리 기록일 뿐 장기 판단에 들어가지 않는다. `judge_long_horizon(thesis_state, as_of)`만 장기 `judgement`를 정한다:
 `intact`·`unreviewed` → `hold`, `weakened` → `reduce`, `broken` → `exit`; `next_review_date`는 14·7·7·1일 뒤. `hold`는 주문이 없으므로 `state=watch`, `reason_code=long_horizon_hold`로 저장한다(`v2_order_fields`).
 
-🔴 **보유 종목의 감축·보류 행은 hk 8024 가 쓴다** — 아래 「보유 종목의 감축·보류 행」. 매도 보드 종목이 매수 구간 숫자를 가진 `buy` 행을 받던 hk 7906 동작은 끝났다.
+🔴 **보유 종목의 감축·보류 행은 hk 8024 가 쓴다** — 아래 「보유 종목의 감축·보류 행」. 매도 보드의 Upbit 종목은 아래 hk 8497의 운영자 선언이 있을 때 매수 행을 받을 수 있다.
 비교(눌림목 대 돌파)는 첫 루프 뒤다.
 
 테스트: `tests/services/level_plans/test_trigger_rules.py`(트리거·가격 표, 오래됨·다른 세션·다른 거래소 거부, 보호 하한, 장기 hold), `test_v2.py`(저장 사상·읽기 모양·v1 골든·매도 보드 사상), `test_versioning.py`(버전 규칙, 가짜 세션), `test_migration_v2_rule_shape.py`.
@@ -2372,6 +2372,15 @@ E1 의도 발급(hk 8004), Fillwire 감시(hk 7465), 회고(hk 7963/7995)가 이
 주차 종목 제외)에 오른 종목은 매수 후보가 아니라 보유 포지션이다. 생산자(`producer._assemble`)는 이 종목을 `build_plan`(매수 구간) 대신 순수 규칙
 `app/services/level_plans/held.py::plan_held` 에 넘기고, 종목마다 배치당 정확히 한 행을 얻는다 — 감축 행과 보류 행을 **함께** 내지 않는다.
 같은 종목이 매수 보드에도 순위가 있으면 매수 행이 이긴다(기존 규칙, `scoring.select`). 🔴 매도 보드 행은 순위가 없는 경우가 보통이라 순위로 걸러지지 않는다.
+
+**Upbit 운영자 선언 추가매수 (hk 8497)** — 보유 수량이 양수로 확인된 Upbit 종목의 현재 운영자 워치리스트가
+`allowed_side='buy'`이면 기존 `level-plan-v1` 매수 규칙에 넘긴다. 점수 회차 빌드는 회차가 입증한 보유 스냅샷을 사용하고,
+스크리너 빌드는 컷오프 기준 최신의 완전하고 유효한 보유 스냅샷을 사용한다. 워치리스트 예산이 한 회차 예산이며,
+가격·수량·실전 적격성은 기존 매수 규칙을 따른다. 규칙이 `watch`를 반환하면 그대로 저장한다.
+점수 회차의 매수 제외는 이 선언에 한해 매수를 막지 않으며 `inputs.accumulation = {declared_by: "operator_watchlist", scoring_buy_exclusion: <사유 또는 null>}`에
+남긴다. 기존 `inputs.scoring_buy_exclusion`의 `outcome`은 이 경우 활성 행이면 `buy`, 감시 행이면 `watch`다.
+`operator_accumulation` 근거 코드는 `20261205_hk8497_accumulation`이 rationale CHECK에 추가하며, 마이그레이션을 코드보다 먼저 적용한다.
+`both`·`sell`·미등록 종목과 다른 시장에는 각각 기존 규칙이 적용된다.
 
 **세 가지 행**
 
