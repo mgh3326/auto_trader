@@ -22,11 +22,11 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import func, select, text, update
@@ -96,6 +96,9 @@ from app.services.strategy_sleeves.store import (
 )
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from app.services.execution_intent_gateway.plan_binding import PlanGuard
 
 ZERO = Decimal("0")
 #: Who opened a handoff the gateway opened on a refused sell.
@@ -247,9 +250,11 @@ class UpbitGatewayStore:
         session_factory: Callable[[], AsyncSession],
         *,
         mark_fn: MarkFn = latest_close_marks,
+        plan_guard: PlanGuard | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._mark_fn = mark_fn
+        self._plan_guard = plan_guard
 
     # ------------------------------------------------------------------ reads
 
@@ -722,6 +727,7 @@ class UpbitGatewayStore:
         request_digest: str,
         decide: UpbitDecide,
         now_fn: Callable[[], datetime],
+        before_decide: Callable[[], Awaitable[None]] | None = None,
     ) -> UpbitReservation:
         key = request.idempotency_key
         async with self._session_factory() as session:
@@ -760,6 +766,29 @@ class UpbitGatewayStore:
                 await session.rollback()
                 return _replay_or_conflict(existing, request_digest)
 
+            plan_refusal = None
+            if intent.schema_version == 3:
+                if self._plan_guard is None:
+                    await session.rollback()
+                    return UpbitReservation(
+                        refusal_without_row=Refusal.PLAN_GUARD_UNAVAILABLE
+                    )
+                try:
+                    plan_refusal = await self._plan_guard.at_reservation(
+                        session, intent, request.action
+                    )
+                except Exception as exc:  # noqa: BLE001 - unreadable authority refuses
+                    logger.error(
+                        "upbit plan reservation failed: error_class=%s",
+                        type(exc).__name__,
+                    )
+                    await session.rollback()
+                    return UpbitReservation(
+                        refusal_without_row=Refusal.STRATEGY_UNAVAILABLE
+                    )
+                if plan_refusal is None and before_decide is not None:
+                    await before_decide()
+
             rows = await session.scalars(
                 select(ExecutionChildRequest)
                 .where(ExecutionChildRequest.intent_id == request.intent_id)
@@ -770,7 +799,11 @@ class UpbitGatewayStore:
             # expired authorization pass on a stale time.
             now = now_fn()
             facts = await self._load_facts(session, intent, now=now)
-            decision = decide(intent, children, facts)
+            decision = (
+                UpbitDecision(refusal=plan_refusal)
+                if plan_refusal is not None
+                else decide(intent, children, facts)
+            )
             if not decision.journal:
                 await session.rollback()
                 return UpbitReservation(

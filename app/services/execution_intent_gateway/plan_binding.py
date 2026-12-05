@@ -293,6 +293,20 @@ class SqlPlanFacts:
                     .order_by(ExecutionChildRequest.id)
                 )
             ]
+            if intent.account == "upbit_live":
+                from app.services.execution_intent_gateway.level_plan_source import (
+                    upbit_settled_in_session,
+                )
+
+                submits = [
+                    child
+                    for child in children
+                    if child.action == "submit" and child.state not in NEVER_SENT_STATES
+                ]
+                settled = await upbit_settled_in_session(session, submits)
+                if any(child.idempotency_key not in settled for child in submits):
+                    return True
+                continue
             if intent.account == "kis_live":
                 from app.services.execution_intent_gateway.kis_live_final_fill import (
                     live_intent_unsettled,
@@ -364,6 +378,29 @@ class SqlPlanGuard:
     async def at_reservation(
         self, session: AsyncSession, intent: IntentSnapshot, action: str
     ) -> Refusal | None:
+        if intent.account == "upbit_live":
+            if intent.level_plan_id is None:
+                return Refusal.STRATEGY_UNAVAILABLE
+            refusal = await decide_under_lock(session, self._facts, intent, action)
+            if refusal is not None:
+                return refusal
+            from app.services.execution_intent_gateway.live_authority import (
+                SqlStrategyReader,
+                check_live_strategy,
+            )
+
+            try:
+                live = await check_live_strategy(
+                    SqlStrategyReader(session), strategy=intent.strategy, market="upbit"
+                )
+            except Exception as exc:  # noqa: BLE001 - unreadable is not approval
+                logger.error(
+                    "strategy check failed: error_class=%s", type(exc).__name__
+                )
+                return Refusal.STRATEGY_UNAVAILABLE
+            if not live:
+                return Refusal.STRATEGY_NOT_LIVE
+            return None
         refusal = await decide_under_lock(session, self._facts, intent, action)
         live_market = {"kis_live": "kr", "toss_live": "us"}.get(intent.account)
         if refusal is not None or action == "cancel" or live_market is None:
@@ -391,7 +428,10 @@ class SqlPlanGuard:
         self, intent: IntentSnapshot, action: str
     ) -> AsyncIterator[Refusal | None]:
         async with self._session_factory() as session:
-            if intent.account in ("kis_live", "toss_live") and action == "submit":
+            if (
+                intent.account in ("kis_live", "toss_live", "upbit_live")
+                and action == "submit"
+            ):
                 from app.services.execution_intent_gateway.live_authority import (
                     arm_transaction_timeouts,
                 )

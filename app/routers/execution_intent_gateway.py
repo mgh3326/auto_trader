@@ -162,7 +162,9 @@ router = APIRouter(
 
 
 def get_upbit_store() -> UpbitGatewayStore:
-    return UpbitGatewayStore(AsyncSessionLocal)
+    return UpbitGatewayStore(
+        AsyncSessionLocal, plan_guard=SqlPlanGuard(AsyncSessionLocal)
+    )
 
 
 def get_upbit_path() -> UpbitGatewayPath:
@@ -182,9 +184,12 @@ def get_upbit_path() -> UpbitGatewayPath:
             environment=os.environ,
             clock=lambda: datetime.now(UTC),
             account_ref=configured_upbit_account_ref,
+            session_factory=AsyncSessionLocal,
+            plan_guard=SqlPlanGuard(AsyncSessionLocal),
         ),
         avg_price_reader=upbit_avg_buy_price,
         cooldown_reader=upbit_cooldown_active,
+        account_ref=configured_upbit_account_ref,
     )
 
 

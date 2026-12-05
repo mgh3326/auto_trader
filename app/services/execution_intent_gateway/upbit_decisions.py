@@ -42,6 +42,7 @@ from app.services.execution_intent_gateway.decisions import (
     Refusal,
 )
 from app.services.kis_mock_runner.control import KillMode
+from app.services.kis_mock_runner.envelope import LOCKED_ENVELOPE
 from app.services.strategy_sleeves.book import SleeveBook
 from app.services.strategy_sleeves.gate import (
     SleeveVersionView,
@@ -150,6 +151,7 @@ class AccountReads:
     live_enabled: bool
     avg_buy_price: Decimal | None = None
     cooldown_active: bool = False
+    account_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -614,7 +616,7 @@ def decide_upbit_child(
     reads: AccountReads,
 ) -> UpbitDecision:
     """Refuse or allow one new child of an ``upbit_live`` intent."""
-    if intent.account not in UPBIT_ACCOUNTS or intent.schema_version != 2:
+    if intent.account not in UPBIT_ACCOUNTS or intent.schema_version not in (2, 3):
         return _no_row(Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
     shape = shape_refusal(request)
     if shape is not None:
@@ -623,6 +625,8 @@ def decide_upbit_child(
     # function at all, a cancel included. Like the env gate it leaves no row.
     if intent.execution_mode == "live" and not reads.live_enabled:
         return _no_row(Refusal.UPBIT_LIVE_DISABLED)
+    if intent.schema_version == 3:
+        return _decide_upbit_plan_child(request, intent, children, facts, reads)
     if isinstance(request, CancelChild):
         return _decide_cancel(request, children)
     if not isinstance(request, UpbitSubmitChild):  # narrowed by shape_refusal
@@ -682,6 +686,60 @@ def decide_upbit_child(
             return UpbitDecision(refusal=refusal)
     loss_sell = _loss_sell_decision(intent, limit_price_krw=price, reads=reads)
     return loss_sell if loss_sell is not None else UpbitDecision()
+
+
+def _decide_upbit_plan_child(
+    request: AnyChild,
+    intent: IntentSnapshot,
+    children: Sequence[ChildSnapshot],
+    facts: UpbitFacts,
+    reads: AccountReads,
+) -> UpbitDecision:
+    """The v3 plan's own safety checks; authority is checked under the plan lock."""
+    if (
+        intent.execution_mode != "live"
+        or intent.level_plan_id is None
+        or intent.plan_venue != "UPBIT"
+        or intent.plan_session != "crypto_24h"
+    ):
+        return _no_row(Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
+    if not intent.plan_account_ref or intent.plan_account_ref != reads.account_ref:
+        return UpbitDecision(refusal=Refusal.ACCOUNT_MISMATCH)
+    if reads.kill_mode is not KillMode.ACTIVE:
+        return UpbitDecision(refusal=Refusal.SUBMISSIONS_KILLED)
+    if isinstance(request, CancelChild):
+        return _decide_cancel(request, children)
+    if not isinstance(request, UpbitSubmitChild):
+        return _no_row(Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
+    if facts.now >= intent.expires_at:
+        return UpbitDecision(refusal=Refusal.AUTHORIZATION_EXPIRED)
+    quantity = Decimal(request.quantity_decimal)
+    price = request.limit_price_krw
+    refusal = _tick_refusal(price)
+    if refusal is not None:
+        return UpbitDecision(refusal=refusal)
+    if not _price_within_bound(intent, price):
+        return UpbitDecision(refusal=Refusal.PRICE_OUTSIDE_BOUND)
+    notional = child_notional(quantity, price)
+    if notional > LOCKED_ENVELOPE.max_single_notional_krw:
+        return UpbitDecision(refusal=Refusal.LOCKED_ENVELOPE_CAP_EXCEEDED)
+    sent_quantity, sent_notional = sent_exposure(children)
+    total_notional = sent_notional + notional
+    refusal = _caps_refusal(
+        intent, total_quantity=sent_quantity + quantity, total_notional=total_notional
+    )
+    if refusal is not None:
+        return UpbitDecision(refusal=refusal)
+    if total_notional > intent.max_notional_krw:
+        return UpbitDecision(refusal=Refusal.NOTIONAL_CAP_EXCEEDED)
+    if intent.side == "buy":
+        return UpbitDecision(
+            refusal=Refusal.COOLDOWN_ACTIVE if reads.cooldown_active else None
+        )
+    loss_sell = _loss_sell_decision(intent, limit_price_krw=price, reads=reads)
+    if loss_sell is not None:
+        return UpbitDecision(refusal=loss_sell.refusal)
+    return UpbitDecision()
 
 
 def check_before_send(

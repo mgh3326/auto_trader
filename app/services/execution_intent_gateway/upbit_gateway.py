@@ -82,6 +82,7 @@ class UpbitJournal(Protocol):
         request_digest: str,
         decide: Callable[[IntentSnapshot, Any, UpbitFacts], UpbitDecision],
         now_fn: Callable[[], datetime],
+        before_decide: Callable[[], Awaitable[None]] | None = None,
     ) -> UpbitReservation: ...
 
     async def finish(
@@ -120,6 +121,7 @@ class UpbitGatewayPath:
         live_forwarder: LiveForwarder | None,
         avg_price_reader: AvgPriceReader,
         cooldown_reader: CooldownReader,
+        account_ref: Callable[[], str | None] = lambda: None,
         environment: Mapping[str, str] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -129,6 +131,7 @@ class UpbitGatewayPath:
         self._live = live_forwarder
         self._avg_price_reader = avg_price_reader
         self._cooldown_reader = cooldown_reader
+        self._account_ref = account_ref
         self._environment = os.environ if environment is None else environment
         self._clock = clock
 
@@ -139,14 +142,42 @@ class UpbitGatewayPath:
         return await self._store.key_is_journaled(idempotency_key)
 
     async def _account_reads(
-        self, request: AnyChild, intent: IntentSnapshot | None
+        self,
+        request: AnyChild,
+        intent: IntentSnapshot | None,
+        *,
+        read_order_inputs: bool = True,
     ) -> AccountReads:
         kill_mode: KillMode | None = None
-        if request.action != "cancel":
+        if request.action != "cancel" or (
+            intent is not None and intent.schema_version == 3
+        ):
             kill_mode = (await read_effective_kill_switch(self._kill_switch)).mode
+        try:
+            account_ref = (
+                self._account_ref()
+                if intent is not None and intent.schema_version == 3
+                else None
+            )
+        except Exception:  # noqa: BLE001 - an unreadable fingerprint cannot authorize
+            account_ref = None
         avg_price: Decimal | None = None
         cooldown = False
-        if intent is not None and isinstance(request, UpbitSubmitChild):
+        may_read_order_inputs = read_order_inputs and (
+            intent is None
+            or intent.schema_version != 3
+            or (
+                live_enabled(self._environment)
+                and kill_mode is KillMode.ACTIVE
+                and bool(account_ref)
+                and account_ref == intent.plan_account_ref
+            )
+        )
+        if (
+            may_read_order_inputs
+            and intent is not None
+            and isinstance(request, UpbitSubmitChild)
+        ):
             if intent.side == "sell":
                 avg_price = await self._read_avg_price(intent.symbol)
             elif intent.side == "buy":
@@ -156,6 +187,7 @@ class UpbitGatewayPath:
             live_enabled=live_enabled(self._environment),
             avg_buy_price=avg_price,
             cooldown_active=cooldown,
+            account_ref=account_ref,
         )
 
     async def _read_avg_price(self, symbol: str) -> Decimal | None:
@@ -189,7 +221,15 @@ class UpbitGatewayPath:
             and self._live is None
         ):
             return _refused(Refusal.FORWARDER_UNAVAILABLE)
-        reads = await self._account_reads(request, intent)
+        plan_bound = intent is not None and intent.schema_version == 3
+        reads = await self._account_reads(
+            request, intent, read_order_inputs=not plan_bound
+        )
+
+        async def before_decide() -> None:
+            nonlocal reads
+            reads = await self._account_reads(request, intent)
+
         reservation = await self._store.reserve(
             request,
             request_digest=contract_digest(request),
@@ -197,6 +237,7 @@ class UpbitGatewayPath:
             decide=lambda stored, children, facts: decide_upbit_child(
                 request, intent=stored, children=children, facts=facts, reads=reads
             ),
+            **({"before_decide": before_decide} if plan_bound else {}),
         )
         if reservation.refusal_without_row is not None:
             return _refused(reservation.refusal_without_row)

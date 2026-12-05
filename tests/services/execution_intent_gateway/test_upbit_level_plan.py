@@ -18,7 +18,11 @@ from app.models.execution_intent import (
     INTENT_V3_WITH_UPBIT_SQL,
 )
 from app.schemas.execution_intent import UpbitLevelPlanIntentV3, contract_digest
-from app.services.execution_intent_gateway import level_plan_source, live_authority
+from app.services.execution_intent_gateway import (
+    level_plan_source,
+    live_authority,
+    upbit_live_forwarder,
+)
 from app.services.execution_intent_gateway.decisions import ChildSnapshot, ChildState
 from app.services.execution_intent_gateway.level_plan_funding import CashUnknown
 from app.services.execution_intent_gateway.level_plan_funding_io import (
@@ -142,6 +146,10 @@ def test_migration_uses_the_same_checks_and_preserves_prior_guard():
     spec.loader.exec_module(migration)
     assert migration.INTENT_ACCOUNT_BY_VERSION_SQL == INTENT_ACCOUNT_BY_VERSION_SQL
     assert migration.INTENT_V3_WITH_UPBIT_SQL == INTENT_V3_WITH_UPBIT_SQL
+    assert (
+        set(migration.UPBIT_NOT_SENT_REASONS)
+        == upbit_live_forwarder._PLAN_NOT_SENT_REASONS
+    )
     assert (
         "WHERE schema_version = 3 AND account = 'upbit_live'"
         in migration.DOWNGRADE_GUARD
