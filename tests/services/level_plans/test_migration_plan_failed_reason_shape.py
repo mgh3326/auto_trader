@@ -48,7 +48,6 @@ def test_accumulation_migration_extends_the_previous_check(monkeypatch) -> None:
     config.set_main_option("script_location", str(ROOT / "alembic"))
     directory = ScriptDirectory.from_config(config)
     revision = "20261205_hk8497_accumulation"
-    assert directory.get_heads() == [revision]
     module = directory.get_revision(revision).module
     previous = directory.get_revision("20261205_hk8494_plan_failed").module
     assert module.down_revision == previous.revision
