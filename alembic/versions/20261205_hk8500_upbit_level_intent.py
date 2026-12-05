@@ -15,7 +15,7 @@ from typing import Any
 from alembic import op
 
 revision: str = "20261205_hk8500_upbit_level"
-down_revision: str | None = "20261205_hk8497_accumulation"
+down_revision: str | None = "20261205_hk8499_watchlist_no_cap"
 branch_labels: str | None = None
 depends_on: str | None = None
 
