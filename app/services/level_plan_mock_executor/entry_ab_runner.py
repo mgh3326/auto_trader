@@ -224,7 +224,8 @@ class EntryStyleBook(Executor):
                 await save()
             return self._hold(origin, watch.not_fired or "session_closed")
 
-        bars = await self._bars(origin.symbol, open_, now)
+        asked = self._now()
+        bars = await self._bars(origin.symbol, open_, asked)
         quote = await self._quote(origin.symbol)
         now = self._now()
         if now >= close:  # the reads crossed the close: nothing may be sent
@@ -235,7 +236,9 @@ class EntryStyleBook(Executor):
             watch.bar_errors += 1
         else:
             watch.bar_reads += 1
-            done = entry_ab.completed_bars(bars, watch, now)
+            # complete as of the request: a slow quote read must not turn a
+            # still-forming bar of that answer into a closed one
+            done = entry_ab.completed_bars(bars, watch, asked)
             entry_ab.record_replay(self.arm, watch, line, done)
         problem = core.quote_problem(quote, origin, now)
         signal = entry_ab.observe(

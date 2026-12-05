@@ -306,6 +306,31 @@ def test_the_retest_quote_must_be_stamped_inside_the_next_bar(stamp, fires):
     assert (signal is not None) is fires
 
 
+@pytest.mark.asyncio
+async def test_a_bar_asked_for_while_forming_never_counts_as_closed():
+    env = Env(now=at(16, 3), ask="101.3", bid="101.2")
+    env.fake.bars["SPY"] = [bar(at(16, 0), "101.4")]  # still forming
+    await env.run()
+    read = env.adapter.quote
+
+    async def slow_quote(symbol):
+        env.fake.now = at(16, 5, 6)  # the quote read outlives the bar
+        return await read(symbol)
+
+    env.adapter.quote = slow_quote
+    env.fake.now = at(16, 4, 59)
+    await run_entry_ab(env.books()[1:], lines={})  # B asks for bars, then waits
+    assert env.sent() == []
+    assert env.watch(B)["closes_above"] == []
+
+    env.adapter.quote = read
+    env.fake.bars["SPY"] = [bar(at(16, 0), "100")]  # it closed below the line
+    await env.at(at(16, 6))
+
+    assert env.sent() == []
+    assert env.watch(B)["closes_above"] == []
+
+
 # ----- no send: stale, replayed, closed, restarted ------------------------
 
 
