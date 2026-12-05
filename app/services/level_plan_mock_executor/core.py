@@ -45,6 +45,8 @@ __all__ = [
     "Retire",
     "decide",
     "entry_precheck",
+    "level_refusal",
+    "quote_problem",
 ]
 
 WORKING: Final = frozenset({"accepted", "partially_filled"})
@@ -270,7 +272,7 @@ def _hold(reason: str) -> Decision:
     return Decision((), reason)
 
 
-def _quote_problem(
+def quote_problem(
     quote: trigger_rules.Quote | None, plan: PlanView, now: datetime
 ) -> str | None:
     """Closed reason a quote may not start an order; ``None`` when it may."""
@@ -352,9 +354,7 @@ def _entry_gate(
         return None, blocked
     assert plan.trigger_params is not None
     assert plan.price_lower is not None and plan.price_upper is not None
-    assert plan.invalidation_price is not None and plan.stop_price is not None
-    assert plan.quantity is not None
-    problem = _quote_problem(quote, plan, now)
+    problem = quote_problem(quote, plan, now)
     if problem is not None:
         return None, problem
     assert quote is not None
@@ -378,17 +378,36 @@ def _entry_gate(
             return None, verdict.reason
         price, reason = min(verdict.order_price, plan.price_upper), verdict.reason
     assert ask is not None
+    refusal = level_refusal(
+        plan, ask=ask, bid=quote.best_bid, price=price, notional_cap=notional_cap
+    )
+    if refusal is not None:
+        return None, refusal
+    return price, reason
+
+
+def level_refusal(
+    plan: PlanView,
+    *,
+    ask: Decimal,
+    bid: Decimal | None,
+    price: Decimal,
+    notional_cap: Decimal | None = None,
+) -> str | None:
+    """Why the plan's own levels or the locked cap refuse an entry at ``price``."""
+    assert plan.invalidation_price is not None and plan.stop_price is not None
+    assert plan.quantity is not None
     if ask <= plan.invalidation_price:
-        return None, "invalidated"
-    if quote.best_bid is not None and quote.best_bid <= plan.stop_price:
-        return None, "bid_at_or_below_stop"
+        return "invalidated"
+    if bid is not None and bid <= plan.stop_price:
+        return "bid_at_or_below_stop"
     if price * plan.quantity > (
         LOCKED_LIMITS["max_order_notional_usdt"]
         if notional_cap is None
         else notional_cap
     ):
-        return None, "notional_cap"
-    return price, reason
+        return "notional_cap"
+    return None
 
 
 def decide(
@@ -435,7 +454,7 @@ def decide(
         )
 
     stop = plan.stop_price
-    problem = _quote_problem(quote, plan, now)
+    problem = quote_problem(quote, plan, now)
     bid = quote.best_bid if (quote is not None and problem is None) else None
     stop_hit = bid is not None and stop is not None and bid <= stop
     latched = bool(stops) or any(leg.stop_cancel for leg in episode.legs)
