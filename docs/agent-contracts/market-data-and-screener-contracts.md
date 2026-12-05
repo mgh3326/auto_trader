@@ -3604,6 +3604,22 @@ Binance and new-entry rows carry none. The candidate-scoring v1 read API serves
 - **Limit.** Nothing schedules an hk 7356 book capture at the scoring cutoff, so a
   row without a stored book in the window reads `wait_quote_check`.
 
+### Upbit 추가매수 세 방식 회고 (hk 8495)
+
+`scripts/upbit_addon_arm_retro.py --from … --to … --conditions F [--out 새 파일]`는 KRW-BTC·ETH·XRP·SOL·LINK의
+고정 조건표(`docs/research/8495-upbit-addon-conditions-2026-12-05.json`)로 가격 접촉 매수(A), 확정 15분봉 회복 뒤
+재시험 매수(B), 현금 유지(C)를 같은 금액·비용(편도 0.05%, 편마다 1틱)으로 비교하는 읽기 전용 도구다.
+`REPEATABLE READ READ ONLY` 스냅샷의 SELECT뿐이며 주문·스케줄·MCP 연결이 없고 레벨 플랜·점수를 바꾸지 않는다.
+
+- 입력은 `public.crypto_candles_1m`(Upbit spot)의 1분봉이다. 신호 판단은 `봉 마감 + decision_lag_seconds`까지
+  최초 수신(`greatest(ingested_at, coalesce(source_event_at, ingested_at))`)한 봉만 쓰고, 수익·추가 하락은 평가 시각까지
+  수신한 봉을 쓴다. 15분봉은 UTC 정렬 15분 전부가 있고 닫혀야 하며, B의 재시험 봉은 회복을 알게 된 시각 뒤에 시작해야 한다.
+- B의 취소: `decided_at`부터 해당 코인의 `day_low`·`hold_off_line` 하회, 알트는 BTC `day_low` 하회. 같은 분이면 취소가 이긴다.
+- 첫 사건 앞의 빈 분(무체결 생략과 수집 누락을 구분하지 못한다)은 `data_missing`이다. 1h·24h·추가 하락은 아직 닫히지
+  않았으면 `window_open`, 빈 분이면 `data_missing`이고 0으로 채우지 않는다.
+- 봉이 가격에 닿은 것은 `virtual_fill`이지 체결이 아니다. 실체결은 `execution_ledger_in_effect()`의 Upbit 실계좌 행을 따로
+  나열하며 어느 방식에도 귀속하지 않는다. 거절 기록을 읽지 않으므로 `policy_blocked`는 내지 않는다.
+
 ### KOFIA FreeSIS 일별 통계 — 증시자금·신용공여·대차거래 (hk 8200)
 
 `scripts/collect_kofia_freesis.py`는 금융투자협회 FreeSIS(`https://freesis.kofia.or.kr`)의 공개 JSON 서비스에서 세 시계열을 읽어 추가형 표에 쌓는 수동 수집기다. 요청·응답 형태와 serviceId 별 실측은 `docs/research/7290-kofia-freesis-services.md` 가 정본이다. 기본은 드라이런이며 드라이런은 DB 세션도 애플리케이션 설정도 열지 않는다(`--series`, `--from/--to`, `--backfill`, `--sample`, `--commit`). 종료 코드 0 모두 성공, 1 어느 시리즈든 실패, 2 입력 오류. 스케줄 등록·점수 입력·주문 경로 연결은 없다.
