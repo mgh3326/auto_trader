@@ -209,3 +209,60 @@ async def test_watchlist_budget_check_refuses_non_finite_values(registry_db, bud
             ),
             {"b": budget},
         )
+
+
+def _load_migration(name: str):
+    path = Path(__file__).resolve().parents[2] / "alembic/versions" / name
+    spec = spec_from_file_location(path.stem, path)
+    assert spec and spec.loader
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_watchlist_cap_downgrade_refuses_over_cap_market_then_accepts(
+    registry_db,
+):
+    """Downgrade restores the 3,000,000 KRW market check only for compliant data (hk 8499)."""
+    db_session = registry_db
+    actor = "operator:tests"
+    first = "REG" + uuid4().hex[:12].upper()
+    second = "REG" + uuid4().hex[:12].upper()
+
+    await db_session.execute(text("SET LOCAL ROLE at_desk_login"))
+    for symbol in (first, second):
+        await change_watchlist(
+            db_session,
+            "us_day",
+            symbol,
+            WatchEntry.model_validate({"budget_krw": "2000000"}),
+            actor=actor,
+            reason="add",
+            commit=True,
+        )
+    await db_session.execute(text("RESET ROLE"))
+
+    migration = _load_migration("20261205_hk8499_watchlist_no_cap.py")
+    connection = await db_session.connection()
+
+    def downgrade(sync_connection):
+        with Operations.context(MigrationContext.configure(sync_connection)):
+            migration.downgrade()
+
+    # Each row is within 3,000,000 KRW, but the active market total is 4,000,000 KRW.
+    with pytest.raises(DBAPIError, match="market total"):
+        async with db_session.begin_nested():
+            await connection.run_sync(downgrade)
+
+    await db_session.execute(text("SET LOCAL ROLE at_desk_login"))
+    await change_watchlist(
+        db_session,
+        "us_day",
+        second,
+        WatchEntry.model_validate({"budget_krw": "1000000"}),
+        actor=actor,
+        reason="reduce to compliant total",
+        commit=True,
+    )
+    await db_session.execute(text("RESET ROLE"))
+    await connection.run_sync(downgrade)

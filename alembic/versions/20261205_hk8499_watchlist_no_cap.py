@@ -44,13 +44,22 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Lock out writers before validating, and keep the lock through the DDL below,
+    # so no revision can change the result between the check and the restore.
+    op.execute("LOCK TABLE public.operator_watchlist_history IN ACCESS EXCLUSIVE MODE")
     op.execute("""
         DO $$
         BEGIN
             IF EXISTS (
                 SELECT FROM public.operator_watchlist_history WHERE budget_krw > 3000000
             ) THEN
-                RAISE EXCEPTION 'cannot restore the 3000000 KRW per-symbol bound: rows exceed it';
+                RAISE EXCEPTION 'cannot restore the 3000000 KRW per-symbol bound: a history row exceeds it';
+            END IF;
+            IF EXISTS (
+                SELECT FROM public.operator_watchlist_current
+                GROUP BY market HAVING SUM(budget_krw) > 3000000
+            ) THEN
+                RAISE EXCEPTION 'cannot restore the 3000000 KRW market total: an active market exceeds it';
             END IF;
         END $$
     """)

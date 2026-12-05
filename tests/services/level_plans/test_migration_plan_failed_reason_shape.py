@@ -48,7 +48,12 @@ def test_accumulation_migration_extends_the_previous_check(monkeypatch) -> None:
     config.set_main_option("script_location", str(ROOT / "alembic"))
     directory = ScriptDirectory.from_config(config)
     revision = "20261205_hk8497_accumulation"
-    assert directory.get_heads() == [revision]
+    # hk 8499 chains after accumulation, so accumulation is an ancestor of the single head.
+    heads = directory.get_heads()
+    assert len(heads) == 1
+    assert revision in [
+        rev.revision for rev in directory.walk_revisions("base", heads[0])
+    ]
     module = directory.get_revision(revision).module
     previous = directory.get_revision("20261205_hk8494_plan_failed").module
     assert module.down_revision == previous.revision
