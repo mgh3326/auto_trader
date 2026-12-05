@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -140,6 +141,105 @@ async def test_a_market_failure_still_builds_the_others(
     assert code == 1
     assert report["failures"] == {"kr": "RuntimeError"}
     assert "upbit" in report["markets"]
+
+
+def _batch_with_failures(failed_symbols: list[str], total: int = 3):
+    batch = _batch()
+    bars = tuple(
+        rules.Bar(
+            time=NOW - timedelta(days=40 - index),
+            open=Decimal("100") + Decimal(index) / Decimal("2"),
+            high=Decimal("100.6") + Decimal(index) / Decimal("2"),
+            low=Decimal("99.4") + Decimal(index) / Decimal("2"),
+            close=Decimal("100") + Decimal(index) / Decimal("2"),
+        )
+        for index in range(40)
+    )
+    plans = []
+    for index in range(total):
+        symbol = f"{index + 1:06d}"
+        request = rules.PlanRequest(
+            market="kr",
+            symbol=symbol,
+            bars=bars,
+            cutoff=NOW,
+            observed_at=NOW,
+            expires_at=datetime(2026, 12, 4, 14, 59, tzinfo=UTC),
+        )
+        plans.append(
+            rules.failed_plan(request)
+            if symbol in failed_symbols
+            else rules.build_plan(request)
+        )
+    params = dict(batch.params)
+    params["plan_computation_failures"] = {
+        "reason": "plan_computation_failed",
+        "symbols": sorted(failed_symbols),
+    }
+    return replace(
+        batch,
+        params=params,
+        warnings=("plan_computation_failed",),
+        plans=tuple(plans),
+    )
+
+
+async def test_symbol_rule_failure_is_reported_and_partial_batch_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch = _batch_with_failures(["000001"])
+    stored: list[str] = []
+
+    async def build_market(db, market, **kwargs):
+        return batch
+
+    async def insert_batch(db, value):
+        stored.append(value.market)
+        return 1
+
+    monkeypatch.setattr(producer, "build_market", build_market)
+    monkeypatch.setattr("app.services.level_plans.store.insert_batch", insert_batch)
+    args = build_level_plans.parse_args(["--markets", "kr", "--commit"])
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+
+    assert code == 1
+    assert report["failures"] == {"kr": "plan_computation_failed"}
+    assert report["markets"]["kr"]["params"]["plan_computation_failures"] == {
+        "reason": "plan_computation_failed",
+        "symbols": ["000001"],
+    }
+    assert report["markets"]["kr"]["warnings"] == ["plan_computation_failed"]
+    assert stored == ["kr"]
+
+
+async def test_majority_rule_failures_do_not_replace_the_latest_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch = _batch_with_failures(["000001", "000002"])
+    inserted = False
+
+    async def build_market(db, market, **kwargs):
+        return batch
+
+    async def insert_batch(db, value):
+        nonlocal inserted
+        inserted = True
+        return 1
+
+    monkeypatch.setattr(producer, "build_market", build_market)
+    monkeypatch.setattr("app.services.level_plans.store.insert_batch", insert_batch)
+    args = build_level_plans.parse_args(["--markets", "kr", "--commit"])
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW
+    )
+
+    assert code == 1
+    assert not inserted
+    assert report["not_stored_batches"] == {
+        "kr": "plan_computation_failure_majority"
+    }
 
 
 # ---- hk 7906: --from-scoring-run ------------------------------------------

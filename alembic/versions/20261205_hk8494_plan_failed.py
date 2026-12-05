@@ -1,6 +1,6 @@
 """hk 8494: a plan whose computation raised is recorded as ``plan_computation_failed``.
 
-Revision ID: hk8494_plan_failed
+Revision ID: 20261205_hk8494_plan_failed
 Revises: 20261205_hk8471_order_requests
 
 One symbol's plan computation that raises must not abort its market batch. The
@@ -24,7 +24,7 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "hk8494_plan_failed"
+revision: str = "20261205_hk8494_plan_failed"
 down_revision: str | Sequence[str] | None = "20261205_hk8471_order_requests"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

@@ -517,6 +517,7 @@ async def _assemble(
 
     plans: list[Plan] = []
     inputs: dict[str, dict] = {}
+    failed_symbols: list[str] = []
     for symbol in symbols:
         series = bars.get(symbol, ())
         bound = watchlist.get(symbol) if watchlist else None
@@ -566,7 +567,13 @@ async def _assemble(
             logger.warning(
                 "level_plans symbol %s failed: %s", symbol, type(exc).__name__
             )
-            plan = failed_plan(request)
+            failed_symbols.append(symbol)
+            extra_warnings.append("plan_computation_failed")
+            if held is not None and symbol in held.sell_symbols:
+                held_plan = held_rules.failed_plan(request)
+                plan, held_record = held_plan.plan, held_plan.record
+            else:
+                plan = failed_plan(request)
         plans.append(plan)
         inputs[symbol] = _input_record(
             market=market,
@@ -585,41 +592,48 @@ async def _assemble(
             mock_record=mock_record,
         )
 
+    params = {
+        "top_n": top_n,
+        "watchlist_state": "absent" if watchlist is None else "present",
+        "declared_symbols": list(configured),
+        **(
+            {
+                "scoring_run_id": scoring_run.run_id,
+                "holdings_state": (
+                    mock_record["holdings_state"]
+                    if mock_record is not None
+                    else scoring.holdings_state(scoring_run)
+                ),
+                "held": (
+                    _mock_unread_params(held)
+                    if mock_record is not None
+                    and held is not None
+                    and not held.positions.usable
+                    else _held_params(held, plans, symbols)
+                ),
+            }
+            if scoring_run is not None
+            else {}
+        ),
+        **(
+            {"account": "kis_mock", "mock_account": mock_record}
+            if mock_record
+            else {}
+        ),
+    }
+    if failed_symbols:
+        params["plan_computation_failures"] = {
+            "reason": "plan_computation_failed",
+            "symbols": sorted(failed_symbols),
+        }
+
     return MarketPlans(
         market=market,
         observed_at=observed_at,
         cutoff_at=cutoff_at,
         session_date=session,
         rules_version=RULES_VERSION,
-        params={
-            "top_n": top_n,
-            "watchlist_state": "absent" if watchlist is None else "present",
-            "declared_symbols": list(configured),
-            **(
-                {
-                    "scoring_run_id": scoring_run.run_id,
-                    "holdings_state": (
-                        mock_record["holdings_state"]
-                        if mock_record is not None
-                        else scoring.holdings_state(scoring_run)
-                    ),
-                    "held": (
-                        _mock_unread_params(held)
-                        if mock_record is not None
-                        and held is not None
-                        and not held.positions.usable
-                        else _held_params(held, plans, symbols)
-                    ),
-                }
-                if scoring_run is not None
-                else {}
-            ),
-            **(
-                {"account": "kis_mock", "mock_account": mock_record}
-                if mock_record
-                else {}
-            ),
-        },
+        params=params,
         watchlist_state="absent" if watchlist is None else "present",
         warnings=tuple(dict.fromkeys(extra_warnings)),
         plans=tuple(plans),

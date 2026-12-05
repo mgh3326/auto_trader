@@ -8,7 +8,7 @@ from pathlib import Path
 from app.services.level_plans import vocabulary
 
 ROOT = Path(__file__).resolve().parents[3]
-PATH = ROOT / "alembic" / "versions" / "20261205_hk8494_plan_failed_reason.py"
+PATH = ROOT / "alembic" / "versions" / "20261205_hk8494_plan_failed.py"
 
 
 def _load():

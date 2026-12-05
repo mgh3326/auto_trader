@@ -152,6 +152,21 @@ def _plan_payload(batch: producer.MarketPlans) -> dict[str, Any]:
     }
 
 
+def _failed_symbols(batch: producer.MarketPlans) -> set[str]:
+    failures = batch.params.get("plan_computation_failures")
+    if not isinstance(failures, dict):
+        return set()
+    symbols = failures.get("symbols")
+    if not isinstance(symbols, list):
+        return set()
+    return {symbol for symbol in symbols if isinstance(symbol, str)}
+
+
+def _failure_majority(batch: producer.MarketPlans) -> bool:
+    """Do not publish a batch when rule failures affect a majority of symbols."""
+    return bool(batch.plans) and len(_failed_symbols(batch)) * 2 > len(batch.plans)
+
+
 async def _read_mock_account(
     session_factory: Callable[[], Any], now: datetime
 ) -> mock_rules.MockAccount:
@@ -242,18 +257,19 @@ async def run(
                 continue
         try:
             async with session_factory() as db:
-                batches.append(
-                    await producer.build_market(
-                        db,
-                        market,
-                        top_n=limit,
-                        now=observed,
-                        configured_symbols=configured,
-                        scoring_run=run,
-                        long_term_theses=theses,
-                        mock_account=mock_account,
-                    )
+                batch = await producer.build_market(
+                    db,
+                    market,
+                    top_n=limit,
+                    now=observed,
+                    configured_symbols=configured,
+                    scoring_run=run,
+                    long_term_theses=theses,
+                    mock_account=mock_account,
                 )
+            batches.append(batch)
+            if _failed_symbols(batch):
+                failures[market] = "plan_computation_failed"
         except readers.CalendarUnavailable as exc:
             failures[market] = f"calendar_unavailable:{exc}"
         except Exception as exc:  # noqa: BLE001 - one market must not hide others
@@ -281,10 +297,16 @@ async def run(
 
     if args.commit:
         stored: dict[str, int] = {}
+        not_stored: dict[str, str] = {}
         for batch in batches:
+            if _failure_majority(batch):
+                not_stored[batch.market] = "plan_computation_failure_majority"
+                continue
             async with session_factory() as db, db.begin():
                 stored[batch.market] = await store.insert_batch(db, batch)
         report["stored_batches"] = stored
+        if not_stored:
+            report["not_stored_batches"] = not_stored
         report["status"] = "stored" if not failures else "stored_with_failures"
     return (1 if failures else 0), report
 
