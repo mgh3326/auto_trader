@@ -21,6 +21,7 @@ from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers import candidate_scoring
 from app.routers.candidate_scoring import PATH, router
+from app.services.candidate_outcomes import readers as outcome_readers
 from tests.services.candidate_scoring.upbit_add_on_fixture import (
     build_upbit_run,
     loss_cut,
