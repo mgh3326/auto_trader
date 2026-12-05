@@ -549,16 +549,16 @@ async def test_cache_first_us_returns_none_when_symbol_not_resolved():
 
 def test_cache_is_fresh_equity_true_when_row_matches_latest_session():
     """Row timestamped ON the latest session date → fresh."""
-    # A real XKRX session: "today" is not one on weekends and holidays.
-    latest, _prev = _krx_latest_and_prev_session()
-    session = dt.datetime.combine(latest, dt.time(12, 0), tzinfo=UTC)
-    rows = [_make_row("005930", "KRX", session, 70000.0)]
+    # A real XKRX session: on a weekend "today" is not a session and the
+    # settled-session step-back has no previous session to find.
+    today = dt.datetime.combine(_krx_latest_and_prev_session()[0], dt.time(12), UTC)
+    rows = [_make_row("005930", "KRX", today, 70000.0)]
 
     with patch(
         "app.services.daily_candles.read_service.latest_exchange_session",
-        return_value=latest,
+        return_value=today.date(),
     ):
-        assert cache_is_fresh_equity(rows, "XKRX", now=_kst_at(latest, 16, 0)) is True
+        assert cache_is_fresh_equity(rows, "XKRX") is True
 
 
 def test_cache_is_fresh_equity_false_when_row_is_older_than_settled_session():
@@ -622,34 +622,34 @@ def test_cache_is_fresh_equity_false_for_empty_rows():
 
 def test_cache_is_fresh_equity_uses_newest_row_when_multiple():
     """When multiple rows exist, freshness uses the newest (max time)."""
-    latest, _prev = _krx_latest_and_prev_session()
-    newest = dt.datetime.combine(latest, dt.time(12, 0), tzinfo=UTC)
-    old = newest - timedelta(days=10)
+    today = dt.datetime.combine(_krx_latest_and_prev_session()[0], dt.time(12), UTC)
+    old = today - timedelta(days=10)
     rows = [
         _make_row("005930", "KRX", old, 70000.0),
-        _make_row("005930", "KRX", newest, 71000.0),  # newest
+        _make_row("005930", "KRX", today, 71000.0),  # newest
     ]
 
     with patch(
         "app.services.daily_candles.read_service.latest_exchange_session",
-        return_value=latest,
+        return_value=today.date(),
     ):
-        assert cache_is_fresh_equity(rows, "XKRX", now=_kst_at(latest, 16, 0)) is True
+        assert cache_is_fresh_equity(rows, "XKRX") is True
 
 
 def test_cache_is_fresh_equity_after_krx_close_same_session():
     """Simulates the 15:35 KST scenario: after the 15:30 close, a row
     timestamped with today's session is fresh (latest_session == today)."""
-    latest, _prev = _krx_latest_and_prev_session()
-    # 07:00 UTC = 16:00 KST, after the XKRX close.
-    after_close_utc = dt.datetime.combine(latest, dt.time(7, 0), tzinfo=UTC)
+    # 06:30 UTC = 15:30 KST (XKRX close)
+    after_close_utc = dt.datetime.combine(
+        _krx_latest_and_prev_session()[0], dt.time(7), UTC
+    )
     rows = [_make_row("005930", "KRX", after_close_utc, 70000.0)]
 
     with patch(
         "app.services.daily_candles.read_service.latest_exchange_session",
-        return_value=latest,
+        return_value=after_close_utc.date(),
     ):
-        assert cache_is_fresh_equity(rows, "XKRX", now=after_close_utc) is True
+        assert cache_is_fresh_equity(rows, "XKRX") is True
 
 
 def test_cache_is_fresh_equity_before_krx_close_previous_session():
