@@ -12,7 +12,6 @@ from app.core.db import get_db
 from app.services.strategy_activity import strategy_activity
 from app.services.strategy_registry import (
     DEFAULT_SYMBOL_BUDGET_KRW,
-    MARKET_BUDGET_KRW,
     Market,
     record_strategy_approval,
     strategy_rows,
@@ -28,13 +27,17 @@ router = APIRouter(tags=["strategy-registry"])
 async def get_runner_config(
     market: Market, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict:
-    # One PostgreSQL snapshot for both parts. Convert numeric amounts to
+    # One PostgreSQL snapshot for all parts. Convert numeric amounts to
     # strings before JSON decoding so the runner gets exact decimal values.
+    # market_budget_krw is the sum of active per-symbol budgets (hk 8499): an
+    # informational total, not a cap.
     row = (
         (
             await db.execute(
                 text("""
                 SELECT
+                  (SELECT CAST(COALESCE(SUM(budget_krw), 0) AS text)
+                   FROM public.operator_watchlist_current WHERE market = :market) AS market_budget_krw,
                   (SELECT COALESCE(jsonb_agg(to_jsonb(w) ORDER BY w.symbol), '[]'::jsonb)
                    FROM (
                        SELECT symbol, CAST(budget_krw AS text) AS budget_krw, allowed_side,
@@ -57,16 +60,29 @@ async def get_runner_config(
         .mappings()
         .one()
     )
-    return {"market": market, "market_budget_krw": str(MARKET_BUDGET_KRW), **row}
+    return {"market": market, **row}
 
 
 @router.get(STRATEGIES_PATH)
 async def list_strategies(
     db: Annotated[AsyncSession, Depends(get_db)], market: Market | None = None
 ) -> dict:
-    # The registry stores no per-strategy amount; these limits apply to all.
+    # The registry stores no per-strategy amount. market_budget_krw is the
+    # active per-symbol budget sum for the requested market: informational, not
+    # a cap (hk 8499). Null when no market is requested.
+    market_total = None
+    if market is not None:
+        market_total = (
+            await db.execute(
+                text("""
+                    SELECT CAST(COALESCE(SUM(budget_krw), 0) AS text)
+                    FROM public.operator_watchlist_current WHERE market = :market
+                """),
+                {"market": market},
+            )
+        ).scalar_one()
     budget = {
-        "market_budget_krw": str(MARKET_BUDGET_KRW),
+        "market_budget_krw": market_total,
         "default_symbol_budget_krw": str(DEFAULT_SYMBOL_BUDGET_KRW),
     }
     rows = await strategy_rows(db, market)

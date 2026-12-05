@@ -17,7 +17,6 @@ Stage = Literal[
 ]
 
 DEFAULT_SYMBOL_BUDGET_KRW = Decimal("1500000")
-MARKET_BUDGET_KRW = Decimal("3000000")
 
 
 def watchlist_symbol(market: Market, value: str) -> str:
@@ -38,7 +37,8 @@ def watchlist_symbol(market: Market, value: str) -> str:
 
 
 class WatchEntry(BaseModel):
-    budget_krw: Decimal = Field(DEFAULT_SYMBOL_BUDGET_KRW, gt=0, le=MARKET_BUDGET_KRW)
+    # Per-symbol order sizing only. There is no market total cap (hk 8499).
+    budget_krw: Decimal = Field(DEFAULT_SYMBOL_BUDGET_KRW, gt=0)
     allowed_side: Side = "both"
     max_buy_price: Decimal | None = Field(None, gt=0)
     min_sell_price: Decimal | None = Field(None, gt=0)
@@ -253,8 +253,6 @@ async def change_watchlist(
             {"market": market, "symbol": symbol, "new_budget": new_budget},
         )
     ).scalar_one()
-    if total > MARKET_BUDGET_KRW:
-        raise ValueError(f"market budget {total} KRW exceeds {MARKET_BUDGET_KRW} KRW")
     revision = {
         **entry.model_dump(),
         "market": market,

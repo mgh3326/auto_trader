@@ -3,6 +3,7 @@ from decimal import Decimal
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 
 from app.core.config import settings
 from app.core.db import get_db
@@ -70,6 +71,46 @@ def test_mock_path_has_no_minimum_sample(round_trip, expectancy, expected):
 )
 def test_market_symbols(market, symbol, expected):
     assert watchlist_symbol(market, symbol) == expected
+
+
+@pytest.mark.parametrize("budget", ["1500000", "3000001", "10000000"])
+def test_per_symbol_budget_has_no_market_total_bound(budget):
+    from app.services.strategy_registry import WatchEntry
+
+    assert WatchEntry(budget_krw=Decimal(budget)).budget_krw == Decimal(budget)
+
+
+@pytest.mark.parametrize("budget", ["0", "-1"])
+def test_per_symbol_budget_must_be_positive(budget):
+    from app.services.strategy_registry import WatchEntry
+
+    with pytest.raises(ValidationError):
+        WatchEntry(budget_krw=Decimal(budget))
+
+
+@pytest.mark.asyncio
+async def test_watchlist_sum_above_former_cap_is_previewed_not_refused():
+    from app.services.strategy_registry import WatchEntry, change_watchlist
+
+    class Total:
+        def scalar_one(self):
+            return Decimal("4500000")
+
+    class Db:
+        async def execute(self, query, params):
+            return Total()
+
+    result = await change_watchlist(
+        Db(),
+        "kr",
+        "005930",
+        WatchEntry(budget_krw=Decimal("3000000")),
+        actor="operator:test",
+        reason="preview",
+        commit=False,
+    )
+    assert result["preview"] is True
+    assert result["market_total_krw"] == Decimal("4500000")
 
 
 @pytest.mark.asyncio
