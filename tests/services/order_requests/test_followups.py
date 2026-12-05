@@ -26,7 +26,10 @@ from app.services.order_requests import mock as mock_paths
 from app.services.order_requests import service
 from app.services.order_requests.store import NewRequest
 from app.services.order_requests.vocabulary import OrderRequestRefused
-from app.services.order_send_intent_service import DuplicateOrderIntent
+from app.services.order_send_intent_service import (
+    DuplicateOrderIntent,
+    OrderSendIntentService,
+)
 from tests.services.order_proposals.order_request_support import (
     KR_MOCK_ID,
     US_MOCK_ID,
@@ -66,6 +69,14 @@ class _Intents:
             raise DuplicateOrderIntent("already reserved")
         self.held[(account_scope, idempotency_key)] = len(self.held) + 1
         return self.held[(account_scope, idempotency_key)]
+
+    async def reserve_board_mock(self, *, idempotency_key, symbol, side):
+        existing = self.held.get(("kis_mock", idempotency_key))
+        if existing is not None:
+            raise DuplicateOrderIntent("already reserved", reservation_id=existing)
+        return await self.reserve(
+            account_scope="kis_mock", idempotency_key=idempotency_key
+        )
 
     async def reservation_id(self, *, account_scope, idempotency_key):
         return self.held.get((account_scope, idempotency_key))
@@ -214,6 +225,48 @@ async def test_kis_duplicate_replays_when_first_order_reserved_the_cash(
     assert balance.await_count == (1 if reservation_visible_before_cash else 2)
 
 
+@pytest.mark.parametrize("blocked_at", ["holdings", "preview", "reserve"])
+async def test_board_kis_replays_before_mutable_checks_or_at_insert_conflict(
+    kis_path, monkeypatch, blocked_at
+):
+    post, store = kis_path(None), FakeStore()
+    monkeypatch.setattr(
+        "app.mcp_server.tooling.kis_mock_ledger._record_kis_mock_order",
+        AsyncMock(return_value={"success": True, "status": "accepted"}),
+    )
+    real_place = order_execution._place_order_impl
+
+    async def place(**kwargs):
+        kwargs["side"] = "sell" if blocked_at == "holdings" else "buy"
+        return await real_place(**kwargs)
+
+    monkeypatch.setattr(order_execution, "_place_order_impl", place)
+    sell = AsyncMock(return_value=(10.0, 60000.0, None))
+    monkeypatch.setattr(order_execution, "_validate_sell_side", sell)
+    deps = _deps(store)
+    first = await service.create(
+        command(KR_MOCK_ID, "kis_mock", "req-00000001"), deps=deps
+    )
+    if blocked_at == "holdings":
+        sell.return_value = (0, 0, {"success": False})
+    elif blocked_at == "preview":
+        order_execution._build_preview.side_effect = ValueError("quote moved")
+    else:
+        monkeypatch.setattr(_Intents, "reservation_id", AsyncMock(return_value=None))
+
+    second = await service.create(
+        command(KR_MOCK_ID, "kis_mock", "req-00000002"), deps=deps
+    )
+
+    assert first["outcome"] == second["outcome"] == "accepted"
+    assert second["detail"]["replayed_from"] == "req-00000001"
+    assert post.posts == 1
+    if blocked_at == "holdings":
+        sell.assert_awaited_once()
+    if blocked_at == "preview":
+        order_execution._build_preview.assert_awaited_once()
+
+
 @pytest.mark.parametrize("first_outcome", ["accepted", "rejected"])
 async def test_a_kis_duplicate_replays_the_stored_result_of_the_holder(
     monkeypatch, first_outcome
@@ -293,6 +346,7 @@ def _row(side: str, status: str, **meta: Any) -> SimpleNamespace:
         side=side,
         status=status,
         episode_id=meta.pop("episode_id", "ep-1"),
+        opened_at=meta.pop("opened_at", None),
         meta=meta,
     )
 
@@ -876,3 +930,51 @@ async def test_status_leaves_a_key_only_duplicate_unbound_after_reuse(broker_tra
 
     assert found["evidence"] == []
     assert db.statements == []
+
+
+async def test_historical_ticker_change_does_not_apply_to_a_reused_ticker():
+    rows = [
+        _row("short", "filled", symbol="OLD", filled_qty="5"),
+        _row(
+            "cover",
+            "filled",
+            symbol="OLD",
+            filled_qty="5",
+            symbol_change={
+                "from": "OLD",
+                "to": "AAPL",
+                "verified_at": "2026-12-01T15:00:00+00:00",
+            },
+        ),
+        _row(
+            "short",
+            "filled",
+            symbol="OLD",
+            filled_qty="2",
+            episode_id="ep-2",
+            opened_at=datetime.fromisoformat("2026-12-02T15:00:00+00:00"),
+        ),
+    ]
+    assert mock_paths._journal_opposition(rows, "AAPL") is None
+    assert mock_paths._journal_opposition(rows, "OLD") == "opposite_open_short"
+
+
+async def test_board_reservation_reads_locked_conflict_before_ending_transaction():
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[None, 75]),
+        rollback=AsyncMock(),
+        commit=AsyncMock(),
+    )
+    with pytest.raises(DuplicateOrderIntent) as caught:
+        await OrderSendIntentService(db).reserve_board_mock(
+            idempotency_key="day-key", symbol="005930", side="sell"
+        )
+    assert caught.value.reservation_id == 75
+    insert_stmt, select_stmt = [call.args[0] for call in db.scalar.await_args_list]
+    assert "ON CONFLICT ON CONSTRAINT uq_order_send_intent_scope_key" in str(
+        insert_stmt
+    )
+    assert "WHERE false RETURNING" in str(insert_stmt)
+    assert "order_send_intents.idempotency_key =" in str(select_stmt)
+    db.rollback.assert_awaited_once()
+    db.commit.assert_not_awaited()

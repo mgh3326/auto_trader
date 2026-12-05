@@ -315,16 +315,35 @@ def _journal_opposition(rows: Sequence[Any], symbol: str) -> str | None:
     )
 
     episodes: dict[str, list[Any]] = {}
-    mapped_sources = {row.symbol for row in rows if effective_symbol(row) == symbol}
+    mappings: dict[str, list[datetime | None]] = {}
     for row in rows:
         if row.side in {"short", "cover"}:
             episodes.setdefault(row.episode_id, []).append(row)
+        if row.symbol != symbol and effective_symbol(row) == symbol:
+            change = row.meta["symbol_change"]
+            try:
+                verified_at = datetime.fromisoformat(change.get("verified_at", ""))
+                if verified_at.utcoffset() is None:
+                    verified_at = None
+            except (TypeError, ValueError):
+                verified_at = None
+            mappings.setdefault(row.symbol, []).append(verified_at)
     for episode in episodes.values():
-        # A verified ticker change covers the account position, while fills
-        # and remaining quantity must still be attributed to each episode.
-        for entry_symbol in {row.symbol for row in episode if row.side == "short"}:
-            if entry_symbol != symbol and entry_symbol not in mapped_sources:
-                continue
+        # A verified mapping covers the then-open account position. Keep fill
+        # accounting per episode and exclude entries opened after verification.
+        short_symbols = {
+            row.symbol
+            for row in episode
+            if row.side == "short"
+            and (
+                row.symbol == symbol
+                or any(
+                    cutoff is None or row.opened_at is None or row.opened_at <= cutoff
+                    for cutoff in mappings.get(row.symbol, ())
+                )
+            )
+        }
+        for entry_symbol in short_symbols:
             short_state = open_quantity(episode, entry_symbol)
             if isinstance(short_state, tuple):
                 return "opposite_open_short"

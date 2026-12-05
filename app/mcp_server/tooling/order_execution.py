@@ -1271,21 +1271,32 @@ async def _execute_and_record(
                     # (scope, key) alone deletes *whatever* row currently carries
                     # that key, so a stale failure path can remove a replacement
                     # reservation made by a later attempt or a reconciler.
-                    intent_row_id = await OrderSendIntentService(intent_db).reserve(
-                        account_scope=intent_account_scope,
-                        idempotency_key=intent_key,
-                        symbol=normalized_symbol,
-                        side=side,
-                    )
+                    intents = OrderSendIntentService(intent_db)
+                    if (
+                        intent_account_scope == "kis_mock"
+                        and send_outcome is not None
+                        and send_outcome.board_request_ref is not None
+                    ):
+                        intent_row_id = await intents.reserve_board_mock(
+                            idempotency_key=intent_key,
+                            symbol=normalized_symbol,
+                            side=side,
+                        )
+                    else:
+                        intent_row_id = await intents.reserve(
+                            account_scope=intent_account_scope,
+                            idempotency_key=intent_key,
+                            symbol=normalized_symbol,
+                            side=side,
+                        )
                     intent_reserved = True
                     if send_outcome is not None and intent_account_scope == "kis_mock":
                         send_outcome.reserved_intent_key = intent_key
                         send_outcome.reserved_intent_id = intent_row_id
-                except DuplicateOrderIntent:
+                except DuplicateOrderIntent as duplicate:
                     if send_outcome is not None and intent_account_scope == "kis_mock":
-                        # The failed insert proves a conflict, but a later read
-                        # could see a replacement row. Keep this duplicate unbound.
                         send_outcome.duplicate_intent_key = intent_key
+                        send_outcome.duplicate_intent_id = duplicate.reservation_id
                     logger.warning(
                         "KIS duplicate order intent blocked: scope=%s symbol=%s side=%s key=%s",
                         intent_account_scope,
@@ -2362,6 +2373,45 @@ async def _place_order_impl(
             )
 
     try:
+        mock_key_time = None
+        idempotency_key = client_order_id
+        if (
+            is_mock
+            and not dry_run
+            and reserve_mock_derived_idempotency
+            and send_outcome is not None
+            and client_order_id is None
+            and mirror_cohort != "mock_counterfactual"
+            and order_type_lower == "limit"
+            and quantity is not None
+            and price is not None
+            and amount is None
+            and market_type in ("equity_kr", "equity_us")
+        ):
+            # Explicit limit terms are already known. A repeat must not
+            # depend on the position, quote, or cash left by its first send.
+            mock_key_time = now_kst()
+            idempotency_key = order_approval.derive_client_order_id(
+                order_approval.build_order_canonical_payload(
+                    market_type=market_type,
+                    symbol=normalized_symbol,
+                    side=side_lower,
+                    order_type=order_type_lower,
+                    quantity=str(quantity),
+                    price=str(price),
+                ),
+                market=order_approval.salt_market_for(market_type),
+                now=mock_key_time,
+                rung=rung,
+            )
+            existing_id = await _mock_order_intent_id(idempotency_key)
+            if existing_id is not None:
+                send_outcome.duplicate_intent_key = idempotency_key
+                send_outcome.duplicate_intent_id = existing_id
+                return _order_error(
+                    _duplicate_order_intent_message("kis_mock", is_mirror=False)
+                )
+
         current_price = await _fetch_current_price(
             normalized_symbol,
             market_type,
@@ -2481,35 +2531,6 @@ async def _place_order_impl(
             quantity=None if order_quantity is None else str(order_quantity),
             price=None if price is None else str(price),
         )
-        mock_key_time = None
-        idempotency_key = client_order_id
-        if (
-            is_mock
-            and not dry_run
-            and reserve_mock_derived_idempotency
-            and send_outcome is not None
-            and client_order_id is None
-            and mirror_cohort != "mock_counterfactual"
-            and market_type in ("equity_kr", "equity_us")
-        ):
-            # A prior board send can already reserve this buy's cash. Resolve
-            # replays before checking mutable buying power. A miss still goes
-            # through the atomic reservation before any new POST.
-            mock_key_time = now_kst()
-            idempotency_key = order_approval.derive_client_order_id(
-                canonical,
-                market=order_approval.salt_market_for(market_type),
-                now=mock_key_time,
-                rung=rung,
-            )
-            existing_id = await _mock_order_intent_id(idempotency_key)
-            if existing_id is not None:
-                send_outcome.duplicate_intent_key = idempotency_key
-                send_outcome.duplicate_intent_id = existing_id
-                return _order_error(
-                    _duplicate_order_intent_message("kis_mock", is_mirror=False)
-                )
-
         # Balance pre-check for buy orders
         balance_warning: str | None = None
         balance_error: dict[str, Any] | None = None
