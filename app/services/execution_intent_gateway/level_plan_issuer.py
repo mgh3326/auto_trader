@@ -2779,6 +2779,7 @@ async def _fund_round(
     cash_error: CashUnknown | None = None
     account = pending[0][1].request.account
     before: dict[UUID, Held] = {}
+    holds: list[tuple[str, int]] = []
     reserved = 0
     if account == UPBIT_LIVE_ACCOUNT:
         # An existing order can settle while cash is being read. Keep the earlier
@@ -2805,7 +2806,6 @@ async def _fund_round(
                 # Also include an intent first seen after the cash read; preserve
                 # each earlier hold separately when other intents appear or settle.
                 after = {item.intent_id: item for item in book.held}
-                holds = []
                 for key in before.keys() | after.keys():
                     one, two = before.get(key), after.get(key)
                     if one is not None and two is not None and one.symbol != two.symbol:
