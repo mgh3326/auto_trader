@@ -14,7 +14,15 @@ from app.models.execution_intent import (
     INTENT_ACCOUNT_BY_VERSION_SQL,
     INTENT_V3_WITH_UPBIT_SQL,
 )
-from app.schemas.execution_intent import UpbitLevelPlanIntentV3
+from app.schemas.execution_intent import UpbitLevelPlanIntentV3, contract_digest
+from app.services.execution_intent_gateway import level_plan_source, live_authority
+from app.services.execution_intent_gateway.plan_binding import (
+    snapshot_of_upbit_level_plan,
+)
+from app.services.execution_intent_gateway.store import (
+    IntentNotStorable,
+    SqlAlchemyGatewayStore,
+)
 
 
 def upbit_plan_intent():
@@ -245,3 +253,107 @@ def test_upbit_database_reduce_needs_a_nonnegative_bound_position():
     assert _check_upbit_sql(row) == 1
     row["max_quantity_decimal"] = 0.0625
     assert _check_upbit_sql(row) == 0
+
+
+def test_upbit_plan_snapshot_keeps_decimal_and_version_binding():
+    intent = UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    snapshot = snapshot_of_upbit_level_plan(intent)
+    assert str(snapshot.max_quantity_decimal) == "0.01000000"
+    assert snapshot.level_plan_id == intent.level_plan.plan_id
+    assert snapshot.plan_account_ref == intent.level_plan.account_ref
+    assert snapshot.plan_version == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [None, "false", "TRUE", "1"])
+async def test_upbit_plan_storage_gate_refuses_before_database(flag):
+    def forbidden_session():
+        raise AssertionError("disabled gate reached the database")
+
+    intent = UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    environment = (
+        {} if flag is None else {"EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED": flag}
+    )
+    store = SqlAlchemyGatewayStore(forbidden_session, environment=environment)
+    with pytest.raises(IntentNotStorable, match="upbit_live_disabled"):
+        await store.store_intent(intent, now=intent.expires_at.replace(day=5))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome,reason", [(False, "strategy_not_live"), (None, "strategy_unavailable")]
+)
+async def test_upbit_plan_storage_refuses_unapproved_or_unreadable_strategy(
+    monkeypatch, outcome, reason
+):
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, *args, **kwargs):
+            raise AssertionError("unapproved strategy reached a write")
+
+    async def strategy(*args, **kwargs):
+        if outcome is None:
+            raise OSError("registry unavailable")
+        return outcome
+
+    monkeypatch.setattr(live_authority, "check_live_strategy", strategy)
+    intent = UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    store = SqlAlchemyGatewayStore(
+        Session, environment={"EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED": "true"}
+    )
+    with pytest.raises(IntentNotStorable, match=reason):
+        await store.store_intent(intent, now=intent.expires_at.replace(day=5))
+
+
+@pytest.mark.asyncio
+async def test_upbit_plan_storage_writes_decimal_shape_after_registry_and_version(
+    monkeypatch,
+):
+    intent = UpbitLevelPlanIntentV3.model_validate(upbit_plan_intent())
+    calls = []
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, statement, *args):
+            calls.append(statement)
+
+        async def scalar(self, statement):
+            return contract_digest(intent)
+
+        async def commit(self):
+            calls.append("commit")
+
+    async def strategy(_reader, *, strategy, market):
+        assert (strategy, market) == (intent.strategy, "upbit")
+        calls.append("strategy")
+        return True
+
+    async def latest(_session, *, market, symbol):
+        assert (market, symbol) == ("upbit", intent.symbol)
+        calls.append("version")
+        return 4
+
+    monkeypatch.setattr(live_authority, "check_live_strategy", strategy)
+    monkeypatch.setattr(level_plan_source, "latest_level_plan_version", latest)
+    store = SqlAlchemyGatewayStore(
+        Session, environment={"EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED": "true"}
+    )
+    await store.store_intent(intent, now=intent.expires_at.replace(day=5))
+    insert = next(
+        statement for statement in calls if str(statement).startswith("INSERT")
+    )
+    values = insert.compile().params
+    assert str(values["max_quantity_decimal"]) == "0.01000000"
+    assert values["max_quantity"] is None
+    assert values["plan_account_ref"] == intent.level_plan.account_ref
+    assert calls[0] == "strategy" and calls[-1] == "commit"

@@ -259,7 +259,7 @@ class SqlStrategyReader:
 
 #: The markets a live intent may be issued for, and whose stage this check reads.
 #: ``kr`` is the KIS live path (hk 8274, 8219); ``us`` the Toss live path (hk 8354).
-LIVE_MARKETS: frozenset[str] = frozenset({"kr", "us"})
+LIVE_MARKETS: frozenset[str] = frozenset({"kr", "us", "upbit"})
 
 
 async def check_live_strategy(

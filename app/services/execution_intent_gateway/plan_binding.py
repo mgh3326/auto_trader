@@ -29,6 +29,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from decimal import Decimal
 from typing import Any, Final, Protocol
 
 from sqlalchemy import select
@@ -39,6 +40,7 @@ from app.schemas.execution_intent import (
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
     LiveKisLevelPlanIntentV3,
+    UpbitLevelPlanIntentV3,
 )
 from app.services.daily_plan.row_lock import lock_plan_row
 from app.services.execution_intent_gateway.decisions import (
@@ -511,6 +513,46 @@ def snapshot_of_level_plan_reduce(intent: LevelPlanReduceIntentV3) -> IntentSnap
         plan_account_ref=binding.account_ref,
         plan_venue=binding.venue,
         plan_session=binding.session,
+        level_plan_id=binding.plan_id,
+        level_plan_batch_id=binding.batch_id,
+        scoring_run_id=binding.scoring_run_id,
+        level_plan_side=binding.side,
+        level_plan_leg=binding.leg,
+        level_plan_delivery=binding.delivery,
+    )
+
+
+def snapshot_of_upbit_level_plan(intent: UpbitLevelPlanIntentV3) -> IntentSnapshot:
+    """The decimal Upbit plan intent as the journal reads it."""
+    binding = intent.level_plan
+    inventory = intent.inventory
+    return IntentSnapshot(
+        intent_id=intent.intent_id,
+        strategy=intent.strategy,
+        account=intent.account,
+        venue=intent.venue,
+        symbol=intent.symbol,
+        side=intent.side,
+        max_quantity=0,
+        max_notional_krw=intent.max_notional_krw,
+        limit_price_krw=intent.limit_price_krw,
+        max_slippage_bps=intent.max_slippage_bps,
+        position_at_authorization=0,
+        min_position_after=0,
+        max_position_after=0,
+        expires_at=intent.expires_at,
+        schema_version=3,
+        execution_mode="live",
+        decision_ref=intent.decision_ref,
+        max_quantity_decimal=Decimal(intent.max_quantity_decimal),
+        position_at_authorization_decimal=Decimal(inventory.position_at_authorization),
+        min_position_after_decimal=Decimal(inventory.min_position_after),
+        max_position_after_decimal=Decimal(inventory.max_position_after),
+        plan_version=binding.plan_version,
+        plan_account_ref=binding.account_ref,
+        plan_venue=binding.venue,
+        plan_session=binding.session,
+        invalidation_price_krw=binding.invalidation_price_krw,
         level_plan_id=binding.plan_id,
         level_plan_batch_id=binding.batch_id,
         scoring_run_id=binding.scoring_run_id,
