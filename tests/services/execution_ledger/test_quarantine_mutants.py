@@ -409,6 +409,11 @@ EXEMPT_READERS: dict[tuple[str, str], str] = {
         "quarantined row to source='websocket', broker='kis'; the filter is kept "
         "for a future Toss quarantine but no Toss row can be quarantined today"
     ),
+    ("app/services/upbit_addon_arm_retro/reader.py", "read_real_fills"): (
+        "reads broker='upbit' rows only, and the quarantine CHECK confines a "
+        "quarantined row to source='websocket', broker='kis'; the filter is kept "
+        "for a future Upbit quarantine but no Upbit row can be quarantined today"
+    ),
     ("app/services/protected_position_auto_follow.py", "_follow_ledger_row"): (
         "acts only on source=reconciler rows; a quarantined row is websocket by "
         "the DB CHECK and is already skipped as not_authoritative"
