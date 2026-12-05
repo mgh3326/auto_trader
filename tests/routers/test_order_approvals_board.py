@@ -254,3 +254,26 @@ def test_board_and_web_routes_share_one_core():
         invest_loss_cut_approvals.handle_web_approval
         is telegram_callback.handle_web_approval
     )
+
+
+async def test_board_token_equal_to_a_secretstr_token_is_refused(
+    configured, core, monkeypatch
+):
+    from pydantic import SecretStr
+
+    monkeypatch.setattr(
+        settings, "crypto_pending_order_discord_bot_token", SecretStr("board-secret")
+    )
+    response, opened = await call(
+        FakeDb(_group()), "POST", f"/{PID}/approve", headers=HEADERS, json=BODY
+    )
+    assert response.status_code == 403 and opened == []
+
+
+async def test_router_passes_the_reviewed_binding_to_the_core(configured, core):
+    calls, state = core
+    state["group"] = _group()
+    await call(
+        FakeDb(state["group"]), "POST", f"/{PID}/approve", headers=HEADERS, json=BODY
+    )
+    assert calls[0]["expected_binding"] == ("n1", "digest-1")

@@ -2079,6 +2079,23 @@ async def _record_web_execution_terminal(
         await terminal_session.commit()
 
 
+def _binding_mismatch(
+    callback: CallbackEnvelope, expected: tuple[str, str] | None
+) -> bool:
+    if expected is None:
+        return False
+    nonce, digest = expected
+    return callback.nonce != nonce or callback.membership_digest != digest
+
+
+def _binding_stale(proposal_id: uuid.UUID) -> dict[str, Any]:
+    return {
+        "handled": False,
+        "reason": "binding_stale",
+        "proposal_id": str(proposal_id),
+    }
+
+
 async def handle_web_approval(
     proposal_id: uuid.UUID,
     *,
@@ -2091,8 +2108,15 @@ async def handle_web_approval(
     loss_cut_preview_fn: RevalidateFn | None = None,
     window_evaluator: WindowEvaluator | None = None,
     now_fn: Clock | None = None,
+    expected_binding: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run the Telegram approval execution core for an authenticated web actor.
+
+    hk 8469: ``expected_binding`` is the ``(nonce, membership_digest)`` the
+    board operator reviewed. Each session refuses with ``binding_stale``
+    before any mutation unless the envelope it rebuilt matches it; the core's
+    row-locked published-binding gate then proves the locked row still equals
+    that envelope, so the executed binding is the reviewed one.
 
     The browser never receives the approval nonce or a dispatch binding.  This
     adapter reconstructs both from the current server-side published snapshot,
@@ -2128,6 +2152,8 @@ async def handle_web_approval(
             callback = await service.current_callback_envelope(
                 proposal_id, action=callback_action
             )
+            if _binding_mismatch(callback, expected_binding):
+                return _binding_stale(proposal_id)
             group, _rungs = await service.get_proposal(proposal_id)
             if action == "deny":
                 return await _handle_deny(
@@ -2192,6 +2218,17 @@ async def handle_web_approval(
             callback = await service.current_callback_envelope(
                 proposal_id, action=callback_action
             )
+            if _binding_mismatch(callback, expected_binding):
+                result = _binding_stale(proposal_id)
+                await _record_web_execution_terminal(
+                    proposal_id=proposal_id,
+                    callback=marker_callback,
+                    actor_subject=actor_subject,
+                    outcome="completed",
+                    now=now,
+                    service_factory=service_factory,
+                )
+                return result
             result = await _handle_approve(
                 session=session,
                 service=service,

@@ -37,6 +37,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Hold writers off between the board-row guard and the drop.
+    op.execute("LOCK TABLE review.order_proposals IN ACCESS EXCLUSIVE MODE")
     op.execute(
         """
         DO $$

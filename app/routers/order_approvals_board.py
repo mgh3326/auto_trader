@@ -146,6 +146,7 @@ async def _execute(
         actor_subject=f"board:{operator_email}",
         now=now_kst(),
         confirmation_token=body.confirmation_token,
+        expected_binding=(body.nonce, body.approval_hash),
     )
 
 

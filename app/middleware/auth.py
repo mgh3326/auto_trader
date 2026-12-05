@@ -8,6 +8,7 @@ from typing import ClassVar, cast
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette._utils import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -283,6 +284,8 @@ class AuthMiddleware:
             if name == "ORDER_APPROVAL_BOARD_TOKEN":
                 continue
             value = getattr(settings, name, None)
+            if isinstance(value, SecretStr):
+                value = value.get_secret_value()
             if isinstance(value, str) and value:
                 other_tokens.add(value)
         if not expected.strip() or expected in other_tokens or not allowed:
