@@ -26,6 +26,7 @@ tests/mcp_server/test_alpaca_paper_default_profile_gate.py
 tests/mcp_server/test_alpaca_paper_lab_automated_boundary.py
 tests/mcp_server/test_alpaca_paper_ledger_read_tools.py
 tests/mcp_server/test_analyze_stock_batch_earnings.py
+tests/mcp_server/test_candidate_scoring_level_plans.py
 tests/mcp_server/test_fill_watch_context_profile.py
 tests/mcp_server/test_get_holdings_ledger_lots.py
 tests/mcp_server/test_investment_snapshots_tools.py
