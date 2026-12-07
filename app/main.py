@@ -70,6 +70,7 @@ from app.routers import (
     news_radar,
     news_relevance,
     order_approvals_board,
+    order_drafts,
     order_estimation,
     order_previews,
     order_requests,
@@ -288,6 +289,7 @@ def create_app() -> FastAPI:
     app.include_router(strategy_registry.router)
     app.include_router(order_approvals_board.router)
     app.include_router(order_requests.router)
+    app.include_router(order_drafts.router)
     app.include_router(tradingview_alerts.router)
     app.include_router(benzinga_pro_ingest.router)
     app.include_router(market_calendar.router)

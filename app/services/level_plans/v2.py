@@ -99,7 +99,7 @@ def derive(
     return PlanV2(
         session=session,
         venue=venue,
-        account_type=_account_type(market, mock_only),
+        account_type=account_type_for_plan(market, mock_only),
         side="buy",
         rule_version=rules_version,
         horizon="short",
@@ -123,7 +123,8 @@ def _session(market: str, cutoff_at: datetime) -> str:
     return _SESSION[market]
 
 
-def _account_type(market: str, mock_only: bool) -> str:
+def account_type_for_plan(market: str, mock_only: bool) -> str:
+    """Classify a plan's account type from its market and mock-only flag."""
     if not mock_only:
         return "live"
     return "demo" if market == "binance" else "mock"
@@ -155,7 +156,7 @@ def derive_buy(
     base = {
         "session": session,
         "venue": venue,
-        "account_type": _account_type(market, mock_only),
+        "account_type": account_type_for_plan(market, mock_only),
         "side": "buy",
         "rule_version": trigger_rules.RULE_VERSION,
         "horizon": "short",
@@ -221,7 +222,7 @@ def derive_reduce(
     return PlanV2(
         session=session,
         venue=venue,
-        account_type=_account_type(market, mock_only),
+        account_type=account_type_for_plan(market, mock_only),
         side="reduce",
         rule_version=trigger_rules.RULE_VERSION,
         horizon="short",
@@ -244,7 +245,7 @@ def derive_reduce_watch(*, market: str, mock_only: bool, cutoff_at: datetime) ->
     return PlanV2(
         session=session,
         venue=venue,
-        account_type=_account_type(market, mock_only),
+        account_type=account_type_for_plan(market, mock_only),
         side="reduce",
         rule_version=trigger_rules.RULE_VERSION,
         horizon="short",
@@ -282,7 +283,7 @@ def derive_long_hold(
     return PlanV2(
         session=session,
         venue=venue,
-        account_type=_account_type(market, mock_only),
+        account_type=account_type_for_plan(market, mock_only),
         side="reduce",
         rule_version=trigger_rules.RULE_VERSION,
         horizon="long",

@@ -233,8 +233,75 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 - **상태 조회 (hk 8493)**: `uv run python -m scripts.order_request_status --request-id <id>` 는 READ ONLY 로 저장 요청과 그 모의 leg 의 원장·저널 행을 보여 준다. 쓰기·브로커 호출·재송신은 없다. 행 없음은 "주문 없음"의 증거가 아니다. KIS와 키움은 저장된 원장 행 ID를 사용하며, ID가 없으면 모의 place 원장에 남긴 요청 참조로 조회한다. KIS 중복은 같은 예약 행 ID의 저장 결과만 연결하며, 예약 키만 있는 기존 중복은 연결하지 않는다. Alpaca `sending`/`uncertain` leg 는 운영자가 paper 계좌에서 `client_order_id`(= `mock_ref`)를 조회해 확인하며, 저널 자동 갱신은 없다.
 - **범위 밖**: 보드 UI(hk 8472), 자동승인 변경, 게이트 켜기, 모의 주문의 이후 관리.
 
-### 자동승인 가격 폴백 (#1067)
+### 주문 초안함 (hk 8543)
 
+운영자 요청 2026-12-07. dots·디자인 세션이 매수/추가매수/감축/현금확보 후보를 여러 개
+초안으로 저장하고, 운영자는 보드에서 비교해 고른 것만 제출한다. 이 절은 **초안 저장
+계층만** 정한다 — 제출(D2 hk 8544), 생성·파생 상태·현금 뷰(D4 hk 8546), 보드 화면(D3
+hk 8545)은 범위 밖이다.
+
+🔴 **초안은 제안도 주문 요청도 아니다.** 저장은 주문·주문 제안·텔레그램 메시지·자동승인·
+자금 예약·E1 의도·Fillwire 감시 어느 것도 만들지 않는다. hk 8471 `review.order_requests`
+는 모의 요청이 즉시 송신되고 실계좌 요청이 보드 채널 제안을 만드는 경로이며, 이 초안
+계층과 별개다.
+
+- **표**: `review.order_drafts`(초안 **버전** 한 행)와 `review.order_draft_events`
+  (버전별 append-only 사실: `withdrawn`·`superseded`). 마이그레이션
+  `20261207_hk8543_order_drafts`(추가형, 새 객체 2개와 트리거 함수 1개). 두 표 모두
+  UPDATE·DELETE·TRUNCATE를 모든 역할에 트리거가 거부하고, `at_app`은 조건부
+  SELECT·INSERT와 identity 시퀀스 USAGE만 받는다(하드룰 18). downgrade는 초안이나
+  이벤트 행이 하나라도 있으면 거부한다.
+- **초안 행**: `draft_key`(후보의 안정 정체성, 버전 간 동일) + `version`(1..n, 함께
+  유니크), `kind ∈ buy|add_on|reduce|cash_raise`, `account_mode`(daily_plan
+  `ACCOUNT_MODES` 그대로: `kis_live`·`toss_live`·`upbit_live`·`kis_mock`·`kiwoom_mock`·
+  `kiwoom_mock_us`·`alpaca_paper`·`nh_mock`·`kis_futures_mock`), `market`·`session`
+  (level_plans `MARKETS`·`PLAN_SESSIONS`와 `MARKET_VENUE_SESSIONS` 조합),
+  `symbol`(`app/core/symbol.py`로 정규화: 주식은 `to_db_symbol`, Upbit은
+  `to_upbit_symbol`), `side`(buy|sell, kind가 정한다), `trigger` jsonb({kind, params},
+  없으면 가격 조건 없음), `limit_price`·`quantity`·`max_notional`·`currency`·
+  `target_price`·`stop_price`·`reduce_basis`·`quote_price`·`quote_observed_at`(초안을
+  쓴 시세), `valid_until`(필수 tz-aware), `group_key`(서로 대안인 초안이 공유; 없으면
+  `draft_key`), `source ∈ dots|design_session|generator`, `source_ref` jsonb, `note`,
+  `created_by`, DB 시계 `created_at`. 수량·금액·가격은 정확한 decimal이다
+  (`quantity` numeric(38,18), 나머지 numeric(38,12)). `quantity`와 `max_notional` 중
+  최소 하나가 필요하고, `reduce`·`cash_raise`는 `reduce_basis`가 필요하다.
+- **버전·이벤트**: `app/services/order_drafts/`가 유일한 writer다. `save_draft`는
+  `draft_key`별 advisory lock 아래 다음 버전을 쓰고, 이전 버전이 있으면 같은
+  트랜잭션에서 그 버전의 `superseded` 이벤트를 쓴다. `withdraw_draft`는 최신 버전의
+  `withdrawn` 이벤트를 쓴다. 호출자가 트랜잭션을 소유한다.
+- **open**: 초안은 최신 버전에 `withdrawn`/`superseded` 이벤트가 없고 `valid_until`이
+  미래일 때 open이다. `list_drafts(open_only, market, account_mode, group_key)`는
+  `draft_key`별 최신 버전을 먼저 고르고 그 버전에 필터를 적용한 뒤 `group_key`로 묶는다.
+  `get_draft(draft_key)`는 모든 버전과 각 버전의 이벤트를 준다.
+  `us_day` 초안은 `kis_live`·`toss_live` 계좌 모드와 `us_day` 세션을 사용한다.
+- **거부 코드(쓰기 전, 닫힌 목록)**: `invalid_draft_key`·`invalid_kind`·`invalid_side`·
+  `kind_side_mismatch`·`invalid_account_mode`·`invalid_market`·`market_account_mismatch`·
+  `invalid_session`·`session_market_mismatch`·`invalid_symbol`·`invalid_valid_until`·
+  `valid_until_past`·`invalid_quote_time`·`quote_incomplete`·`invalid_number`·
+  `size_required`·`non_positive_size`·`non_positive_price`·`reduce_basis_required`·
+  `invalid_trigger`·`invalid_source`·`invalid_source_ref`·`invalid_group_key`·
+  `currency_market_mismatch`·`invalid_created_by`·`invalid_actor`·`invalid_note`·
+  `draft_not_found`·`draft_not_open`. 수량은 `NUMERIC(38,18)`, 가격·최대 주문금액은
+  `NUMERIC(38,12)`에 반올림 없이 저장할 수 있어야 한다.
+- **MCP**: `order_draft_save`·`order_draft_withdraw`·`order_draft_list`는 **DEFAULT
+  프로필에만**, 기본 off `ORDER_DRAFTS_ENABLED`(정확히 `"true"`) 뒤에 등록된다. 출력은
+  저장된 행과 정확한 decimal 문자열이며 실패는 닫힌 거부 코드다. 레인 allowlist는 이
+  세 도구를 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
+- **읽기 API**: `GET /trading/api/order-drafts?open=true&market=&account_mode=&group_key=`
+  와 `GET /trading/api/order-drafts/{draft_key}`. 🔴 게이트는 DB 접근 전 `AuthMiddleware`
+  에서: `ORDER_DRAFTS_ENABLED` 정확히 `"true"`(아니면 404) → hk 8469와 같은 보드 토큰·
+  운영자 이메일 규칙(같은 함수 `_refuse_board_operator`). 세션 쿠키는 대체가 아니다.
+  두 라우트는 `REPEATABLE READ READ ONLY` 트랜잭션(8초 statement timeout)에서 읽고
+  `group_key`로 대안을 묶는다. D4의 "오늘 가능/대기/데이터 없음" 파생 상태는 아직 없다.
+- 🔴 **무부작용**: `app/services/order_drafts` 패키지와 새 MCP·router 모듈은 브로커·주문·
+  제안·dispatch·E1·원장·예약·Fillwire 모듈을 import하지 않는다(정적 import-closure
+  테스트). DB 테스트는 여러 초안을 저장한 뒤 `review.order_proposals`·
+  `review.order_send_intents`·`review.execution_intents`·`review.order_requests`와 모의
+  주문 원장에 0행이 생김을 확인한다.
+- **범위 밖**: 제출, 생성, 파생 상태, 보드 UI, 텔레그램, 스케줄러, 게이트 켜기, 마이그레이션
+  적용(운영자 몫).
+
+### 자동승인 가격 폴백 (#1067)
 `toss_live` preview 의 `current_price` 가 없거나 null/blank 일 때만 자동승인
 게이트가 `get_quote` 경로로 KIS 시세 1회를 읽어 **입력만** 대체한다 — 모든
 게이트(캡·거리·tier·loss guard)는 그 값으로 그대로 돈다. 채택 조건: 같은

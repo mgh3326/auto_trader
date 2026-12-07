@@ -478,6 +478,13 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
             )
 
             register_upbit_exec_candidates_tools(mcp)
+        # hk 8543: the board order draft box (save-only, no order side effect).
+        if settings.ORDER_DRAFTS_ENABLED:
+            from app.mcp_server.tooling.order_drafts_registration import (
+                register_order_draft_tools,
+            )
+
+            register_order_draft_tools(mcp)
         if settings.nh_mock_mcp_enabled:
             from app.mcp_server.tooling.orders_nh_mock_variants import (
                 register as register_nh_mock,

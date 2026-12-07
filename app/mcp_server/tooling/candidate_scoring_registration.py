@@ -12,6 +12,7 @@ from app.services.candidate_scoring.level_plans import attach_derived_plans
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.ranking import BOARDS
 from app.services.candidate_scoring.runs import read_run
+from app.services.level_plans.v2 import account_type_for_plan
 
 
 async def get_candidate_scoring(
@@ -79,13 +80,7 @@ def _compact_plan(plan: dict[str, Any] | None) -> dict[str, Any] | None:
             "data_cutoff",
         )
     }
-    compact["account_type"] = (
-        "live"
-        if not plan["mock_only"]
-        else "demo"
-        if plan["market"] == "binance"
-        else "mock"
-    )
+    compact["account_type"] = account_type_for_plan(plan["market"], plan["mock_only"])
     for field in ("trigger", "order_price"):
         value = compact[field]
         if value is not None:

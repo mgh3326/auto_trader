@@ -1172,6 +1172,13 @@ class Settings(BaseSettings):
     # the same board token and operator email rule as hk 8469.
     ORDER_REQUESTS_ENABLED: bool = False
 
+    # hk 8543 — the board order draft box. Default off: the three MCP tools are
+    # not registered and the read API answers 404 before any database access
+    # unless this is exactly "true". The read API then applies the same board
+    # token and operator email rule as hk 8469. Saving a draft has no side
+    # effect (no order, proposal, reservation, E1 intent or ledger row).
+    ORDER_DRAFTS_ENABLED: bool = False
+
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
     TRADINGVIEW_ALERT_INGEST_ENABLED: str = "false"
@@ -1198,6 +1205,7 @@ class Settings(BaseSettings):
         "STRATEGY_APPROVAL_ENABLED",
         "ORDER_APPROVAL_BOARD_ENABLED",
         "ORDER_REQUESTS_ENABLED",
+        "ORDER_DRAFTS_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         "LEVEL_PLANS_ENABLED",
