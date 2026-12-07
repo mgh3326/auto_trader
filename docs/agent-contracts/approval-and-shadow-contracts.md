@@ -271,8 +271,9 @@ hk 8545)은 범위 밖이다.
   `withdrawn` 이벤트를 쓴다. 호출자가 트랜잭션을 소유한다.
 - **open**: 초안은 최신 버전에 `withdrawn`/`superseded` 이벤트가 없고 `valid_until`이
   미래일 때 open이다. `list_drafts(open_only, market, account_mode, group_key)`는
-  `draft_key`별 최신 버전을 `group_key`로 묶고, `get_draft(draft_key)`는 모든 버전과
-  각 버전의 이벤트를 준다.
+  `draft_key`별 최신 버전을 먼저 고르고 그 버전에 필터를 적용한 뒤 `group_key`로 묶는다.
+  `get_draft(draft_key)`는 모든 버전과 각 버전의 이벤트를 준다.
+  `us_day` 초안은 `kis_live`·`toss_live` 계좌 모드와 `us_day` 세션을 사용한다.
 - **거부 코드(쓰기 전, 닫힌 목록)**: `invalid_draft_key`·`invalid_kind`·`invalid_side`·
   `kind_side_mismatch`·`invalid_account_mode`·`invalid_market`·`market_account_mismatch`·
   `invalid_session`·`session_market_mismatch`·`invalid_symbol`·`invalid_valid_until`·
@@ -280,7 +281,8 @@ hk 8545)은 범위 밖이다.
   `size_required`·`non_positive_size`·`non_positive_price`·`reduce_basis_required`·
   `invalid_trigger`·`invalid_source`·`invalid_source_ref`·`invalid_group_key`·
   `currency_market_mismatch`·`invalid_created_by`·`invalid_actor`·`invalid_note`·
-  `draft_not_found`·`draft_not_open`.
+  `draft_not_found`·`draft_not_open`. 수량은 `NUMERIC(38,18)`, 가격·최대 주문금액은
+  `NUMERIC(38,12)`에 반올림 없이 저장할 수 있어야 한다.
 - **MCP**: `order_draft_save`·`order_draft_withdraw`·`order_draft_list`는 **DEFAULT
   프로필에만**, 기본 off `ORDER_DRAFTS_ENABLED`(정확히 `"true"`) 뒤에 등록된다. 출력은
   저장된 행과 정확한 decimal 문자열이며 실패는 닫힌 거부 코드다. 레인 allowlist는 이

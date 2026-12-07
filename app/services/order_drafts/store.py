@@ -75,15 +75,15 @@ _LATEST = text(
       FROM (
             SELECT DISTINCT ON (draft_key) *
               FROM review.order_drafts
-             WHERE (CAST(:market AS text) IS NULL OR market = CAST(:market AS text))
-               AND (CAST(:account_mode AS text) IS NULL
-                    OR account_mode = CAST(:account_mode AS text))
-               AND (CAST(:group_key AS text) IS NULL
-                    OR group_key = CAST(:group_key AS text))
              ORDER BY draft_key, version DESC
       ) d
       LEFT JOIN review.order_draft_events e
              ON e.draft_key = d.draft_key AND e.version = d.version
+     WHERE (CAST(:market AS text) IS NULL OR d.market = CAST(:market AS text))
+       AND (CAST(:account_mode AS text) IS NULL
+            OR d.account_mode = CAST(:account_mode AS text))
+       AND (CAST(:group_key AS text) IS NULL
+            OR d.group_key = CAST(:group_key AS text))
      ORDER BY d.group_key, d.draft_key, e.created_at, e.id
     """
 )

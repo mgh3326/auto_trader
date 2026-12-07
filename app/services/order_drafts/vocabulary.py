@@ -14,7 +14,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, Inexact, InvalidOperation
 from typing import Any, Final
 
 from app.core.symbol import to_db_symbol, to_upbit_symbol
@@ -46,8 +46,8 @@ KIND_SIDE: Final[dict[str, str]] = {
 #: Which markets each existing account mode can trade. The key set is
 #: ``ACCOUNT_MODES``; a test pins that, so a new mode must choose its markets.
 ACCOUNT_MARKETS: Final[dict[str, frozenset[str]]] = {
-    "kis_live": frozenset({"kr", "kr_nxt", "us"}),
-    "toss_live": frozenset({"kr", "kr_nxt", "us"}),
+    "kis_live": frozenset({"kr", "kr_nxt", "us", "us_day"}),
+    "toss_live": frozenset({"kr", "kr_nxt", "us", "us_day"}),
     "upbit_live": frozenset({"upbit"}),
     "kis_mock": frozenset({"kr"}),
     "kiwoom_mock": frozenset({"kr"}),
@@ -201,18 +201,43 @@ def _decimal(value: Decimal | str | int | None, *, field: str) -> Decimal | None
         raise _refused("invalid_number", field) from None
     if not parsed.is_finite():
         raise _refused("invalid_number", field)
-    return parsed
+    # Match the NUMERIC(38, 18) quantity and NUMERIC(38, 12) price/notional
+    # columns without inheriting the caller's decimal precision or rounding.
+    scale = 18 if field == "quantity" else 12
+    quantum = Decimal((0, (1,), -scale))
+    try:
+        stored = parsed.quantize(
+            quantum, context=Context(prec=38, traps=[Inexact, InvalidOperation])
+        )
+    except (Inexact, InvalidOperation):
+        raise _refused("invalid_number", field) from None
+    exponent = parsed.as_tuple().exponent
+    return stored if isinstance(exponent, int) and exponent < -scale else parsed
 
 
 def _moment(value: datetime | str, *, code: str, field: str) -> datetime:
-    if isinstance(value, str):
-        try:
+    try:
+        if isinstance(value, str):
             value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            raise _refused(code, field) from None
-    if not isinstance(value, datetime) or value.utcoffset() is None:
-        raise _refused(code, field)
-    return value.astimezone(UTC)
+        if isinstance(value, datetime) and value.utcoffset() is not None:
+            return value.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise _refused(code, field) from None
+    raise _refused(code, field)
+
+
+def _jsonb_strings_valid(value: object) -> bool:
+    if isinstance(value, str):
+        # PostgreSQL JSONB cannot decode a NUL or an unpaired surrogate.
+        return re.search(r"[\x00\ud800-\udfff]", value) is None
+    if isinstance(value, dict):
+        return all(
+            _jsonb_strings_valid(key) and _jsonb_strings_valid(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return all(_jsonb_strings_valid(item) for item in value)
+    return True
 
 
 def _json_mapping(value: object, *, code: str, field: str) -> dict[str, Any] | None:
@@ -221,10 +246,12 @@ def _json_mapping(value: object, *, code: str, field: str) -> dict[str, Any] | N
     if not isinstance(value, Mapping):
         raise _refused(code, field)
     try:
-        encoded = json.dumps(dict(value), allow_nan=False)
-    except (TypeError, ValueError):
+        decoded = json.loads(json.dumps(dict(value), allow_nan=False))
+        if _jsonb_strings_valid(decoded):
+            return decoded
+    except (TypeError, ValueError, RecursionError):
         raise _refused(code, field) from None
-    return json.loads(encoded)
+    raise _refused(code, field)
 
 
 def normalize_symbol(market: str, symbol: object) -> str:

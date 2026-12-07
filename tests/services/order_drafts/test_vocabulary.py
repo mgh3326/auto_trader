@@ -95,6 +95,62 @@ def test_account_markets_cover_every_account_mode_and_known_market() -> None:
         assert markets <= set(MARKETS)
 
 
+@pytest.mark.parametrize("account_mode", ["kis_live", "toss_live"])
+def test_normalize_accepts_a_us_day_draft(account_mode: str) -> None:
+    draft = normalize(
+        command(
+            account_mode=account_mode, market="us_day", session="us_day", symbol="NVDA"
+        ),
+        now=NOW,
+    )
+
+    assert (draft.market, draft.session, draft.currency) == ("us_day", "us_day", "USD")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"quantity": "1e20"},
+        {"quantity": "1e-19"},
+        {"max_notional": "1e26"},
+        {"limit_price": "1.0000000000001"},
+        {"target_price": "1e26"},
+        {"stop_price": "1e-13"},
+        {"quote_price": "1e-13", "quote_observed_at": NOW},
+    ],
+)
+def test_numbers_must_fit_their_storage_columns_exactly(overrides: dict) -> None:
+    _refusal(overrides, "invalid_number")
+
+
+def test_exact_decimal_bounds_and_trailing_zeroes_are_accepted() -> None:
+    quantity = "99999999999999999999.9999999999999999990"
+    price = "99999999999999999999999999.9999999999990"
+    draft = normalize(command(quantity=quantity, limit_price=price), now=NOW)
+
+    assert draft.quantity == Decimal(quantity)
+    assert draft.limit_price == Decimal(price)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"valid_until": "9999-12-31T23:59:59-01:00"}, "invalid_valid_until"),
+        (
+            {"quote_price": "70000", "quote_observed_at": "0001-01-01T00:00:00+01:00"},
+            "invalid_quote_time",
+        ),
+        ({"source_ref": {"nested": ["a\x00b"]}}, "invalid_source_ref"),
+        ({"trigger": {"kind": "event", "params": {"\x00": "x"}}}, "invalid_trigger"),
+        ({"source_ref": {"nested": ["\ud800"]}}, "invalid_source_ref"),
+    ],
+)
+def test_unstorable_timestamp_and_json_values_are_refused(
+    overrides: dict, code: str
+) -> None:
+    _refusal(overrides, code)
+
+
 def test_kind_side_table_is_closed_and_consistent() -> None:
     assert set(KIND_SIDE) == set(DRAFT_KINDS)
     assert set(KIND_SIDE.values()) == {"buy", "sell"}

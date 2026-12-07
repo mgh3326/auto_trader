@@ -27,7 +27,9 @@ from app.services.order_drafts.vocabulary import DraftCommand, OrderDraftRefused
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 REPO = Path(__file__).resolve().parents[3]
-MIGRATION_PATH = REPO / "alembic" / "versions" / "20261207_hk8543_order_drafts.py"
+MIGRATIONS = REPO / "alembic" / "versions"
+DRAFT_MIGRATION = "20261207_hk8543_order_drafts"
+REQUEST_MIGRATION = "20261205_hk8471_order_requests"
 DRAFTS = "review.order_drafts"
 EVENTS = "review.order_draft_events"
 
@@ -41,25 +43,24 @@ ORDER_TABLES = (
     "review.execution_intents",
     "review.execution_child_requests",
     "review.order_requests",
+    "review.order_request_results",
     "review.kis_mock_order_ledger",
+    "review.kis_futures_mock_order_ledger",
     "review.kiwoom_mock_order_ledger",
     "review.alpaca_paper_order_ledger",
+    "public.binance_demo_order_ledger",
     "review.mock_strategy_orders",
 )
 
 
-def _load(name: str):
-    spec = importlib.util.spec_from_file_location(name, MIGRATION_PATH)
+def _run_step(sync_conn, step: str, revision: str = DRAFT_MIGRATION) -> None:
+    spec = importlib.util.spec_from_file_location(
+        revision, MIGRATIONS / f"{revision}.py"
+    )
     assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _run_step(sync_conn, step: str) -> None:
-    migration = _load(f"hk8543_db_{step}")
-    context = MigrationContext.configure(sync_conn)
-    with Operations.context(context):
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with Operations.context(MigrationContext.configure(sync_conn)):
         getattr(migration, step)()
 
 
@@ -72,6 +73,14 @@ async def conn():
     async with engine.connect() as connection:
         try:
             await connection.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
+            # The other side-effect tables come from the shared ORM bootstrap.
+            if (
+                await connection.scalar(
+                    text("SELECT to_regclass('review.order_requests')")
+                )
+                is None
+            ):
+                await connection.run_sync(_run_step, "upgrade", REQUEST_MIGRATION)
             await connection.execute(text(f"DROP TABLE IF EXISTS {EVENTS} CASCADE"))
             await connection.execute(text(f"DROP TABLE IF EXISTS {DRAFTS} CASCADE"))
             await connection.execute(
@@ -163,7 +172,17 @@ async def test_round_trip_append_rules_versions_and_zero_side_effects(conn) -> N
 
     # The second save of one key writes version 2 and supersedes version 1.
     second = await service.save_draft(
-        session, command(draft_key="kr-buy", quantity="20"), now=NOW
+        session,
+        command(
+            draft_key="kr-buy",
+            quantity="20",
+            market="us_day",
+            session="us_day",
+            symbol="NVDA",
+            account_mode="toss_live",
+            group_key="new-group",
+        ),
+        now=NOW,
     )
     assert second.version == 2
     assert second.open is True
@@ -182,6 +201,29 @@ async def test_round_trip_append_rules_versions_and_zero_side_effects(conn) -> N
     assert [version.version for version in history] == [1, 2]
     assert history[0].open is False
 
+    # The latest version must be chosen before any filter, even for open_only=False.
+    for filters in (
+        {"market": "kr"},
+        {"account_mode": "kis_live"},
+        {"group_key": "kr-buy"},
+    ):
+        groups = await service.list_drafts(session, now=NOW, **filters)
+        assert all(
+            draft.draft_key != "kr-buy" for group in groups for draft in group.drafts
+        )
+    for filters in (
+        {},
+        {"market": "us_day", "account_mode": "toss_live", "group_key": "new-group"},
+    ):
+        groups = await service.list_drafts(session, now=NOW, **filters)
+        assert [
+            draft.version
+            for group in groups
+            for draft in group.drafts
+            if draft.draft_key == "kr-buy"
+        ] == [2]
+    assert await _counts(session) == before
+
     withdrawn = await service.withdraw_draft(
         session, "kr-buy", actor="operator:robin", reason="picked another", now=NOW
     )
@@ -198,7 +240,7 @@ async def test_round_trip_append_rules_versions_and_zero_side_effects(conn) -> N
     for statement in (
         f"UPDATE {DRAFTS} SET note = 'x'",
         f"DELETE FROM {DRAFTS}",
-        f"TRUNCATE {DRAFTS}",
+        f"TRUNCATE {DRAFTS}, {EVENTS}",
         f"UPDATE {EVENTS} SET reason = 'x'",
         f"DELETE FROM {EVENTS}",
         f"TRUNCATE {EVENTS}",
@@ -207,7 +249,7 @@ async def test_round_trip_append_rules_versions_and_zero_side_effects(conn) -> N
             async with session.begin_nested():
                 await session.execute(text(statement))
 
-    with pytest.raises(DBAPIError, match="rows exist"):
+    with pytest.raises(DBAPIError, match="cannot downgrade with stored order drafts"):
         async with session.begin_nested():
             await (await session.connection()).run_sync(_run_step, "downgrade")
 
