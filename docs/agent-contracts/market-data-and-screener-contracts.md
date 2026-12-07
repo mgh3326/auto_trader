@@ -2757,6 +2757,14 @@ Binance 매수 후보는 계좌 스냅샷과 별개로 75일 가격 조회 범�
 `CANDIDATE_SCORING_ENABLED`는 기본 false이며 HTTP에는
 `X-Candidate-Scoring-Read-Token` 전용 헤더가 필요하다. 스코어러는 주문이나
 워치리스트를 변경하지 않는다. Dagu 파일은 수동 실행용 복사본이다.
+DEFAULT MCP `get_candidate_scoring`의 각 보드 행은 그 행에 맞는 `level_plan`과
+`level_plan_reason`도 싣는다. `level_plan`의 키는 `plan_id`·`plan_version`·`side`·
+`row_kind`·`state`·`reason_code`·`account_type`·`mock_only`·`trigger`(`kind`·`params`)·
+`order_price`(`method`·`lower_bound`·`upper_bound`)·`quantity`·`notional`·`stop_price`·
+`sell_target_price`·`invalidation_price`·`support_price`·`resistance_price`·`valid_until`·
+`data_cutoff`·`derived_after_cutoff=true`다. 감축 행에는 `judgement`·`thesis_state`·
+`next_review_date`와 `held`(`decision`·`reason`)도 포함한다. 수치 값은 정확한 십진 문자열을
+유지한다. HTTP v1의 상세 응답은 기존 `derived_level_plan` 모양을 유지한다.
 
 **Binance USD-M 일봉 입력과 보드 사유 (hk 7584).** 이전에는 `crypto_candles_1d`에
 `venue=binance`·`product=usdm_futures` 행을 쓰는 경로가 없어 Binance 매수·매도 보드가

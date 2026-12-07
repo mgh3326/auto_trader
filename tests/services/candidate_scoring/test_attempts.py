@@ -22,7 +22,7 @@ from app.core.db import get_db
 from app.mcp_server.tooling import candidate_scoring_registration as mcp_tool
 from app.middleware.auth import AuthMiddleware
 from app.routers import candidate_scoring
-from app.services.candidate_scoring import attempts, changes
+from app.services.candidate_scoring import attempts, changes, level_plans
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.runs import top_candidates
 
@@ -342,6 +342,7 @@ async def test_http_and_mcp_return_the_same_run_and_failed_attempt(monkeypatch):
     read = AsyncMock(return_value=STORED_RUN)
     monkeypatch.setattr(candidate_scoring, "read_run", read)
     monkeypatch.setattr(mcp_tool, "read_run", read)
+    monkeypatch.setattr(level_plans, "read_derived_for_run", AsyncMock(return_value=[]))
     monkeypatch.setattr(candidate_scoring, "read_snapshot", lambda _db: nullcontext())
 
     @asynccontextmanager
@@ -369,7 +370,22 @@ async def test_http_and_mcp_return_the_same_run_and_failed_attempt(monkeypatch):
     over_http = response.json()
     over_mcp = await mcp_tool.get_candidate_scoring("kr", limit=5)
 
-    assert over_http == over_mcp
+    normalized_mcp = {
+        **over_mcp,
+        **{
+            board: [
+                {
+                    key: value
+                    for key, value in row.items()
+                    if key not in ("level_plan", "level_plan_reason")
+                }
+                for row in rows
+            ]
+            for board, rows in over_mcp.items()
+            if isinstance(rows, list)
+        },
+    }
+    assert over_http == normalized_mcp
     status = over_http["scoring_status"]
     assert status["latest_run"]["run_id"] == str(RUN_ID)
     assert status["latest_failed_attempt"]["outcome"] == "failed"
