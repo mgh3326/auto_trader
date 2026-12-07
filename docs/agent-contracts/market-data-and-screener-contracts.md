@@ -2436,7 +2436,7 @@ weakened·broken 은 가격 다리를 그대로 두고 `judgement`(reduce·exit)
 skipped_symbols}`, `params.holdings_state`. 확인된 빈 보유(`confirmed_empty`)는 `params.held = {sell_symbols: 0}` 다 — 읽기 실패와 다른 사실이다. 정상일 때 `params.held` 는
 `{sell_symbols, reduce_rows, hold_rows, watch_rows, reservation_state, reservation_reason}` 를 센다.
 
-**읽기·소비자** — 읽기 API v2 행에 `held`(계약 `HeldBasis`: `decision`·`reason`·`table`·`quantity`·`take_profit`·`stop`·`thesis`)가 더해졌다(매수 행은 null, 추가형이라 기존 v2 필드는 그대로). 🔴 v1 읽기(`read_current`·점수 회차 `derived_level_plan` 용 `read_derived_for_run`·시점 `read_as_of`)는 매수 구간 모양이고 `side` 가 없으므로 감축 행을 **모두 제외**한다(`side IS DISTINCT FROM 'reduce'`) — v1 소비자가 매수 지정가 null 인 active 행을 보면 안 된다. 감축 행은 v2 읽기로만 나간다(v1 `plan_count` 는 배치 값 그대로라 행 수보다 클 수 있다).
+**읽기·소비자** — 읽기 API v2 행에 `held`(계약 `HeldBasis`: `decision`·`reason`·`table`·`quantity`·`take_profit`·`stop`·`thesis`)가 더해졌다(매수 행은 null, 추가형이라 기존 v2 필드는 그대로). 🔴 배치 v1 읽기(`read_current`)와 시점 읽기(`read_as_of`)는 매수 구간 모양이고 `side` 가 없으므로 감축 행을 **모두 제외**한다(`side IS DISTINCT FROM 'reduce'`) — v1 소비자가 매수 지정가 null 인 active 행을 보면 안 된다. 감축 행은 v2 읽기로만 나간다(v1 `plan_count` 는 배치 값 그대로라 행 수보다 클 수 있다). 점수 회차 `derived_level_plan`(`read_derived_for_run`)은 hk 8541부터 양쪽을 읽어 각 행에 그 행의 계획만 붙이고(`side` 를 싣는다) 매도 행에는 감축 계획만 준다.
 재료는 `inputs.held`(입력 해시에 들어가므로 근거가 바뀌면 해시가 바뀐다)다. `plan_version` 은 hk 8003 규칙 그대로 실행 필드(수량·트리거·가격·만기·손절·목표·논지)가 바뀔 때만
 오른다 — 같은 보유가 다음 배치에서 다시 계산돼도 설명 필드(ATR·지지·근거 코드·`held` 블록)만 움직이면 같은 버전이다. 매수 구간을 읽는 두 소비자는 감축 행을 제외한다:
 결과 회고(`outcomes._COHORT`)와 KR 종목 퍼널(`kr_symbol_funnel` 의 `plans` 읽기)에 `p.side IS DISTINCT FROM 'reduce'` 가 걸린다.
@@ -2957,15 +2957,29 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
   플랜 테이블이 없으면 `source_unavailable`이다. NXT 회차는 `kr_nxt`를 읽는다.
   Binance USD-M 회차의 사유는 `plan_product_unsupported`다. hk 7464의
   Binance 계획은 현물이다. 역사적 계획의 `valid_until`을 보존한다.
-- **`derived_level_plan` (hk 7906, 호환 확장)**: 회차 상세와 종목 상세의 **모든 보드 행**에
-  추가 필드가 붙는다. `derived_level_plan`은 `inputs.scoring_run_id`가 이 회차인 계획 중
-  (시장, 종목)마다 관측 시각·플랜 버전 내림차순 최신 하나이고, `scoring_run_id`와
-  `derived_after_cutoff: true`를 함께 싣는다 — 회차 **뒤에** 만든 계획이므로 시점 증거가
-  아니다. 없으면 `null` + `derived_level_plan_reason`(`no_plan_for_run`; 계획 표가 없으면
-  `source_unavailable`, Binance 회차는 `plan_product_unsupported`)이다. 위의 점시점
+- **`derived_level_plan` (hk 7906·8541, 호환 확장)**: 회차 상세와 종목 상세의 **모든 보드 행**에
+  추가 필드가 붙는다. `derived_level_plan`은 그 **행에 대한** 계획이다: `inputs.scoring_run_id`가
+  이 회차인 계획 중 같은 종목·같은 편(`side`)의 계획을 관측 시각·플랜 버전 내림차순으로 고른다.
+  - `buy` 행은 매수 측 계획(`side=buy`; v2 이전 행은 `side`가 없어 `buy`로 본다)을 받는다. 계획이
+    `inputs.scoring_row_kind`를 저장했고 행에 `row_kind`가 있으면 둘이 같아야 한다(hk 8079).
+  - `sell` 행은 `side='reduce'` 계획(감축 또는 장기 보유 행, hk 8024)만 받는다. 없으면 `null` +
+    `no_reduce_plan`이다. **매수 계획을 대신 붙이지 않는다** — 감축 보유 종목의 매도 행에 매수
+    계획의 목표가·수량을 매도 계획처럼 보여 주던 버그(hk 8541)가 이것이다.
+  - `cash_raising`·`futures_close`·`futures_short` 행은 계획 생산자가 없으므로 항상 `null` +
+    `not_applicable_board`다.
+  - `row_kind`가 다른 매수 계획만 있으면 `null` + `row_kind_mismatch`다.
+
+  계획은 `scoring_run_id`·`derived_after_cutoff: true`에 더해 v2 읽기 투영(hk 8002/8003/8024)을
+  싣는다: `plan_id`, `plan_version`, `batch_id`, `side`, `horizon`, `row_kind`
+  (`inputs.scoring_row_kind`, 없으면 null), `trigger`(`kind`·`params`), `order_price`(`method`·
+  `lower_bound`·`upper_bound`·`params`), 감축·보유 행의 `held`(`HeldBasis`)와 `long_horizon`
+  (`judgement`·`thesis_state`·`next_review_date`). 기존 v1 필드와 그 값은 그대로이고(십진 문자열
+  포함) 새 키만 더해진다. 회차 **뒤에** 만든 계획이므로 시점 증거가 아니다. 계획 표가 없으면
+  `source_unavailable`, Binance 회차는 `plan_product_unsupported`가 모든 행의 사유다. 위의 점시점
   `level_plan`과 그 규칙은 바뀌지 않는다(컷오프 뒤 계획은 계속 `no_plan_proven_at_cutoff`).
-  계약 `contracts/candidate-scoring/v1/openapi.yaml`의 `BoardRow`에 두 필드와
-  `DerivedLevelPlan` 스키마가 더해졌고 예제도 같은 모양이다(v1 기존 필드·의미 불변).
+  `/runs/{id}`와 `/runs/{id}/symbols/{symbol}`은 같은 (보드, 행)에 같은 계획을 낸다.
+  계약 `contracts/candidate-scoring/v1/openapi.yaml`의 `BoardRow`·`DerivedLevelPlan`과 예제가
+  같은 모양이고, 사유 enum에 `no_reduce_plan`·`not_applicable_board`·`row_kind_mismatch`가 더해졌다.
 - **매수 보드 행 종류 `row_kind` (hk 8079, 호환 확장)**: 매수 보드 행은 선택 필드 `row_kind`(`new_entry` | `add_on`)를 싣는다(신규 회차의 신규 진입 행은 `new_entry`). `new_entry`는 신규 진입 순위 행, `add_on`은 이미 보유한 종목의 추가 매수 행이다(`add_on_evidence` 동반). 이 키가 없던 시절에 저장된 회차와 매도 보드 행에는 키가 없다(`null`과 같다, `add_on_evidence`와 같은 규칙). 기존 필드와 의미는 바뀌지 않았다.
   같은 종목이 매수 보드에 신규 진입 행과 추가 매수 행을 모두 가지면 레벨 플랜은 그 종목에 **한 개**만 만든다. 순위가 있는 신규 진입 행이 우선이며, 순위 있는 신규 진입 행이 없을 때만 추가 매수 행을 쓴다. 선택된 행의 종류는 플랜 `inputs.scoring_row_kind`에 기록된다(이 키는 행 종류가 저장된 회차에서만 생긴다). 이 선택 규칙은 `level-plan-v1` 규칙 자체를 바꾸지 않는다.
 - 가격·금액·수량·관측 값은 정확한 십진 문자열이다. 점수와 백분위는 십진수로

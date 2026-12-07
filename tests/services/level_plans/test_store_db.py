@@ -298,19 +298,26 @@ async def test_derived_plan_is_read_by_the_scoring_run_id(db_session) -> None:
     found = await service.read_derived_for_run(
         db_session, "kr", run_id, [symbol, other]
     )
-    assert set(found) == {symbol}
-    plan = found[symbol]
+    assert [plan["symbol"] for plan in found] == [symbol]
+    plan = found[0]
     assert plan["scoring_run_id"] == run_id
     assert plan["derived_after_cutoff"] is True
     assert plan["market"] == "kr"
     assert plan["rules_version"] == "level-plan-v1"
+    # hk 8541: the v2 fields say which board row the plan is for, and the plan
+    # row it came from.
+    assert plan["side"] == "buy"
+    assert plan["horizon"] == "short"
+    assert plan["row_kind"] is None
+    assert isinstance(plan["plan_id"], int) and isinstance(plan["batch_id"], int)
+    assert plan["held"] is None
 
     missing_run = str(uuid4())
     assert (
         await service.read_derived_for_run(db_session, "kr", missing_run, [symbol])
-        == {}
+        == []
     )
-    assert await service.read_derived_for_run(db_session, "kr", run_id, []) == {}
+    assert await service.read_derived_for_run(db_session, "kr", run_id, []) == []
 
 
 async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(
@@ -891,11 +898,11 @@ async def test_a_held_symbols_reduce_row_round_trips_and_keeps_its_version(
     assert row["side"] == "reduce" and row["held"]["decision"] == "reduce"
     assert row["held"]["quantity"]["planned"] == "100"
     assert row["order_price"]["params"]["max_slippage_bps"] == "100"
-    # every v1 read (a buy-zone shape with no side) leaves the reduce row out
+    # every batch v1 read (a buy-zone shape with no side) leaves the reduce row out
     legacy = await service.read_current(db_session, "kr", symbol=symbol)
     assert legacy["plans"] == []
     run = str(uuid4())
-    assert await service.read_derived_for_run(db_session, "kr", run, [symbol]) == {}
+    assert await service.read_derived_for_run(db_session, "kr", run, [symbol]) == []
     assert (
         await service.read_as_of(db_session, "kr", symbol, now + timedelta(days=1))
         is None

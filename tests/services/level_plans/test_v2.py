@@ -574,10 +574,24 @@ async def test_a_buy_side_row_has_no_held_block() -> None:
     assert body["plans"][0]["held"] is None
 
 
-def test_every_v1_read_leaves_a_reduce_row_out() -> None:
-    """hk 8024: v1 is a buy-zone shape without ``side``; a reduce row has no buy zone."""
-    for name in ("_ROWS", "_DERIVED", "_AS_OF"):
+def test_the_batch_and_point_in_time_v1_reads_leave_a_reduce_row_out() -> None:
+    """hk 8024: v1 is a buy-zone shape without ``side``; a reduce row has no buy zone.
+
+    hk 8541: the run-derived read is no longer one of these — it serves both
+    sides, with ``side`` on every plan (:func:`test_the_run_derived_read_serves_both_sides`).
+    """
+    for name in ("_ROWS", "_AS_OF"):
         sql = " ".join(str(getattr(service, name)).split())
         assert "side IS DISTINCT FROM 'reduce'" in sql, name
     # the v2 read is the one that serves it
     assert "side IS DISTINCT FROM" not in " ".join(str(service._ROWS_V2).split())
+
+
+def test_the_run_derived_read_serves_both_sides() -> None:
+    """hk 8541: a sell board row takes the reduce plan, never the buy plan."""
+    sql = " ".join(str(service._DERIVED).split())
+    assert "side IS DISTINCT FROM 'reduce'" not in sql
+    # one row per (symbol, side), newest first, so the caller can match a board row
+    assert "DISTINCT ON" not in sql
+    assert "COALESCE(level_plans.side, 'buy')" in sql
+    assert "inputs->>'scoring_row_kind' AS scoring_row_kind" in sql

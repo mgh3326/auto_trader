@@ -1427,18 +1427,23 @@ components:
           anyOf:
           - $ref: '#/components/schemas/DerivedLevelPlan'
           - type: 'null'
-          description: 'Newest plan a level-plan build made from this run (hk 7906).
-            Null when no build has used the run yet; it is derived evidence, not
-            point-in-time evidence.'
+          description: 'The plan built for this row from this run (hk 7906, hk
+            8541). Null when the run has no plan for the row; it is derived
+            evidence, not point-in-time evidence.'
         derived_level_plan_reason:
           anyOf:
           - type: string
             enum:
             - no_plan_for_run
+            - no_reduce_plan
+            - not_applicable_board
+            - row_kind_mismatch
             - plan_product_unsupported
             - source_unavailable
           - type: 'null'
-          description: 'Why no derived plan is attached. Null when one is.'
+          description: 'Why no derived plan is attached. Null when one is. A sell
+            row never takes the buy plan: it takes a reduce plan or
+            no_reduce_plan.'
       additionalProperties: false
       type: object
       required:
@@ -2474,6 +2479,72 @@ components:
           type: boolean
           const: true
           title: Derived After Cutoff
+        plan_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Plan Id
+          description: 'hk 8541: the stored plan row. The server always sets it; the
+            field is optional so an older consumer keeps validating.'
+        batch_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Batch Id
+          description: 'hk 8541: the level-plan batch the plan row belongs to.'
+        side:
+          anyOf:
+          - type: string
+            enum:
+            - buy
+            - reduce
+          - type: 'null'
+          title: Side
+          description: 'hk 8541: buy for a buy board row, reduce for a sell board
+            row (hk 8024 reduce or long-horizon hold). A row never carries the plan
+            of the other side.'
+        horizon:
+          anyOf:
+          - type: string
+            enum:
+            - short
+            - long
+          - type: 'null'
+          title: Horizon
+        row_kind:
+          anyOf:
+          - type: string
+            enum:
+            - new_entry
+            - add_on
+          - type: 'null'
+          title: Row Kind
+          description: 'hk 8541/8079: the buy row kind the plan took
+            (inputs.scoring_row_kind). Null for a plan stored before that key
+            existed and for a reduce plan.'
+        trigger:
+          anyOf:
+          - $ref: '#/components/schemas/Trigger'
+          - type: 'null'
+          description: 'hk 8541: the v2 trigger of the plan (level-plans/v2); null
+            for a watch row.'
+        order_price:
+          anyOf:
+          - $ref: '#/components/schemas/OrderPrice'
+          - type: 'null'
+          description: 'hk 8541: the v2 order price of the plan (level-plans/v2);
+            null for a watch row.'
+        long_horizon:
+          anyOf:
+          - $ref: '#/components/schemas/LongHorizon'
+          - type: 'null'
+          description: 'hk 8541: present only when horizon is long.'
+        held:
+          anyOf:
+          - $ref: '#/components/schemas/HeldBasis'
+          - type: 'null'
+          description: 'hk 8541/8024: the basis, quantity and thesis of a held
+            symbol''s reduce row; null on a buy plan.'
       additionalProperties: false
       type: object
       required:
@@ -2493,6 +2564,311 @@ components:
       - scoring_run_id
       - derived_after_cutoff
       title: DerivedLevelPlan
+    HeldBasis:
+      type: object
+      additionalProperties: false
+      required:
+      - decision
+      - table
+      - quantity
+      description: >-
+        decision reduce = an active reduce row (side reduce, horizon short);
+        hold = a long-horizon hold row (no order; judgement, thesis state and
+        next review date are the row's long_horizon block); watch = a short reduce
+        watch row with a closed reason_code (no usable bars, quantity unknown or
+        fully reserved, buy-only watchlist). A row is exactly one of the three.
+        take_profit and stop are the two price legs of a reduce row; a thesis break
+        is not a price leg and is recorded in thesis. take_profit and stop are also
+        present on a hold row (the reason for the hold) when the bars allowed them.
+      properties:
+        decision:
+          enum:
+          - reduce
+          - hold
+          - watch
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why the row is a hold or a watch (a closed code or a hold
+            reason such as thesis_intact); null on a reduce row.
+        table:
+          type: object
+          additionalProperties: false
+          required:
+          - cost_bps
+          - min_net_return
+          - max_slippage_bps
+          - prior_high_bars
+          description: >-
+            The decision table the take-profit is judged by. cost_bps is the
+            market's round-trip cost in basis points (candidate-scoring COST_BPS:
+            KR 25, US 10, Upbit 15, Binance 25), charged in full against the gain
+            from the last close; min_net_return is the minimum net target return
+            after that cost (2% equities, 1.5% crypto); max_slippage_bps bounds the
+            protective order below the stop; prior_high_bars is the number of
+            latest bars the prior-high basis reads.
+          properties:
+            cost_bps:
+              type: string
+            min_net_return:
+              type: string
+            max_slippage_bps:
+              type: string
+            prior_high_bars:
+              type: string
+        quantity:
+          type: object
+          additionalProperties: false
+          required:
+          - accounts
+          - reservation_state
+          description: >-
+            held is the total across the run's active accounts (accounts lists each
+            account by a hashed reference). reserved_sell is the open sell-order
+            quantity read from the order ledgers; planned = held - reserved_sell
+            floored to the venue unit. When reservation_state is unknown the
+            ledger read failed (reservation_reason says which) and planned is the
+            held quantity (rationale code held_sell_reservation_unread).
+          properties:
+            held:
+              type:
+              - string
+              - 'null'
+            accounts:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                - account_ref
+                properties:
+                  account_ref:
+                    type: string
+                  quantity:
+                    type:
+                    - string
+                    - 'null'
+            reserved_sell:
+              type:
+              - string
+              - 'null'
+            reservation_state:
+              enum:
+              - known
+              - unknown
+            reservation_reason:
+              type:
+              - string
+              - 'null'
+            planned:
+              type:
+              - string
+              - 'null'
+        take_profit:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - price_basis
+            - basis_price
+            - basis_known_at
+            - reference_close
+            - target_price
+            - gross_return
+            - cost_bps
+            - net_return
+            - min_net_return
+            - weak_basis
+            - net_below_minimum
+            description: >-
+              The target comes from a price already seen at the cutoff: the nearest
+              swing high above the last close (swing_resistance), else the highest
+              high of the latest prior_high_bars bars when above the close
+              (recent_range_target). With neither, an ATR multiple of the close
+              (atr_target_fallback) is no observed price: a weak basis, and the row
+              is a hold. net_return = (target - reference_close) / reference_close
+              - cost_bps / 10000; below min_net_return the row is a hold.
+            properties:
+              price_basis:
+                enum:
+                - swing_resistance
+                - recent_range_target
+                - atr_target_fallback
+              basis_price:
+                type: string
+              basis_known_at:
+                type: string
+                format: date-time
+                description: End time of the last bar the basis was read from.
+              reference_close:
+                type: string
+              target_price:
+                type: string
+              gross_return:
+                type: string
+              cost_bps:
+                type: string
+              net_return:
+                type: string
+              min_net_return:
+                type: string
+              weak_basis:
+                type: boolean
+              net_below_minimum:
+                type: boolean
+        stop:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - stop_price
+            - support_price
+            - price_basis
+            - max_slippage_bps
+            properties:
+              stop_price:
+                type: string
+              support_price:
+                type: string
+              price_basis:
+                enum:
+                - swing_support
+                - atr_support_fallback
+              max_slippage_bps:
+                type: string
+        thesis:
+          oneOf:
+          - type: 'null'
+          - type: object
+            additionalProperties: false
+            required:
+            - state
+            - judgement
+            - next_review_date
+            - source
+            - note
+            description: >-
+              source operator_declared = the operator declared the position
+              long-term with this thesis state; none_recorded = no thesis store
+              exists, the state is unreviewed and the position is short-horizon.
+            properties:
+              state:
+                enum:
+                - intact
+                - weakened
+                - broken
+                - unreviewed
+              judgement:
+                enum:
+                - hold
+                - reduce
+                - exit
+              next_review_date:
+                type: string
+                format: date
+              source:
+                enum:
+                - operator_declared
+                - none_recorded
+              note:
+                type: string
+    Trigger:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - params
+      description: >-
+        What starts the order, stored apart from the order price. All params are
+        strings. Rows of rule level-plan-v2-rule-1 use two kinds. ask_at_or_below
+        (buy): fire when best ask <= params.price (the buy limit). bid_target_or_stop
+        (reduce): fire the target leg when best bid >= params.target_price and the
+        quantity resting at the best bid price (top of book, not the cumulative size
+        of lower levels) >= params.min_bid_depth, or the stop leg when best bid <=
+        params.stop_price (no depth needed). Both carry params.session and
+        params.venue (a quote from another session or venue never triggers) and
+        params.max_quote_age_seconds (a quote older than this at evaluation time
+        never triggers; the E1 book freshness, 5). price_at_or_below and
+        price_at_or_above are the hk 8002 kinds, kept for rows stored then; they
+        name no quote and carry only params.price.
+      properties:
+        kind:
+          enum:
+          - price_at_or_below
+          - price_at_or_above
+          - ask_at_or_below
+          - bid_target_or_stop
+        params:
+          type: object
+          additionalProperties:
+            type: string
+    OrderPrice:
+      type: object
+      additionalProperties: false
+      required:
+      - method
+      - lower_bound
+      - upper_bound
+      description: >-
+        How the order is priced once triggered. limit_at_plan (buy): a limit at
+        lower_bound (the buy limit), never above upper_bound (the buy maximum;
+        never chase). limit_at_bid (reduce): a limit at the best bid clamped into
+        [lower_bound, upper_bound]; upper_bound is the target and lower_bound the
+        protective floor = ceil_tick(stop_price x (1 - max_slippage_bps / 10000)),
+        so a stop order never sells more than that below the stop (a bid below the
+        floor is not chased; the limit rests at the floor). limit_zone is the hk
+        8002 method (a limit within [lower_bound, upper_bound]), kept for rows
+        stored then.
+      properties:
+        method:
+          enum:
+          - limit_zone
+          - limit_at_plan
+          - limit_at_bid
+        lower_bound:
+          type: string
+        upper_bound:
+          type: string
+        params:
+          type:
+          - object
+          - 'null'
+          additionalProperties:
+            type: string
+          description: Parameters of the method, strings. limit_at_bid carries
+            stop_price and max_slippage_bps (basis points of the stop, 100 in
+            level-plan-v2-rule-1); null for the other methods.
+    LongHorizon:
+      type: object
+      additionalProperties: false
+      required:
+      - thesis_state
+      - next_review_date
+      description: >-
+        Present only when horizon is long. judgement hold starts no order: the row
+        is state watch with reason_code long_horizon_hold. Reaching the short-term
+        target is recorded on the short reduce row (target leg) and never changes
+        the long-horizon judgement; only thesis_state does (intact/unreviewed ->
+        hold, weakened -> reduce, broken -> exit).
+      properties:
+        judgement:
+          enum:
+          - hold
+          - reduce
+          - exit
+          - null
+        thesis_state:
+          enum:
+          - intact
+          - weakened
+          - broken
+          - unreviewed
+        next_review_date:
+          type: string
+          format: date
     SymbolDetail:
       properties:
         add_on_comparison:
