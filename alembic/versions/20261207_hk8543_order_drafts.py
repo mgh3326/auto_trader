@@ -27,23 +27,10 @@ down_revision: str | Sequence[str] | None = "20261205_hk8500_upbit_level"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# The closed vocabularies below are repeated by
-# ``app.services.order_drafts.vocabulary``; a test pins the two copies.
-_KINDS = "'buy','add_on','reduce','cash_raise'"
-_ACCOUNT_MODES = (
-    "'kis_live','toss_live','upbit_live','kis_mock','kiwoom_mock',"
-    "'kiwoom_mock_us','alpaca_paper','nh_mock','kis_futures_mock'"
-)
-_MARKETS = "'kr','kr_nxt','us','us_day','upbit','binance'"
-_SESSIONS = (
-    "'krx_regular','nxt_pre','nxt_after','us_pre','us_regular','us_post',"
-    "'us_day','crypto_24h'"
-)
-_SOURCES = "'dots','design_session','generator'"
-_EVENT_KINDS = "'withdrawn','superseded'"
-
 
 def upgrade() -> None:
+    # The closed vocabularies below are repeated by
+    # ``app.services.order_drafts.vocabulary``; a test pins the two copies.
     op.create_table(
         "order_drafts",
         sa.Column("id", sa.BigInteger(), sa.Identity(), primary_key=True),
@@ -80,13 +67,25 @@ def upgrade() -> None:
         ),
         sa.UniqueConstraint("draft_key", "version", name="uq_order_drafts_key_version"),
         sa.CheckConstraint("version >= 1", name="ck_order_drafts_version"),
-        sa.CheckConstraint(f"kind IN ({_KINDS})", name="ck_order_drafts_kind"),
         sa.CheckConstraint(
-            f"account_mode IN ({_ACCOUNT_MODES})",
+            "kind IN ('buy','add_on','reduce','cash_raise')",
+            name="ck_order_drafts_kind",
+        ),
+        sa.CheckConstraint(
+            "account_mode IN ('kis_live','toss_live','upbit_live','kis_mock',"
+            "'kiwoom_mock','kiwoom_mock_us','alpaca_paper','nh_mock',"
+            "'kis_futures_mock')",
             name="ck_order_drafts_account_mode",
         ),
-        sa.CheckConstraint(f"market IN ({_MARKETS})", name="ck_order_drafts_market"),
-        sa.CheckConstraint(f"session IN ({_SESSIONS})", name="ck_order_drafts_session"),
+        sa.CheckConstraint(
+            "market IN ('kr','kr_nxt','us','us_day','upbit','binance')",
+            name="ck_order_drafts_market",
+        ),
+        sa.CheckConstraint(
+            "session IN ('krx_regular','nxt_pre','nxt_after','us_pre',"
+            "'us_regular','us_post','us_day','crypto_24h')",
+            name="ck_order_drafts_session",
+        ),
         sa.CheckConstraint("side IN ('buy','sell')", name="ck_order_drafts_side"),
         # A buy-ish draft is a buy; a reduce/cash-raise draft is a sell.
         sa.CheckConstraint(
@@ -121,7 +120,10 @@ def upgrade() -> None:
             " OR (reduce_basis IS NOT NULL AND length(reduce_basis) > 0)",
             name="ck_order_drafts_reduce_basis",
         ),
-        sa.CheckConstraint(f"source IN ({_SOURCES})", name="ck_order_drafts_source"),
+        sa.CheckConstraint(
+            "source IN ('dots','design_session','generator')",
+            name="ck_order_drafts_source",
+        ),
         sa.CheckConstraint(
             "length(draft_key) BETWEEN 1 AND 128 AND length(group_key) BETWEEN 1 AND 128",
             name="ck_order_drafts_keys",
@@ -157,7 +159,7 @@ def upgrade() -> None:
             name="fk_order_draft_events_version",
         ),
         sa.CheckConstraint(
-            f"kind IN ({_EVENT_KINDS})", name="ck_order_draft_events_kind"
+            "kind IN ('withdrawn','superseded')", name="ck_order_draft_events_kind"
         ),
         sa.CheckConstraint(
             "length(actor) BETWEEN 1 AND 128", name="ck_order_draft_events_actor"
