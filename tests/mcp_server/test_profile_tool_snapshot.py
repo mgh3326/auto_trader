@@ -170,6 +170,10 @@ def test_remaining_surface_matches_audit_and_reviewed_exceptions(monkeypatch):
     # hk 8013: read-only KR symbol funnel trace over stored data (DEFAULT only).
     expected["default"].add("get_kr_symbol_funnel")
     expected["default"].add("get_candidate_scoring")
+    # hk 8543: the board order draft box (DEFAULT only, ORDER_DRAFTS_ENABLED).
+    expected["default"].update(
+        {"order_draft_save", "order_draft_withdraw", "order_draft_list"}
+    )
     # hk 6751: default-off KR daily plan storage and publication.
     expected["default"].update(
         {

@@ -48,6 +48,7 @@ tests/mcp_server/test_kis_mock_shadow_order_history.py
 tests/mcp_server/test_kr_quote_price_kind.py
 tests/mcp_server/test_lane_allowlist_contract.py
 tests/mcp_server/test_operating_briefing_tools.py
+tests/mcp_server/test_order_drafts_tools.py
 tests/mcp_server/test_parking_exclusion.py
 tests/mcp_server/test_portfolio_helpers.py
 tests/mcp_server/test_research_pipeline_read_tools.py
@@ -120,6 +121,7 @@ tests/routers/test_investment_snapshots_router.py
 tests/routers/test_level_plans.py
 tests/routers/test_news_relevance_auth.py
 tests/routers/test_order_approvals_board.py
+tests/routers/test_order_drafts.py
 tests/routers/test_order_requests.py
 tests/routers/test_research_pipeline_router.py
 tests/routers/test_strategy_approval.py
@@ -352,6 +354,11 @@ tests/services/nhplug_mock/test_dispatch_state_machine.py
 tests/services/nhplug_mock/test_lease_host.py
 tests/services/nhplug_mock/test_nh_mock_operations.py
 tests/services/nhplug_mock/test_section7_dispatch_contract.py
+tests/services/order_drafts/test_migration_shape.py
+tests/services/order_drafts/test_order_drafts_db.py
+tests/services/order_drafts/test_service.py
+tests/services/order_drafts/test_static_boundary.py
+tests/services/order_drafts/test_vocabulary.py
 tests/services/order_proposals/callback_inbox/test_exhausted_retry_bypass.py
 tests/services/order_proposals/callback_inbox/test_job_advisory_lock.py
 tests/services/order_proposals/callback_inbox/test_recovery_liveness.py

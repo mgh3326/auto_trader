@@ -75,6 +75,7 @@ class AuthMiddleware:
     STRATEGY_LIST_PATH: ClassVar[str] = "/trading/api/strategy-registry/strategies"
     ORDER_APPROVAL_BOARD_PATH_PREFIX: ClassVar[str] = "/trading/api/order-approvals"
     ORDER_REQUESTS_PATH_PREFIX: ClassVar[str] = "/trading/api/order-requests"
+    ORDER_DRAFTS_PATH_PREFIX: ClassVar[str] = "/trading/api/order-drafts"
     TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
     TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
     TELEGRAM_CALLBACK_PATH_PREFIX: ClassVar[str] = "/trading/api/telegram/"
@@ -280,6 +281,13 @@ class AuthMiddleware:
         return AuthMiddleware._refuse_board_operator(request)
 
     @staticmethod
+    def _refuse_order_drafts(request: Request) -> JSONResponse | None:
+        """hk 8543 order draft read gate: before any database access."""
+        if settings.ORDER_DRAFTS_ENABLED is not True:
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        return AuthMiddleware._refuse_board_operator(request)
+
+    @staticmethod
     def _refuse_board_operator(request: Request) -> JSONResponse | None:
         """The board credential: its own token and one allowlisted operator."""
         expected = settings.ORDER_APPROVAL_BOARD_TOKEN
@@ -338,6 +346,8 @@ class AuthMiddleware:
             return self._refuse_order_approval_board(request)
         if route_path.startswith(self.ORDER_REQUESTS_PATH_PREFIX):
             return self._refuse_order_requests(request)
+        if route_path.startswith(self.ORDER_DRAFTS_PATH_PREFIX):
+            return self._refuse_order_drafts(request)
         if route_path.rstrip("/") == "/trading/api/collection-status":
             if (
                 settings.COLLECTION_STATUS_ENABLED is not True
