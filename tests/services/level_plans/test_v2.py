@@ -595,3 +595,15 @@ def test_the_run_derived_read_serves_both_sides() -> None:
     assert "DISTINCT ON" not in sql
     assert "COALESCE(level_plans.side, 'buy')" in sql
     assert "inputs->>'scoring_row_kind' AS scoring_row_kind" in sql
+
+
+def test_the_run_derived_read_qualifies_the_columns_it_joins() -> None:
+    """hk 8541: ``level_plans`` and ``level_plan_batches`` both have ``id``.
+
+    An unqualified ``id`` in the joined select list is ambiguous (SQLSTATE
+    42702), so every ``/runs/{id}`` request fails; the columns are qualified.
+    """
+    sql = " ".join(str(service._DERIVED).split())
+    select = sql.partition(" FROM ")[0]
+    assert "SELECT level_plans.id" in select
+    assert "SELECT id," not in select

@@ -163,21 +163,34 @@ async def read_as_of(
 # Read API v2 (hk 8002). Additive: ``read_current`` and its payload are untouched.
 # ---------------------------------------------------------------------------
 
-_V2_PLAN_COLUMNS = """id, batch_id, symbol, plan_version, state, reason_code,
-           rationale_codes, quote_currency, quantity, notional,
-           sell_target_price, stop_price, invalidation_price, valid_until,
-           budget, budget_source, data_cutoff, last_bar_at, mock_only, atr,
-           support_price, resistance_price, reason_detail, input_sha256,
-           buy_limit_price, buy_max_price,
-           COALESCE(CAST(scoring_run_id AS text), inputs->>'scoring_run_id')
+#: Every column is qualified: the run-derived read (hk 8541) joins
+#: ``level_plan_batches``, which also has an ``id``, so a bare ``id`` in that
+#: select list is ambiguous (SQLSTATE 42702) for every plan market.
+_V2_PLAN_COLUMNS = """level_plans.id, level_plans.batch_id, level_plans.symbol,
+           level_plans.plan_version, level_plans.state, level_plans.reason_code,
+           level_plans.rationale_codes, level_plans.quote_currency,
+           level_plans.quantity, level_plans.notional,
+           level_plans.sell_target_price, level_plans.stop_price,
+           level_plans.invalidation_price, level_plans.valid_until,
+           level_plans.budget, level_plans.budget_source, level_plans.data_cutoff,
+           level_plans.last_bar_at, level_plans.mock_only, level_plans.atr,
+           level_plans.support_price, level_plans.resistance_price,
+           level_plans.reason_detail, level_plans.input_sha256,
+           level_plans.buy_limit_price, level_plans.buy_max_price,
+           COALESCE(CAST(level_plans.scoring_run_id AS text),
+                    level_plans.inputs->>'scoring_run_id')
                AS scoring_run_id,
-           session, venue, account_type, side, rule_version, horizon,
-           trigger_kind, trigger_params, price_method, price_lower, price_upper,
-           price_params, judgement, thesis_state, next_review_date,
-           inputs->>'scoring_board' AS scoring_board,
-           CAST(inputs->>'scoring_rank' AS integer) AS scoring_rank,
-           inputs->>'scoring_score' AS scoring_score,
-           inputs->'held' AS held"""
+           level_plans.session, level_plans.venue, level_plans.account_type,
+           level_plans.side, level_plans.rule_version, level_plans.horizon,
+           level_plans.trigger_kind, level_plans.trigger_params,
+           level_plans.price_method, level_plans.price_lower,
+           level_plans.price_upper, level_plans.price_params,
+           level_plans.judgement, level_plans.thesis_state,
+           level_plans.next_review_date,
+           level_plans.inputs->>'scoring_board' AS scoring_board,
+           CAST(level_plans.inputs->>'scoring_rank' AS integer) AS scoring_rank,
+           level_plans.inputs->>'scoring_score' AS scoring_score,
+           level_plans.inputs->'held' AS held"""
 
 _ROWS_V2 = text(
     f"""
@@ -447,7 +460,7 @@ def _long_horizon(fields: v2.PlanV2) -> dict[str, Any] | None:
 _DERIVED = text(
     f"""
     SELECT {_V2_PLAN_COLUMNS},
-           inputs->>'scoring_row_kind' AS scoring_row_kind,
+           level_plans.inputs->>'scoring_row_kind' AS scoring_row_kind,
            level_plans.market, b.rules_version, b.observed_at,
            b.cutoff_at AS batch_cutoff_at
       FROM public.level_plans
