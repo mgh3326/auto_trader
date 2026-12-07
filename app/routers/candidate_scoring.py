@@ -9,7 +9,6 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
-from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +28,12 @@ from app.services.candidate_scoring.attempts import (
     candidates_with_status,
     read_scoring_status,
 )
-from app.services.candidate_scoring.policy import LEVEL_PLAN_UNSUPPORTED_MARKETS, Market
+from app.services.candidate_scoring.level_plans import (
+    PlanContext,
+    attach_derived_plans,
+    plan_context_for_run,
+)
+from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.ranking import BOARDS
 from app.services.candidate_scoring.runs import (
     REDUCE_BOARDS,
@@ -44,7 +48,7 @@ from app.services.level_plans.outcomes import (
     OutcomeCohortTooLarge,
     OutcomeMarket,
 )
-from app.services.level_plans.service import read_as_of, read_derived_for_run
+from app.services.level_plans.service import read_as_of
 from app.services.retro_v1.envelope import RetroReadError, read_snapshot
 
 PATH = "/trading/api/candidate-scoring"
@@ -156,25 +160,6 @@ def _exact_score(value: str | None) -> str | None:
         return format(Decimal(ratio.numerator) / Decimal(ratio.denominator), "f")
 
 
-_LEVEL_PLAN_TABLES = text("""
-    SELECT to_regclass('public.level_plans') IS NOT NULL
-       AND to_regclass('public.level_plan_batches') IS NOT NULL
-""")
-
-
-async def _plan_context(db: AsyncSession, run: dict) -> tuple[str | None, str | None]:
-    """(plan market, closed unavailable reason) for one run.
-
-    ``None`` for the market means no plan is read; the reason then explains it
-    and is the reason both the point-in-time and the derived fields report.
-    """
-    if run["market"] in LEVEL_PLAN_UNSUPPORTED_MARKETS:
-        return None, "plan_product_unsupported"
-    if not await db.scalar(_LEVEL_PLAN_TABLES):
-        return None, "source_unavailable"
-    return ("kr_nxt" if run["venue"] == "NXT" else run["market"]), None
-
-
 def _project_row(
     row: dict,
     board: str,
@@ -229,51 +214,12 @@ def _project_row(
     )
 
 
-#: The plan side a board row takes, or ``None`` when no plan producer exists for
-#: that board (hk 8541). A sell row takes a reduce plan or none — never the buy
-#: plan of the same symbol.
-_BOARD_SIDE: dict[str, str | None] = {
-    "buy": "buy",
-    "sell": "reduce",
-    "cash_raising": None,
-    "futures_close": None,
-    "futures_short": None,
-}
-
-
-def _derived_plan_for_row(
-    board: str, row: dict, plans: dict[str, list[dict]], unavailable: str | None
-) -> tuple[dict | None, str | None]:
-    """The derived plan for one board row, or why it has none (hk 8541).
-
-    ``plans`` holds the run's plans newest first per symbol. A buy row takes the
-    newest buy-side plan built from a row of the same ``row_kind`` (hk 8079; a
-    plan or a run stored before that key carries none, which matches any row). A
-    sell row takes the reduce plan of the symbol (hk 8024) and never the buy plan.
-    """
-    if unavailable is not None:
-        return None, unavailable
-    side = _BOARD_SIDE[board]
-    if side is None:
-        return None, "not_applicable_board"
-    candidates = [plan for plan in plans.get(row["symbol"], []) if plan["side"] == side]
-    if not candidates:
-        return None, "no_reduce_plan" if side == "reduce" else "no_plan_for_run"
-    row_kind = row.get("row_kind")
-    if row_kind is None:
-        return candidates[0], None
-    for plan in candidates:
-        if plan["row_kind"] in (None, row_kind):
-            return plan, None
-    return None, "row_kind_mismatch"
-
-
 async def _detail(
     db: AsyncSession,
     run: dict,
     symbol: str | None = None,
     *,
-    context: tuple[str | None, str | None] | None = None,
+    context: PlanContext | None = None,
 ) -> RunDetail:
     selected = {
         board: [row for row in run[board] if symbol is None or row["symbol"] == symbol]
@@ -285,16 +231,7 @@ async def _detail(
     )
     # A board key absent from an older stored run projects as null, not empty.
     validation = run.get("factor_validation") or {}
-    plan_market, unavailable = context or await _plan_context(db, run)
-    derived: dict[str, list[dict]] = {}
-    if plan_market is not None:
-        for plan in await read_derived_for_run(
-            db,
-            plan_market,
-            run["run_id"],
-            sorted({row["symbol"] for rows in selected.values() for row in rows}),
-        ):
-            derived.setdefault(plan["symbol"], []).append(plan)
+    context, attached = await attach_derived_plans(db, run, selected, context=context)
     boards = {
         board: [
             _project_row(
@@ -302,9 +239,9 @@ async def _detail(
                 board,
                 names.get(row["symbol"]),
                 validation,
-                *_derived_plan_for_row(board, row, derived, unavailable),
+                *attached[board][index],
             )
-            for row in rows
+            for index, row in enumerate(rows)
         ]
         for board, rows in selected.items()
     }
@@ -341,7 +278,7 @@ async def get_symbol_detail(
 ) -> SymbolDetail:
     async with _snapshot(db, response):
         run = await _load_run(db, None, run_id)
-        context = await _plan_context(db, run)
+        context = await plan_context_for_run(db, run)
         detail = await _detail(db, run, symbol, context=context)
         if not any(getattr(detail.boards, board) for board in BOARDS):
             raise HTTPException(404, "Symbol not found in candidate scoring run")
