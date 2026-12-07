@@ -123,6 +123,64 @@ PLAN = {
     "observed_at": CUTOFF,
 }
 
+#: A held symbol's basis as the producer stores it in the plan inputs (hk 8024).
+HELD = {
+    "decision": "reduce",
+    "reason": None,
+    "table": {
+        "cost_bps": "25",
+        "min_net_return": "0.02",
+        "max_slippage_bps": "100",
+        "prior_high_bars": "20",
+    },
+    "quantity": {
+        "held": "120",
+        "accounts": [{"account_ref": "kis:0123456789abcdef", "quantity": "120"}],
+        "reserved_sell": "0",
+        "reservation_state": "known",
+        "reservation_reason": None,
+        "planned": None,
+    },
+    "take_profit": None,
+    "stop": None,
+    "thesis": None,
+}
+
+
+def _derived_row(
+    symbol: str = "123456", *, side: str = "buy", row_kind: str | None = None, **extra
+) -> dict:
+    """One ``level_plans`` row as the run-derived read selects it (hk 8541)."""
+    return {
+        **PLAN,
+        "symbol": symbol,
+        "id": 90001,
+        "batch_id": 4101,
+        "market": "kr",
+        "rules_version": PLAN["rules_version"],
+        "observed_at": PLAN["observed_at"],
+        "batch_cutoff_at": CUTOFF,
+        "scoring_run_id": str(RUN_ID),
+        "side": side,
+        "horizon": "short",
+        "session": "krx_regular",
+        "venue": "KRX",
+        "account_type": "mock",
+        "rule_version": "level-plan-v2-rule-1",
+        "trigger_kind": None,
+        "trigger_params": None,
+        "price_method": None,
+        "price_lower": None,
+        "price_upper": None,
+        "price_params": None,
+        "judgement": None,
+        "thesis_state": None,
+        "next_review_date": None,
+        "scoring_row_kind": row_kind,
+        "held": None,
+        **extra,
+    }
+
 
 class AttributeMapping(dict):
     __getattr__ = dict.__getitem__
@@ -174,8 +232,8 @@ class StoredScoringDB:
         self.counts = {}
         self.plan_symbol = None
         self.catalog = {"123456": "가상전자"}
-        # hk 7906: the symbol whose plan was built from this scoring run.
-        self.derived_symbol: str | None = "123456"
+        # hk 7906: the plans built from this scoring run, one row per plan.
+        self.derived_plans: list[dict] = [_derived_row()]
 
     def in_transaction(self):
         return self.active
@@ -384,23 +442,14 @@ class StoredScoringDB:
             "BTCUSDT" if self.market == "binance" else "123456"
         )
         if "scoring_run_id" in sql:
-            # Derived plan for this run: the newest plan whose inputs name it.
+            # Plans for this run: both sides, newest first per (symbol, side).
             assert "level_plans.inputs->>'scoring_run_id' = :run_id" in sql
+            assert "COALESCE(level_plans.side, 'buy')" in sql
             assert params["run_id"] == str(RUN_ID)
             rows = [
-                SimpleNamespace(
-                    **{
-                        **self.plan,
-                        "symbol": candidate,
-                        "market": self.market,
-                        "rules_version": PLAN["rules_version"],
-                        "observed_at": PLAN["observed_at"],
-                        "scoring_run_id": params["run_id"],
-                        "derived_after_cutoff": True,
-                    }
-                )
-                for candidate in params["symbols"]
-                if candidate == self.derived_symbol and self.plan is not None
+                SimpleNamespace(**plan)
+                for plan in self.derived_plans
+                if plan["symbol"] in params["symbols"]
             ]
             return SimpleNamespace(all=lambda: rows)
         if "FROM public.level_plans" in sql:
@@ -877,7 +926,7 @@ async def test_derived_plan_comes_from_the_run_not_the_cutoff(scoring_http):
     """hk 7906: a plan built after the run is derived evidence, not PIT."""
     client, db = scoring_http
     db.payload = _v4_payload()
-    db.derived_symbol = "654321"
+    db.derived_plans = [_derived_row("654321")]
     # The point-in-time rule is unchanged: a plan committed after the cutoff is
     # still omitted there, while the run-derived plan is attached.
     db.plan_committed_at = CUTOFF + timedelta(seconds=1)
@@ -892,12 +941,12 @@ async def test_derived_plan_comes_from_the_run_not_the_cutoff(scoring_http):
     assert derived["derived_after_cutoff"] is True
     assert derived["symbol"] == "654321"
     assert rows["654321"]["derived_level_plan_reason"] is None
-    for symbol in ("223344", "123456"):
-        row = rows.get(symbol) or next(
-            item for item in body["boards"]["sell"] if item["symbol"] == symbol
-        )
-        assert row["derived_level_plan"] is None
-        assert row["derived_level_plan_reason"] == "no_plan_for_run"
+    assert rows["223344"]["derived_level_plan"] is None
+    assert rows["223344"]["derived_level_plan_reason"] == "no_plan_for_run"
+    # hk 8541: the sell row of a symbol with only a buy plan takes none.
+    sell = next(item for item in body["boards"]["sell"] if item["symbol"] == "123456")
+    assert sell["derived_level_plan"] is None
+    assert sell["derived_level_plan_reason"] == "no_reduce_plan"
 
     db.plan_symbol = "654321"
     db.catalog = {"654321": "가상전자"}
@@ -913,7 +962,233 @@ async def test_derived_plan_comes_from_the_run_not_the_cutoff(scoring_http):
 
 
 @pytest.mark.asyncio
-async def test_derived_plan_reports_a_missing_source(scoring_http):
+async def test_a_sell_row_never_takes_the_buy_plan(scoring_http):
+    """hk 8541: the sell row of a symbol with only a buy plan takes none."""
+    client, db = scoring_http
+    db.payload = {
+        **_example_payload(),
+        "buy": [ROW],
+        "sell": [{**ROW, "rank": None, "buy_strength": None}],
+    }
+    db.derived_plans = [_derived_row("123456")]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    buy = next(row for row in body["boards"]["buy"] if row["symbol"] == "123456")
+    sell = next(row for row in body["boards"]["sell"] if row["symbol"] == "123456")
+    assert buy["derived_level_plan"]["side"] == "buy"
+    assert buy["derived_level_plan_reason"] is None
+    assert sell["derived_level_plan"] is None
+    assert sell["derived_level_plan_reason"] == "no_reduce_plan"
+
+
+@pytest.mark.asyncio
+async def test_a_reduce_plan_serves_the_sell_row(scoring_http):
+    """hk 8541/8024: the sell row gets its own reduce plan, the buy row its buy plan."""
+    client, db = scoring_http
+    db.payload = {
+        **_example_payload(),
+        "buy": [ROW],
+        "sell": [{**ROW, "rank": None, "buy_strength": None}],
+    }
+    db.derived_plans = [
+        _derived_row("123456", id=90002, batch_id=4101, plan_version=2),
+        _derived_row(
+            "123456",
+            side="reduce",
+            id=90003,
+            batch_id=4102,
+            plan_version=3,
+            observed_at=CUTOFF + timedelta(hours=1),
+            batch_cutoff_at=CUTOFF + timedelta(hours=1),
+            state="active",
+            reason_code=None,
+            rationale_codes=["held_reduce"],
+            sell_target_price=Decimal("10900"),
+            stop_price=Decimal("9700"),
+            quantity=Decimal("100"),
+            notional=Decimal("1090000"),
+            valid_until=CUTOFF + timedelta(days=7),
+            trigger_kind="bid_target_or_stop",
+            trigger_params={"target_price": "10900", "stop_price": "9700"},
+            price_method="limit_at_bid",
+            price_lower=Decimal("9610"),
+            price_upper=Decimal("10900"),
+            price_params={"stop_price": "9700", "max_slippage_bps": "100"},
+            held=HELD,
+        ),
+    ]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    buy = next(row for row in body["boards"]["buy"] if row["symbol"] == "123456")
+    sell = next(row for row in body["boards"]["sell"] if row["symbol"] == "123456")
+
+    assert buy["derived_level_plan"]["plan_id"] == 90002
+    assert buy["derived_level_plan"]["side"] == "buy"
+
+    reduce_plan = sell["derived_level_plan"]
+    assert sell["derived_level_plan_reason"] is None
+    assert reduce_plan["plan_id"] == 90003
+    assert reduce_plan["batch_id"] == 4102
+    assert reduce_plan["side"] == "reduce"
+    assert reduce_plan["horizon"] == "short"
+    assert reduce_plan["trigger"] == {
+        "kind": "bid_target_or_stop",
+        "params": {"target_price": "10900", "stop_price": "9700"},
+    }
+    assert reduce_plan["order_price"] == {
+        "method": "limit_at_bid",
+        "lower_bound": "9610",
+        "upper_bound": "10900",
+        "params": {"stop_price": "9700", "max_slippage_bps": "100"},
+    }
+    assert reduce_plan["held"] == HELD
+    assert reduce_plan["long_horizon"] is None
+    assert reduce_plan["sell_target_price"] == "10900"
+    assert reduce_plan["stop_price"] == "9700"
+
+
+@pytest.mark.asyncio
+async def test_a_long_horizon_hold_row_serves_the_sell_row(scoring_http):
+    """hk 8024: a reduce-side hold row carries its judgement and review date."""
+    client, db = scoring_http
+    db.payload = {
+        **_example_payload(),
+        "buy": [],
+        "sell": [{**ROW, "rank": None, "buy_strength": None}],
+    }
+    db.derived_plans = [
+        _derived_row(
+            "123456",
+            side="reduce",
+            state="watch",
+            reason_code="long_horizon_hold",
+            rationale_codes=["long_horizon_hold"],
+            horizon="long",
+            judgement="hold",
+            thesis_state="intact",
+            next_review_date=datetime(2026, 12, 16, tzinfo=UTC).date(),
+            held={**HELD, "decision": "hold"},
+        )
+    ]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    plan = body["boards"]["sell"][0]["derived_level_plan"]
+    assert plan["side"] == "reduce"
+    assert plan["horizon"] == "long"
+    assert plan["trigger"] is None
+    assert plan["order_price"] is None
+    assert plan["long_horizon"] == {
+        "judgement": "hold",
+        "thesis_state": "intact",
+        "next_review_date": "2026-12-16",
+    }
+    assert plan["held"]["decision"] == "hold"
+
+
+@pytest.mark.asyncio
+async def test_boards_without_a_plan_producer_report_not_applicable(scoring_http):
+    """hk 8541: no plan exists for a cash-raising or futures row, by design."""
+    client, db = scoring_http
+    db.payload = {
+        **_example_payload(),
+        "buy": [ROW],
+        "sell": [],
+        "cash_raising": [{**ROW, "symbol": "459580"}],
+        "futures_close": [{**ROW, "symbol": "BTCUSDT"}],
+        "futures_short": [{**ROW, "symbol": "ETHUSDT"}],
+    }
+    # A plan exists for the cash-raising symbol and is still not attached.
+    db.derived_plans = [_derived_row("459580")]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    for board in ("cash_raising", "futures_close", "futures_short"):
+        row = body["boards"][board][0]
+        assert row["derived_level_plan"] is None
+        assert row["derived_level_plan_reason"] == "not_applicable_board"
+
+
+@pytest.mark.asyncio
+async def test_a_plan_from_another_row_kind_is_not_attached(scoring_http):
+    """hk 8541/8079: a buy plan built for add_on does not serve a new_entry row."""
+    client, db = scoring_http
+    db.payload = {**_example_payload(), "buy": [{**ROW, "row_kind": "new_entry"}]}
+    db.derived_plans = [_derived_row("123456", row_kind="add_on")]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    row = body["boards"]["buy"][0]
+    assert row["derived_level_plan"] is None
+    assert row["derived_level_plan_reason"] == "row_kind_mismatch"
+
+    db.derived_plans = [_derived_row("123456", row_kind="new_entry")]
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    row = response.json()["boards"]["buy"][0]
+    assert row["derived_level_plan"]["row_kind"] == "new_entry"
+    assert row["derived_level_plan_reason"] is None
+
+    # A run stored before the key existed has no row_kind; any buy plan serves it.
+    db.payload = {**_example_payload(), "buy": [ROW]}
+    db.derived_plans = [_derived_row("123456", row_kind="add_on")]
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    row = response.json()["boards"]["buy"][0]
+    assert row["derived_level_plan"]["row_kind"] == "add_on"
+
+
+@pytest.mark.asyncio
+async def test_run_and_symbol_detail_agree_on_the_derived_plan(scoring_http):
+    """hk 8541: both reads return the same plan per (board, row)."""
+    client, db = scoring_http
+    db.payload = {
+        **_example_payload(),
+        "buy": [ROW],
+        "sell": [{**ROW, "rank": None, "buy_strength": None}],
+    }
+    db.derived_plans = [
+        _derived_row("123456", id=90002),
+        _derived_row(
+            "123456",
+            side="reduce",
+            id=90003,
+            state="active",
+            reason_code=None,
+            rationale_codes=["held_reduce"],
+            sell_target_price=Decimal("10900"),
+            stop_price=Decimal("9700"),
+            quantity=Decimal("100"),
+            held=HELD,
+        ),
+    ]
+    # The point-in-time read is unchanged: a plan committed after the cutoff is
+    # still omitted there while both derived reads serve it.
+    db.plan_committed_at = CUTOFF + timedelta(seconds=1)
+
+    run_body = (await client.get("/mount" + RUN, headers=TOKEN)).json()
+    symbol_body = (
+        await client.get(f"/mount{RUN}/symbols/123456", headers=TOKEN)
+    ).json()
+    validate(ROUTES[1][1], 200, run_body)
+    validate(ROUTES[-1][1], 200, symbol_body)
+
+    for board in ("buy", "sell"):
+        assert symbol_body["boards"][board] == run_body["boards"][board]
+        assert symbol_body["boards"][board][0]["derived_level_plan"] is not None
+    assert symbol_body["level_plan"] is None
+    assert symbol_body["level_plan_reason"] == "no_plan_proven_at_cutoff"
+
     client, db = scoring_http
     db.available = False
     response = await client.get("/mount" + RUN, headers=TOKEN)

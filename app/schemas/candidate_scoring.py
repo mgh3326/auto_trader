@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.level_plans import LevelPlanRow
+from app.schemas.level_plans_v2 import HeldBasis, LongHorizon, OrderPrice, Trigger
 from app.services.candidate_scoring.add_on_account import (
     AddOnEffectReason,
     AddOnPlanReason,
@@ -374,7 +375,14 @@ class BoardRow(NameFields):
     # runs no build used yet; ``level_plan`` above stays point-in-time.
     derived_level_plan: "DerivedLevelPlan | None" = None
     derived_level_plan_reason: (
-        Literal["no_plan_for_run", "plan_product_unsupported", "source_unavailable"]
+        Literal[
+            "no_plan_for_run",
+            "no_reduce_plan",
+            "not_applicable_board",
+            "row_kind_mismatch",
+            "plan_product_unsupported",
+            "source_unavailable",
+        ]
         | None
     ) = None
 
@@ -448,17 +456,33 @@ class StoredLevelPlan(LevelPlanRow):
 
 
 class DerivedLevelPlan(StoredLevelPlan):
-    """A plan built from this scoring run (hk 7906).
+    """The plan built for one board row from this scoring run (hk 7906).
 
     It is derived evidence, not point-in-time evidence: it exists only because
     a level-plan build read the run afterwards, so ``derived_after_cutoff`` is
     always true and the run cutoff does not bound it.
+
+    hk 8541: it is the plan **for that row**. A buy row takes a buy-side plan; a
+    sell row takes a reduce plan (hk 8024) or none, never the buy plan. The v2
+    read projection (hk 8002/8003/8024) is added to the row shape so the plan
+    can be identified and rendered: ``side`` says which board it belongs to,
+    ``row_kind`` which buy row it took, and ``trigger``/``order_price``/
+    ``held``/``long_horizon`` carry the order the plan describes.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     scoring_run_id: str
     derived_after_cutoff: Literal[True] = True
+    plan_id: int | None = None
+    batch_id: int | None = None
+    side: Literal["buy", "reduce"] | None = None
+    horizon: Literal["short", "long"] | None = None
+    row_kind: Literal["new_entry", "add_on"] | None = None
+    trigger: Trigger | None = None
+    order_price: OrderPrice | None = None
+    long_horizon: LongHorizon | None = None
+    held: HeldBasis | None = None
 
 
 class SymbolDetail(RunDetail, NameFields):

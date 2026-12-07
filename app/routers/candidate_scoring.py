@@ -229,6 +229,45 @@ def _project_row(
     )
 
 
+#: The plan side a board row takes, or ``None`` when no plan producer exists for
+#: that board (hk 8541). A sell row takes a reduce plan or none — never the buy
+#: plan of the same symbol.
+_BOARD_SIDE: dict[str, str | None] = {
+    "buy": "buy",
+    "sell": "reduce",
+    "cash_raising": None,
+    "futures_close": None,
+    "futures_short": None,
+}
+
+
+def _derived_plan_for_row(
+    board: str, row: dict, plans: dict[str, list[dict]], unavailable: str | None
+) -> tuple[dict | None, str | None]:
+    """The derived plan for one board row, or why it has none (hk 8541).
+
+    ``plans`` holds the run's plans newest first per symbol. A buy row takes the
+    newest buy-side plan built from a row of the same ``row_kind`` (hk 8079; a
+    plan or a run stored before that key carries none, which matches any row). A
+    sell row takes the reduce plan of the symbol (hk 8024) and never the buy plan.
+    """
+    if unavailable is not None:
+        return None, unavailable
+    side = _BOARD_SIDE[board]
+    if side is None:
+        return None, "not_applicable_board"
+    candidates = [plan for plan in plans.get(row["symbol"], []) if plan["side"] == side]
+    if not candidates:
+        return None, "no_reduce_plan" if side == "reduce" else "no_plan_for_run"
+    row_kind = row.get("row_kind")
+    if row_kind is None:
+        return candidates[0], None
+    for plan in candidates:
+        if plan["row_kind"] in (None, row_kind):
+            return plan, None
+    return None, "row_kind_mismatch"
+
+
 async def _detail(
     db: AsyncSession,
     run: dict,
@@ -247,15 +286,15 @@ async def _detail(
     # A board key absent from an older stored run projects as null, not empty.
     validation = run.get("factor_validation") or {}
     plan_market, unavailable = context or await _plan_context(db, run)
-    derived: dict[str, dict] = {}
+    derived: dict[str, list[dict]] = {}
     if plan_market is not None:
-        derived = await read_derived_for_run(
+        for plan in await read_derived_for_run(
             db,
             plan_market,
             run["run_id"],
             sorted({row["symbol"] for rows in selected.values() for row in rows}),
-        )
-    derived_reason = unavailable or "no_plan_for_run"
+        ):
+            derived.setdefault(plan["symbol"], []).append(plan)
     boards = {
         board: [
             _project_row(
@@ -263,8 +302,7 @@ async def _detail(
                 board,
                 names.get(row["symbol"]),
                 validation,
-                derived.get(row["symbol"]),
-                derived_reason,
+                *_derived_plan_for_row(board, row, derived, unavailable),
             )
             for row in rows
         ]
