@@ -1,0 +1,13 @@
+# Unregistered copy (hk 8549). Runs daily from 07:40 to 07:30 KST.
+description: "Follow candidate scoring changes and build level plans from each run"
+schedule:
+  - "CRON_TZ=Asia/Seoul 40 7 * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+dotenv: /root/at-secrets/.env.api
+steps:
+  - name: follow
+    command: docker run --rm --init --sig-proxy=true --network host --workdir /app --volume /etc/machine-id:/etc/machine-id:ro --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.candidate_scoring_follower kr us upbit
+    timeout_sec: 85800

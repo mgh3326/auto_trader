@@ -183,6 +183,7 @@ async def run(
     now: datetime | None = None,
     top_n: int = 20,
     mock_account_reader: Callable[..., Any] | None = None,
+    require_scoring_run: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     account = getattr(args, "account", None)
     markets = _markets(args.markets)
@@ -232,6 +233,9 @@ async def run(
                 skipped[market] = resolution.reason or ""
                 continue
             if resolution.status == "fallback":
+                if require_scoring_run:
+                    failures[market] = resolution.reason or "no_scoring_run"
+                    continue
                 fallbacks[market] = resolution.reason or ""
             else:
                 run = resolution.run

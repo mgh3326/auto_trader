@@ -8,11 +8,17 @@ import socket
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from redis.asyncio import Redis
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    create_async_engine,
+)
 from sqlalchemy.pool import NullPool
 
 from app.services.candidate_scoring.attempts import build_and_commit
@@ -31,7 +37,9 @@ from app.services.candidate_scoring.policy import (
 )
 from app.services.candidate_scoring.runs import read_run
 from app.services.investment_stages.market_session import derive_market_session
+from app.services.level_plans.scoring import SCORING_MARKET, SKIP_REASON
 from app.services.market_events.session_calendar import regular_session_bounds
+from scripts import build_level_plans
 
 logger = logging.getLogger(__name__)
 _POLL_SECONDS = 30
@@ -74,6 +82,60 @@ async def _tick(
     run_id = await build_and_commit(db, market, cutoff, policy, trigger)
     await publish_run(redis, run_id, market, cutoff, "change")
 
+    await _build_plans(db, market, run_id, cutoff)
+
+
+async def _build_plans(
+    db: AsyncSession, market: Market, run_id: UUID, cutoff: datetime
+) -> None:
+    markets = [
+        plan
+        for plan, scoring_market in SCORING_MARKET.items()
+        if scoring_market == market
+    ]
+    if not markets:
+        logger.info(
+            "level plans skipped run_id=%s reason=%s", run_id, SKIP_REASON[market]
+        )
+        return
+
+    def session_factory() -> AsyncSession:
+        connection = db.bind
+        if not isinstance(connection, AsyncConnection) or connection.invalidated:
+            raise RuntimeError("candidate scoring follower lock connection unavailable")
+        return AsyncSession(bind=connection)
+
+    try:
+        from app.core.config import settings
+
+        args = build_level_plans.parse_args(
+            [
+                "--commit",
+                "--from-scoring-run",
+                str(run_id),
+                "--markets",
+                ",".join(markets),
+            ]
+        )
+        code, report = await build_level_plans.run(
+            args,
+            session_factory=session_factory,
+            now=cutoff,
+            top_n=settings.LEVEL_PLANS_TOP_N,
+            require_scoring_run=True,
+        )
+        if code:
+            logger.warning(
+                "level plans failed run_id=%s markets=%s not_stored=%s",
+                run_id,
+                sorted(report.get("failures", {})),
+                report.get("not_stored_batches", {}),
+            )
+    except Exception as exc:  # noqa: BLE001 - scoring is already committed
+        logger.warning(
+            "level plans failed run_id=%s error=%s", run_id, type(exc).__name__
+        )
+
 
 def _host_id() -> str:
     # The container mounts the host's machine ID, so it contends with a
@@ -115,6 +177,10 @@ async def follow(
                         break
                     async with AsyncSession(bind=connection) as db:
                         await _tick(db, redis, market, policy, clock(), stop)
+                    if connection.invalidated:
+                        raise RuntimeError(
+                            "candidate scoring follower lost its lock connection"
+                        )
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=_POLL_SECONDS)
                 except TimeoutError:

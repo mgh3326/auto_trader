@@ -2635,7 +2635,10 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
 기존 회차의 payload에는 `trigger`가 없다. 커밋 뒤
 `scoring:runs:<market>` Redis 스트림에 `run_id`, `market`, `cutoff_at`,
 `trigger_kind`를 발행한다(약 1,000개 보존). 발행 실패는 로그에 남기며
-커밋된 스냅샷은 조회할 수 있다. 스케줄·변경 회차는 빌드와 동일한 PostgreSQL
+커밋된 스냅샷은 조회할 수 있다. 변경 회차는 발행 뒤 같은 회차 ID로 레벨 플랜을
+생성해 커밋한다(`kr` → `kr`·`kr_nxt`, `us` → `us`, `upbit` → `upbit`,
+`binance`는 `plan_product_unsupported`). 플랜 실패는 회차 ID와 함께 기록하며
+다음 변경 회차에서 다시 시도한다. 스케줄·변경 회차는 빌드와 동일한 PostgreSQL
 스냅샷에서 직전 30분 수신 기록의 종목별 해시를 내부에 저장한다. 다음 감지는
 지난 컷오프 이전에 수신됐지만 커밋이 늦어 당시 보이지 않았던 기록도 이 구간에서
 확인한다. 해시가 없는 이전 회차에는 기존 컷오프 경계를 적용한다. 이전 컷오프보다
