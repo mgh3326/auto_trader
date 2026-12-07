@@ -10,6 +10,7 @@ from app.core.db import AsyncSessionLocal
 from app.services.candidate_scoring.attempts import candidates_with_status
 from app.services.candidate_scoring.level_plans import attach_derived_plans
 from app.services.candidate_scoring.policy import Market
+from app.services.candidate_scoring.ranking import BOARDS
 from app.services.candidate_scoring.runs import read_run
 
 
@@ -38,9 +39,9 @@ async def get_candidate_scoring(
             return {"error_code": "candidate_scoring_run_not_found"}
         result = await candidates_with_status(db, market, run, limit)
         boards = {
-            board: [dict(row) for row in rows]
-            for board, rows in result.items()
-            if isinstance(rows, list)
+            board: [dict(row) for row in result[board]]
+            for board in BOARDS
+            if isinstance(result.get(board), list)
         }
         result.update(boards)
         _, attached = await attach_derived_plans(db, run, boards)

@@ -64,6 +64,8 @@ async def test_mcp_buy_and_sell_rows_only_receive_their_own_plan(monkeypatch):
         "venue": "KRX",
         "buy": [board_row()],
         "sell": [board_row()],
+        "horizons": [20, 60],
+        "required_buy_factors": ["price_trend"],
     }
     monkeypatch.setattr(settings, "candidate_scoring_enabled", True)
     monkeypatch.setattr(tool, "read_run", lambda *_: _return(run))
@@ -71,7 +73,12 @@ async def test_mcp_buy_and_sell_rows_only_receive_their_own_plan(monkeypatch):
         tool,
         "candidates_with_status",
         lambda _db, _market, stored, _limit: _return(
-            {"buy": stored["buy"], "sell": stored["sell"], "scoring_status": {}}
+            {
+                **stored,
+                "buy": stored["buy"],
+                "sell": stored["sell"],
+                "scoring_status": {},
+            }
         ),
     )
 
