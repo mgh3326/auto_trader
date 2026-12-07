@@ -173,8 +173,21 @@ def test_follower_runs_until_the_next_premarket() -> None:
     assert doc["max_active_runs"] == 1
     assert doc["worker_selector"] == {"host": "pi"}
     (step,) = doc["steps"]
-    assert step["timeout_sec"] == 24 * 3600 - 10 * 60
     assert step["command"].endswith(
         "/app/.venv/bin/python -m scripts.candidate_scoring_follower kr us upbit"
     )
     assert "/etc/machine-id:/etc/machine-id:ro" in step["command"]
+
+
+def test_follower_deadline_and_cleanup_target_the_container() -> None:
+    doc = _doc(FOLLOWER)
+    (step,) = doc["steps"]
+    command = step["command"]
+    container = "at-candidate-scoring-follower-$DAG_RUN_ID"
+    assert f"--name {container} " in command
+    deadline = 24 * 3600 - 10 * 60
+    assert f"timeout --preserve-status --kill-after=30s {deadline}s " in command
+    assert step["timeout_sec"] == deadline + 120
+    cleanup = doc["handler_on"]["exit"]["run"]
+    assert f"name=^/{container}$" in cleanup
+    assert 'docker rm -f "$container_id"' in cleanup

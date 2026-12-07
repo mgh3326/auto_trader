@@ -9,5 +9,14 @@ worker_selector:
 dotenv: /root/at-secrets/.env.api
 steps:
   - name: follow
-    command: docker run --rm --init --sig-proxy=true --network host --workdir /app --volume /etc/machine-id:/etc/machine-id:ro --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.candidate_scoring_follower kr us upbit
-    timeout_sec: 85800
+    # Bound the container lifetime even if Dagu kills the host-side Docker CLI.
+    command: docker run --rm --init --sig-proxy=true --name at-candidate-scoring-follower-$DAG_RUN_ID --network host --workdir /app --volume /etc/machine-id:/etc/machine-id:ro --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" timeout --preserve-status --kill-after=30s 85800s /app/.venv/bin/python -m scripts.candidate_scoring_follower kr us upbit
+    timeout_sec: 85920
+handler_on:
+  exit:
+    run: |
+      set -e
+      container_id=$(docker ps -aq --filter "name=^/at-candidate-scoring-follower-$DAG_RUN_ID$")
+      if [ -n "$container_id" ]; then
+        docker rm -f "$container_id"
+      fi
