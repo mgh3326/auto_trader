@@ -334,6 +334,26 @@ async def test_no_recent_run_falls_back_to_the_screener(
     assert report["from_scoring_run"]["fallback"] == {"kr": "no_recent_scoring_run"}
 
 
+async def test_required_run_does_not_store_fallback_plans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def resolve(db, market, selection, now):
+        assert selection == RUN_ID
+        return scoring.Resolution("fallback", "scoring_run_not_found", None)
+
+    monkeypatch.setattr(scoring, "resolve", resolve)
+    args = build_level_plans.parse_args(
+        ["--markets", "kr", "--commit", "--from-scoring-run", RUN_ID]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW, require_scoring_run=True
+    )
+    assert code == 1
+    assert report["failures"] == {"kr": "scoring_run_not_found"}
+    assert report["markets"] == {}
+    assert report["stored_batches"] == {}
+
+
 async def test_long_term_theses_are_declared_per_symbol_and_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

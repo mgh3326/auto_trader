@@ -2,7 +2,7 @@
 
 The repository keeps unregistered copies only: each copy runs the holdings
 capture, the scoring build and then the level-plan build from that run, as a
-chain of sequential steps.
+chain of sequential steps. The follower copy runs a single long-lived process.
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[2]
 DAG_DIR = ROOT / "deploy" / "dagu" / "at-candidate-scoring"
+
+FOLLOWER = "at-candidate-scoring-follower.yaml"
 
 CASES = {
     "at-candidate-scoring-kr.yaml": {
@@ -104,7 +106,7 @@ def test_holdings_then_scoring_then_level_plans(name: str) -> None:
     assert f"--markets {case['plans']}" in plans
 
 
-@pytest.mark.parametrize("name", CASES, ids=lambda item: item)
+@pytest.mark.parametrize("name", [*CASES, FOLLOWER])
 def test_the_commands_are_explicit(name: str) -> None:
     """No shell variables: Dagu expands ``$`` before the shell sees it."""
     for step in _doc(name)["steps"]:
@@ -117,7 +119,7 @@ def test_the_commands_are_explicit(name: str) -> None:
         assert "--rm --init" in command
 
 
-@pytest.mark.parametrize("name", CASES, ids=lambda item: item)
+@pytest.mark.parametrize("name", [*CASES, FOLLOWER])
 def test_nothing_registers_the_copies(name: str) -> None:
     stem = name.removesuffix(".yaml")
     for path in (ROOT / "deploy").rglob("*"):
@@ -163,3 +165,29 @@ def test_a_binance_usdm_capture_reads_the_p4_env_file() -> None:
                 "/root/at-secrets/.env.binance-live" in command
             ), path.name
     assert checked, "no binance-usdm capture copy to check"
+
+
+def test_follower_runs_until_the_next_premarket() -> None:
+    doc = _doc(FOLLOWER)
+    assert doc["schedule"] == ["CRON_TZ=Asia/Seoul 40 7 * * *"]
+    assert doc["max_active_runs"] == 1
+    assert doc["worker_selector"] == {"host": "pi"}
+    (step,) = doc["steps"]
+    assert step["command"].endswith(
+        "/app/.venv/bin/python -m scripts.candidate_scoring_follower kr us upbit"
+    )
+    assert "/etc/machine-id:/etc/machine-id:ro" in step["command"]
+
+
+def test_follower_deadline_and_cleanup_target_the_container() -> None:
+    doc = _doc(FOLLOWER)
+    (step,) = doc["steps"]
+    command = step["command"]
+    container = "at-candidate-scoring-follower-$DAG_RUN_ID"
+    assert f"--name {container} " in command
+    deadline = 24 * 3600 - 10 * 60
+    assert f"timeout --preserve-status --kill-after=30s {deadline}s " in command
+    assert step["timeout_sec"] == deadline + 120
+    cleanup = doc["handler_on"]["exit"]["run"]
+    assert f"name=^/{container}$" in cleanup
+    assert 'docker rm -f "$container_id"' in cleanup
