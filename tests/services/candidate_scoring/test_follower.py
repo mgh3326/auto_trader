@@ -27,10 +27,16 @@ async def _savepoint():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("market", "minutes"), [("kr", 5), ("us", 5), ("upbit", 15), ("binance", 15)]
+    ("market", "minutes", "plan_markets"),
+    [
+        ("kr", 5, "kr,kr_nxt"),
+        ("us", 5, "us"),
+        ("upbit", 15, "upbit"),
+        ("binance", 15, None),
+    ],
 )
 async def test_debounce_coalesces_changes_against_latest_run(
-    monkeypatch, market, minutes
+    monkeypatch, caplog, market, minutes, plan_markets
 ):
     now = START if market != "kr" else START.replace(hour=1)
     base = {"run_id": BASE_ID, "cutoff_at": now.isoformat()}
@@ -64,6 +70,19 @@ async def test_debounce_coalesces_changes_against_latest_run(
         commit=AsyncMock(), execute=AsyncMock(), begin_nested=_savepoint
     )
     redis = SimpleNamespace(xadd=AsyncMock())
+
+    async def build_plans(args, **kwargs):
+        db.commit.assert_awaited_once()
+        redis.xadd.assert_awaited_once()
+        assert args.from_scoring_run == str(RUN_ID)
+        assert args.markets == plan_markets
+        assert args.commit is True
+        assert kwargs["require_scoring_run"] is True
+        return 0, {}
+
+    plans = AsyncMock(side_effect=build_plans)
+    monkeypatch.setattr(follower.build_level_plans, "run", plans)
+    caplog.set_level("INFO", logger=follower.__name__)
     policy = load_policy()
     stop = asyncio.Event()
 
@@ -89,6 +108,74 @@ async def test_debounce_coalesces_changes_against_latest_run(
         db, redis, market, policy, now + timedelta(minutes=2 * minutes), stop
     )
     assert writer.await_count == 1
+    if plan_markets is None:
+        plans.assert_not_awaited()
+        assert f"run_id={RUN_ID} reason=plan_product_unsupported" in caplog.text
+    else:
+        plans.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [True, False])
+async def test_plan_failure_keeps_published_run_and_retries_on_next_change(
+    monkeypatch, caplog, raises
+):
+    initial = {"run_id": BASE_ID, "cutoff_at": START.isoformat()}
+    second_id = UUID("33333333-3333-3333-3333-333333333333")
+    db = SimpleNamespace(
+        commit=AsyncMock(), execute=AsyncMock(), begin_nested=_savepoint
+    )
+    redis = SimpleNamespace(xadd=AsyncMock())
+    results = iter([RUN_ID, second_id])
+    base = initial.copy()
+
+    async def build(_db, _market, cutoff, _policy, _trigger):
+        run_id = next(results)
+        base.update(run_id=str(run_id), cutoff_at=cutoff.isoformat())
+        return run_id
+
+    async def plans(args, **_kwargs):
+        assert db.commit.await_count == redis.xadd.await_count
+        if args.from_scoring_run == str(RUN_ID):
+            if raises:
+                raise RuntimeError("fixture")
+            return 1, {
+                "failures": {"us": "plan_computation_failed"},
+                "not_stored_batches": {"us": "plan_computation_failure_majority"},
+            }
+        return 0, {}
+
+    plan_builder = AsyncMock(side_effect=plans)
+    monkeypatch.setattr(follower, "read_run", AsyncMock(return_value=base))
+    monkeypatch.setattr(
+        follower, "detect_changes", AsyncMock(return_value={"kind": "change"})
+    )
+    monkeypatch.setattr(attempts, "build_run", build)
+    monkeypatch.setattr(follower.build_level_plans, "run", plan_builder)
+
+    for offset in (5, 10):
+        await follower._tick(
+            db,
+            redis,
+            "us",
+            load_policy(),
+            START + timedelta(minutes=offset),
+            asyncio.Event(),
+        )
+
+    assert [call.args[0].from_scoring_run for call in plan_builder.await_args_list] == [
+        str(RUN_ID),
+        str(second_id),
+    ]
+    assert db.commit.await_count == 2
+    assert [call.args[1]["run_id"] for call in redis.xadd.await_args_list] == [
+        str(RUN_ID),
+        str(second_id),
+    ]
+    assert f"level plans failed run_id={RUN_ID}" in caplog.text
+    assert (
+        "RuntimeError" if raises else "plan_computation_failure_majority"
+    ) in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -147,6 +234,9 @@ async def test_redis_failure_preserves_committed_run_and_next_tick(monkeypatch, 
     monkeypatch.setattr(follower, "read_run", read)
     monkeypatch.setattr(follower, "detect_changes", detect)
     monkeypatch.setattr(attempts, "build_run", writer)
+    monkeypatch.setattr(
+        follower.build_level_plans, "run", AsyncMock(return_value=(0, {}))
+    )
 
     for offset in (5, 10):
         await follower._tick(
