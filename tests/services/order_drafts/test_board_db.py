@@ -151,8 +151,30 @@ async def test_every_stored_read_runs_against_the_real_schema(conn) -> None:  # 
     assert bars is not None
     assert [bar.start for bar in bars] == [NOW - 30 * MINUTE]
 
+    # Coverage reads every stored minute, whatever its price; a backfilled row
+    # is not a first receipt.
+    await conn.execute(
+        text(
+            "INSERT INTO research.kr_candles_1m (time_utc, session_date_kst, symbol,"
+            " venue, session_segment, source, open, high, low, close, volume, value,"
+            " retrieved_at, batch_id) VALUES (:t, '2026-12-09', '005930', 'KRX',"
+            " 'KRX_REGULAR', 'KIS', 70100, 70100, 70100, 70100, 1, NULL, :t,"
+            " 'backfill-1')"
+        ),
+        {"t": NOW - 10 * MINUTE},
+    )
+    stored = await reader.read_stored_minutes(
+        session,
+        session="krx_regular",
+        symbol="005930",
+        start=NOW - timedelta(hours=1),
+        end=NOW,
+    )
+    assert stored == {NOW - 30 * MINUTE, NOW - 2 * MINUTE}
+
     # Every other statement must execute: ``None`` would mean a failed read.
     for name, symbol, side in (
+        ("us_pre", "NVDA", "buy"),
         ("us_regular", "NVDA", "sell"),
         ("us_day", "NVDA", "buy"),
         ("nxt_after", "005930", "sell"),
@@ -165,6 +187,16 @@ async def test_every_stored_read_runs_against_the_real_schema(conn) -> None:  # 
                 symbol=symbol,
                 side=side,
                 limit_price=Decimal("1"),
+                start=NOW - timedelta(hours=1),
+                end=NOW,
+            )
+            is not None
+        ), name
+        assert (
+            await reader.read_stored_minutes(
+                session,
+                session=name,
+                symbol=symbol,
                 start=NOW - timedelta(hours=1),
                 end=NOW,
             )

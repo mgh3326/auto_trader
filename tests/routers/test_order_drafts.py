@@ -412,6 +412,7 @@ async def test_list_carries_status_cash_and_touch(configured, monkeypatch):
             "distance_bp",
             "touched_not_bought",
             "touched_at",
+            "touched_reason",
         )
     } == {
         "status": "today_possible",
@@ -422,6 +423,7 @@ async def test_list_carries_status_cash_and_touch(configured, monkeypatch):
         "distance_bp": None,
         "touched_not_bought": True,
         "touched_at": (NOW - timedelta(minutes=30)).isoformat(),
+        "touched_reason": None,
     }
     assert body["cash"] == [
         {
@@ -469,6 +471,7 @@ async def test_a_chosen_version_is_not_touched_not_bought(configured, monkeypatc
 
     draft = body["groups"][0]["drafts"][0]
     assert (draft["touched_not_bought"], draft["touched_at"]) == (False, None)
+    assert draft["touched_reason"] is None
 
 
 @pytest.mark.asyncio
@@ -517,5 +520,93 @@ async def test_a_failed_read_is_unknown_never_false_or_zero(configured, monkeypa
     draft = body["groups"][0]["drafts"][0]
     assert (draft["status"], draft["status_reason"]) == ("data_missing", "no_price")
     assert (draft["touched_not_bought"], draft["touched_at"]) == (None, None)
+    assert draft["touched_reason"] == "coverage_gap"
     [cash] = body["cash"]
     assert (cash["cash"], cash["cash_reason"]) == (None, "cash_unknown")
+
+
+# --- touched_not_bought needs proof (hk 8579) ------------------------------
+
+#: The coverage read: every stored minute, whatever its price.
+COVERAGE = "SELECT DISTINCT b.time_utc"
+#: 09:00-09:59 KST, every closed minute of the draft's lifetime so far.
+HOUR = tuple(NOW - timedelta(minutes=left) for left in range(60, 0, -1))
+
+
+@pytest.mark.parametrize(
+    ("stored", "overrides", "touched", "reason"),
+    [
+        pytest.param(HOUR, {}, False, None, id="proven"),
+        pytest.param((), {}, None, "no_stored_bars", id="no-bars"),
+        pytest.param(HOUR[:30] + HOUR[31:], {}, None, "coverage_gap", id="gap-inside"),
+        pytest.param(HOUR[:-1], {}, None, "coverage_gap", id="gap-before-now"),
+        pytest.param(
+            (), {"session": "nxt_after"}, None, "session_not_started", id="before-open"
+        ),
+        pytest.param(HOUR, {"limit_price": None}, False, None, id="no-limit-proven"),
+        pytest.param(
+            (), {"limit_price": None}, None, "no_stored_bars", id="no-limit-no-bars"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_untouched_draft_is_false_only_when_the_minutes_prove_it(
+    configured, monkeypatch, stored, overrides, touched, reason
+):
+    world = _World()
+    world.db.rows = {COVERAGE: [{"bar_start": start} for start in stored]}
+
+    body = await _list_one(
+        monkeypatch,
+        world,
+        _draft(created_at=(NOW - timedelta(hours=1)).isoformat(), **overrides),
+    )
+
+    draft = body["groups"][0]["drafts"][0]
+    assert (
+        draft["touched_not_bought"],
+        draft["touched_at"],
+        draft["touched_reason"],
+    ) == (touched, None, reason)
+
+
+@pytest.mark.asyncio
+async def test_the_coverage_read_has_no_price_condition(configured, monkeypatch):
+    world = _World()
+
+    await _list_one(
+        monkeypatch,
+        world,
+        _draft(created_at=(NOW - timedelta(hours=1)).isoformat()),
+    )
+
+    [(sql, params)] = [
+        (sql, params) for sql, params in world.db.params if COVERAGE in sql
+    ]
+    assert "b.session_segment = :segment" in sql and "b.venue = 'KRX'" in sql
+    assert "NOT ILIKE '%backfill%'" in sql and "NOT ILIKE 'promote-%'" in sql
+    assert ":level" not in sql and "b.volume" not in sql
+    assert params == {
+        "symbol": "005930",
+        "segment": "KRX_REGULAR",
+        "start": NOW - timedelta(hours=1),
+        "last": NOW - timedelta(minutes=1),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failed_coverage_read_is_unknown(configured, monkeypatch):
+    world = _World()
+    world.db.failing = {COVERAGE}
+
+    body = await _list_one(
+        monkeypatch,
+        world,
+        _draft(created_at=(NOW - timedelta(hours=1)).isoformat()),
+    )
+
+    draft = body["groups"][0]["drafts"][0]
+    assert (draft["touched_not_bought"], draft["touched_reason"]) == (
+        None,
+        "coverage_gap",
+    )

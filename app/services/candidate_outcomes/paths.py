@@ -16,7 +16,8 @@ from app.core.config import settings
 from app.services.candidate_outcomes.models import PathBlock
 from app.services.candidate_outcomes.rules import Candidate, PlanFact, Verdict
 from app.services.kis_live_p2_limits import P2_ENDS, P2_SYMBOLS
-from app.services.level_plans.outcomes import OutcomeMarket, session_windows
+from app.services.level_plans.continuity import session_windows
+from app.services.level_plans.outcomes import OutcomeMarket
 
 GATEWAY = "EXECUTION_INTENT_GATEWAY_ENABLED"
 GATEWAY_ROUTE = "EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED"

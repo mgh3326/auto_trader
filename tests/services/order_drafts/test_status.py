@@ -18,6 +18,7 @@ from app.services.order_drafts.status import (
     first_touch,
     lifetime,
     session_state,
+    touch_coverage_reason,
 )
 from app.services.research_candles.session_segment import session_segment_of
 
@@ -317,3 +318,104 @@ def test_a_closing_event_ends_the_lifetime() -> None:
     bars = [touch_bar(kst(11), low="60000")]
     assert touched(bars) == kst(11)
     assert touched(bars, closed_at=[kst(10, 30)]) is None
+
+
+# --- touch coverage (hk 8579) ---------------------------------------------
+
+
+def minutes(start: datetime, end: datetime) -> set[datetime]:
+    """Every minute start of ``[start, end)``."""
+    return {start + index * MINUTE for index in range(int((end - start) / MINUTE))}
+
+
+@pytest.mark.parametrize(
+    ("name", "start", "end", "required"),
+    [
+        # A creation time inside a minute does not require that minute.
+        (
+            "krx_regular",
+            kst(10) + timedelta(seconds=7),
+            kst(10, 5),
+            (kst(10, 1), kst(10, 5)),
+        ),
+        # The minute still open at the end is not required either.
+        (
+            "krx_regular",
+            kst(10),
+            kst(10, 5) + timedelta(seconds=59),
+            (kst(10), kst(10, 5)),
+        ),
+        # No continuous trading in the closing auction.
+        ("krx_regular", kst(15, 18), kst(16), (kst(15, 18), kst(15, 20))),
+        # nxt_pre does not require the after-market of the same day.
+        ("nxt_pre", kst(8, 45), kst(19), (kst(8, 45), kst(8, 50))),
+        ("nxt_after", kst(8), kst(15, 45), (kst(15, 40), kst(15, 45))),
+        ("us_pre", et(9, 25), et(12), (et(9, 25), et(9, 30))),
+        ("us_regular", et(9, 30), et(9, 35), (et(9, 30), et(9, 35))),
+        ("us_post", et(12), et(16, 5), (et(16), et(16, 5))),
+        ("crypto_24h", kst(3), kst(3, 5), (kst(3), kst(3, 5))),
+    ],
+)
+def test_every_session_minute_of_the_lifetime_is_required(
+    name: str, start: datetime, end: datetime, required: tuple[datetime, datetime]
+) -> None:
+    present = minutes(*required)
+    assert touch_coverage_reason(name, present, start=start, end=end) is None
+    for missing in (min(present), max(present)):
+        assert (
+            touch_coverage_reason(name, present - {missing}, start=start, end=end)
+            == "coverage_gap"
+        )
+    assert touch_coverage_reason(name, set(), start=start, end=end) == "no_stored_bars"
+
+
+def test_a_lifetime_over_a_weekend_requires_both_sessions() -> None:
+    # Friday 15:00 to Monday 09:05 KST.
+    start = kst(15, day=11)
+    end = kst(9, 5, day=14)
+    friday = minutes(kst(15, day=11), kst(15, 20, day=11))
+    monday = minutes(kst(9, day=14), end)
+    assert (
+        touch_coverage_reason("krx_regular", friday | monday, start=start, end=end)
+        is None
+    )
+    assert (
+        touch_coverage_reason("krx_regular", friday, start=start, end=end)
+        == "coverage_gap"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "start", "end"),
+    [
+        ("krx_regular", kst(8), kst(8, 59)),  # before the open
+        ("krx_regular", kst(16), kst(18)),  # after the close
+        ("krx_regular", kst(9, day=12), kst(15, day=13)),  # a weekend
+        ("krx_regular", kst(10), kst(10) + timedelta(seconds=59)),
+        ("crypto_24h", kst(10, 0) + timedelta(seconds=1), kst(10, 1)),
+    ],
+)
+def test_a_lifetime_without_a_whole_session_minute_proves_nothing(
+    name: str, start: datetime, end: datetime
+) -> None:
+    assert (
+        touch_coverage_reason(name, set(), start=start, end=end)
+        == "session_not_started"
+    )
+
+
+def test_hours_that_are_not_stored_or_classified_prove_nothing() -> None:
+    day_market = (et(1), et(2))
+    # A year the exchange calendar does not cover.
+    far = datetime(2040, 1, 4, 1, 0, tzinfo=UTC)
+    for name, start, end in (
+        ("us_day", *day_market),
+        ("krx_regular", far, far + 5 * MINUTE),
+    ):
+        stored = minutes(start, end)
+        assert (
+            touch_coverage_reason(name, stored, start=start, end=end) == "coverage_gap"
+        )
+        assert (
+            touch_coverage_reason(name, set(), start=start, end=end) == "no_stored_bars"
+        )

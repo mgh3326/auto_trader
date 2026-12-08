@@ -21,8 +21,10 @@ REGISTRATION = ROOT / "app/mcp_server/tooling/order_drafts_registration.py"
 GENERATOR = ROOT / "app/services/order_draft_generator.py"
 GENERATOR_CLI = ROOT / "scripts/generate_order_drafts.py"
 
-#: The only level-plan module the draft box itself may reach.
-PURE_PLAN_MODULES = frozenset({"app.services.level_plans.vocabulary"})
+#: The only level-plan modules the draft box itself may reach: both pure.
+PURE_PLAN_MODULES = frozenset(
+    {"app.services.level_plans.vocabulary", "app.services.level_plans.continuity"}
+)
 #: The generator also reads stored plans: the v2 read and the pure rules under it.
 GENERATOR_PLAN_MODULES = PURE_PLAN_MODULES | {
     "app.services.level_plans.service",
@@ -171,6 +173,7 @@ def test_board_read_closure_fetches_no_quote_and_calls_no_broker() -> None:
         "app.services.order_drafts.status",
         "app.services.order_drafts.cash",
         "app.services.market_events.session_calendar",
+        "app.services.level_plans.continuity",
     } <= seen
     assert not {name.split(".")[0] for name in seen} & FORBIDDEN_CLIENTS
     for module in ("board", "reader", "status", "cash"):

@@ -146,6 +146,24 @@ def touch_statement(session: str, side: str) -> str:
     """
 
 
+def coverage_statement(session: str) -> str:
+    """Every stored minute of ``[start, last]``, with no price condition."""
+    if session == "crypto_24h":
+        return f"""
+        SELECT c.time AS bar_start
+        {_UPBIT_FROM}
+           AND c.time >= :start AND c.time <= :last
+        """
+    table, venue, _ = _SESSIONS[session]
+    return f"""
+    SELECT DISTINCT b.time_utc AS bar_start
+      FROM {table} AS b
+     WHERE b.symbol = :symbol AND {venue} AND b.session_segment = :segment
+       AND b.time_utc >= :start AND b.time_utc <= :last
+       AND {_FIRST_RECEIPT}
+    """
+
+
 async def _rows(
     db: AsyncSession, statement: Any, params: Mapping[str, Any]
 ) -> list[Any] | None:
@@ -269,6 +287,30 @@ async def read_touch_bars(
     if rows is None:
         return None
     return [TouchBar(row["bar_start"], row["low"], row["high"]) for row in rows]
+
+
+async def read_stored_minutes(
+    db: AsyncSession,
+    *,
+    session: str,
+    symbol: str,
+    start: datetime,
+    end: datetime,
+) -> set[datetime] | None:
+    """Minute starts for :func:`status.touch_coverage_reason`; ``None`` = unknown."""
+    params: dict[str, Any] = {
+        "symbol": symbol,
+        "start": start,
+        "last": end - ONE_MINUTE,
+    }
+    if session != "crypto_24h":
+        if session not in _SESSIONS:
+            return None
+        params["segment"] = _SESSIONS[session][2]
+    rows = await _rows(db, text(coverage_statement(session)), params)
+    if rows is None:
+        return None
+    return {row["bar_start"] for row in rows}
 
 
 async def read_cash_snapshot(

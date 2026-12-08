@@ -19,7 +19,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.services.level_plans import outcomes, rules, service, store
+from app.services.level_plans import continuity, outcomes, rules, service, store
 from app.services.level_plans.producer import MarketPlans
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -51,18 +51,20 @@ def _symbol() -> str:
 def open_calendar(monkeypatch):
     """Far-future test dates are outside the exchange calendars: call every day open."""
     zone = ZoneInfo("America/New_York")
-    monkeypatch.setattr(outcomes, "trading_session_status", lambda market, day: "open")
     monkeypatch.setattr(
-        outcomes,
+        continuity, "trading_session_status", lambda market, day: "open"
+    )
+    monkeypatch.setattr(
+        continuity,
         "regular_session_bounds",
         lambda market, day: (
             datetime.combine(day, time(9, 30), zone).astimezone(UTC),
             datetime.combine(day, time(16, 0), zone).astimezone(UTC),
         ),
     )
-    outcomes._expected_windows.cache_clear()
+    continuity._expected_windows.cache_clear()
     yield
-    outcomes._expected_windows.cache_clear()
+    continuity._expected_windows.cache_clear()
 
 
 def _plan(symbol: str, now: datetime) -> rules.Plan:

@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.order_drafts import reader
 from app.services.order_drafts.cash import build_cash_view
 from app.services.order_drafts.status import (
-    ONE_MINUTE,
     SUBMISSION_EVENT_KINDS,
     PriceEvidence,
     SessionState,
@@ -25,6 +24,7 @@ from app.services.order_drafts.status import (
     first_touch,
     lifetime,
     session_state,
+    touch_coverage_reason,
 )
 from app.services.order_drafts.store import DraftGroup, StoredVersion
 from app.services.order_drafts.vocabulary import CLOSING_EVENT_KINDS
@@ -89,16 +89,23 @@ async def _status(
     }
 
 
+def _touched(
+    value: bool | None, *, at: datetime | None = None, reason: str | None = None
+) -> dict[str, Any]:
+    return {
+        "touched_not_bought": value,
+        "touched_at": None if at is None else at.isoformat(),
+        "touched_reason": reason,
+    }
+
+
 async def _touch(
     db: AsyncSession, draft: StoredVersion, *, now: datetime
 ) -> dict[str, Any]:
-    """``touched_not_bought`` is ``None`` only when the bars could not be read."""
-    untouched = {"touched_not_bought": False, "touched_at": None}
-    limit_price = _number(draft.limit_price)
-    if limit_price is None or any(
-        event.kind in SUBMISSION_EVENT_KINDS for event in draft.events
-    ):
-        return untouched
+    """``True`` needs a bar that reached the limit; ``False`` needs a submission
+    or stored minutes that prove the lifetime. Anything else is unknown."""
+    if any(event.kind in SUBMISSION_EVENT_KINDS for event in draft.events):
+        return _touched(False)
     start, end = lifetime(
         created_at=datetime.fromisoformat(draft.created_at),
         valid_until=datetime.fromisoformat(draft.valid_until),
@@ -109,25 +116,31 @@ async def _touch(
         ],
         now=now,
     )
-    if end - start < ONE_MINUTE:
-        return untouched
-    bars = await reader.read_touch_bars(
-        db,
-        session=draft.session,
-        symbol=draft.symbol,
-        side=draft.side,
-        limit_price=limit_price,
-        start=start,
-        end=end,
+    limit_price = _number(draft.limit_price)
+    if limit_price is not None:
+        bars = await reader.read_touch_bars(
+            db,
+            session=draft.session,
+            symbol=draft.symbol,
+            side=draft.side,
+            limit_price=limit_price,
+            start=start,
+            end=end,
+        )
+        if bars is None:
+            return _touched(None, reason="coverage_gap")
+        touched_at = first_touch(
+            bars, side=draft.side, limit_price=limit_price, start=start, end=end
+        )
+        if touched_at is not None:
+            return _touched(True, at=touched_at)
+    stored = await reader.read_stored_minutes(
+        db, session=draft.session, symbol=draft.symbol, start=start, end=end
     )
-    if bars is None:
-        return {"touched_not_bought": None, "touched_at": None}
-    touched = first_touch(
-        bars, side=draft.side, limit_price=limit_price, start=start, end=end
-    )
-    if touched is None:
-        return untouched
-    return {"touched_not_bought": True, "touched_at": touched.isoformat()}
+    if stored is None:
+        return _touched(None, reason="coverage_gap")
+    reason = touch_coverage_reason(draft.session, stored, start=start, end=end)
+    return _touched(False if reason is None else None, reason=reason)
 
 
 async def board_view(
