@@ -325,7 +325,10 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   - **withdraw**: 그 키에 초안을 만들지 않는 상황이면 열린 generator 초안을 actor
     `system:draft_generator` 와 닫힌 사유로 withdraw 한다: `plan_watch`(watch 행),
     `plan_mock_only`(mock·demo·shadow), `plan_expired`, `plan_absent`(종목 행 없음 또는 그 방향
-    행 없음). 보유 조회 실패로 배치가 건너뛴 종목(`params.held.skipped_symbols`, 목록 없이
+    행 없음). 🔴 계획 행은 **자기 방향의 초안만** 정한다(hk 8582: 매수 행은 매수 초안, 감축 행은
+    매도 초안). 반대 방향 행은 `watch`·모의 여부와 무관하게 그 초안에는 행이 없는 것이라
+    `plan_absent` 경로를 타며, 아래 두 보호(건너뛴 종목, 증명)가 그대로 적용된다.
+    보유 조회 실패로 배치가 건너뛴 종목(`params.held.skipped_symbols`, 목록 없이
     `skipped_reason` 만 있으면 그 점수 회차의 매도 보드 전체)은 `plan_absent` 로 withdraw 하지
     않고 열린 초안 수를 `kept_holdings_unread` 로 보고한다.
   - **`plan_absent` 의 증명 (hk 8581)**: `plan_absent` 는 배치에 행이 없다는 사실에 기대므로 배치가
@@ -337,7 +340,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     `kept_holdings_unread` 로 센다. `buy`(신규 진입) 초안은 위 규칙 그대로다. ③ `scoring_run_id` 가
     없는 배치(스크리너 폴백)는 어떤 초안도 `plan_absent` 로 withdraw 하지 않고
     `kept_unproven_batch` 로 센다. 남긴 초안은 `valid_until` 이나 증명하는 다음 배치까지 열려 있다.
-    `plan_watch`·`plan_mock_only`·`plan_expired` 는 배치에 있는 행에 기대므로 바뀌지 않는다.
+    `plan_watch`·`plan_mock_only`·`plan_expired` 는 배치에 있는 같은 방향 행에 기대므로 바뀌지
+    않는다.
     팔로워 로그는 두 개수를 함께 남긴다.
   - **버전**: 최신 버전의 `source_ref.plan_version`, `kind`, `reduce_basis` 가 같고 플랜 실행에서
     온 필드(세션·지정가·수량·trigger·target·stop·만료)가 같으면 쓰지 않는다. 생성기가 withdraw 한 초안

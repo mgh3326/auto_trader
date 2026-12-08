@@ -753,6 +753,106 @@ async def test_a_present_row_still_withdraws_in_an_unproven_batch(
     ]
 
 
+# ---- hk 8582: a plan row decides only the drafts of its own side -------------
+
+OPPOSITE_ROWS = [
+    pytest.param(watch_plan("234567"), id="watch"),
+    pytest.param(plan("234567", account_type="mock", mock_only=True), id="mock_only"),
+]
+
+
+async def _open_reduce(batch: dict) -> None:
+    batch["plans"] = [reduce_plan()]
+    saved = await _run()
+    assert [line["draft_key"] for line in saved["saves"]] == SELL_KEYS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("params", "holdings_unread", "unproven_batch"),
+    [
+        pytest.param(
+            _scoring("read_failed", held={"sell_symbols": 0}), 2, 0, id="read_failed"
+        ),
+        pytest.param({"top_n": 20}, 0, 2, id="no_scoring_run"),
+    ],
+)
+@pytest.mark.parametrize("row", OPPOSITE_ROWS)
+async def test_an_opposite_side_row_keeps_reduce_drafts_in_an_unproven_batch(
+    fake: FakeStore,
+    batch: dict,
+    params: dict,
+    holdings_unread: int,
+    unproven_batch: int,
+    row: dict,
+) -> None:
+    await _open_reduce(batch)
+    batch["plans"], batch["params"] = [row], params
+    before = _writes(fake)
+
+    result = await _run()
+
+    assert result["withdrawals"] == []
+    assert result["kept_holdings_unread"] == holdings_unread
+    assert result["kept_unproven_batch"] == unproven_batch
+    assert _writes(fake) == before
+    for key in SELL_KEYS:
+        assert await _is_open(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", OPPOSITE_ROWS)
+async def test_a_proving_batch_with_only_an_opposite_side_row_is_plan_absent(
+    fake: FakeStore,
+    batch: dict,
+    row: dict,
+) -> None:
+    await _open_reduce(batch)
+    batch["plans"] = [row]
+
+    result = await _run()
+
+    assert [(w["draft_key"], w["reason"]) for w in result["withdrawals"]] == [
+        (key, "plan_absent") for key in SELL_KEYS
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params",
+    [_scoring(), _scoring("read_failed", held={"sell_symbols": 0}), {"top_n": 20}],
+    ids=["proven", "read_failed", "no_scoring_run"],
+)
+async def test_a_same_side_watch_row_still_withdraws_a_reduce_draft(
+    fake: FakeStore,
+    batch: dict,
+    params: dict,
+) -> None:
+    await _open_reduce(batch)
+    held_back = reduce_plan(state="watch", reason_code="long_horizon_hold")
+    batch["plans"], batch["params"] = [held_back], params
+
+    result = await _run()
+
+    assert [(w["draft_key"], w["reason"]) for w in result["withdrawals"]] == [
+        (key, "plan_watch") for key in SELL_KEYS
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_opposite_side_row_does_not_unskip_a_skipped_symbol(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    await _open_reduce(batch)
+    batch["plans"], batch["params"] = [watch_plan("234567")], _unread(["234567"])
+
+    result = await _run()
+
+    assert result["withdrawals"] == []
+    assert result["kept_holdings_unread"] == 2
+
+
 @pytest.mark.asyncio
 async def test_a_draft_the_generator_withdrew_is_saved_again(
     fake: FakeStore,

@@ -20,6 +20,11 @@ Versioning: nothing is written while the latest version came from the same
 the plan's execution gives it (session, limit, quantity, trigger, target, stop,
 expiry).
 
+Own side (hk 8582): a plan row decides only the drafts of its own side (a
+``buy`` row the buy drafts, a ``reduce`` row the sell drafts). A row on the other
+side, whatever its state or account type, is no row for a draft: the draft goes
+the ``plan_absent`` way, with both protections below.
+
 Unread holdings (hk 8580): a batch that left sell-board symbols out because the
 holdings read failed (``params.held``) says nothing about them, so they are not
 withdrawn as ``plan_absent``; their open drafts are counted as
@@ -36,7 +41,7 @@ failed account adds nothing to a run's sell board, so no skipped list names it.
   withdrawn as ``plan_absent``; counted as ``kept_holdings_unread``;
 * otherwise ``plan_absent`` applies, less the skipped symbols above.
 
-The other reasons rest on a row the batch holds and are not affected.
+The other reasons rest on a row of the draft's own side and are not affected.
 
 Withdrawals are remembered by who made them:
 
@@ -159,18 +164,11 @@ def _blocked_reason(plan: Mapping[str, Any], *, now: datetime) -> str | None:
     return None
 
 
-def _withdraw_reason(
-    plan: Mapping[str, Any] | None, side: str, *, now: datetime
-) -> str:
+def _withdraw_reason(plan: Mapping[str, Any] | None, *, now: datetime) -> str:
+    """Why a draft goes, given the batch's row of its own side (if any)."""
     if plan is None:
         return "plan_absent"
-    blocked = _blocked_reason(plan, now=now)
-    if blocked in ("plan_watch", "plan_mock_only"):
-        return blocked
-    if _draft_side(plan) != side:
-        # The symbol has a plan, but none on this draft's side.
-        return "plan_absent"
-    return blocked or "plan_absent"
+    return _blocked_reason(plan, now=now) or "plan_absent"
 
 
 def _batch_proof(params: Mapping[str, Any]) -> BatchProof:
@@ -285,7 +283,7 @@ def decide(
     holdings were unread.
     """
     latest = {draft.draft_key: draft for draft in drafts}
-    by_symbol = {plan["symbol"]: plan for plan in plans}
+    by_side = {(plan["symbol"], _draft_side(plan)): plan for plan in plans}
     saves: list[DraftCommand] = []
     unchanged: list[str] = []
     foreign: list[str] = []
@@ -341,11 +339,11 @@ def decide(
             == _draft_key(market, draft.symbol, draft.side, draft.account_mode)
         ):
             continue
-        plan = by_symbol.get(draft.symbol)
+        plan = by_side.get((draft.symbol, draft.side))
         if plan is None and draft.symbol in skipped:
             kept_holdings_unread.append(draft.draft_key)
             continue
-        reason = _withdraw_reason(plan, draft.side, now=now)
+        reason = _withdraw_reason(plan, now=now)
         if reason == "plan_absent":
             if proof == "unproven_batch":
                 kept_unproven_batch.append(draft.draft_key)
