@@ -698,6 +698,30 @@ async def test_one_failing_market_leaves_the_others(
     assert "SET TRANSACTION READ ONLY" in str(sessions[1].execute.await_args.args[0])
 
 
+class _FailsOnCommit(_Session):
+    def begin(self):
+        return _FailingTransaction()
+
+
+class _FailingTransaction(_Session):
+    async def __aexit__(self, *_exc):
+        raise ConnectionError("fixture")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_commit_reports_no_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        generator, "generate_market", AsyncMock(return_value={"saves": ["x"]})
+    )
+
+    report = await generator.generate(_FailsOnCommit, ("kr",), commit=True, now=NOW)
+
+    assert report["markets"] == {}
+    assert report["failures"] == {"kr": "ConnectionError"}
+
+
 @pytest.mark.asyncio
 async def test_unknown_market_is_refused() -> None:
     with pytest.raises(ValueError):

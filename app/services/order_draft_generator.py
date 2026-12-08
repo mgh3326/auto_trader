@@ -28,7 +28,8 @@ Withdrawals are remembered by who made them:
   the plan does next.
 
 A key whose latest version is not ``source='generator'`` is never superseded or
-withdrawn.
+withdrawn. A refused save (or ``reduce_basis_unknown``) is reported for its
+symbol and leaves any earlier version of that key as it is.
 """
 
 from __future__ import annotations
@@ -403,11 +404,12 @@ async def generate(
             async with session_factory() as db, db.begin():
                 if not commit:
                     await db.execute(text("SET TRANSACTION READ ONLY"))
-                reports[market] = await generate_market(
-                    db, market, now=now, commit=commit
-                )
+                result = await generate_market(db, market, now=now, commit=commit)
         except Exception as exc:  # noqa: BLE001 - class name only, never hidden
             failures[market] = type(exc).__name__
+        else:
+            # Only after the commit: a rolled-back market reports no writes.
+            reports[market] = result
     return {
         "mode": "commit" if commit else "dry_run",
         "markets": reports,

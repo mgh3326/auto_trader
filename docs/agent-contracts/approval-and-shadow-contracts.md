@@ -329,8 +329,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     다시 저장한다. 운영자·dots 등 다른 actor 가 withdraw 한 초안은 다시 열지 않는다.
   - 🔴 최신 버전의 `source` 가 `generator` 가 아닌 초안은 supersede·withdraw 하지 않는다(같은
     키를 써도 마찬가지다). 시장별 advisory lock 으로 실행을 직렬화하고, 쓰기 전에 대상
-    `draft_key` 를 잠근 뒤 다시 읽는다. `save_draft`·`withdraw_draft` 거부는 종목별로 보고하고
-    실행은 계속한다.
+    `draft_key` 를 잠근 뒤 다시 읽는다. `save_draft`·`withdraw_draft` 거부(와
+    `reduce_basis_unknown`)는 종목별로 보고하고 실행은 계속하며, 그 키의 이전 버전은 그대로 둔다.
   - **한계**: 감축 초안의 수량은 계획의 총 보유 수량이며 계좌별 몫이 아니다 — 제출 단계
     (hk 8544)가 계좌의 실제 매도 가능 수량을 확인해야 한다.
 
