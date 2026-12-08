@@ -92,6 +92,8 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
         now = await _newest_now(db)
     buy, reduce, inputs = _plans(symbols, now)
     minute = 0
+    # a proving batch (hk 8581): without it nothing is withdrawn as plan_absent
+    proving = {"scoring_run_id": str(uuid4()), "holdings_state": "ok"}
 
     async def publish(*plans, params: dict | None = None) -> None:
         nonlocal minute
@@ -106,7 +108,7 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
                     cutoff_at=at,
                     session_date=at.date(),
                     rules_version="level-plan-v1",
-                    params={"top_n": 20, **(params or {})},
+                    params={"top_n": 20, **proving, **(params or {})},
                     watchlist_state="present",
                     warnings=(),
                     plans=plans,

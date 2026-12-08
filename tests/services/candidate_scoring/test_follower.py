@@ -555,6 +555,8 @@ async def test_draft_refusals_and_market_failures_are_logged(monkeypatch, caplog
                     "saves": [{"symbol": "005930"}],
                     "withdrawals": [],
                     "refused": [{"symbol": "000660", "error": "valid_until_past"}],
+                    "kept_holdings_unread": 2,
+                    "kept_unproven_batch": 3,
                 }
             },
             "failures": {"kr_nxt": "OperationalError"},
@@ -568,5 +570,6 @@ async def test_draft_refusals_and_market_failures_are_logged(monkeypatch, caplog
     await tick()
 
     assert "market=kr saved=1 withdrawn=0" in caplog.text
+    assert "kept_holdings_unread=2 kept_unproven_batch=3" in caplog.text
     assert "('000660', 'valid_until_past')" in caplog.text
     assert "'kr_nxt': 'OperationalError'" in caplog.text

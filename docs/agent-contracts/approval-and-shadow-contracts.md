@@ -328,6 +328,17 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     행 없음). 보유 조회 실패로 배치가 건너뛴 종목(`params.held.skipped_symbols`, 목록 없이
     `skipped_reason` 만 있으면 그 점수 회차의 매도 보드 전체)은 `plan_absent` 로 withdraw 하지
     않고 열린 초안 수를 `kept_holdings_unread` 로 보고한다.
+  - **`plan_absent` 의 증명 (hk 8581)**: `plan_absent` 는 배치에 행이 없다는 사실에 기대므로 배치가
+    후보 집합을 증명해야 한다(읽기에 실패한 계좌는 점수 회차의 매도 보드에 종목을 하나도 올리지
+    않아 건너뛴 목록에도 없다). ① `params.scoring_run_id` 가 있고 `params.holdings_state` 가
+    `ok`·`confirmed_empty`·`not_applicable` 이면 위 규칙 그대로다. ② 점수 회차 배치의
+    `holdings_state` 가 그 밖의 값(`read_failed`·`unavailable`·`unconfirmed`·`not_recorded`)이거나
+    키가 없으면, 그 종목·방향의 행이 없는 열린 `reduce`·`add_on` 초안은 남기고
+    `kept_holdings_unread` 로 센다. `buy`(신규 진입) 초안은 위 규칙 그대로다. ③ `scoring_run_id` 가
+    없는 배치(스크리너 폴백)는 어떤 초안도 `plan_absent` 로 withdraw 하지 않고
+    `kept_unproven_batch` 로 센다. 남긴 초안은 `valid_until` 이나 증명하는 다음 배치까지 열려 있다.
+    `plan_watch`·`plan_mock_only`·`plan_expired` 는 배치에 있는 행에 기대므로 바뀌지 않는다.
+    팔로워 로그는 두 개수를 함께 남긴다.
   - **버전**: 최신 버전의 `source_ref.plan_version`, `kind`, `reduce_basis` 가 같고 플랜 실행에서
     온 필드(세션·지정가·수량·trigger·target·stop·만료)가 같으면 쓰지 않는다. 생성기가 withdraw 한 초안
     (actor `system:draft_generator`)은 계획이 돌아오면 같은 `plan_version` 이어도 새 버전으로
