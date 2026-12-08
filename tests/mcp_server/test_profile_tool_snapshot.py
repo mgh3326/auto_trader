@@ -174,6 +174,8 @@ def test_remaining_surface_matches_audit_and_reviewed_exceptions(monkeypatch):
     expected["default"].update(
         {"order_draft_save", "order_draft_withdraw", "order_draft_list"}
     )
+    # hk 8577: record that the operator skipped a draft version.
+    expected["default"].add("order_draft_skip")
     # hk 6751: default-off KR daily plan storage and publication.
     expected["default"].update(
         {

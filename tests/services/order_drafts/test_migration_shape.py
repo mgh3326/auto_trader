@@ -28,10 +28,12 @@ REPO = Path(__file__).resolve().parents[3]
 MIGRATION = REPO / "alembic/versions/20261207_hk8543_order_drafts.py"
 REVISION = "20261207_hk8543_order_drafts"
 PARENT = "20261205_hk8500_upbit_level"
+SKIP_REVISION = "20261209_hk8577_draft_skipped"
+SKIP_MIGRATION = REPO / f"alembic/versions/{SKIP_REVISION}.py"
 
 
-def _load(name: str = "hk8543"):
-    spec = importlib.util.spec_from_file_location(name, MIGRATION)
+def _load(name: str = "hk8543", path: Path = MIGRATION):
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -114,11 +116,37 @@ def test_downgrade_locks_refuses_rows_then_drops() -> None:
     assert lock_at < refuse_at < drop_events_at < drop_drafts_at < function_at
 
 
-@pytest.mark.parametrize("literal", DRAFT_KINDS + SOURCES + EVENT_KINDS)
-def test_migration_repeats_the_closed_kind_source_and_event_lists(
-    literal: str,
-) -> None:
+@pytest.mark.parametrize("literal", DRAFT_KINDS + SOURCES)
+def test_migration_repeats_the_closed_kind_and_source_lists(literal: str) -> None:
     assert f"'{literal}'" in MIGRATION.read_text()
+
+
+def test_the_skip_migration_widens_the_event_check_to_the_closed_list() -> None:
+    migration = _load("hk8577_upgrade", SKIP_MIGRATION)
+    assert migration.revision == SKIP_REVISION
+    assert migration.down_revision == REVISION
+    assert len(SKIP_REVISION) <= 32
+    upgrade = offline_sql(migration)
+    listed = ",".join(f"'{kind}'" for kind in EVENT_KINDS)
+    assert f"CHECK (kind IN ({listed}))" in upgrade
+    # The old CHECK is found by definition, never by an assumed name.
+    assert "pg_get_constraintdef(oid) LIKE" in upgrade
+    assert "superseded" in upgrade.split("DROP CONSTRAINT")[0]
+    assert upgrade.index("DROP CONSTRAINT") < upgrade.index("ADD CONSTRAINT")
+    assert "IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app')" in upgrade
+    assert "GRANT SELECT, INSERT ON review.order_draft_events TO at_app" in upgrade
+    assert "DROP TRIGGER" not in upgrade
+    assert "UPDATE ON review" not in upgrade
+
+
+def test_the_skip_downgrade_refuses_while_a_skip_is_stored() -> None:
+    migration = _load("hk8577_downgrade", SKIP_MIGRATION)
+    migration.upgrade = migration.downgrade
+    downgrade = offline_sql(migration)
+    lock_at = downgrade.index("LOCK TABLE review.order_draft_events")
+    refuse_at = downgrade.index("cannot downgrade with skipped order drafts")
+    narrow_at = downgrade.index("CHECK (kind IN ('withdrawn','superseded'))")
+    assert lock_at < refuse_at < narrow_at
 
 
 @pytest.mark.parametrize("literal", ACCOUNT_MODES)

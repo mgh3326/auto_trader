@@ -408,3 +408,88 @@ def test_exact_decimal_strings_are_preserved() -> None:
     assert draft.limit_price == "0.000000000001"
     assert draft.quantity == "0.000000000000000001"
     assert draft.quote_price == "1.10"
+
+
+# --- skip (hk 8577) ------------------------------------------------------
+
+
+async def _skip(key: str = "draft-0001", **overrides: Any):
+    arguments: dict[str, Any] = {
+        "version": 1,
+        "actor": "operator:robin",
+        "reason": "waiting for earnings",
+        "now": NOW,
+    }
+    return await service.skip_draft(None, key, **{**arguments, **overrides})
+
+
+@pytest.mark.asyncio
+async def test_skip_writes_a_skipped_event_and_closes_the_version(
+    fake: FakeStore,
+) -> None:
+    await service.save_draft(None, command(), now=NOW)
+
+    skipped = await _skip()
+
+    assert skipped.version == 1
+    assert skipped.open is False
+    assert [(e.kind, e.actor, e.reason) for e in skipped.events] == [
+        ("skipped", "operator:robin", "waiting for earnings")
+    ]
+    assert fake.locked == ["draft-0001", "draft-0001"]
+    assert await service.list_drafts(None, open_only=True, now=NOW) == []
+    for call in (
+        _skip(),
+        service.withdraw_draft(None, "draft-0001", actor="x", now=NOW),
+    ):
+        with pytest.raises(OrderDraftRefused) as exc:
+            await call
+        assert exc.value.code == "draft_not_open"
+
+
+@pytest.mark.asyncio
+async def test_a_new_version_is_open_after_a_skip(fake: FakeStore) -> None:
+    await service.save_draft(None, command(), now=NOW)
+    await _skip()
+    second = await service.save_draft(None, command(quantity="11"), now=NOW)
+    assert (second.version, second.open) == (2, True)
+
+
+@pytest.mark.parametrize(
+    ("key", "overrides", "code", "field"),
+    [
+        ("bad key", {}, "invalid_draft_key", "draft_key"),
+        ("draft-0001", {"actor": " "}, "invalid_actor", "actor"),
+        ("draft-0001", {"actor": "a" * 129}, "invalid_actor", "actor"),
+        ("draft-0001", {"reason": " "}, "invalid_note", "reason"),
+        ("draft-0001", {"reason": None}, "invalid_note", "reason"),
+        ("draft-0001", {"reason": "a" * 4001}, "invalid_note", "reason"),
+        ("draft-0001", {"version": 0}, "draft_not_found", "version"),
+        ("draft-0001", {"version": True}, "draft_not_found", "version"),
+        ("draft-0001", {"version": 3}, "draft_not_found", "version"),
+        ("missing", {"version": 1}, "draft_not_found", "draft_key"),
+        # Version 1 was superseded: the operator did not see version 2.
+        ("draft-0001", {"version": 1}, "draft_not_open", "version"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_skip_refusals_write_nothing(
+    fake: FakeStore, key: str, overrides: dict, code: str, field: str
+) -> None:
+    await service.save_draft(None, command(), now=NOW)
+    await service.save_draft(None, command(quantity="11"), now=NOW)
+    before = list(fake.events)
+
+    with pytest.raises(OrderDraftRefused) as exc:
+        await _skip(key, **{"version": 2, **overrides})
+
+    assert (exc.value.code, exc.value.field) == (code, field)
+    assert fake.events == before
+
+
+@pytest.mark.asyncio
+async def test_an_expired_draft_cannot_be_skipped(fake: FakeStore) -> None:
+    await service.save_draft(None, command(), now=NOW)
+    with pytest.raises(OrderDraftRefused) as exc:
+        await _skip(now=LATER)
+    assert exc.value.code == "draft_not_open"

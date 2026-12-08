@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -20,6 +22,8 @@ pytestmark = pytest.mark.unit
 BASE = "/trading/api/order-drafts"
 EMAIL = "robin@example.com"
 HEADERS = {"X-Order-Approval-Token": "board-secret", "X-Operator-Email": EMAIL}
+#: Wednesday 2026-12-09 10:00 KST, inside the KRX regular session.
+NOW = datetime(2026, 12, 9, 1, 0, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -29,13 +33,51 @@ def configured(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_APPROVAL_OPERATOR_EMAILS", EMAIL)
 
 
+class _Rows:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def mappings(self) -> _Rows:
+        return self
+
+    def all(self) -> list[dict[str, Any]]:
+        return self._rows
+
+
+class _Savepoint:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc) -> bool:
+        return False
+
+
 class FakeDb:
+    """Answers each stored-data read by the table its SQL names."""
+
     def __init__(self) -> None:
         self.statements: list[str] = []
+        self.params: list[tuple[str, dict[str, Any]]] = []
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        self.failing: set[str] = set()
         self.commits = 0
 
-    async def execute(self, statement: Any) -> None:
-        self.statements.append(str(statement))
+    def begin_nested(self) -> _Savepoint:
+        return _Savepoint()
+
+    async def execute(self, statement: Any, params: Any = None) -> _Rows:
+        sql = str(statement)
+        self.statements.append(sql)
+        if params is None:
+            return _Rows([])
+        self.params.append((sql, dict(params)))
+        for marker in self.failing:
+            if marker in sql:
+                raise RuntimeError("read failed")
+        for marker, rows in self.rows.items():
+            if marker in sql:
+                return _Rows(rows)
+        return _Rows([])
 
     async def commit(self) -> None:
         self.commits += 1
@@ -187,13 +229,17 @@ async def test_list_is_read_only_and_groups_by_group_key(configured, monkeypatch
         "draft-0002",
     ]
     assert body["groups"][0]["drafts"][0]["limit_price"] == "70000"
+    moments = [call.pop("now") for call in world.list_calls]
+    assert moments[0] == moments[1]
     assert world.list_calls == [
         {
             "open_only": True,
             "market": "kr",
             "account_mode": "kis_live",
             "group_key": "samsung-1",
-        }
+        },
+        # The cash view covers every open draft, whatever the list filters.
+        {"open_only": True},
     ]
     assert response.headers["Cache-Control"] == "no-store"
     assert world.db.statements[0] == (
@@ -216,9 +262,14 @@ async def test_list_defaults_to_open_only(configured, monkeypatch):
     response = await world.call("GET", "", headers=HEADERS)
 
     assert response.status_code == 200
-    assert world.list_calls == [
-        {"open_only": True, "market": None, "account_mode": None, "group_key": None}
-    ]
+    assert response.json() == {"success": True, "groups": [], "cash": []}
+    world.list_calls[0].pop("now")
+    assert world.list_calls[0] == {
+        "open_only": True,
+        "market": None,
+        "account_mode": None,
+        "group_key": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -280,3 +331,191 @@ def test_draft_routes_are_registered_on_the_app():
     }
     assert (BASE, "GET") in paths
     assert (BASE + "/{draft_key}", "GET") in paths
+
+
+# --- status, cash and touch on the list (hk 8577) -------------------------
+
+
+async def _list_one(
+    monkeypatch, world: _World, *drafts: store.StoredVersion
+) -> dict[str, Any]:
+    group = store.DraftGroup(group_key="samsung-1", drafts=drafts)
+    open_drafts = tuple(draft for draft in drafts if draft.open)
+
+    async def list_drafts(db, **kwargs):
+        if "market" not in kwargs:
+            return [store.DraftGroup("samsung-1", open_drafts)] if open_drafts else []
+        return [group]
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(order_drafts.service, "list_drafts", list_drafts)
+    monkeypatch.setattr(order_drafts, "datetime", _Clock)
+    response = await world.call("GET", "", headers=HEADERS)
+    assert response.status_code == 200
+    return response.json()
+
+
+def _stored_rows() -> dict[str, list[dict[str, Any]]]:
+    minute = timedelta(minutes=1)
+    return {
+        # The newest closed bar; the touch read below matches first.
+        "b.low) <=": [
+            {
+                "bar_start": NOW - 30 * minute,
+                "low": Decimal("69900"),
+                "high": Decimal("70100"),
+            }
+        ],
+        "research.kr_candles_1m": [
+            {
+                "bar_start": NOW - 2 * minute,
+                "close": Decimal("69950"),
+                "venue": "KRX",
+                "received_at": NOW - minute,
+            }
+        ],
+        "review.account_value_snapshots": [
+            {
+                "account": "kis:kis_live:" + "a" * 64,
+                "observed_at": NOW - timedelta(hours=2),
+                "cash": {"KRW": "1000000"},
+                "reasons": [],
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_carries_status_cash_and_touch(configured, monkeypatch):
+    world = _World()
+    world.db.rows = _stored_rows()
+
+    body = await _list_one(
+        monkeypatch,
+        world,
+        _draft(created_at=(NOW - timedelta(hours=1)).isoformat()),
+    )
+
+    draft = body["groups"][0]["drafts"][0]
+    assert {
+        key: draft[key]
+        for key in (
+            "status",
+            "status_reason",
+            "price",
+            "price_observed_at",
+            "price_source",
+            "distance_bp",
+            "touched_not_bought",
+            "touched_at",
+        )
+    } == {
+        "status": "today_possible",
+        "status_reason": "price_within_limit",
+        "price": "69950",
+        "price_observed_at": (NOW - timedelta(minutes=1)).isoformat(),
+        "price_source": "research.kr_candles_1m:KRX",
+        "distance_bp": None,
+        "touched_not_bought": True,
+        "touched_at": (NOW - timedelta(minutes=30)).isoformat(),
+    }
+    assert body["cash"] == [
+        {
+            "account_mode": "kis_live",
+            "currency": "KRW",
+            "cash": "1000000",
+            "cash_reason": None,
+            "cash_observed_at": (NOW - timedelta(hours=2)).isoformat(),
+            "open_buy_notional": "700000",
+            "open_buy_notional_reason": None,
+            "cash_after_all": "300000",
+        }
+    ]
+    # Stored reads only, inside the READ ONLY transaction, never committed.
+    assert world.db.statements[0].endswith("READ ONLY")
+    assert world.db.commits == 0
+    assert not any(
+        word in sql.upper()
+        for sql, _ in world.db.params
+        for word in ("INSERT ", "UPDATE ", "DELETE ")
+    )
+    touch = [params for sql, params in world.db.params if "b.low) <=" in sql]
+    assert touch == [
+        {
+            "symbol": "005930",
+            "segment": "KRX_REGULAR",
+            "start": NOW - timedelta(hours=1),
+            "last": NOW - timedelta(minutes=1),
+            "level": Decimal("70000"),
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_chosen_version_is_not_touched_not_bought(configured, monkeypatch):
+    world = _World()
+    world.db.rows = _stored_rows()
+    chosen = store.StoredEvent("chosen", "operator:robin", None, NOW.isoformat())
+
+    body = await _list_one(
+        monkeypatch,
+        world,
+        _draft(created_at=(NOW - timedelta(hours=1)).isoformat(), events=(chosen,)),
+    )
+
+    draft = body["groups"][0]["drafts"][0]
+    assert (draft["touched_not_bought"], draft["touched_at"]) == (False, None)
+
+
+@pytest.mark.asyncio
+async def test_a_closed_version_has_no_status_but_keeps_its_touch(
+    configured, monkeypatch
+):
+    world = _World()
+    world.db.rows = _stored_rows()
+    skipped = store.StoredEvent(
+        "skipped",
+        "operator:robin",
+        "too far",
+        (NOW - timedelta(minutes=10)).isoformat(),
+    )
+
+    body = await _list_one(
+        monkeypatch,
+        world,
+        _draft(
+            created_at=(NOW - timedelta(hours=1)).isoformat(),
+            open=False,
+            events=(skipped,),
+        ),
+    )
+
+    draft = body["groups"][0]["drafts"][0]
+    assert draft["status"] is None and draft["status_reason"] is None
+    assert draft["touched_not_bought"] is True
+    assert body["cash"] == []
+    [touch] = [params for sql, params in world.db.params if "b.low) <=" in sql]
+    # The lifetime ends at the skip.
+    assert touch["last"] == NOW - timedelta(minutes=11)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_unknown_never_false_or_zero(configured, monkeypatch):
+    world = _World()
+    world.db.failing = {"research.kr_candles_1m", "review.account_value_snapshots"}
+
+    body = await _list_one(
+        monkeypatch,
+        world,
+        _draft(created_at=(NOW - timedelta(hours=1)).isoformat()),
+    )
+
+    draft = body["groups"][0]["drafts"][0]
+    assert (draft["status"], draft["status_reason"]) == ("data_missing", "no_price")
+    assert (draft["touched_not_bought"], draft["touched_at"]) == (None, None)
+    [cash] = body["cash"]
+    assert (cash["cash"], cash["cash_reason"]) == (None, "cash_unknown")

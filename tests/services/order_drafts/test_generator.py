@@ -525,6 +525,27 @@ async def test_a_draft_somebody_else_withdrew_is_never_reopened(
 
 
 @pytest.mark.asyncio
+async def test_a_skipped_version_stays_skipped_until_the_plan_changes(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    key = "gen:kr:005930:buy:kis_live"
+    await _run()
+    await draft_service.skip_draft(
+        None, key, version=1, actor="operator:robin", reason="later", now=NOW
+    )
+
+    same = await _run()
+    batch["plans"] = [plan(plan_version=9, quantity=D("20"))]
+    changed = await _run()
+
+    assert same["saves"] == [] and same["withdrawals"] == []
+    assert key in [line["draft_key"] for line in changed["saves"]]
+    history = await draft_service.get_draft(None, key, now=NOW)
+    assert [(v.version, v.open) for v in history] == [(1, False), (2, True)]
+
+
+@pytest.mark.asyncio
 async def test_a_withdrawal_landing_before_the_key_lock_is_seen(
     fake: FakeStore,
     batch: dict,

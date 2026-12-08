@@ -33,7 +33,11 @@ from app.services.level_plans.vocabulary import (
 DRAFT_KINDS: Final[tuple[str, ...]] = ("buy", "add_on", "reduce", "cash_raise")
 SIDES: Final[tuple[str, ...]] = ("buy", "sell")
 SOURCES: Final[tuple[str, ...]] = ("dots", "design_session", "generator")
-EVENT_KINDS: Final[tuple[str, ...]] = ("withdrawn", "superseded")
+EVENT_KINDS: Final[tuple[str, ...]] = ("withdrawn", "superseded", "skipped")
+#: Events after which a version is no longer open. hk 8577 adds ``skipped``.
+CLOSING_EVENT_KINDS: Final[frozenset[str]] = frozenset(
+    {"withdrawn", "superseded", "skipped"}
+)
 
 #: The side a kind implies. A draft whose two fields disagree is refused.
 KIND_SIDE: Final[dict[str, str]] = {
@@ -105,7 +109,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
 
 
 class OrderDraftRefused(Exception):
-    """A closed refusal. Save and withdraw decide all of them before a write."""
+    """A closed refusal. Save, withdraw and skip decide them before a write."""
 
     def __init__(self, code: str, *, field: str | None = None) -> None:
         if code not in REFUSAL_CODES:

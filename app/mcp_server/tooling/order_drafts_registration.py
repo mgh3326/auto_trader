@@ -22,6 +22,7 @@ ORDER_DRAFT_TOOL_NAMES: set[str] = {
     "order_draft_save",
     "order_draft_withdraw",
     "order_draft_list",
+    "order_draft_skip",
 }
 
 
@@ -106,6 +107,21 @@ async def order_draft_withdraw(
     return {"success": True, "draft": stored.as_dict()}
 
 
+async def order_draft_skip(
+    draft_key: str, version: int, actor: str, reason: str
+) -> dict[str, Any]:
+    """Record that the operator skipped one version (append-only event)."""
+    try:
+        async with _session() as db:
+            async with db.begin():
+                stored = await service.skip_draft(
+                    db, draft_key, version=version, actor=actor, reason=reason
+                )
+    except OrderDraftRefused as exc:
+        return {"success": False, **exc.to_detail()}
+    return {"success": True, "draft": stored.as_dict()}
+
+
 async def order_draft_list(
     open_only: bool = False,
     market: str | None = None,
@@ -158,16 +174,27 @@ def register_order_draft_tools(mcp: FastMCP) -> None:
         description=(
             "List the latest version of every stored draft, grouped by group_key "
             "so alternatives sit together. open_only=true keeps drafts whose "
-            "latest version is not withdrawn/superseded and whose valid_until is "
-            "in the future. Read-only; exact decimal strings."
+            "latest version is not withdrawn/superseded/skipped and whose "
+            "valid_until is in the future. Read-only; exact decimal strings."
         ),
     )(order_draft_list)
+    _ = mcp.tool(
+        name="order_draft_skip",
+        description=(
+            "Record that the operator skipped one version of a draft by writing "
+            "an append-only skipped event with actor and reason. version must be "
+            "the latest version of that draft_key. It does not touch any order "
+            "or proposal. Refuses with draft_not_found, draft_not_open, "
+            "invalid_actor or invalid_note."
+        ),
+    )(order_draft_skip)
 
 
 __all__ = [
     "ORDER_DRAFT_TOOL_NAMES",
     "order_draft_list",
     "order_draft_save",
+    "order_draft_skip",
     "order_draft_withdraw",
     "register_order_draft_tools",
 ]

@@ -3,7 +3,8 @@
 ``save_draft`` validates a command, serializes one ``draft_key`` with an
 advisory lock, writes the next version and (when one exists) the ``superseded``
 event for the previous version in the same transaction. ``withdraw_draft``
-writes a ``withdrawn`` event. ``list_drafts``/``get_draft`` read.
+writes a ``withdrawn`` event and ``skip_draft`` (hk 8577) a ``skipped`` event.
+``list_drafts``/``get_draft`` read.
 
 Saving has no side effect: no order, order proposal, send intent, reservation,
 E1 intent or ledger row. Nothing here commits; the caller owns the transaction.
@@ -22,6 +23,7 @@ from app.services.order_drafts.vocabulary import (
     DRAFT_KEY_PATTERN,
     GROUP_KEY_PATTERN,
     MARKETS,
+    MAX_NOTE_LENGTH,
     DraftCommand,
     NormalizedDraft,
     OrderDraftRefused,
@@ -118,6 +120,52 @@ async def withdraw_draft(
     return stored
 
 
+async def skip_draft(
+    db: AsyncSession,
+    draft_key: str,
+    *,
+    version: int,
+    actor: str,
+    reason: str,
+    now: datetime | None = None,
+) -> StoredVersion:
+    """Record that the operator passed over one version; the caller commits.
+
+    ``version`` is the one the operator saw: if a newer version exists by now,
+    that one was not skipped and the request is refused as ``draft_not_open``.
+    """
+    now = now or datetime.now(UTC)
+    key = _check_draft_key(draft_key)
+    who = _key(actor, code="invalid_actor", field="actor")
+    if len(who) > 128:
+        raise OrderDraftRefused("invalid_actor", field="actor")
+    why = _key(reason, code="invalid_note", field="reason")
+    if len(why) > MAX_NOTE_LENGTH:
+        raise OrderDraftRefused("invalid_note", field="reason")
+    if type(version) is not int or version < 1:
+        raise OrderDraftRefused("draft_not_found", field="version")
+    await store.lock_key(db, key)
+    latest = await store.read_latest(db, key, now=now)
+    if latest is None:
+        raise OrderDraftRefused("draft_not_found", field="draft_key")
+    if version > latest.version:
+        raise OrderDraftRefused("draft_not_found", field="version")
+    if version != latest.version or not latest.open:
+        raise OrderDraftRefused("draft_not_open", field="version")
+    await store.insert_event(
+        db,
+        draft_key=key,
+        version=version,
+        kind="skipped",
+        actor=who,
+        reason=why,
+    )
+    stored = await store.read_version(db, key, version, now=now)
+    if stored is None:
+        raise RuntimeError("the skipped draft version is not readable")
+    return stored
+
+
 async def list_drafts(
     db: AsyncSession,
     *,
@@ -173,5 +221,6 @@ __all__ = [
     "list_drafts",
     "lock_draft_key",
     "save_draft",
+    "skip_draft",
     "withdraw_draft",
 ]

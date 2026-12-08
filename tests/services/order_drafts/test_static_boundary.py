@@ -55,6 +55,18 @@ FORBIDDEN = (
     "app.models.execution_intent",
     "app.models.execution_ledger",
     "app.tasks",
+    # hk 8577: the board derives status from stored data; it fetches nothing.
+    "app.services.market_data",
+    "app.services.exchange_rate_service",
+    "app.services.account_value",
+    "app.services.upbit",
+    "app.services.kis",
+    "app.services.toss",
+    "app.services.fx",
+)
+#: Network clients the closure must not import either.
+FORBIDDEN_CLIENTS = frozenset(
+    {"httpx", "requests", "aiohttp", "websockets", "yfinance", "tvscreener"}
 )
 
 FORBIDDEN_TABLE_TEXT = (
@@ -97,7 +109,7 @@ def _forbidden(name: str, plan_modules: frozenset[str] = PURE_PLAN_MODULES) -> b
         name.startswith(FORBIDDEN)
         or name.startswith("app.services.level_plans.")
         or name.startswith("app.")
-        and any(word in name for word in ("ledger", "dispatch", "reservation"))
+        and any(word in name for word in ("ledger", "dispatch", "reservation", "quote"))
     )
 
 
@@ -147,6 +159,24 @@ def test_draft_import_closure_reaches_no_broker_or_order_module() -> None:
     # the closure really walked into the pure vocabularies it reuses
     assert "app.services.daily_plan.vocabulary" in seen
     assert "app.services.level_plans.vocabulary" in seen
+
+
+def test_board_read_closure_fetches_no_quote_and_calls_no_broker() -> None:
+    offenders, seen = _closure((ROUTER,), PURE_PLAN_MODULES)
+    assert offenders == []
+    # the closure really walked the status, cash and stored-data reads
+    assert {
+        "app.services.order_drafts.board",
+        "app.services.order_drafts.reader",
+        "app.services.order_drafts.status",
+        "app.services.order_drafts.cash",
+        "app.services.market_events.session_calendar",
+    } <= seen
+    assert not {name.split(".")[0] for name in seen} & FORBIDDEN_CLIENTS
+    for module in ("board", "reader", "status", "cash"):
+        source = (PACKAGE / f"{module}.py").read_text()
+        for statement in ("INSERT ", "UPDATE ", "DELETE ", "commit("):
+            assert statement not in source, f"{module}.py writes: {statement}"
 
 
 def test_generator_import_closure_reaches_no_broker_or_order_module() -> None:

@@ -12,6 +12,7 @@ from app.services.order_drafts.service import (
     get_draft,
     list_drafts,
     save_draft,
+    skip_draft,
     withdraw_draft,
 )
 from app.services.order_drafts.store import DraftGroup, StoredEvent, StoredVersion
@@ -43,5 +44,6 @@ __all__ = [
     "get_draft",
     "list_drafts",
     "save_draft",
+    "skip_draft",
     "withdraw_draft",
 ]

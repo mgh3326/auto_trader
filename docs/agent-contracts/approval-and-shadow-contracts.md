@@ -237,8 +237,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 
 운영자 요청 2026-12-07. dots·디자인 세션이 매수/추가매수/감축/현금확보 후보를 여러 개
 초안으로 저장하고, 운영자는 보드에서 비교해 고른 것만 제출한다. 이 절은 **초안 저장
-계층과 그 생성기(D4a hk 8546)**를 정한다 — 제출(D2 hk 8544), 파생 상태·현금 뷰·선택
-기록(hk 8577), 보드 화면(D3 hk 8545)은 범위 밖이다.
+계층과 그 생성기(D4a hk 8546), 읽을 때 파생하는 상태·현금 뷰·선택 기록(D4b hk 8577)**을
+정한다 — 제출(D2 hk 8544)과 보드 화면(D3 hk 8545)은 범위 밖이다.
 
 🔴 **초안은 제안도 주문 요청도 아니다.** 저장은 주문·주문 제안·텔레그램 메시지·자동승인·
 자금 예약·E1 의도·Fillwire 감시 어느 것도 만들지 않는다. hk 8471 `review.order_requests`
@@ -246,8 +246,10 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 계층과 별개다.
 
 - **표**: `review.order_drafts`(초안 **버전** 한 행)와 `review.order_draft_events`
-  (버전별 append-only 사실: `withdrawn`·`superseded`). 마이그레이션
-  `20261207_hk8543_order_drafts`(추가형, 새 객체 2개와 트리거 함수 1개). 두 표 모두
+  (버전별 append-only 사실: `withdrawn`·`superseded`·`skipped`). 마이그레이션
+  `20261207_hk8543_order_drafts`(추가형, 새 객체 2개와 트리거 함수 1개)와
+  `20261209_hk8577_draft_skipped`(이벤트 CHECK에 `skipped` 추가, 새 객체 없음,
+  `skipped` 행이 있으면 downgrade 거부). 두 표 모두
   UPDATE·DELETE·TRUNCATE를 모든 역할에 트리거가 거부하고, `at_app`은 조건부
   SELECT·INSERT와 identity 시퀀스 USAGE만 받는다(하드룰 18). downgrade는 초안이나
   이벤트 행이 하나라도 있으면 거부한다.
@@ -269,7 +271,7 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   `draft_key`별 advisory lock 아래 다음 버전을 쓰고, 이전 버전이 있으면 같은
   트랜잭션에서 그 버전의 `superseded` 이벤트를 쓴다. `withdraw_draft`는 최신 버전의
   `withdrawn` 이벤트를 쓴다. 호출자가 트랜잭션을 소유한다.
-- **open**: 초안은 최신 버전에 `withdrawn`/`superseded` 이벤트가 없고 `valid_until`이
+- **open**: 초안은 최신 버전에 `withdrawn`/`superseded`/`skipped` 이벤트가 없고 `valid_until`이
   미래일 때 open이다. `list_drafts(open_only, market, account_mode, group_key)`는
   `draft_key`별 최신 버전을 먼저 고르고 그 버전에 필터를 적용한 뒤 `group_key`로 묶는다.
   `get_draft(draft_key)`는 모든 버전과 각 버전의 이벤트를 준다.
@@ -283,22 +285,23 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   `currency_market_mismatch`·`invalid_created_by`·`invalid_actor`·`invalid_note`·
   `draft_not_found`·`draft_not_open`. 수량은 `NUMERIC(38,18)`, 가격·최대 주문금액은
   `NUMERIC(38,12)`에 반올림 없이 저장할 수 있어야 한다.
-- **MCP**: `order_draft_save`·`order_draft_withdraw`·`order_draft_list`는 **DEFAULT
-  프로필에만**, 기본 off `ORDER_DRAFTS_ENABLED`(정확히 `"true"`) 뒤에 등록된다. 출력은
-  저장된 행과 정확한 decimal 문자열이며 실패는 닫힌 거부 코드다. 레인 allowlist는 이
-  세 도구를 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
+- **MCP**: `order_draft_save`·`order_draft_withdraw`·`order_draft_list`·
+  `order_draft_skip`은 **DEFAULT 프로필에만**, 기본 off `ORDER_DRAFTS_ENABLED`(정확히
+  `"true"`) 뒤에 등록된다. 출력은 저장된 행과 정확한 decimal 문자열이며 실패는 닫힌 거부
+  코드다. 레인 allowlist는 이 도구들을 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
 - **읽기 API**: `GET /trading/api/order-drafts?open=true&market=&account_mode=&group_key=`
   와 `GET /trading/api/order-drafts/{draft_key}`. 🔴 게이트는 DB 접근 전 `AuthMiddleware`
   에서: `ORDER_DRAFTS_ENABLED` 정확히 `"true"`(아니면 404) → hk 8469와 같은 보드 토큰·
   운영자 이메일 규칙(같은 함수 `_refuse_board_operator`). 세션 쿠키는 대체가 아니다.
   두 라우트는 `REPEATABLE READ READ ONLY` 트랜잭션(8초 statement timeout)에서 읽고
-  `group_key`로 대안을 묶는다. D4의 "오늘 가능/대기/데이터 없음" 파생 상태는 아직 없다.
+  `group_key`로 대안을 묶는다. 목록 응답은 아래 hk 8577 파생 필드를 함께 싣는다
+  (단건 `/{draft_key}` 응답은 저장 행만이다).
 - 🔴 **무부작용**: `app/services/order_drafts` 패키지와 새 MCP·router 모듈은 브로커·주문·
   제안·dispatch·E1·원장·예약·Fillwire 모듈을 import하지 않는다(정적 import-closure
   테스트). DB 테스트는 여러 초안을 저장한 뒤 `review.order_proposals`·
   `review.order_send_intents`·`review.execution_intents`·`review.order_requests`와 모의
   주문 원장에 0행이 생김을 확인한다.
-- **범위 밖**: 제출, 파생 상태, 보드 UI, 텔레그램, 스케줄러, 게이트 켜기, 마이그레이션
+- **범위 밖**: 제출, 보드 UI, 텔레그램, 스케줄러, 게이트 켜기, 마이그레이션
   적용(운영자 몫).
 - **생성기 (hk 8546)**: `app/services/order_draft_generator.py` 가 시장(`kr`·`kr_nxt`·`us`·
   `upbit`)마다 최신 live 레벨 플랜 배치(v2)를 읽어 위 초안 서비스만 부른다(주문·제안·E1·
@@ -333,6 +336,43 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     `reduce_basis_unknown`)는 종목별로 보고하고 실행은 계속하며, 그 키의 이전 버전은 그대로 둔다.
   - **한계**: 감축 초안의 수량은 계획의 총 보유 수량이며 계좌별 몫이 아니다 — 제출 단계
     (hk 8544)가 계좌의 실제 매도 가능 수량을 확인해야 한다.
+- **파생 상태·현금·선택 기록 (hk 8577)**: 목록 응답이 읽을 때 계산하고 저장하지 않는다.
+  🔴 저장 데이터만 읽는다(research 1분봉, `public.crypto_candles_1m`, 일봉,
+  `review.account_value_snapshots`). 브로커 호출·시세 조회·쓰기가 없고 같은 `READ ONLY`
+  스냅샷을 쓴다. 모르는 값은 null + 닫힌 사유이며 0이나 `false`로 채우지 않는다.
+  - **상태**(open 버전만, 아니면 모두 null): `status`, `status_reason`, `price`,
+    `price_observed_at`(1분봉 마감 또는 그 세션 정규장 종료), `price_source`, `distance_bp`.
+    판정표 정본은 `app/services/order_drafts/status.py::derive_status`의 docstring이다.
+    `today_possible`(`price_within_limit`: 매수는 가격 ≤ `limit_price`, 매도는 가격 ≥
+    `limit_price` 또는 ≤ `stop_price`), `price_wait`(`price_outside_limit` + 정확한 십진
+    문자열 bp, 또는 `session_closed`), `data_missing`(`no_price`·`price_stale`·
+    `calendar_unknown`·`no_limit_price`). `no_limit_price`는 비교할 가격이 없는 초안(지정가
+    없는 매수, 지정가·손절가 둘 다 없는 매도)이다.
+  - **가격**: 초안 세션이 열려 있으면 그 세션의 마감된 1분봉 중 최신(마감 15분 이내,
+    거래량 > 0, backfill·promote 제외)만 쓰고 일봉으로 대신하지 않는다. 오늘 세션 시작
+    전에는 직전 거래 세션의 확정 일봉 종가다. 휴장·세션 종료·`valid_until`이 세션 시작
+    이전이면 `data_missing`이 아니라 `price_wait`/`session_closed`다. `crypto_24h`는 항상
+    열림이다. `us_day`는 저장된 시간표가 없어 신선한 `US_DAY` 봉이 있을 때만 판정하고
+    없으면 `calendar_unknown`이다.
+  - **현금** `cash[]`: open 초안이 있는 (`account_mode`, `currency`)마다 하나. 목록의
+    `market`·`group_key`·`account_mode` 필터와 무관하게 모든 open 초안을 센다. `cash`는
+    그 브로커 시리즈의 최신 계좌 스냅샷(`market='account'`) 값이며 주문가능금액이 아니다.
+    스냅샷이 없거나(모의 계좌는 항상), 그 뒤 거래일이 1개보다 많이 시작됐거나(Upbit은
+    달력일), 신원 미상·값 결측이면 null + `cash_unknown`. `open_buy_notional`은 open
+    `buy`/`add_on` 초안의 `quantity × limit_price`(없으면 `max_notional`)를 합하되 같은
+    `group_key`의 대안은 계좌마다 최댓값 한 번만 센다. 크기를 알 수 없는 초안이 있으면
+    null + `notional_unknown`. `cash_after_all = cash − open_buy_notional`(음수 가능, 어느
+    쪽이든 모르면 null).
+  - **`skipped`**: `skip_draft(draft_key, version, actor, reason)`·MCP `order_draft_skip`이
+    운영자가 본 버전을 건너뛰었음을 남긴다. 최신이 아니거나 열려 있지 않은 버전은
+    `draft_not_open`, 없는 키·버전은 `draft_not_found`, `reason`은 필수다(`invalid_note`).
+    생성기는 계획이 그대로면 그 버전을 다시 열지 않고, 계획이 바뀌면 새 버전을 쓴다.
+  - **`touched_not_bought`/`touched_at`**(저장하지 않음, 목록의 모든 버전): 버전 수명
+    (`created_at` ~ `valid_until`·닫는 이벤트·현재 중 가장 이른 시각) 안에 온전히 든
+    초안 세션의 저장 1분봉이 지정가에 닿았으면(매수 low ≤, 매도 high ≥) true와 첫 봉 시작.
+    `chosen` 이벤트(hk 8544가 추가)가 있으면 false. 봉을 읽지 못하면 null. 🔴 봉이 닿은
+    것은 체결 증거가 아니다. 한계: KRX 15:30 단일가 봉은 `KRX_REGULAR` 라벨이 아니어서
+    세지 않는다.
 
 ### 자동승인 가격 폴백 (#1067)
 `toss_live` preview 의 `current_price` 가 없거나 null/blank 일 때만 자동승인
