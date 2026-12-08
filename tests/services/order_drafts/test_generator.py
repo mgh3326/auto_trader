@@ -33,6 +33,7 @@ pytestmark = pytest.mark.unit
 
 NOW = datetime(2026, 12, 2, 0, 30, tzinfo=UTC)
 EXPIRY = datetime(2026, 12, 8, 14, 59, tzinfo=UTC)
+RUN_ID = "22222222-2222-2222-2222-222222222222"
 D = Decimal
 
 
@@ -175,7 +176,9 @@ def reduce_plan(**overrides: Any) -> dict:
 
 
 def decide(plans: list[dict], drafts=(), market: str = "kr", row_kinds=None):
-    return generator.decide(market, plans, row_kinds or {}, drafts, now=NOW)
+    return generator.decide(
+        market, plans, row_kinds or {}, drafts, now=NOW, proof="proven"
+    )
 
 
 async def _stored(fake_store: FakeStore, command: DraftCommand):
@@ -376,9 +379,13 @@ async def test_only_open_drafts_are_withdrawn_and_only_for_their_market(
         None, "gen:kr:005930:buy:kis_live", actor=generator.ACTOR, now=NOW
     )
     later = EXPIRY + timedelta(minutes=1)
-    expired = generator.decide("kr", [], {}, _latest(fake, later), now=later)
-    still_open = generator.decide("kr", [], {}, _latest(fake), now=NOW)
-    other_market = generator.decide("kr_nxt", [], {}, _latest(fake), now=NOW)
+
+    def absent(market: str, drafts: list, now: datetime) -> generator.Decision:
+        return generator.decide(market, [], {}, drafts, now=now, proof="proven")
+
+    expired = absent("kr", _latest(fake, later), later)
+    still_open = absent("kr", _latest(fake), NOW)
+    other_market = absent("kr_nxt", _latest(fake), NOW)
 
     assert expired.withdrawals == ()  # an expired draft is not open
     assert [w.draft_key for w in still_open.withdrawals] == [
@@ -390,6 +397,14 @@ async def test_only_open_drafts_are_withdrawn_and_only_for_their_market(
 # ---- the service round trip ------------------------------------------------
 
 
+def _scoring(holdings_state: str | None = "ok", **extra: Any) -> dict:
+    """``params`` of a batch built from a scoring run; ``None`` drops the state."""
+    params: dict[str, Any] = {"scoring_run_id": RUN_ID, **extra}
+    if holdings_state is not None:
+        params["holdings_state"] = holdings_state
+    return params
+
+
 @pytest.fixture
 def batch(monkeypatch: pytest.MonkeyPatch) -> dict:
     """The latest batch the generator reads; tests replace ``plans``."""
@@ -397,7 +412,7 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict:
         "batch_id": 5,
         "plans": [plan()],
         "row_kinds": {},
-        "params": {},
+        "params": _scoring(),
     }
 
     async def read_current_v2(_db, _market, **_kwargs):
@@ -544,15 +559,18 @@ async def test_a_changed_reduce_basis_on_the_same_version_writes_one_new_version
 
 
 def _unread(symbols: list[str] | None) -> dict:
-    """``params`` of a scoring batch whose holdings read failed (hk 8024)."""
+    """``params`` of a batch that could not match its holdings read (hk 8024).
+
+    The run's own state is ``ok``, so only the skipped list protects a draft.
+    """
     block: dict[str, Any] = {
         "sell_symbols": 1,
         "rows": 0,
-        "skipped_reason": "holdings_read_failed",
+        "skipped_reason": "holdings_snapshot_mismatch",
     }
     if symbols is not None:
         block["skipped_symbols"] = symbols
-    return {"scoring_run_id": "22222222-2222-2222-2222-222222222222", "held": block}
+    return _scoring(held=block)
 
 
 @pytest.mark.asyncio
@@ -593,9 +611,146 @@ async def test_without_a_skipped_list_the_runs_sell_board_is_kept(
 
     result = await _run()
 
-    assert read.await_args.args[1] == "22222222-2222-2222-2222-222222222222"
+    assert read.await_args.args[1] == RUN_ID
     assert result["kept_holdings_unread"] == 2
     assert {w["symbol"] for w in result["withdrawals"]} == {"005930"}
+
+
+# ---- hk 8581: plan_absent needs a batch that proves its candidate set -------
+
+SELL_KEYS = [f"gen:kr:234567:sell:{m}" for m in ("kis_live", "toss_live")]
+ADD_ON_KEYS = [f"gen:kr:000660:buy:{m}" for m in ("kis_live", "toss_live")]
+BUY_KEYS = [f"gen:kr:005930:buy:{m}" for m in ("kis_live", "toss_live")]
+
+
+async def _open_reduce_add_on_and_buy(batch: dict) -> None:
+    batch["plans"] = [reduce_plan(), plan("000660", id=12), plan()]
+    batch["row_kinds"] = {12: "add_on"}
+    saved = await _run()
+    assert {(line["draft_key"], line["kind"]) for line in saved["saves"]} == {
+        *((key, "reduce") for key in SELL_KEYS),
+        *((key, "add_on") for key in ADD_ON_KEYS),
+        *((key, "buy") for key in BUY_KEYS),
+    }
+
+
+async def _is_open(key: str) -> bool:
+    return (await draft_service.get_draft(None, key, now=NOW))[-1].open
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state", ["read_failed", "unavailable", "unconfirmed", "not_recorded", None]
+)
+async def test_unproven_holdings_keep_reduce_and_add_on_but_not_new_entry(
+    fake: FakeStore,
+    batch: dict,
+    state: str | None,
+) -> None:
+    await _open_reduce_add_on_and_buy(batch)
+    # every account failed: an empty sell board, so no skipped list to go by
+    batch["plans"] = []
+    batch["params"] = _scoring(state, held={"sell_symbols": 0})
+
+    result = await _run()
+
+    assert result["kept_holdings_unread"] == 4
+    assert result["kept_unproven_batch"] == 0
+    assert [(w["draft_key"], w["reason"]) for w in result["withdrawals"]] == [
+        (key, "plan_absent") for key in BUY_KEYS
+    ]
+    for key in SELL_KEYS + ADD_ON_KEYS:
+        assert await _is_open(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["ok", "confirmed_empty", "not_applicable"])
+async def test_proven_holdings_withdraw_every_absent_draft(
+    fake: FakeStore,
+    batch: dict,
+    state: str,
+) -> None:
+    await _open_reduce_add_on_and_buy(batch)
+    batch["plans"] = []
+    batch["params"] = _scoring(state, held={"sell_symbols": 0})
+
+    result = await _run()
+
+    assert sorted((w["draft_key"], w["reason"]) for w in result["withdrawals"]) == [
+        (key, "plan_absent") for key in sorted(SELL_KEYS + ADD_ON_KEYS + BUY_KEYS)
+    ]
+    assert result["kept_holdings_unread"] == 0
+    assert result["kept_unproven_batch"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_buy_row_does_not_prove_a_reduce_draft_away(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    # The symbol is still ranked on the buy board of a run that could not read
+    # holdings: no row on the sell side says nothing about the reduce drafts.
+    batch["plans"] = [reduce_plan()]
+    await _run()
+    batch["plans"] = [plan("234567")]
+    batch["params"] = _scoring("read_failed", held={"sell_symbols": 0})
+
+    result = await _run()
+
+    assert result["withdrawals"] == []
+    assert result["kept_holdings_unread"] == 2
+    for key in SELL_KEYS:
+        assert await _is_open(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [[], [plan("035420")]])
+async def test_a_batch_without_a_scoring_run_withdraws_nothing_as_absent(
+    fake: FakeStore,
+    batch: dict,
+    rows: list,
+) -> None:
+    await _open_reduce_add_on_and_buy(batch)
+    batch["plans"], batch["params"] = rows, {"top_n": 20}  # screener fallback
+    events = len(fake.events)
+
+    result = await _run()
+
+    assert result["withdrawals"] == []
+    assert result["kept_unproven_batch"] == 6
+    assert result["kept_holdings_unread"] == 0
+    assert len(fake.events) == events
+    for key in SELL_KEYS + ADD_ON_KEYS + BUY_KEYS:
+        assert await _is_open(key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params", [{"top_n": 20}, _scoring("read_failed", held={"sell_symbols": 0})]
+)
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        (watch_plan(), "plan_watch"),
+        (plan(account_type="mock", mock_only=True), "plan_mock_only"),
+        (plan(valid_until=NOW - timedelta(minutes=1)), "plan_expired"),
+    ],
+)
+async def test_a_present_row_still_withdraws_in_an_unproven_batch(
+    fake: FakeStore,
+    batch: dict,
+    params: dict,
+    row: dict,
+    reason: str,
+) -> None:
+    await _run()
+    batch["plans"], batch["params"] = [row], params
+
+    result = await _run()
+
+    assert [(w["draft_key"], w["reason"]) for w in result["withdrawals"]] == [
+        (key, reason) for key in BUY_KEYS
+    ]
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,7 @@ Decision table (:func:`decide`), one plan row per symbol of the batch:
 |---|---|
 | ``state=active``, ``side=buy``, ``account_type=live`` | one per live account mode that allows the market (kr, kr_nxt, us: ``kis_live`` and ``toss_live``; upbit: ``upbit_live``). Kind ``add_on`` when the plan's ``inputs.scoring_row_kind`` is ``add_on`` or its ``scoring_board`` is ``sell`` (a held symbol), else ``buy``. ``limit_price`` = ``order_price.lower_bound``; trigger, quantity, session from the plan; target and stop = sell target and stop; ``valid_until`` = plan expiry |
 | ``state=active``, ``side=reduce``, live | the same fan-out, kind ``reduce``, side ``sell``; ``limit_price`` = ``sell_target_price``; trigger, stop, quantity from the plan; ``reduce_basis`` = ``held.reason``, else ``held.take_profit.price_basis`` (``swing_resistance`` or ``recent_range_target``; an active reduce row stores no reason); with neither, no draft and ``reduce_basis_unknown`` is reported |
-| ``state=watch``, not live (mock, demo, shadow), expired, or no row | no draft; an open generator draft of that key is withdrawn as ``plan_watch``, ``plan_mock_only``, ``plan_expired`` or ``plan_absent`` |
+| ``state=watch``, not live (mock, demo, shadow), expired, or no row | no draft; an open generator draft of that key is withdrawn as ``plan_watch``, ``plan_mock_only``, ``plan_expired`` or ``plan_absent`` (subject to the proof rule below) |
 
 Keys: ``draft_key`` = ``gen:<market>:<symbol>:<side>:<account_mode>`` and
 ``group_key`` = ``gen:<market>:<symbol>:<side>``, where side is the draft side.
@@ -24,6 +24,19 @@ Unread holdings (hk 8580): a batch that left sell-board symbols out because the
 holdings read failed (``params.held``) says nothing about them, so they are not
 withdrawn as ``plan_absent``; their open drafts are counted as
 ``kept_holdings_unread``.
+
+Proof (hk 8581): ``plan_absent`` (no row on the draft's symbol and side) rests on
+what the batch does not hold, so the batch must prove its candidate set. A
+failed account adds nothing to a run's sell board, so no skipped list names it.
+
+* no ``params.scoring_run_id`` (screener fallback): nothing is withdrawn as
+  ``plan_absent``; counted as ``kept_unproven_batch``;
+* ``params.holdings_state`` not one of ``ok``, ``confirmed_empty`` or
+  ``not_applicable`` (or missing): ``reduce`` and ``add_on`` drafts are not
+  withdrawn as ``plan_absent``; counted as ``kept_holdings_unread``;
+* otherwise ``plan_absent`` applies, less the skipped symbols above.
+
+The other reasons rest on a row the batch holds and are not affected.
 
 Withdrawals are remembered by who made them:
 
@@ -44,7 +57,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +88,15 @@ WITHDRAW_REASONS: Final[tuple[str, ...]] = (
     "plan_expired",
 )
 
+#: ``params.holdings_state`` values under which a scoring batch saw all holdings.
+_PROVEN_HOLDINGS_STATES: Final[tuple[str, ...]] = (
+    "ok",
+    "confirmed_empty",
+    "not_applicable",
+)
+#: What a batch's missing rows may prove (see the module docstring).
+BatchProof = Literal["proven", "holdings_unproven", "unproven_batch"]
+
 #: One generator run per market at a time, until its transaction ends.
 _MARKET_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 8546))")
 
@@ -103,8 +125,10 @@ class Decision:
     #: Keys somebody else withdrew; never reopened.
     kept_withdrawn: tuple[str, ...]
     refused: tuple[Refusal, ...]
-    #: Open keys of symbols the batch skipped for unread holdings; left alone.
+    #: Open keys whose absence unread or unproven holdings explain; left alone.
     kept_holdings_unread: tuple[str, ...]
+    #: Open keys absent from a batch with no scoring run; left alone.
+    kept_unproven_batch: tuple[str, ...]
 
 
 def _group_key(market: str, symbol: str, side: str) -> str:
@@ -147,6 +171,14 @@ def _withdraw_reason(
         # The symbol has a plan, but none on this draft's side.
         return "plan_absent"
     return blocked or "plan_absent"
+
+
+def _batch_proof(params: Mapping[str, Any]) -> BatchProof:
+    if not params.get("scoring_run_id"):
+        return "unproven_batch"
+    if params.get("holdings_state") not in _PROVEN_HOLDINGS_STATES:
+        return "holdings_unproven"
+    return "proven"
 
 
 def _command(
@@ -241,14 +273,16 @@ def decide(
     drafts: Sequence[StoredVersion],
     *,
     now: datetime,
+    proof: BatchProof,
     skipped: frozenset[str] = frozenset(),
 ) -> Decision:
     """Pure rule: what to save and withdraw for one market (table above).
 
     ``plans`` are the v2 rows of the market's latest batch, ``row_kinds`` maps a
     plan id to its ``inputs.scoring_row_kind``, ``drafts`` is the latest version
-    of every stored draft of the market and ``skipped`` names the symbols the
-    batch left out because holdings were unread.
+    of every stored draft of the market, ``proof`` says what the batch's missing
+    rows may prove and ``skipped`` names the symbols it left out because
+    holdings were unread.
     """
     latest = {draft.draft_key: draft for draft in drafts}
     by_symbol = {plan["symbol"]: plan for plan in plans}
@@ -296,6 +330,7 @@ def decide(
     wanted = _candidate_keys(market, plans, now=now)
     withdrawals: list[Withdrawal] = []
     kept_holdings_unread: list[str] = []
+    kept_unproven_batch: list[str] = []
     for draft in drafts:
         if not (
             draft.source == SOURCE
@@ -311,6 +346,13 @@ def decide(
             kept_holdings_unread.append(draft.draft_key)
             continue
         reason = _withdraw_reason(plan, draft.side, now=now)
+        if reason == "plan_absent":
+            if proof == "unproven_batch":
+                kept_unproven_batch.append(draft.draft_key)
+                continue
+            if proof == "holdings_unproven" and draft.kind in ("reduce", "add_on"):
+                kept_holdings_unread.append(draft.draft_key)
+                continue
         withdrawals.append(Withdrawal(draft.draft_key, draft.symbol, reason))
     return Decision(
         saves=tuple(saves),
@@ -320,6 +362,7 @@ def decide(
         kept_withdrawn=tuple(kept_withdrawn),
         refused=tuple(refused),
         kept_holdings_unread=tuple(kept_holdings_unread),
+        kept_unproven_batch=tuple(kept_unproven_batch),
     )
 
 
@@ -382,7 +425,15 @@ async def generate_market(
         for key in sorted(keys):
             await draft_service.lock_draft_key(db, key)
         drafts = await _read_drafts(db, market, now=now)
-    decision = decide(market, plans, row_kinds, drafts, now=now, skipped=skipped)
+    decision = decide(
+        market,
+        plans,
+        row_kinds,
+        drafts,
+        now=now,
+        proof=_batch_proof(batch["params"]),
+        skipped=skipped,
+    )
 
     saves: list[DraftCommand] = list(decision.saves)
     withdrawals: list[Withdrawal] = list(decision.withdrawals)
@@ -421,6 +472,7 @@ async def generate_market(
         "kept_withdrawn": list(decision.kept_withdrawn),
         "unchanged": len(decision.unchanged),
         "kept_holdings_unread": len(decision.kept_holdings_unread),
+        "kept_unproven_batch": len(decision.kept_unproven_batch),
     }
 
 

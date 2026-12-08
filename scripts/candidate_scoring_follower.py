@@ -156,11 +156,14 @@ async def _generate_drafts(
         )
         for market, result in report["markets"].items():
             logger.info(
-                "order drafts run_id=%s market=%s saved=%d withdrawn=%d refused=%s",
+                "order drafts run_id=%s market=%s saved=%d withdrawn=%d "
+                "kept_holdings_unread=%d kept_unproven_batch=%d refused=%s",
                 run_id,
                 market,
                 len(result.get("saves", ())),
                 len(result.get("withdrawals", ())),
+                result.get("kept_holdings_unread", 0),
+                result.get("kept_unproven_batch", 0),
                 [(r["symbol"], r["error"]) for r in result.get("refused", ())],
             )
         if report["failures"]:
