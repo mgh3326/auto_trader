@@ -18,6 +18,7 @@ __all__ = [
     "read_current_v2",
     "read_derived_for_run",
     "read_plan_v2",
+    "read_row_kinds",
 ]
 
 _BATCH = text(
@@ -221,6 +222,24 @@ async def read_current_v2(
     if batch is None:
         return None
     return await _payload_v2(db, batch, state=state, symbol=symbol)
+
+
+_ROW_KINDS = text(
+    """
+    SELECT id, inputs->>'scoring_row_kind' AS scoring_row_kind
+      FROM public.level_plans
+     WHERE batch_id = :batch_id
+    """
+)
+
+
+async def read_row_kinds(db: AsyncSession, batch_id: int) -> dict[int, str]:
+    """``plan_id -> inputs.scoring_row_kind`` of one batch (hk 8546).
+
+    The v2 payload does not carry it; rows without a kind are left out.
+    """
+    rows = (await db.execute(_ROW_KINDS, {"batch_id": batch_id})).all()
+    return {row.id: row.scoring_row_kind for row in rows if row.scoring_row_kind}
 
 
 #: The mock-account plan set (hk 8051) is stored under the same market as the live

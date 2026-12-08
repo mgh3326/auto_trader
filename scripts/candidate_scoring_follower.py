@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
+from app.services import order_draft_generator
 from app.services.candidate_scoring.attempts import build_and_commit
 from app.services.candidate_scoring.build import (
     pin_build_snapshot,
@@ -134,6 +135,43 @@ async def _build_plans(
     except Exception as exc:  # noqa: BLE001 - scoring is already committed
         logger.warning(
             "level plans failed run_id=%s error=%s", run_id, type(exc).__name__
+        )
+        return
+    await _generate_drafts(session_factory, markets, run_id)
+
+
+async def _generate_drafts(
+    session_factory: Callable[[], AsyncSession], markets: list[str], run_id: UUID
+) -> None:
+    """Fill the order draft box from the plans just built (hk 8546), gated."""
+    try:
+        from app.core.config import settings
+
+        if settings.ORDER_DRAFTS_ENABLED is not True:
+            return
+        report = await order_draft_generator.generate(
+            session_factory,
+            [m for m in markets if m in order_draft_generator.GENERATOR_MARKETS],
+            commit=True,
+        )
+        for market, result in report["markets"].items():
+            logger.info(
+                "order drafts run_id=%s market=%s saved=%d withdrawn=%d refused=%s",
+                run_id,
+                market,
+                len(result.get("saves", ())),
+                len(result.get("withdrawals", ())),
+                [(r["symbol"], r["error"]) for r in result.get("refused", ())],
+            )
+        if report["failures"]:
+            logger.warning(
+                "order drafts failed run_id=%s markets=%s",
+                run_id,
+                report["failures"],
+            )
+    except Exception as exc:  # noqa: BLE001 - drafts never stop the follower
+        logger.warning(
+            "order drafts failed run_id=%s error=%s", run_id, type(exc).__name__
         )
 
 

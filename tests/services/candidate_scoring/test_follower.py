@@ -429,3 +429,144 @@ async def test_late_commit_is_detected_once_after_new_baseline(monkeypatch):
     assert (
         await detect_changes(db, "kr", base, new_cutoff + timedelta(minutes=5)) is None
     )
+
+
+def _change_tick(monkeypatch, *, market="kr", plan_result=(0, {})):
+    """One eligible change tick with the scoring and plan builds replaced."""
+    now = START.replace(hour=1) if market == "kr" else START
+    calls: list = []
+    db = SimpleNamespace(
+        commit=AsyncMock(), execute=AsyncMock(), begin_nested=_savepoint
+    )
+    redis = SimpleNamespace(xadd=AsyncMock())
+    base = {"run_id": BASE_ID, "cutoff_at": now.isoformat()}
+
+    async def plans(_args, **_kwargs):
+        calls.append("plans")
+        if isinstance(plan_result, Exception):
+            raise plan_result
+        return plan_result
+
+    monkeypatch.setattr(follower, "read_run", AsyncMock(return_value=base))
+    monkeypatch.setattr(
+        follower, "detect_changes", AsyncMock(return_value={"kind": "change"})
+    )
+    monkeypatch.setattr(attempts, "build_run", AsyncMock(return_value=RUN_ID))
+    monkeypatch.setattr(follower.build_level_plans, "run", plans)
+
+    async def tick(offset=15):
+        await follower._tick(
+            db,
+            redis,
+            market,
+            load_policy(),
+            now + timedelta(minutes=offset),
+            asyncio.Event(),
+        )
+
+    return tick, calls
+
+
+def _drafts(monkeypatch, calls, *, enabled, error=None):
+    from app.core.config import settings
+
+    async def generate(_session_factory, markets, *, commit):
+        calls.append(("drafts", list(markets), commit))
+        if error is not None:
+            raise error
+        return {"mode": "commit", "markets": {}, "failures": {}}
+
+    monkeypatch.setattr(settings, "ORDER_DRAFTS_ENABLED", enabled)
+    monkeypatch.setattr(follower.order_draft_generator, "generate", generate)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_drafts_follow_the_plan_build_only_when_the_gate_is_on(
+    monkeypatch, enabled
+):
+    tick, calls = _change_tick(monkeypatch)
+    _drafts(monkeypatch, calls, enabled=enabled)
+
+    await tick()
+
+    assert calls == (
+        ["plans", ("drafts", ["kr", "kr_nxt"], True)] if enabled else ["plans"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_drafts_run_for_the_markets_that_stored_when_a_plan_market_failed(
+    monkeypatch,
+):
+    tick, calls = _change_tick(
+        monkeypatch, plan_result=(1, {"failures": {"kr_nxt": "x"}})
+    )
+    _drafts(monkeypatch, calls, enabled=True)
+
+    await tick()
+
+    assert calls == ["plans", ("drafts", ["kr", "kr_nxt"], True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("market", "plan_result", "expected"),
+    [
+        ("kr", RuntimeError("fixture"), ["plans"]),  # nothing was built
+        ("binance", (0, {}), []),  # no plan market at all
+    ],
+)
+async def test_no_plan_build_means_no_drafts(
+    monkeypatch, market, plan_result, expected
+):
+    tick, calls = _change_tick(monkeypatch, market=market, plan_result=plan_result)
+    _drafts(monkeypatch, calls, enabled=True)
+
+    await tick()
+
+    assert calls == expected
+
+
+@pytest.mark.asyncio
+async def test_a_draft_failure_is_logged_and_the_follower_keeps_ticking(
+    monkeypatch, caplog
+):
+    tick, calls = _change_tick(monkeypatch)
+    _drafts(monkeypatch, calls, enabled=True, error=RuntimeError("fixture"))
+
+    await tick()
+    await tick(30)
+
+    assert [call for call in calls if call == "plans"] == ["plans", "plans"]
+    assert len([call for call in calls if call != "plans"]) == 2
+    assert f"order drafts failed run_id={RUN_ID} error=RuntimeError" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_draft_refusals_and_market_failures_are_logged(monkeypatch, caplog):
+    from app.core.config import settings
+
+    async def generate(_session_factory, _markets, *, commit):
+        return {
+            "mode": "commit",
+            "markets": {
+                "kr": {
+                    "saves": [{"symbol": "005930"}],
+                    "withdrawals": [],
+                    "refused": [{"symbol": "000660", "error": "valid_until_past"}],
+                }
+            },
+            "failures": {"kr_nxt": "OperationalError"},
+        }
+
+    tick, _calls = _change_tick(monkeypatch)
+    monkeypatch.setattr(settings, "ORDER_DRAFTS_ENABLED", True)
+    monkeypatch.setattr(follower.order_draft_generator, "generate", generate)
+    caplog.set_level("INFO", logger=follower.__name__)
+
+    await tick()
+
+    assert "market=kr saved=1 withdrawn=0" in caplog.text
+    assert "('000660', 'valid_until_past')" in caplog.text
+    assert "'kr_nxt': 'OperationalError'" in caplog.text
