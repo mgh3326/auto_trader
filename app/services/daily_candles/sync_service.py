@@ -19,7 +19,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
@@ -42,6 +42,9 @@ from app.services.daily_candles.repository import (
 from app.services.daily_candles.yahoo_us_fallback import YahooFallbackRow
 
 logger = logging.getLogger(__name__)
+
+# Calendar days that cover the KR sync horizon (10 bars) across long holidays.
+KR_OFFICIAL_RECONCILE_DAYS = 21
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,11 +337,13 @@ class DailyCandleSyncService:
                 fallback_count += 1
             if result.skipped_reason:
                 skipped += 1
+        official: dict[str, int] | None = None
         if market == "kr":
             logger.info(
                 "KR daily sync: dropped %d in-progress bar(s) dated on or after the run's KST date",
                 in_progress_dropped,
             )
+            official = await self._reconcile_kr_with_official()
         failed_count = len(failed_symbols)
         status = (
             "failed"
@@ -356,6 +361,30 @@ class DailyCandleSyncService:
             "skipped": skipped,
             "failed_symbols": failed_symbols,
             "failed_count": failed_count,
+            **({"official_reconcile": official} if official is not None else {}),
+        }
+
+    async def _reconcile_kr_with_official(self) -> dict[str, int]:
+        """Re-apply official closes over what this run just wrote (hk 8568)."""
+        run_date = self._run_date()
+        try:
+            result = await self._repository.reconcile_kr_with_official(
+                start=run_date - timedelta(days=KR_OFFICIAL_RECONCILE_DAYS),
+                end=run_date - timedelta(days=1),
+            )
+        except Exception:
+            await self._repository.session.rollback()
+            raise
+        if result.corrected:
+            await self._commit_or_rollback()
+        logger.info(
+            "KR daily sync: official reconcile corrected=%d left_unverified=%d",
+            result.corrected,
+            result.left_unverified,
+        )
+        return {
+            "corrected": result.corrected,
+            "left_unverified": result.left_unverified,
         }
 
     def _us_lanes(self) -> list[UsDailyLane]:

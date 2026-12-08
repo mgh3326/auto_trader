@@ -3,6 +3,9 @@
 
 Dry-run is the default and never opens a database session. ``--commit`` inserts
 new rows only; existing (symbol, session_date) rows are never overwritten.
+After a successful commit the stored KRX daily bars of that session are
+reconciled to the official rows (hk 8568); a failure there exits 1 and a rerun
+retries it.
 Exit codes: 0 ok, 1 fetch/parse failure, 2 missing or rejected auth key,
 3 service not approved, 4 not published yet (HTTP 200 with an empty OutBlock_1;
 nothing is written and it is never read as zero trades).
@@ -62,6 +65,24 @@ def _json_default(value: Any) -> str:
     raise TypeError(f"cannot serialize {type(value).__name__}")
 
 
+async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str, int]:
+    from app.services.daily_candles.repository import DailyCandlesRepository
+
+    repository = DailyCandlesRepository(session=session)
+    try:
+        outcome = await repository.reconcile_kr_with_official(
+            start=session_date, end=session_date
+        )
+        await session.commit()
+    except Exception:
+        logger.error("daily candle reconcile failed; official rows are already stored")
+        raise
+    return {
+        "corrected": outcome.corrected,
+        "left_unverified": outcome.left_unverified,
+    }
+
+
 async def run(args: argparse.Namespace) -> int:
     key = os.environ.get(KEY_ENV, "")
     if not key.strip():
@@ -83,6 +104,10 @@ async def run(args: argparse.Namespace) -> int:
                     client=client,
                     session=session,
                 )
+                if result["status"] == "ok":
+                    result["candle_reconcile"] = await _reconcile_daily_candles(
+                        session, args.date
+                    )
         else:
             result = await collect_official_daily(
                 session_date=args.date, markets=args.markets, client=client

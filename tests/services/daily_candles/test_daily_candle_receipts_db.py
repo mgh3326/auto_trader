@@ -15,7 +15,8 @@ import uuid
 import warnings
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as time_of_day
 from decimal import Decimal
 from typing import Any
 
@@ -30,7 +31,9 @@ from app.services.daily_candles.repository import (
     DailyCandleRow,
     DailyCandlesRepository,
     MarketKey,
+    OfficialReconcileResult,
 )
+from app.services.krx_official_daily.store import insert_official_daily
 from app.services.retro_v1 import read_retro_symbol_events
 from tests._run_owned_database import validate_run_owned_database_url
 from tests.services.retro_v1.support import validate
@@ -867,3 +870,71 @@ async def test_cost_against_the_previous_upsert(db: AsyncSession) -> None:
     )
     for phase in ("insert", "identical", "changed"):
         assert results["hk7095"][phase] < results["previous"][phase] * 10 + 2000
+
+
+async def test_a_kr_bar_is_reconciled_to_its_official_row_once(
+    db: AsyncSession,
+) -> None:
+    """hk 8568. Official rows are insert-only, so the symbol and day are unique."""
+    symbol = f"Z{uuid.uuid4().hex[:5].upper()}"
+    day = date(2090, 1, 1) + timedelta(days=int(uuid.uuid4().hex[:6], 16) % 3000)
+    bar_time = datetime.combine(day, time_of_day(), UTC)
+    stored = _row(
+        symbol,
+        time_utc=bar_time,
+        open=189000.0,
+        high=191500.0,
+        low=187900.0,
+        close=190900.0,
+        volume=1000.0,
+        value=190900000.0,
+    )
+    try:
+        await _write(db, [stored])
+        repo = DailyCandlesRepository(session=db, batch_id="test-batch")
+        assert await repo.reconcile_kr_with_official(
+            start=day, end=day
+        ) == OfficialReconcileResult(0, 0)
+
+        await insert_official_daily(
+            db,
+            rows=[
+                {
+                    "symbol": symbol,
+                    "session_date": day,
+                    "market": "kospi",
+                    "open_price": Decimal("189000"),
+                    "high_price": Decimal("191000"),
+                    "low_price": Decimal("187900"),
+                    "close_price": Decimal("188800"),
+                    "volume": Decimal("900"),
+                    "full_day_zero_volume": False,
+                    "source": "krx_openapi",
+                }
+            ],
+            first_received_at=datetime.now(UTC),
+        )
+        assert await repo.reconcile_kr_with_official(
+            start=day, end=day
+        ) == OfficialReconcileResult(1, 0)
+        assert await repo.reconcile_kr_with_official(
+            start=day, end=day
+        ) == OfficialReconcileResult(0, 0)
+        await db.commit()
+
+        (bar,) = await _stored(db, symbol)
+        assert (bar["high"], bar["close"]) == (Decimal("191000"), Decimal("188800"))
+        assert (bar["volume"], bar["source"]) == (Decimal("1000"), "kis")
+        (revision,) = await _revisions(db, symbol)
+        assert revision["kind"] == "change"
+        assert revision["prev_close"] == Decimal("190900")
+        assert revision["new_close"] == Decimal("188800")
+        assert revision["batch_id"] == "krx-official-test-batch"
+        assert revision["observed_at"] == bar["ingested_at"]
+    finally:
+        await db.rollback()
+        await db.execute(
+            text("DELETE FROM public.kr_candles_1d WHERE symbol = :symbol"),
+            {"symbol": symbol},
+        )
+        await db.commit()

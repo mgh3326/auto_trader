@@ -180,6 +180,15 @@ def test_commit_passes_one_session_to_the_collector(monkeypatch, capsys) -> None
             "inserted": 0,
         }
 
+    async def fake_reconcile(session, session_date):
+        seen["reconciled"] = (session, session_date.isoformat())
+        return {"corrected": 0, "left_unverified": 0}
+
     monkeypatch.setattr(cli, "collect_official_daily", fake_collect)
+    monkeypatch.setattr(cli, "_reconcile_daily_candles", fake_reconcile)
     assert _run(["--date", "2026-11-26", "--commit"], monkeypatch) == 0
-    assert seen == {"entered": True, "session": "SESSION"}
+    assert seen == {
+        "entered": True,
+        "session": "SESSION",
+        "reconciled": ("SESSION", "2026-11-26"),
+    }

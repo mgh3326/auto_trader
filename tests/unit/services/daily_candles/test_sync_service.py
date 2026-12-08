@@ -7,7 +7,10 @@ import pandas as pd
 import pytest
 
 from app.core.timezone import KST
-from app.services.daily_candles.repository import MarketKey
+from app.services.daily_candles.repository import (
+    MarketKey,
+    OfficialReconcileResult,
+)
 from app.services.daily_candles.sync_service import (
     DailyCandleSyncService,
     SyncOneResult,
@@ -557,6 +560,9 @@ def _yahoo_row(symbol: str):
 def _repo_with_session():
     repo = MagicMock()
     repo.upsert_rows = AsyncMock(side_effect=lambda *, market, rows: len(rows))
+    repo.reconcile_kr_with_official = AsyncMock(
+        return_value=OfficialReconcileResult(corrected=0, left_unverified=0)
+    )
     repo.session = MagicMock()
     repo.session.commit = AsyncMock()
     repo.session.rollback = AsyncMock()
