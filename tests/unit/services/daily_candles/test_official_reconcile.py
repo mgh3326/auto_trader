@@ -261,21 +261,21 @@ async def test_the_crypto_sync_does_not_reconcile() -> None:
 async def test_the_collector_reconciles_only_after_official_rows_landed(
     monkeypatch: pytest.MonkeyPatch, status: str, reconciled: int
 ) -> None:
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
-    reconcile = AsyncMock(return_value={"corrected": 1, "left_unverified": 0})
+    store = _samsung()
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=store)
+    context.__aexit__ = AsyncMock(return_value=False)
     monkeypatch.setenv(cli.KEY_ENV, "synthetic-key")
-    monkeypatch.setattr("app.core.db.AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr("app.core.db.AsyncSessionLocal", lambda: context)
     monkeypatch.setattr(
         cli,
         "collect_official_daily",
         AsyncMock(return_value={"status": status, "error_code": None, "exit_code": 4}),
     )
-    monkeypatch.setattr(cli, "_reconcile_daily_candles", reconcile)
 
     await cli.run(
         argparse.Namespace(date=SESSION, commit=True, markets=("kospi", "kosdaq"))
     )
 
-    assert reconcile.await_count == reconciled
+    assert len(store.revisions) == reconciled
+    assert store.commit.await_count == reconciled
