@@ -237,8 +237,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 
 운영자 요청 2026-12-07. dots·디자인 세션이 매수/추가매수/감축/현금확보 후보를 여러 개
 초안으로 저장하고, 운영자는 보드에서 비교해 고른 것만 제출한다. 이 절은 **초안 저장
-계층만** 정한다 — 제출(D2 hk 8544), 생성·파생 상태·현금 뷰(D4 hk 8546), 보드 화면(D3
-hk 8545)은 범위 밖이다.
+계층과 그 생성기(D4a hk 8546)**를 정한다 — 제출(D2 hk 8544), 파생 상태·현금 뷰·선택
+기록(hk 8577), 보드 화면(D3 hk 8545)은 범위 밖이다.
 
 🔴 **초안은 제안도 주문 요청도 아니다.** 저장은 주문·주문 제안·텔레그램 메시지·자동승인·
 자금 예약·E1 의도·Fillwire 감시 어느 것도 만들지 않는다. hk 8471 `review.order_requests`
@@ -298,8 +298,41 @@ hk 8545)은 범위 밖이다.
   테스트). DB 테스트는 여러 초안을 저장한 뒤 `review.order_proposals`·
   `review.order_send_intents`·`review.execution_intents`·`review.order_requests`와 모의
   주문 원장에 0행이 생김을 확인한다.
-- **범위 밖**: 제출, 생성, 파생 상태, 보드 UI, 텔레그램, 스케줄러, 게이트 켜기, 마이그레이션
+- **범위 밖**: 제출, 파생 상태, 보드 UI, 텔레그램, 스케줄러, 게이트 켜기, 마이그레이션
   적용(운영자 몫).
+- **생성기 (hk 8546)**: `app/services/order_draft_generator.py` 가 시장(`kr`·`kr_nxt`·`us`·
+  `upbit`)마다 최신 live 레벨 플랜 배치(v2)를 읽어 위 초안 서비스만 부른다(주문·제안·E1·
+  원장·예약 부작용 없음, 정적 import guard). 배치가 없으면 아무것도 쓰지 않는다. 실행은 수동
+  `scripts/generate_order_drafts.py --markets kr kr_nxt us upbit [--commit]`(기본 드라이런은
+  읽기 전용, `ORDER_DRAFTS_ENABLED` 가 정확히 `"true"` 가 아니면 거부)와, 점수 팔로워의 변경
+  회차 레벨 플랜 생성 직후(게이트가 켜진 때만, 실패는 로그만 남기고 팔로워는 계속)다.
+  - **결정표**: `active`·`live` 매수 행 → 시장을 허용하는 live 계좌마다 초안(kr·kr_nxt·us =
+    `kis_live`·`toss_live`, upbit = `upbit_live`). kind 는 플랜의 `inputs.scoring_row_kind` 가
+    `add_on` 이거나 `scoring_board` 가 `sell`(보유)이면 `add_on`, 아니면 `buy`.
+    `limit_price` = `order_price.lower_bound`, trigger·수량·세션·`valid_until`(플랜 만료)은
+    플랜 값, target·stop = `sell_target_price`·`stop_price`. `active`·`live` 감축 행 → 같은
+    계좌에 kind `reduce`·side `sell`, `limit_price` = `sell_target_price`, stop·trigger·수량은
+    플랜 값. `reduce_basis` 는 `held.reason`, 없으면 `held.take_profit.price_basis`
+    (`swing_resistance`·`recent_range_target`; 활성 감축 행은 reason 이 없다), 둘 다 없으면
+    초안 없이 `reduce_basis_unknown` 을 보고한다. 시세 필드는 스키마가 요구하지 않으므로
+    비운다(라이브 호가를 만들지 않는다).
+  - **키**: `draft_key` = `gen:<market>:<symbol>:<side>:<account_mode>`, `group_key` =
+    `gen:<market>:<symbol>:<side>`, `source` = `generator`, `source_ref` = {`scoring_run_id`,
+    `batch_id`, `plan_id`, `plan_version`, `rule_version`}.
+  - **withdraw**: 그 키에 초안을 만들지 않는 상황이면 열린 generator 초안을 actor
+    `system:draft_generator` 와 닫힌 사유로 withdraw 한다: `plan_watch`(watch 행),
+    `plan_mock_only`(mock·demo·shadow), `plan_expired`, `plan_absent`(종목 행 없음 또는 그 방향
+    행 없음).
+  - **버전**: 최신 버전의 `source_ref.plan_version` 이 같고 플랜 실행에서 온 필드(세션·
+    지정가·수량·trigger·target·stop·만료)가 같으면 쓰지 않는다. 생성기가 withdraw 한 초안
+    (actor `system:draft_generator`)은 계획이 돌아오면 같은 `plan_version` 이어도 새 버전으로
+    다시 저장한다. 운영자·dots 등 다른 actor 가 withdraw 한 초안은 다시 열지 않는다.
+  - 🔴 최신 버전의 `source` 가 `generator` 가 아닌 초안은 supersede·withdraw 하지 않는다(같은
+    키를 써도 마찬가지다). 시장별 advisory lock 으로 실행을 직렬화하고, 쓰기 전에 대상
+    `draft_key` 를 잠근 뒤 다시 읽는다. `save_draft`·`withdraw_draft` 거부는 종목별로 보고하고
+    실행은 계속한다.
+  - **한계**: 감축 초안의 수량은 계획의 총 보유 수량이며 계좌별 몫이 아니다 — 제출 단계
+    (hk 8544)가 계좌의 실제 매도 가능 수량을 확인해야 한다.
 
 ### 자동승인 가격 폴백 (#1067)
 `toss_live` preview 의 `current_price` 가 없거나 null/blank 일 때만 자동승인
