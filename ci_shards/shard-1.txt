@@ -161,6 +161,7 @@ tests/scripts/test_diagnose_investment_reports.py
 tests/scripts/test_dockerfile_api_ships_websocket_monitor.py
 tests/scripts/test_execution_intent_upbit_resolve.py
 tests/scripts/test_forecast_legacy_rule_migration.py
+tests/scripts/test_generate_order_drafts_cli.py
 tests/scripts/test_held_sell_plan_table.py
 tests/scripts/test_kiwoom_mock_smoke_contract.py
 tests/scripts/test_kr_case_retro.py
@@ -354,6 +355,8 @@ tests/services/nhplug_mock/test_dispatch_state_machine.py
 tests/services/nhplug_mock/test_lease_host.py
 tests/services/nhplug_mock/test_nh_mock_operations.py
 tests/services/nhplug_mock/test_section7_dispatch_contract.py
+tests/services/order_drafts/test_generator.py
+tests/services/order_drafts/test_generator_db.py
 tests/services/order_drafts/test_migration_shape.py
 tests/services/order_drafts/test_order_drafts_db.py
 tests/services/order_drafts/test_service.py
