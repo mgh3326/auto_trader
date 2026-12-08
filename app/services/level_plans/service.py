@@ -242,6 +242,22 @@ async def read_row_kinds(db: AsyncSession, batch_id: int) -> dict[int, str]:
     return {row.id: row.scoring_row_kind for row in rows if row.scoring_row_kind}
 
 
+_SELL_BOARD = text(
+    """
+    SELECT item->>'symbol' AS symbol
+      FROM review.candidate_scoring_runs AS run
+     CROSS JOIN LATERAL jsonb_array_elements(run.payload->'sell') AS item
+     WHERE run.id = CAST(:run_id AS uuid)
+    """
+)
+
+
+async def read_sell_board_symbols(db: AsyncSession, run_id: str) -> frozenset[str]:
+    """The symbols on one stored scoring run's sell board (hk 8580)."""
+    rows = (await db.execute(_SELL_BOARD, {"run_id": run_id})).all()
+    return frozenset(row.symbol for row in rows if row.symbol)
+
+
 #: The mock-account plan set (hk 8051) is stored under the same market as the live
 #: batch, so it is read by its own key rather than by "newest batch of the market".
 _ACCOUNT_BATCH = text(

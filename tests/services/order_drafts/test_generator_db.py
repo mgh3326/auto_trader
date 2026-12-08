@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -21,7 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services import order_draft_generator as generator
 from app.services.level_plans import held, rules, store
 from app.services.level_plans.producer import MarketPlans
+from app.services.level_plans.service import read_sell_board_symbols
 from app.services.order_drafts import service
+from tests.services.candidate_scoring.test_runs_db import _migrate as _migrate_scoring
 from tests.services.level_plans.test_held import _held, _peak_bars, _request
 from tests.services.level_plans.test_store_db import _newest_now, _symbol
 from tests.services.order_drafts.test_order_drafts_db import DRAFTS, EVENTS, _run_step
@@ -90,7 +93,7 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
     buy, reduce, inputs = _plans(symbols, now)
     minute = 0
 
-    async def publish(*plans) -> None:
+    async def publish(*plans, params: dict | None = None) -> None:
         nonlocal minute
         minute += 1
         at = now + timedelta(minutes=minute)
@@ -103,7 +106,7 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
                     cutoff_at=at,
                     session_date=at.date(),
                     rules_version="level-plan-v1",
-                    params={"top_n": 20},
+                    params={"top_n": 20, **(params or {})},
                     watchlist_state="present",
                     warnings=(),
                     plans=plans,
@@ -152,6 +155,20 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
     assert again["unchanged"] == 4
     assert await count() == 4
 
+    # holdings unread: the batch leaves the held symbol out and names it
+    await publish(
+        buy,
+        params={
+            "held": {
+                "skipped_reason": "holdings_read_failed",
+                "skipped_symbols": [held_symbol],
+            }
+        },
+    )
+    unread = await generate(commit=True)
+    assert unread["withdrawals"] == [] and unread["kept_holdings_unread"] == 2
+    assert await count() == 4
+
     # the held symbol leaves the batch, then returns on the same plan version
     await publish(buy)
     gone = await generate(commit=True)
@@ -169,3 +186,31 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
     assert changed["kept_withdrawn"] == [buy_keys[0]]
     assert [line["draft_key"] for line in changed["saves"]] == [buy_keys[1]]
     assert changed["saves"][0]["plan_version"] == 2
+
+
+async def test_sell_board_symbols_of_a_stored_scoring_run(conn) -> None:
+    await conn.execute(
+        text("DROP TABLE IF EXISTS review.candidate_scoring_runs CASCADE")
+    )
+    await conn.execute(
+        text("DROP FUNCTION IF EXISTS review.reject_candidate_scoring_mutation()")
+    )
+    await conn.run_sync(_migrate_scoring)
+    run_id = uuid4()
+    await conn.execute(
+        text(
+            """
+            INSERT INTO review.candidate_scoring_runs
+                (id, market, venue, session, cutoff_at, payload)
+            VALUES (:id, 'kr', 'KRX', 'closed', now(), CAST(:payload AS jsonb))
+            """
+        ),
+        {
+            "id": run_id,
+            "payload": '{"buy": [{"symbol": "005930"}], '
+            '"sell": [{"symbol": "234567"}, {"symbol": "000660"}]}',
+        },
+    )
+    async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
+        assert await read_sell_board_symbols(db, str(run_id)) == {"234567", "000660"}
+        assert await read_sell_board_symbols(db, str(uuid4())) == frozenset()

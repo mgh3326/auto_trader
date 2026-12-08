@@ -16,8 +16,14 @@ Keys: ``draft_key`` = ``gen:<market>:<symbol>:<side>:<account_mode>`` and
 ``group_key`` = ``gen:<market>:<symbol>:<side>``, where side is the draft side.
 
 Versioning: nothing is written while the latest version came from the same
-``plan_version`` and the fields the plan's execution gives it (session, limit,
-quantity, trigger, target, stop, expiry) are unchanged.
+``plan_version``, its kind and reduce basis are unchanged and so are the fields
+the plan's execution gives it (session, limit, quantity, trigger, target, stop,
+expiry).
+
+Unread holdings (hk 8580): a batch that left sell-board symbols out because the
+holdings read failed (``params.held``) says nothing about them, so they are not
+withdrawn as ``plan_absent``; their open drafts are counted as
+``kept_holdings_unread``.
 
 Withdrawals are remembered by who made them:
 
@@ -43,7 +49,11 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.level_plans.service import read_current_v2, read_row_kinds
+from app.services.level_plans.service import (
+    read_current_v2,
+    read_row_kinds,
+    read_sell_board_symbols,
+)
 from app.services.order_drafts import service as draft_service
 from app.services.order_drafts.store import StoredVersion
 from app.services.order_drafts.vocabulary import (
@@ -93,6 +103,8 @@ class Decision:
     #: Keys somebody else withdrew; never reopened.
     kept_withdrawn: tuple[str, ...]
     refused: tuple[Refusal, ...]
+    #: Open keys of symbols the batch skipped for unread holdings; left alone.
+    kept_holdings_unread: tuple[str, ...]
 
 
 def _group_key(market: str, symbol: str, side: str) -> str:
@@ -191,7 +203,9 @@ def _same_execution(latest: StoredVersion, new: NormalizedDraft) -> bool:
         return None if value is None else Decimal(value)
 
     return (
-        latest.session == new.session
+        latest.kind == new.kind
+        and latest.reduce_basis == new.reduce_basis
+        and latest.session == new.session
         and number(latest.limit_price) == new.limit_price
         and number(latest.quantity) == new.quantity
         and latest.trigger == new.trigger
@@ -227,12 +241,14 @@ def decide(
     drafts: Sequence[StoredVersion],
     *,
     now: datetime,
+    skipped: frozenset[str] = frozenset(),
 ) -> Decision:
     """Pure rule: what to save and withdraw for one market (table above).
 
     ``plans`` are the v2 rows of the market's latest batch, ``row_kinds`` maps a
-    plan id to its ``inputs.scoring_row_kind`` and ``drafts`` is the latest
-    version of every stored draft of the market.
+    plan id to its ``inputs.scoring_row_kind``, ``drafts`` is the latest version
+    of every stored draft of the market and ``skipped`` names the symbols the
+    batch left out because holdings were unread.
     """
     latest = {draft.draft_key: draft for draft in drafts}
     by_symbol = {plan["symbol"]: plan for plan in plans}
@@ -278,20 +294,24 @@ def decide(
             saves.append(command)
 
     wanted = _candidate_keys(market, plans, now=now)
-    withdrawals = [
-        Withdrawal(
-            draft.draft_key,
-            draft.symbol,
-            _withdraw_reason(by_symbol.get(draft.symbol), draft.side, now=now),
-        )
-        for draft in drafts
-        if draft.source == SOURCE
-        and draft.open
-        and draft.market == market
-        and draft.draft_key not in wanted
-        and draft.draft_key
-        == _draft_key(market, draft.symbol, draft.side, draft.account_mode)
-    ]
+    withdrawals: list[Withdrawal] = []
+    kept_holdings_unread: list[str] = []
+    for draft in drafts:
+        if not (
+            draft.source == SOURCE
+            and draft.open
+            and draft.market == market
+            and draft.draft_key not in wanted
+            and draft.draft_key
+            == _draft_key(market, draft.symbol, draft.side, draft.account_mode)
+        ):
+            continue
+        plan = by_symbol.get(draft.symbol)
+        if plan is None and draft.symbol in skipped:
+            kept_holdings_unread.append(draft.draft_key)
+            continue
+        reason = _withdraw_reason(plan, draft.side, now=now)
+        withdrawals.append(Withdrawal(draft.draft_key, draft.symbol, reason))
     return Decision(
         saves=tuple(saves),
         withdrawals=tuple(withdrawals),
@@ -299,7 +319,21 @@ def decide(
         foreign=tuple(foreign),
         kept_withdrawn=tuple(kept_withdrawn),
         refused=tuple(refused),
+        kept_holdings_unread=tuple(kept_holdings_unread),
     )
+
+
+async def _skipped_symbols(
+    db: AsyncSession, params: Mapping[str, Any]
+) -> frozenset[str]:
+    """Symbols the batch says it left out because holdings were unread."""
+    block = params.get("held") or {}
+    listed = block.get("skipped_symbols")
+    if listed is not None:
+        return frozenset(listed)
+    if not block.get("skipped_reason"):
+        return frozenset()
+    return await read_sell_board_symbols(db, params["scoring_run_id"])
 
 
 def _save_line(command: DraftCommand) -> dict[str, Any]:
@@ -338,6 +372,7 @@ async def generate_market(
         return {"batch_id": None, "reason": "no_batch"}
     plans = batch["plans"]
     row_kinds = await read_row_kinds(db, batch["batch_id"])
+    skipped = await _skipped_symbols(db, batch["params"])
     drafts = await _read_drafts(db, market, now=now)
     if commit:
         # Hold every key this run may write, then read again, so a withdrawal or
@@ -347,7 +382,7 @@ async def generate_market(
         for key in sorted(keys):
             await draft_service.lock_draft_key(db, key)
         drafts = await _read_drafts(db, market, now=now)
-    decision = decide(market, plans, row_kinds, drafts, now=now)
+    decision = decide(market, plans, row_kinds, drafts, now=now, skipped=skipped)
 
     saves: list[DraftCommand] = list(decision.saves)
     withdrawals: list[Withdrawal] = list(decision.withdrawals)
@@ -385,6 +420,7 @@ async def generate_market(
         "foreign": list(decision.foreign),
         "kept_withdrawn": list(decision.kept_withdrawn),
         "unchanged": len(decision.unchanged),
+        "kept_holdings_unread": len(decision.kept_holdings_unread),
     }
 
 
