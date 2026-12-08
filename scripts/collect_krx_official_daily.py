@@ -68,10 +68,15 @@ def _json_default(value: Any) -> str:
 async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str, int]:
     from app.services.daily_candles.repository import DailyCandlesRepository
 
-    outcome = await DailyCandlesRepository(session=session).reconcile_kr_with_official(
-        start=session_date, end=session_date
-    )
-    await session.commit()
+    repository = DailyCandlesRepository(session=session)
+    try:
+        outcome = await repository.reconcile_kr_with_official(
+            start=session_date, end=session_date
+        )
+        await session.commit()
+    except Exception:
+        logger.error("daily candle reconcile failed; official rows are already stored")
+        raise
     return {
         "corrected": outcome.corrected,
         "left_unverified": outcome.left_unverified,
