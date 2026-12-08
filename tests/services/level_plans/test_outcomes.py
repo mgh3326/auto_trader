@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.services.level_plans import outcomes
+from app.services.level_plans import continuity, outcomes
 from app.services.level_plans.outcomes import (
     COVERAGE_GAP,
     COVERAGE_UNPROVEN,
@@ -322,7 +322,7 @@ def test_kr_windows_match_the_stored_session_segments():
     ):
         required = {
             datetime.combine(day, opens, KST) + index * MINUTE
-            for opens, closes in outcomes._KR_WINDOWS[market]
+            for opens, closes in continuity._KR_WINDOWS[market]
             for index in range(
                 int(
                     (

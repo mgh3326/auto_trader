@@ -1,24 +1,19 @@
 """Read-only retrospective evaluation of level plans against observed minutes."""
 
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Collection, Iterable
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from functools import lru_cache
 from typing import Annotated, Literal, get_args
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, PlainSerializer, WithJsonSchema
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.level_plans.continuity import continuous_until
 from app.services.level_plans.vocabulary import live_batch_predicate
-from app.services.market_events.session_calendar import (
-    regular_session_bounds,
-    trading_session_status,
-)
 
 OutcomeMarket = Literal["kr", "kr_nxt", "us", "upbit"]
 Outcome = Literal[
@@ -35,8 +30,6 @@ Outcome = Literal[
 ]
 _ONE_MINUTE = timedelta(minutes=1)
 _UNOBSERVABLE = {"not_evaluated", "excluded_unreconciled_close", "no_minute_bars"}
-_KST = ZoneInfo("Asia/Seoul")
-_ET = ZoneInfo("America/New_York")
 
 #: An outcome the stored minutes cannot prove yet is ``pending`` with one of
 #: these reasons. It is never a miss: the collector may simply not have covered
@@ -44,17 +37,6 @@ _ET = ZoneInfo("America/New_York")
 COVERAGE_UNPROVEN = "collection_coverage_unproven"
 COVERAGE_GAP = "collection_gap"
 PROVISIONAL_REASONS = frozenset({COVERAGE_UNPROVEN, COVERAGE_GAP})
-
-#: Continuous-trading minute windows (KST, start inclusive, end exclusive) whose
-#: every minute start must be stored before KR coverage counts as continuous.
-#: Mirrors ``session_segment_of``; ``test_outcomes.py`` pins the two together.
-#: The KRX closing auction (15:20-15:30) has no continuous trading, so it is not
-#: required here.
-_KR_WINDOWS = {
-    "kr": ((time(9, 0), time(15, 20)),),
-    "kr_nxt": ((time(8, 0), time(8, 50)), (time(15, 40), time(20, 0))),
-}
-
 
 MAX_COHORT_PLANS = 300
 DEFAULT_PAGE_SIZE = 50
@@ -265,73 +247,6 @@ def evaluate(
         if lowest is None
         else (lowest - levels.entry) / levels.entry * 100,
     )
-
-
-@lru_cache(maxsize=256)
-def _expected_windows(
-    market: str, day: date
-) -> tuple[tuple[datetime, datetime], ...] | None:
-    """UTC continuous-trading windows of a local session date, or ``None`` if unknown."""
-    if market == "us":
-        status = trading_session_status("us", day)
-        if status == "closed":
-            return ()
-        bounds = regular_session_bounds("us", day) if status == "open" else None
-        return None if bounds is None else (bounds,)
-    status = trading_session_status("kr", day)
-    if status == "closed":
-        return ()
-    if status != "open":
-        return None
-    return tuple(
-        (
-            datetime.combine(day, opens, _KST).astimezone(UTC),
-            datetime.combine(day, closes, _KST).astimezone(UTC),
-        )
-        for opens, closes in _KR_WINDOWS[market]
-    )
-
-
-def session_windows(
-    market: OutcomeMarket, day: date
-) -> tuple[tuple[datetime, datetime], ...] | None:
-    """Continuous-trading windows (UTC) of a local session date, ``None`` if unknown."""
-    return _expected_windows(market, day)
-
-
-def continuous_until(
-    market: OutcomeMarket,
-    window_start: datetime,
-    end: datetime,
-    present: Collection[datetime],
-) -> datetime:
-    """First instant the stored minutes stop being continuous, or ``end``.
-
-    Without a per-run receipt for KR and US, continuity is proven by the rows
-    themselves: every minute of every continuous-trading window between
-    ``window_start`` and ``end`` needs a stored row (any volume). An absent minute
-    is a gap even when the provider merely omitted a no-trade minute, because
-    that cannot be told apart from a missed collection. A date the calendar
-    cannot classify is a gap as well.
-    """
-    if end <= window_start:
-        return end
-    zone = _ET if market == "us" else _KST
-    day = window_start.astimezone(zone).date()
-    last_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
-    while day <= last_day:
-        windows = _expected_windows(market, day)
-        if windows is None:
-            return max(window_start, datetime.combine(day, time.min, zone))
-        for opens, closes in windows:
-            minute = max(opens, window_start)
-            limit = min(closes, end)
-            while minute + _ONE_MINUTE <= limit:
-                if minute not in present:
-                    return minute
-                minute += _ONE_MINUTE
-        day += timedelta(days=1)
-    return end
 
 
 def _bucket(rank: int) -> RankBucket:
