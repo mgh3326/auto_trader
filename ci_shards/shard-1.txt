@@ -362,8 +362,8 @@ tests/services/order_drafts/test_generator_db.py
 tests/services/order_drafts/test_migration_shape.py
 tests/services/order_drafts/test_order_drafts_db.py
 tests/services/order_drafts/test_service.py
-tests/services/order_drafts/test_status.py
 tests/services/order_drafts/test_static_boundary.py
+tests/services/order_drafts/test_status.py
 tests/services/order_drafts/test_vocabulary.py
 tests/services/order_proposals/callback_inbox/test_exhausted_retry_bypass.py
 tests/services/order_proposals/callback_inbox/test_job_advisory_lock.py

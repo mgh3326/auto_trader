@@ -51,7 +51,7 @@ async def _prepare(connection) -> None:
     await connection.execute(
         text("DROP TABLE IF EXISTS research.kr_auction_minute_revisions")
     )
-    await connection.run_sync(_run, "20261126_hk6757_auction", "upgrade")
+    await connection.run_sync(_run, "20261126_hk6757_kr_auction_revisions", "upgrade")
     for table in (EVENTS, "review.order_drafts"):
         await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
     await connection.execute(
