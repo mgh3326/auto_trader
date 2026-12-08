@@ -24,14 +24,21 @@ before the settle time may be written after it, so a row without
 ``fetch_started_at`` never confirms. A confirmation changes no value, so the
 source precedence does not apply to it. This repository is the only writer of the
 revision tables.
+
+hk 8568: a stored KRX bar is reconciled to ``krx_official_daily`` once the
+official row of its session exists (``reconcile_kr_with_official``). It only
+updates a stored bar, never inserts one, and only ``open``/``high``/``low``/
+``close``; ``volume``, ``value`` and ``source`` stay as stored. Its revisions
+carry a ``krx-official-`` batch id.
 """
 
 from __future__ import annotations
 
 import enum
 import logging
-from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from typing import cast
 from uuid import uuid4
 
@@ -274,6 +281,56 @@ def _build_change_sql(
     )
 
 
+# hk 8568. The stored bar is KIS split-adjusted, the official row is the raw
+# exchange price. After-hours trading cannot move an open, and a bar re-adjusted
+# for a later corporate action has another one: equal opens are the condition.
+_KR_OFFICIAL_PLAN = replace(
+    _WRITE_PLANS[MarketKey.KR], precedence="t.open = CAST(:open AS numeric)"
+)
+_KR_OFFICIAL_KEPT = frozenset({"volume", "value", "source"})
+
+# Stored KRX bars that disagree with the official row of their session. A session
+# with no regular trade reports open/high/low as 0; only its close is compared.
+_KR_OFFICIAL_DIFF_SQL = """
+    SELECT c.time, c.symbol, c.open AS stored_open,
+           o.open_price, o.high_price, o.low_price, o.close_price
+    FROM public.krx_official_daily AS o
+    JOIN public.kr_candles_1d AS c
+      ON c.symbol = o.symbol AND c.venue = 'KRX'
+     AND CAST(c.time AT TIME ZONE 'Asia/Seoul' AS date) = o.session_date
+    WHERE o.session_date BETWEEN :start AND :end
+      AND c.time >= :time_floor AND c.time < :time_ceiling
+      AND o.close_price > 0
+      AND (
+          c.close <> o.close_price
+          OR (
+              o.open_price > 0 AND o.high_price > 0 AND o.low_price > 0
+              AND (c.open, c.high, c.low)
+                  IS DISTINCT FROM (o.open_price, o.high_price, o.low_price)
+          )
+      )
+    ORDER BY c.time, c.symbol
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class OfficialReconcileResult:
+    #: Stored bars given the official open/high/low/close.
+    corrected: int
+    #: Differing bars left alone: the official row has no regular-session prices,
+    #: or its open is not the stored open.
+    left_unverified: int
+
+
+def _can_take_official(
+    stored_open: Decimal, official: tuple[Decimal | None, ...]
+) -> bool:
+    return (
+        all(price is not None and price > 0 for price in official)
+        and stored_open == official[0]
+    )
+
+
 def _recent_time_floor(count: int, *, now: datetime) -> datetime:
     """Lower time bound for chunk exclusion on daily-candle reads.
 
@@ -448,6 +505,59 @@ class DailyCandlesRepository:
             )
             total += max(int(result.rowcount or 0), 0)
         return total
+
+    async def reconcile_kr_with_official(
+        self, *, start: date, end: date
+    ) -> OfficialReconcileResult:
+        """Give stored KRX bars of ``[start, end]`` their official OHLC (hk 8568).
+
+        Reads ``krx_official_daily`` and writes nothing for a session without an
+        official row. Each correction appends a ``change`` revision; a second run
+        finds nothing to correct. The caller commits.
+        """
+        result = await self._session.execute(
+            text(_KR_OFFICIAL_DIFF_SQL),
+            {
+                "start": start,
+                "end": end,
+                # Chunk exclusion only; the KST date join decides the session.
+                "time_floor": datetime.combine(start, time(), UTC) - timedelta(days=1),
+                "time_ceiling": datetime.combine(end, time(), UTC) + timedelta(days=2),
+            },
+        )
+        corrections: list[dict[str, object]] = []
+        left_unverified = 0
+        for row in result.mappings().all():
+            official = (
+                row["open_price"],
+                row["high_price"],
+                row["low_price"],
+                row["close_price"],
+            )
+            if not _can_take_official(row["stored_open"], official):
+                left_unverified += 1
+                continue
+            corrections.append(
+                {
+                    "time": row["time"],
+                    "symbol": row["symbol"],
+                    "venue": "KRX",
+                    **dict(
+                        zip(("open", "high", "low", "close"), official, strict=True)
+                    ),
+                    "batch_id": f"krx-official-{self._batch_id}",
+                    # Not a provider response: it never confirms a stored value.
+                    "fetch_started_at": None,
+                }
+            )
+        if corrections:
+            await self._session.execute(
+                _build_change_sql(_KR_OFFICIAL_PLAN, keep=_KR_OFFICIAL_KEPT),
+                corrections,
+            )
+        return OfficialReconcileResult(
+            corrected=len(corrections), left_unverified=left_unverified
+        )
 
     async def resolve_crypto_instrument_ids(
         self, *, symbols: list[str], partition: str
