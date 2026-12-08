@@ -3,19 +3,7 @@
 Nothing here reads a database, a broker or a quote: the caller passes the stored
 prices and the clock. Only the exchange calendar is consulted.
 
-Status of one open draft version — the first matching row wins:
-
-| condition | status | status_reason |
-|---|---|---|
-| the calendar cannot classify today for the draft's session | ``data_missing`` | ``calendar_unknown`` |
-| not a trading day, today's session has ended, or ``valid_until`` is at or before today's session start | ``price_wait`` | ``session_closed`` |
-| before today's open and the previous session cannot be classified | ``data_missing`` | ``calendar_unknown`` |
-| ``us_day`` inside its outer bounds (its hours are not stored) without a fresh ``US_DAY`` bar | ``data_missing`` | ``calendar_unknown`` |
-| no usable stored price (none, or its receipt time is unknown) | ``data_missing`` | ``no_price`` |
-| the stored price is older than its freshness rule | ``data_missing`` | ``price_stale`` |
-| the draft names no price to compare (a buy without ``limit_price``; a sell with neither ``limit_price`` nor ``stop_price``) | ``data_missing`` | ``no_limit_price`` |
-| buy: price <= ``limit_price``; sell: price >= ``limit_price`` or price <= ``stop_price`` | ``today_possible`` | ``price_within_limit`` |
-| otherwise | ``price_wait`` | ``price_outside_limit`` (+ ``distance_bp``) |
+The status decision table is the docstring of :func:`derive_status`.
 
 Freshness: while the draft's session is open, the newest closed 1m bar of that
 session, closed at most 15 minutes ago (``crypto_24h`` is always open). Before
@@ -210,7 +198,20 @@ def derive_status(
     daily: PriceEvidence | None,
     now: datetime,
 ) -> DraftStatus:
-    """The decision table in the module docstring."""
+    """Status of one open draft version — the first matching row wins:
+
+    | condition | status | status_reason |
+    |---|---|---|
+    | the calendar cannot classify today for the draft's session | ``data_missing`` | ``calendar_unknown`` |
+    | not a trading day, today's session has ended, or ``valid_until`` is at or before today's session start | ``price_wait`` | ``session_closed`` |
+    | before today's open and the previous session cannot be classified | ``data_missing`` | ``calendar_unknown`` |
+    | ``us_day`` inside its outer bounds (its hours are not stored) without a fresh ``US_DAY`` bar | ``data_missing`` | ``calendar_unknown`` |
+    | no usable stored price (none, or its receipt time is unknown) | ``data_missing`` | ``no_price`` |
+    | the stored price is older than its freshness rule | ``data_missing`` | ``price_stale`` |
+    | the draft names no price to compare (a buy without ``limit_price``; a sell with neither ``limit_price`` nor ``stop_price``) | ``data_missing`` | ``no_limit_price`` |
+    | buy: price <= ``limit_price``; sell: price >= ``limit_price`` or price <= ``stop_price`` | ``today_possible`` | ``price_within_limit`` |
+    | otherwise | ``price_wait`` | ``price_outside_limit`` (+ ``distance_bp``) |
+    """
     if state.phase == "unknown":
         return DraftStatus("data_missing", "calendar_unknown")
     if state.phase in ("not_trading_day", "ended") or (
