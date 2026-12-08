@@ -393,12 +393,17 @@ async def test_only_open_drafts_are_withdrawn_and_only_for_their_market(
 @pytest.fixture
 def batch(monkeypatch: pytest.MonkeyPatch) -> dict:
     """The latest batch the generator reads; tests replace ``plans``."""
-    current: dict[str, Any] = {"batch_id": 5, "plans": [plan()], "row_kinds": {}}
+    current: dict[str, Any] = {
+        "batch_id": 5,
+        "plans": [plan()],
+        "row_kinds": {},
+        "params": {},
+    }
 
     async def read_current_v2(_db, _market, **_kwargs):
         if current["plans"] is None:
             return None
-        return {"batch_id": current["batch_id"], "plans": current["plans"]}
+        return {key: current[key] for key in ("batch_id", "plans", "params")}
 
     async def read_row_kinds(_db, _batch_id):
         return current["row_kinds"]
@@ -480,6 +485,117 @@ async def test_a_changed_execution_field_writes_even_on_the_same_version(
     result = await _run()
 
     assert len(result["saves"]) == 2
+
+
+# ---- hk 8580: kind and reduce basis are part of "unchanged" -----------------
+
+
+@pytest.mark.asyncio
+async def test_a_changed_kind_on_the_same_version_writes_one_new_version(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    batch["row_kinds"] = {11: "new_entry"}
+    await _run()
+    batch["row_kinds"] = {11: "add_on"}
+
+    result = await _run()
+    after = _writes(fake)
+    again = await _run()
+
+    assert [line["kind"] for line in result["saves"]] == ["add_on"] * 2
+    for mode in ("kis_live", "toss_live"):
+        key = f"gen:kr:005930:buy:{mode}"
+        history = await draft_service.get_draft(None, key, now=NOW)
+        assert [(v.version, v.kind) for v in history] == [(1, "buy"), (2, "add_on")]
+        assert [e.kind for e in history[0].events] == ["superseded"]
+        assert history[1].open
+    assert again["saves"] == [] and _writes(fake) == after
+
+
+@pytest.mark.asyncio
+async def test_a_changed_reduce_basis_on_the_same_version_writes_one_new_version(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    row = reduce_plan()
+    batch["plans"] = [row]
+    await _run()
+    batch["plans"] = [{**row, "held": {**row["held"], "reason": "operator_reason"}}]
+
+    result = await _run()
+    after = _writes(fake)
+    again = await _run()
+
+    assert len(result["saves"]) == 2
+    for mode in ("kis_live", "toss_live"):
+        key = f"gen:kr:234567:sell:{mode}"
+        history = await draft_service.get_draft(None, key, now=NOW)
+        assert [(v.version, v.reduce_basis) for v in history] == [
+            (1, "swing_resistance"),
+            (2, "operator_reason"),
+        ]
+        assert [e.kind for e in history[0].events] == ["superseded"]
+        assert history[1].open
+    assert again["saves"] == [] and _writes(fake) == after
+
+
+# ---- hk 8580: symbols a batch skipped because holdings were unread ----------
+
+
+def _unread(symbols: list[str] | None) -> dict:
+    """``params`` of a scoring batch whose holdings read failed (hk 8024)."""
+    block: dict[str, Any] = {
+        "sell_symbols": 1,
+        "rows": 0,
+        "skipped_reason": "holdings_read_failed",
+    }
+    if symbols is not None:
+        block["skipped_symbols"] = symbols
+    return {"scoring_run_id": "22222222-2222-2222-2222-222222222222", "held": block}
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_symbol_keeps_its_drafts_and_an_absent_one_does_not(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    batch["plans"] = [reduce_plan(), plan()]
+    await _run()
+    batch["plans"], batch["params"] = [], _unread(["234567"])
+    before = _writes(fake)
+
+    result = await _run()
+
+    assert result["kept_holdings_unread"] == 2
+    assert [(w["symbol"], w["reason"]) for w in result["withdrawals"]] == [
+        ("005930", "plan_absent")
+    ] * 2
+    assert result["saves"] == []
+    assert _writes(fake) == (before[0], before[1] + 2)
+    for mode in ("kis_live", "toss_live"):
+        key = f"gen:kr:234567:sell:{mode}"
+        (kept,) = await draft_service.get_draft(None, key, now=NOW)
+        assert kept.open
+
+
+@pytest.mark.asyncio
+async def test_without_a_skipped_list_the_runs_sell_board_is_kept(
+    fake: FakeStore,
+    batch: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch["plans"] = [reduce_plan(), plan()]
+    await _run()
+    batch["plans"], batch["params"] = [], _unread(None)
+    read = AsyncMock(return_value=frozenset({"234567"}))
+    monkeypatch.setattr(generator, "read_sell_board_symbols", read)
+
+    result = await _run()
+
+    assert read.await_args.args[1] == "22222222-2222-2222-2222-222222222222"
+    assert result["kept_holdings_unread"] == 2
+    assert {w["symbol"] for w in result["withdrawals"]} == {"005930"}
 
 
 @pytest.mark.asyncio
