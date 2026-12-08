@@ -367,12 +367,24 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     운영자가 본 버전을 건너뛰었음을 남긴다. 최신이 아니거나 열려 있지 않은 버전은
     `draft_not_open`, 없는 키·버전은 `draft_not_found`, `reason`은 필수다(`invalid_note`).
     생성기는 계획이 그대로면 그 버전을 다시 열지 않고, 계획이 바뀌면 새 버전을 쓴다.
-  - **`touched_not_bought`/`touched_at`**(저장하지 않음, 목록의 모든 버전): 버전 수명
-    (`created_at` ~ `valid_until`·닫는 이벤트·현재 중 가장 이른 시각) 안에 온전히 든
-    초안 세션의 저장 1분봉이 지정가에 닿았으면(매수 low ≤, 매도 high ≥) true와 첫 봉 시작.
-    `chosen` 이벤트(hk 8544가 추가)가 있으면 false. 봉을 읽지 못하면 null. 🔴 봉이 닿은
-    것은 체결 증거가 아니다. 한계: KRX 15:30 단일가 봉은 `KRX_REGULAR` 라벨이 아니어서
-    세지 않는다.
+  - **`touched_not_bought`/`touched_at`/`touched_reason`**(저장하지 않음, 목록의 모든 버전):
+    버전 수명(`created_at` ~ `valid_until`·닫는 이벤트·현재 중 가장 이른 시각) 안에 온전히 든
+    초안 세션의 저장 1분봉이 지정가에 닿았으면(매수 low ≤, 매도 high ≥) true와 첫 봉 시작
+    (hk 8579). 닿은 봉이 없을 때 false는 **수명과 세션이 겹치는 모든 온전한 분이 저장돼
+    있을 때만**이다(`level_plans/continuity.py`의 연속성 규칙: 가격 조건 없이 거래량 0 행도
+    세고, `backfill`·`promote-` 배치는 제외). 아니면 null + `touched_at: null` + 닫힌
+    `touched_reason`: `no_stored_bars`(수명 안에 저장 분봉이 하나도 없음),
+    `coverage_gap`(일부만 있거나, 시간을 증명할 수 없거나, 봉 읽기가 실패),
+    `session_not_started`(수명 안에 초안 세션의 온전한 분이 아직 없음 — 개장 전, 장 종료 뒤
+    생성, 휴장, 1분 미만). true·false일 때 `touched_reason`은 null이다. 요구하는 분:
+    `krx_regular` 09:00–15:20(종가 단일가 제외), `nxt_pre`·`nxt_after`·`us_pre`·
+    `us_regular`·`us_post`는 각 세션 창, `crypto_24h`는 모든 분이다. `us_day`는 저장된
+    시간표가 없어 닿은 봉이 없으면 항상 null이다. 지정가 없는 초안은 닿을 수 없으므로 같은
+    증명이 있을 때만 false다. `chosen` 이벤트(hk 8544가 추가)가 있으면 봉과 무관하게
+    false다. 🔴 봉이 닿은 것은 체결 증거가 아니다. 한계: ① KRX 15:30 단일가 봉은
+    `KRX_REGULAR` 라벨이 아니어서 세지 않는다. ② 빠진 분은 공급자의 무체결 생략과 수집
+    누락을 구분할 수 없어 공백이다(얇은 종목은 null로 남는다). ③ 장이 열려 있는 동안에는
+    아직 수집되지 않은 최근 분 때문에 닿지 않은 open 초안이 null(`coverage_gap`)일 수 있다.
 
 ### 자동승인 가격 폴백 (#1067)
 `toss_live` preview 의 `current_price` 가 없거나 null/blank 일 때만 자동승인

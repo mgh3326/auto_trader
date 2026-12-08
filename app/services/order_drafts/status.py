@@ -19,17 +19,25 @@ lifetime reached its ``limit_price`` (buy: low <= limit; sell: high >= limit).
 The lifetime runs from ``created_at`` to the earliest of ``valid_until``, a
 closing event and now. A version with a submission event is never
 ``touched_not_bought``.
+
+Otherwise "not touched" is a claim only when every whole session minute of the
+lifetime is stored (:func:`touch_coverage_reason`); without that proof it is
+unknown. The continuity rule is ``level_plans.continuity``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_UP, Context, Decimal
 from typing import Final, Literal
 from zoneinfo import ZoneInfo
 
+from app.services.level_plans.continuity import (
+    first_missing_minute,
+    session_windows,
+)
 from app.services.market_events.session_calendar import (
     Market,
     regular_session_bounds,
@@ -45,6 +53,12 @@ STATUS_REASONS: Final[tuple[str, ...]] = (
     "price_stale",
     "calendar_unknown",
     "no_limit_price",
+)
+#: Why ``touched_not_bought`` is unknown.
+TOUCH_REASONS: Final[tuple[str, ...]] = (
+    "no_stored_bars",
+    "coverage_gap",
+    "session_not_started",
 )
 FRESH_FOR: Final = timedelta(minutes=15)
 ONE_MINUTE: Final = timedelta(minutes=1)
@@ -285,3 +299,71 @@ def first_touch(
         and (bar.low <= limit_price if side == "buy" else bar.high >= limit_price)
     ]
     return min(touched, default=None)
+
+
+def _required_minutes(
+    session: str, start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]] | None:
+    """Parts of ``[start, end)`` in which every minute must be stored.
+
+    ``None`` when the hours cannot be established: ``us_day`` (not stored) or a
+    date the calendar cannot classify.
+    """
+    if session == "crypto_24h":
+        return [(start, end)]
+    if session in _KR_SESSIONS:
+        market, zone = "kr", KST
+    elif session in _US_SESSIONS:
+        market, zone = "us", ET
+    else:
+        return None
+    required: list[tuple[datetime, datetime]] = []
+    day = start.astimezone(zone).date()
+    while day <= end.astimezone(zone).date():
+        status = trading_session_status(market, day)
+        if status != "closed":
+            if status != "open":
+                return None
+            if session == "krx_regular":
+                # Continuous trading only: the closing auction has no minutes.
+                windows = session_windows("kr", day)
+            else:
+                window = _window(session, day)
+                windows = None if window is None else (window,)
+            if windows is None:
+                return None
+            for opens, closes in windows:
+                first, last = max(opens, start), min(closes, end)
+                if first + ONE_MINUTE <= last:
+                    required.append((first, last))
+        day += timedelta(days=1)
+    return required
+
+
+def touch_coverage_reason(
+    session: str,
+    stored: Collection[datetime],
+    *,
+    start: datetime,
+    end: datetime,
+) -> str | None:
+    """``None`` when ``stored`` minute starts prove the lifetime ``[start, end]``.
+
+    Otherwise one of :data:`TOUCH_REASONS`. ``session_not_started``: no whole
+    minute of the draft's session lies in the lifetime, so nothing was observed.
+    """
+    first = start.replace(second=0, microsecond=0)
+    if first < start:
+        first += ONE_MINUTE
+    if first + ONE_MINUTE > end:
+        return "session_not_started"
+    unproven = "coverage_gap" if stored else "no_stored_bars"
+    required = _required_minutes(session, first, end)
+    if required is None:
+        return unproven
+    if not required:
+        return "session_not_started"
+    for opens, closes in required:
+        if first_missing_minute(opens, closes, stored) is not None:
+            return unproven
+    return None
