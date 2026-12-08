@@ -1,0 +1,432 @@
+"""hk 8546 — fill the order draft box from the latest level plans (D4a).
+
+The newest level-plan batch of a market is read in the v2 shape and written to
+the draft box through the draft service only, so this keeps the hk 8543
+contract: no order, order proposal, reservation, E1 intent or ledger row.
+
+Decision table (:func:`decide`), one plan row per symbol of the batch:
+
+| plan row | draft |
+|---|---|
+| ``state=active``, ``side=buy``, ``account_type=live`` | one per live account mode that allows the market (kr, kr_nxt, us: ``kis_live`` and ``toss_live``; upbit: ``upbit_live``). Kind ``add_on`` when the plan's ``inputs.scoring_row_kind`` is ``add_on`` or its ``scoring_board`` is ``sell`` (a held symbol), else ``buy``. ``limit_price`` = ``order_price.lower_bound``; trigger, quantity, session from the plan; target and stop = sell target and stop; ``valid_until`` = plan expiry |
+| ``state=active``, ``side=reduce``, live | the same fan-out, kind ``reduce``, side ``sell``; ``limit_price`` = ``sell_target_price``; trigger, stop, quantity from the plan; ``reduce_basis`` = ``held.reason``, else ``held.take_profit.price_basis`` (``swing_resistance`` or ``recent_range_target``; an active reduce row stores no reason); with neither, no draft and ``reduce_basis_unknown`` is reported |
+| ``state=watch``, not live (mock, demo, shadow), expired, or no row | no draft; an open generator draft of that key is withdrawn as ``plan_watch``, ``plan_mock_only``, ``plan_expired`` or ``plan_absent`` |
+
+Keys: ``draft_key`` = ``gen:<market>:<symbol>:<side>:<account_mode>`` and
+``group_key`` = ``gen:<market>:<symbol>:<side>``, where side is the draft side.
+
+Versioning: nothing is written while the latest version came from the same
+``plan_version`` and the fields the plan's execution gives it (session, limit,
+quantity, trigger, target, stop, expiry) are unchanged.
+
+Withdrawals are remembered by who made them:
+
+* a draft the generator withdrew (actor ``system:draft_generator``) is saved
+  again as a new version when its plan is back, even on the same
+  ``plan_version`` (a symbol can leave a batch and return unchanged);
+* a draft anybody else withdrew (the operator, dots) is never reopened, whatever
+  the plan does next.
+
+A key whose latest version is not ``source='generator'`` is never superseded or
+withdrawn. A refused save (or ``reduce_basis_unknown``) is reported for its
+symbol and leaves any earlier version of that key as it is.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any, Final
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.level_plans.service import read_current_v2, read_row_kinds
+from app.services.order_drafts import service as draft_service
+from app.services.order_drafts.store import StoredVersion
+from app.services.order_drafts.vocabulary import (
+    ACCOUNT_MARKETS,
+    DraftCommand,
+    NormalizedDraft,
+    OrderDraftRefused,
+    normalize,
+)
+
+GENERATOR_MARKETS: Final[tuple[str, ...]] = ("kr", "kr_nxt", "us", "upbit")
+LIVE_ACCOUNT_MODES: Final[tuple[str, ...]] = ("kis_live", "toss_live", "upbit_live")
+SOURCE: Final = "generator"
+ACTOR: Final = "system:draft_generator"
+WITHDRAW_REASONS: Final[tuple[str, ...]] = (
+    "plan_watch",
+    "plan_mock_only",
+    "plan_absent",
+    "plan_expired",
+)
+
+#: One generator run per market at a time, until its transaction ends.
+_MARKET_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 8546))")
+
+
+@dataclass(frozen=True, slots=True)
+class Withdrawal:
+    draft_key: str
+    symbol: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    draft_key: str
+    symbol: str
+    error: str
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    saves: tuple[DraftCommand, ...]
+    withdrawals: tuple[Withdrawal, ...]
+    unchanged: tuple[str, ...]
+    #: Keys held by a draft that is not the generator's; left alone.
+    foreign: tuple[str, ...]
+    #: Keys somebody else withdrew; never reopened.
+    kept_withdrawn: tuple[str, ...]
+    refused: tuple[Refusal, ...]
+
+
+def _group_key(market: str, symbol: str, side: str) -> str:
+    return f"gen:{market}:{symbol}:{side}"
+
+
+def _draft_key(market: str, symbol: str, side: str, account_mode: str) -> str:
+    return f"{_group_key(market, symbol, side)}:{account_mode}"
+
+
+def _account_modes(market: str) -> tuple[str, ...]:
+    return tuple(m for m in LIVE_ACCOUNT_MODES if market in ACCOUNT_MARKETS[m])
+
+
+def _draft_side(plan: Mapping[str, Any]) -> str:
+    return "sell" if plan["side"] == "reduce" else "buy"
+
+
+def _blocked_reason(plan: Mapping[str, Any], *, now: datetime) -> str | None:
+    """Why this plan row makes no draft, or ``None`` when it does."""
+    if plan["state"] != "active":
+        return "plan_watch"
+    if plan["account_type"] != "live" or plan["mock_only"]:
+        return "plan_mock_only"
+    expiry = plan["expiry"]
+    if expiry is not None and datetime.fromisoformat(expiry) <= now:
+        return "plan_expired"
+    return None
+
+
+def _withdraw_reason(
+    plan: Mapping[str, Any] | None, side: str, *, now: datetime
+) -> str:
+    if plan is None:
+        return "plan_absent"
+    blocked = _blocked_reason(plan, now=now)
+    if blocked in ("plan_watch", "plan_mock_only"):
+        return blocked
+    if _draft_side(plan) != side:
+        # The symbol has a plan, but none on this draft's side.
+        return "plan_absent"
+    return blocked or "plan_absent"
+
+
+def _command(
+    market: str,
+    plan: Mapping[str, Any],
+    account_mode: str,
+    *,
+    row_kind: str | None,
+) -> DraftCommand:
+    symbol = plan["symbol"]
+    side = _draft_side(plan)
+    common: dict[str, Any] = {
+        "draft_key": _draft_key(market, symbol, side, account_mode),
+        "group_key": _group_key(market, symbol, side),
+        "account_mode": account_mode,
+        "market": market,
+        "symbol": symbol,
+        "session": plan["session"],
+        "side": side,
+        "trigger": plan["trigger"],
+        "quantity": plan["quantity"],
+        "stop_price": plan["stop_price"],
+        "valid_until": plan["expiry"],
+        "source": SOURCE,
+        "source_ref": {
+            "scoring_run_id": plan["scoring_run_id"],
+            "batch_id": plan["batch_id"],
+            "plan_id": plan["plan_id"],
+            "plan_version": plan["plan_version"],
+            "rule_version": plan["rule_version"],
+        },
+        "created_by": ACTOR,
+    }
+    if side == "sell":
+        held = plan.get("held") or {}
+        basis = held.get("reason") or (held.get("take_profit") or {}).get("price_basis")
+        return DraftCommand(
+            kind="reduce",
+            limit_price=plan["sell_target_price"],
+            reduce_basis=basis,
+            **common,
+        )
+    add_on = row_kind == "add_on" or plan.get("scoring_board") == "sell"
+    return DraftCommand(
+        kind="add_on" if add_on else "buy",
+        limit_price=(plan.get("order_price") or {}).get("lower_bound"),
+        target_price=plan["sell_target_price"],
+        **common,
+    )
+
+
+def _same_execution(latest: StoredVersion, new: NormalizedDraft) -> bool:
+    def number(value: str | None) -> Decimal | None:
+        return None if value is None else Decimal(value)
+
+    return (
+        latest.session == new.session
+        and number(latest.limit_price) == new.limit_price
+        and number(latest.quantity) == new.quantity
+        and latest.trigger == new.trigger
+        and number(latest.target_price) == new.target_price
+        and number(latest.stop_price) == new.stop_price
+        and datetime.fromisoformat(latest.valid_until) == new.valid_until
+    )
+
+
+def _withdrawn_by_generator(draft: StoredVersion) -> bool:
+    return any(e.kind == "withdrawn" and e.actor == ACTOR for e in draft.events)
+
+
+def _withdrawn_by_other(draft: StoredVersion) -> bool:
+    return any(e.kind == "withdrawn" and e.actor != ACTOR for e in draft.events)
+
+
+def _candidate_keys(
+    market: str, plans: Sequence[Mapping[str, Any]], *, now: datetime
+) -> set[str]:
+    return {
+        _draft_key(market, plan["symbol"], _draft_side(plan), mode)
+        for plan in plans
+        if _blocked_reason(plan, now=now) is None
+        for mode in _account_modes(market)
+    }
+
+
+def decide(
+    market: str,
+    plans: Sequence[Mapping[str, Any]],
+    row_kinds: Mapping[int, str],
+    drafts: Sequence[StoredVersion],
+    *,
+    now: datetime,
+) -> Decision:
+    """Pure rule: what to save and withdraw for one market (table above).
+
+    ``plans`` are the v2 rows of the market's latest batch, ``row_kinds`` maps a
+    plan id to its ``inputs.scoring_row_kind`` and ``drafts`` is the latest
+    version of every stored draft of the market.
+    """
+    latest = {draft.draft_key: draft for draft in drafts}
+    by_symbol = {plan["symbol"]: plan for plan in plans}
+    saves: list[DraftCommand] = []
+    unchanged: list[str] = []
+    foreign: list[str] = []
+    kept_withdrawn: list[str] = []
+    refused: list[Refusal] = []
+
+    for plan in sorted(plans, key=lambda row: row["symbol"]):
+        if _blocked_reason(plan, now=now) is not None:
+            continue
+        for mode in _account_modes(market):
+            command = _command(
+                market, plan, mode, row_kind=row_kinds.get(plan["plan_id"])
+            )
+            existing = latest.get(command.draft_key)
+            if existing is not None and existing.source != SOURCE:
+                foreign.append(command.draft_key)
+                continue
+            if existing is not None and _withdrawn_by_other(existing):
+                kept_withdrawn.append(command.draft_key)
+                continue
+            if command.kind == "reduce" and not command.reduce_basis:
+                refused.append(
+                    Refusal(command.draft_key, plan["symbol"], "reduce_basis_unknown")
+                )
+                continue
+            try:
+                new = normalize(command, now=now)
+            except OrderDraftRefused as exc:
+                refused.append(Refusal(command.draft_key, plan["symbol"], exc.code))
+                continue
+            if (
+                existing is not None
+                and not _withdrawn_by_generator(existing)
+                and (existing.source_ref or {}).get("plan_version")
+                == plan["plan_version"]
+                and _same_execution(existing, new)
+            ):
+                unchanged.append(command.draft_key)
+                continue
+            saves.append(command)
+
+    wanted = _candidate_keys(market, plans, now=now)
+    withdrawals = [
+        Withdrawal(
+            draft.draft_key,
+            draft.symbol,
+            _withdraw_reason(by_symbol.get(draft.symbol), draft.side, now=now),
+        )
+        for draft in drafts
+        if draft.source == SOURCE
+        and draft.open
+        and draft.market == market
+        and draft.draft_key not in wanted
+        and draft.draft_key
+        == _draft_key(market, draft.symbol, draft.side, draft.account_mode)
+    ]
+    return Decision(
+        saves=tuple(saves),
+        withdrawals=tuple(withdrawals),
+        unchanged=tuple(unchanged),
+        foreign=tuple(foreign),
+        kept_withdrawn=tuple(kept_withdrawn),
+        refused=tuple(refused),
+    )
+
+
+def _save_line(command: DraftCommand) -> dict[str, Any]:
+    return {
+        "draft_key": command.draft_key,
+        "symbol": command.symbol,
+        "kind": command.kind,
+        "account_mode": command.account_mode,
+        "limit_price": command.limit_price,
+        "quantity": command.quantity,
+        "valid_until": command.valid_until,
+        "plan_version": (command.source_ref or {}).get("plan_version"),
+    }
+
+
+async def _read_drafts(
+    db: AsyncSession, market: str, *, now: datetime
+) -> list[StoredVersion]:
+    groups = await draft_service.list_drafts(db, market=market, now=now)
+    return [draft for group in groups for draft in group.drafts]
+
+
+async def generate_market(
+    db: AsyncSession, market: str, *, now: datetime, commit: bool
+) -> dict[str, Any]:
+    """Plan (and with ``commit`` apply) one market. The caller owns the transaction."""
+    if market not in GENERATOR_MARKETS:
+        raise ValueError(f"unknown generator market {market!r}")
+    if commit:
+        await db.execute(
+            _MARKET_LOCK, {"key": f"review.order_drafts:generator:{market}"}
+        )
+    batch = await read_current_v2(db, market)
+    if batch is None:
+        # No batch at all says nothing about any symbol: nothing is withdrawn.
+        return {"batch_id": None, "reason": "no_batch"}
+    plans = batch["plans"]
+    row_kinds = await read_row_kinds(db, batch["batch_id"])
+    drafts = await _read_drafts(db, market, now=now)
+    if commit:
+        # Hold every key this run may write, then read again, so a withdrawal or
+        # a save made by somebody else meanwhile is seen before we write.
+        keys = _candidate_keys(market, plans, now=now)
+        keys.update(draft.draft_key for draft in drafts if draft.source == SOURCE)
+        for key in sorted(keys):
+            await draft_service.lock_draft_key(db, key)
+        drafts = await _read_drafts(db, market, now=now)
+    decision = decide(market, plans, row_kinds, drafts, now=now)
+
+    saves: list[DraftCommand] = list(decision.saves)
+    withdrawals: list[Withdrawal] = list(decision.withdrawals)
+    refused: list[Refusal] = list(decision.refused)
+    if commit:
+        saves, withdrawals = [], []
+        for command in decision.saves:
+            try:
+                await draft_service.save_draft(db, command, now=now)
+            except OrderDraftRefused as exc:
+                refused.append(Refusal(command.draft_key, command.symbol, exc.code))
+            else:
+                saves.append(command)
+        for item in decision.withdrawals:
+            try:
+                await draft_service.withdraw_draft(
+                    db, item.draft_key, actor=ACTOR, reason=item.reason, now=now
+                )
+            except OrderDraftRefused as exc:
+                refused.append(Refusal(item.draft_key, item.symbol, exc.code))
+            else:
+                withdrawals.append(item)
+
+    return {
+        "batch_id": batch["batch_id"],
+        "saves": [_save_line(command) for command in saves],
+        "withdrawals": [
+            {"draft_key": w.draft_key, "symbol": w.symbol, "reason": w.reason}
+            for w in withdrawals
+        ],
+        "refused": [
+            {"symbol": r.symbol, "draft_key": r.draft_key, "error": r.error}
+            for r in refused
+        ],
+        "foreign": list(decision.foreign),
+        "kept_withdrawn": list(decision.kept_withdrawn),
+        "unchanged": len(decision.unchanged),
+    }
+
+
+async def generate(
+    session_factory: Callable[[], Any],
+    markets: Sequence[str],
+    *,
+    commit: bool,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Run each market in its own transaction; one failure leaves the others."""
+    now = now or datetime.now(UTC)
+    reports: dict[str, Any] = {}
+    failures: dict[str, str] = {}
+    for market in markets:
+        try:
+            async with session_factory() as db, db.begin():
+                if not commit:
+                    await db.execute(text("SET TRANSACTION READ ONLY"))
+                result = await generate_market(db, market, now=now, commit=commit)
+        except Exception as exc:  # noqa: BLE001 - class name only, never hidden
+            failures[market] = type(exc).__name__
+        else:
+            # Only after the commit: a rolled-back market reports no writes.
+            reports[market] = result
+    return {
+        "mode": "commit" if commit else "dry_run",
+        "markets": reports,
+        "failures": failures,
+    }
+
+
+__all__ = [
+    "ACTOR",
+    "GENERATOR_MARKETS",
+    "LIVE_ACCOUNT_MODES",
+    "SOURCE",
+    "WITHDRAW_REASONS",
+    "Decision",
+    "Refusal",
+    "Withdrawal",
+    "decide",
+    "generate",
+    "generate_market",
+]

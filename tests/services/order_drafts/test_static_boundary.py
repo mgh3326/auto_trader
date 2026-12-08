@@ -1,6 +1,7 @@
 """hk 8543 acceptance 2 — the draft box imports no order, broker or ledger path.
 
-Walks local AST imports starting at the draft package, router and MCP tool.
+Walks local AST imports starting at the draft package, router and MCP tool, and
+(hk 8546) at the draft generator, which may also read stored level plans.
 """
 
 from __future__ import annotations
@@ -17,6 +18,18 @@ ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "app/services/order_drafts"
 ROUTER = ROOT / "app/routers/order_drafts.py"
 REGISTRATION = ROOT / "app/mcp_server/tooling/order_drafts_registration.py"
+GENERATOR = ROOT / "app/services/order_draft_generator.py"
+GENERATOR_CLI = ROOT / "scripts/generate_order_drafts.py"
+
+#: The only level-plan module the draft box itself may reach.
+PURE_PLAN_MODULES = frozenset({"app.services.level_plans.vocabulary"})
+#: The generator also reads stored plans: the v2 read and the pure rules under it.
+GENERATOR_PLAN_MODULES = PURE_PLAN_MODULES | {
+    "app.services.level_plans.service",
+    "app.services.level_plans.v2",
+    "app.services.level_plans.trigger_rules",
+    "app.services.level_plans.rules",
+}
 
 FORBIDDEN = (
     "app.services.brokers",
@@ -75,9 +88,10 @@ def _imports(path: Path) -> set[str]:
     return names
 
 
-def _forbidden(name: str) -> bool:
-    # The level-plan package initializer is inert and vocabulary is pure.
-    if name == "app.services.level_plans.vocabulary":
+def _forbidden(name: str, plan_modules: frozenset[str] = PURE_PLAN_MODULES) -> bool:
+    # The level-plan package initializer is inert and the listed modules are pure
+    # or read-only.
+    if name in plan_modules:
         return False
     return (
         name.startswith(FORBIDDEN)
@@ -96,11 +110,13 @@ def _module_path(name: str) -> Path | None:
     return None
 
 
-def test_draft_import_closure_reaches_no_broker_or_order_module() -> None:
+def _closure(
+    paths: tuple[Path, ...], plan_modules: frozenset[str]
+) -> tuple[list[str], set[str]]:
     seen: set[str] = set()
     pending = [
         ".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__")
-        for path in (*PACKAGE.rglob("*.py"), ROUTER, REGISTRATION)
+        for path in paths
     ]
     offenders: list[str] = []
     while pending:
@@ -116,18 +132,35 @@ def test_draft_import_closure_reaches_no_broker_or_order_module() -> None:
         parts = name.split(".")
         dependencies.update(".".join(parts[:i]) for i in range(1, len(parts)))
         for imported in sorted(dependencies):
-            if _forbidden(imported):
+            if _forbidden(imported, plan_modules):
                 offenders.append(f"{name} -> {imported}")
             else:
                 pending.append(imported)
+    return offenders, seen
+
+
+def test_draft_import_closure_reaches_no_broker_or_order_module() -> None:
+    offenders, seen = _closure(
+        (*PACKAGE.rglob("*.py"), ROUTER, REGISTRATION), PURE_PLAN_MODULES
+    )
     assert offenders == []
     # the closure really walked into the pure vocabularies it reuses
     assert "app.services.daily_plan.vocabulary" in seen
     assert "app.services.level_plans.vocabulary" in seen
 
 
+def test_generator_import_closure_reaches_no_broker_or_order_module() -> None:
+    offenders, seen = _closure((GENERATOR,), GENERATOR_PLAN_MODULES)
+    assert offenders == []
+    # the closure really walked the plan read and the draft writer
+    assert "app.services.level_plans.service" in seen
+    assert "app.services.level_plans.rules" in seen
+    assert "app.services.order_drafts.service" in seen
+
+
 def test_no_module_writes_or_reads_an_order_ledger_table() -> None:
-    for path in (*PACKAGE.glob("*.py"), ROUTER, REGISTRATION):
+    paths = (*PACKAGE.glob("*.py"), ROUTER, REGISTRATION, GENERATOR, GENERATOR_CLI)
+    for path in paths:
         text = path.read_text()
         for table in FORBIDDEN_TABLE_TEXT:
             assert table not in text, f"{path.name} names {table}"

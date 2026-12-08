@@ -45,6 +45,15 @@ def _check_draft_key(draft_key: object) -> str:
     return key
 
 
+async def lock_draft_key(db: AsyncSession, draft_key: str) -> None:
+    """Hold one ``draft_key`` until the transaction ends (hk 8546).
+
+    ``save_draft`` and ``withdraw_draft`` take the same lock; a caller that reads
+    a draft and then writes it holds it across the two.
+    """
+    await store.lock_key(db, _check_draft_key(draft_key))
+
+
 async def save_draft(
     db: AsyncSession,
     command: DraftCommand,
@@ -162,6 +171,7 @@ __all__ = [
     "StoredVersion",
     "get_draft",
     "list_drafts",
+    "lock_draft_key",
     "save_draft",
     "withdraw_draft",
 ]
