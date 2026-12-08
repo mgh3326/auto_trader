@@ -2,11 +2,14 @@
 
 Auth (gate, board token, operator email) is enforced in ``AuthMiddleware``
 before this router runs, so no database session exists for a refused request.
-Both routes read in a READ ONLY transaction; nothing here writes.
+Both routes read in a READ ONLY transaction; nothing here writes. The list also
+derives status, touch and cash on read from stored data (hk 8577): no broker
+call and no quote fetch.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -14,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.services.order_drafts import service
+from app.services.order_drafts import board, service
 from app.services.order_drafts.vocabulary import OrderDraftRefused
 
 router = APIRouter(prefix="/trading/api/order-drafts", tags=["order-drafts"])
@@ -45,6 +48,7 @@ async def list_order_drafts(
 ) -> dict[str, Any]:
     _no_store(response)
     await _read_only(db)
+    now = datetime.now(UTC)
     try:
         groups = await service.list_drafts(
             db,
@@ -52,10 +56,13 @@ async def list_order_drafts(
             market=market,
             account_mode=account_mode,
             group_key=group_key,
+            now=now,
         )
     except OrderDraftRefused as exc:
         raise _refused(exc) from exc
-    return {"success": True, "groups": [group.as_dict() for group in groups]}
+    everything_open = await service.list_drafts(db, open_only=True, now=now)
+    view = await board.board_view(db, groups, everything_open, now=now)
+    return {"success": True, **view}
 
 
 @router.get("/{draft_key}")

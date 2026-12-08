@@ -1,4 +1,4 @@
-"""hk 8543 — the three order draft MCP tools (DEFAULT only, gate off by default)."""
+"""hk 8543/8577 — the order draft MCP tools (DEFAULT only, gate off by default)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,12 @@ from tests.mcp_server._registration_recorder import RegistrationRecorder
 
 pytestmark = pytest.mark.unit
 
-TOOLS = {"order_draft_save", "order_draft_withdraw", "order_draft_list"}
+TOOLS = {
+    "order_draft_save",
+    "order_draft_withdraw",
+    "order_draft_list",
+    "order_draft_skip",
+}
 
 
 def _stored(**overrides) -> store.StoredVersion:
@@ -220,3 +225,49 @@ async def test_list_is_read_only_and_returns_groups(fake_session, monkeypatch):
     assert result["success"] is True
     assert result["groups"][0]["group_key"] == "g1"
     assert fake_session.statements == ["SET TRANSACTION READ ONLY"]
+
+
+@pytest.mark.asyncio
+async def test_skip_passes_version_actor_and_reason(fake_session, monkeypatch):
+    calls: list[dict[str, Any]] = []
+
+    async def skip_draft(db, draft_key, *, version, actor, reason):
+        calls.append(
+            {
+                "draft_key": draft_key,
+                "version": version,
+                "actor": actor,
+                "reason": reason,
+            }
+        )
+        return _stored(open=False)
+
+    monkeypatch.setattr(registration.service, "skip_draft", skip_draft)
+
+    result = await registration.order_draft_skip(
+        "draft-0001", version=1, actor="operator:robin", reason="too far"
+    )
+
+    assert result["success"] is True
+    assert calls == [
+        {
+            "draft_key": "draft-0001",
+            "version": 1,
+            "actor": "operator:robin",
+            "reason": "too far",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_skip_returns_a_closed_refusal_code(fake_session, monkeypatch):
+    async def skip_draft(db, draft_key, **kwargs):
+        raise OrderDraftRefused("draft_not_open", field="version")
+
+    monkeypatch.setattr(registration.service, "skip_draft", skip_draft)
+
+    result = await registration.order_draft_skip(
+        "draft-0001", version=1, actor="operator:robin", reason="too far"
+    )
+
+    assert result == {"success": False, "error": "draft_not_open", "field": "version"}

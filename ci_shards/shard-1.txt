@@ -355,11 +355,14 @@ tests/services/nhplug_mock/test_dispatch_state_machine.py
 tests/services/nhplug_mock/test_lease_host.py
 tests/services/nhplug_mock/test_nh_mock_operations.py
 tests/services/nhplug_mock/test_section7_dispatch_contract.py
+tests/services/order_drafts/test_board_db.py
+tests/services/order_drafts/test_cash.py
 tests/services/order_drafts/test_generator.py
 tests/services/order_drafts/test_generator_db.py
 tests/services/order_drafts/test_migration_shape.py
 tests/services/order_drafts/test_order_drafts_db.py
 tests/services/order_drafts/test_service.py
+tests/services/order_drafts/test_status.py
 tests/services/order_drafts/test_static_boundary.py
 tests/services/order_drafts/test_vocabulary.py
 tests/services/order_proposals/callback_inbox/test_exhausted_retry_bypass.py

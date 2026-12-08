@@ -17,7 +17,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.order_drafts.vocabulary import NormalizedDraft
+from app.services.order_drafts.vocabulary import (
+    CLOSING_EVENT_KINDS,
+    NormalizedDraft,
+)
 
 _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 8543))")
 
@@ -220,9 +223,9 @@ def _event_view(row: Mapping[str, Any]) -> StoredEvent:
 def is_open(
     valid_until: datetime, events: Sequence[StoredEvent], *, now: datetime
 ) -> bool:
-    """A draft is open while its latest version is live and not withdrawn."""
+    """A draft is open while its latest version is live and not closed."""
     return valid_until > now and not any(
-        event.kind in ("withdrawn", "superseded") for event in events
+        event.kind in CLOSING_EVENT_KINDS for event in events
     )
 
 
