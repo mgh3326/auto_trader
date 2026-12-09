@@ -29,6 +29,7 @@ def upgrade() -> None:
             status TEXT NOT NULL CHECK (status IN ('not_evaluable', 'no_signal', 'hit')),
             stage TEXT CHECK (stage IN ('surge', 'breakout')),
             reason TEXT,
+            baseline_exclusions JSONB NOT NULL CHECK (jsonb_typeof(baseline_exclusions) = 'array'),
             PRIMARY KEY (session_date, evaluated_minute, symbol, venue,
                          signal, definition_version),
             FOREIGN KEY (signal, definition_version)

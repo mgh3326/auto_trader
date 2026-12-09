@@ -301,6 +301,7 @@ async def test_old_events_stay_readable_after_a_definition_change(
         (None, ("hit", "breakout", None)),
         ("target", ("not_evaluable", None, "incomplete_session_coverage")),
         ("history", ("not_evaluable", None, "insufficient_history")),
+        ("legacy_ntx_labels", ("hit", "breakout", None)),
         ("promotion", ("not_evaluable", None, "insufficient_history")),
     ],
 )
@@ -333,9 +334,9 @@ async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected
             ('000001', true, 'STOCK', 'KOSPI'), ('000002', true, 'STOCK', 'KOSPI')
     """)
     )
-    cutoff = datetime(2090, 1, 5, 10, tzinfo=KST)
+    cutoff = datetime(2026, 11, 19, 16, 1, tzinfo=KST)
     days = [cutoff.date() - timedelta(days=n) for n in range(20, -1, -1)]
-    # Each venue has its own baseline. The historic 10:00 bars would suppress
+    # Each venue has its own baseline. The historic 16:01 bars would suppress
     # the KRX hit if the same-clock filter admitted the next minute.
     await db_session.execute(
         text("""
@@ -343,17 +344,20 @@ async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected
         SELECT '000001', venue, day,
                (day + bar_time) AT TIME ZONE 'Asia/Seoul',
                (day + bar_time + interval '1 minute') AT TIME ZONE 'Asia/Seoul',
-               CASE WHEN bar_time = time '10:00' THEN 10000
+               CASE WHEN bar_time = time '16:01' THEN 10000
                     WHEN day = :target THEN 90 ELSE baseline END,
-               CASE WHEN day = :target THEN 101 ELSE 100 END, 100, segment,
-               CASE WHEN day = :affected AND venue = 'KRX' AND bar_time = time '09:58'
+               CASE WHEN day = :target THEN 101 ELSE 100 END, 100,
+               CASE WHEN day = :target AND venue = 'NTX'
+                         AND CAST(:gap AS text) = 'legacy_ntx_labels'
+                    THEN 'NXT_POST' ELSE segment END,
+               CASE WHEN day = :affected AND venue = 'KRX' AND bar_time = time '15:59'
                          AND CAST(:gap AS text) = 'promotion'
                     THEN 'promote-test' ELSE 'collector-test' END
         FROM unnest(CAST(:days AS date[])) AS dates(day)
         CROSS JOIN (VALUES ('KRX', 'KRX_REGULAR', 50),
                            ('NTX', 'NXT_OVERLAP', 200)) AS venues(venue, segment, baseline)
-        CROSS JOIN (VALUES (time '09:58'), (time '09:59'), (time '10:00')) AS times(bar_time)
-        WHERE NOT (day = :affected AND venue = 'KRX' AND bar_time = time '09:58'
+        CROSS JOIN (VALUES (time '15:59'), (time '16:00'), (time '16:01')) AS times(bar_time)
+        WHERE NOT (day = :affected AND venue = 'KRX' AND bar_time = time '15:59'
                    AND COALESCE(CAST(:gap AS text), '') IN ('target', 'history'))
     """),
         {
@@ -373,13 +377,12 @@ async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected
             datetime.combine(day, cutoff.time(), tzinfo=KST) - timedelta(minutes=ago),
             day,
             venue,
-            segment,
         )
         for day in days
-        for venue, segment in (("KRX", "KRX_REGULAR"), ("NTX", "NXT_OVERLAP"))
+        for venue in ("KRX", "NTX")
         for ago in (1, 2)
     ]
-    times, expected_days, venues, segments = map(list, zip(*expected_keys, strict=True))
+    times, expected_days, venues = map(list, zip(*expected_keys, strict=True))
     rows = (
         await db_session.execute(
             statement,
@@ -392,12 +395,16 @@ async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected
                 "expected_times": times,
                 "expected_days": expected_days,
                 "expected_venues": venues,
-                "expected_segments": segments,
                 "excluded_batches": list(BACKFILL_BATCH_LIKE),
             },
         )
     ).all()
     outcomes = {(row.symbol, row.venue): volume_outcome(row) for row in rows}
+    if gap == "legacy_ntx_labels":
+        ntx = next(row for row in rows if row.symbol == "000001" and row.venue == "NTX")
+        assert ntx.complete
+        assert ntx.time_utc == cutoff - timedelta(minutes=1)
+        assert ntx.retrieved_at == cutoff
     assert outcomes == {
         ("000001", "KRX"): expected,
         ("000001", "NTX"): ("no_signal", None, None),

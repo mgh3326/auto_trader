@@ -102,22 +102,24 @@ def test_expected_ntx_minutes_use_csat_trading_windows():
     from app.services.kr_signals.intraday import expected_minutes
 
     day = date(2026, 11, 19)
-    columns = expected_minutes([day], datetime.combine(day, time(17), tzinfo=KST))
-    minutes = {
-        (minute.astimezone(KST).time(), segment)
-        for minute, venue, segment in zip(
-            columns["expected_times"],
-            columns["expected_venues"],
-            columns["expected_segments"],
-            strict=True,
-        )
-        if venue == "NTX"
-    }
-    assert {segment for _, segment in minutes} == {"NXT_OVERLAP", "NXT_POST"}
-    overlap = {clock for clock, segment in minutes if segment == "NXT_OVERLAP"}
-    post = {clock for clock, segment in minutes if segment == "NXT_POST"}
-    assert (min(overlap), max(overlap), len(overlap)) == (time(10), time(16, 19), 380)
-    assert (min(post), max(post), len(post)) == (time(16, 40), time(16, 59), 20)
+    columns = expected_minutes(
+        {"NTX": [day]}, datetime.combine(day, time(17), tzinfo=KST)
+    )
+    minutes = [minute.astimezone(KST).time() for minute in columns["expected_times"]]
+    assert minutes == [
+        time(hour, minute)
+        for hour, start, stop in [
+            (10, 0, 60),
+            (11, 0, 60),
+            (12, 0, 60),
+            (13, 0, 60),
+            (14, 0, 60),
+            (15, 0, 60),
+            (16, 0, 20),
+            (16, 40, 60),
+        ]
+        for minute in range(start, stop)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -131,7 +133,9 @@ def test_expected_krx_minutes_end_before_closing_auction(day_text, last_clock):
     from app.services.kr_signals.intraday import expected_minutes
 
     day = date.fromisoformat(day_text)
-    columns = expected_minutes([day], datetime.combine(day, time(17), tzinfo=KST))
+    columns = expected_minutes(
+        {"KRX": [day]}, datetime.combine(day, time(17), tzinfo=KST)
+    )
     minutes = [
         minute.astimezone(KST).time()
         for minute, venue in zip(
@@ -141,3 +145,38 @@ def test_expected_krx_minutes_end_before_closing_auction(day_text, last_clock):
     ]
     assert len(minutes) == 380
     assert max(minutes) == time.fromisoformat(last_clock)
+
+
+@pytest.mark.asyncio
+async def test_normal_open_replaces_delayed_historical_session(monkeypatch):
+    from datetime import date, timedelta
+    from unittest.mock import AsyncMock
+
+    from app.core.timezone import KST
+    from app.services.kr_signals import intraday
+    from app.services.market_events.session_calendar import trading_sessions_in_range
+
+    target = date(2026, 12, 8)
+    shifted = date(2026, 11, 19)
+    sessions = trading_sessions_in_range("kr", target - timedelta(days=60), target)
+    monkeypatch.setattr(intraday, "trading_sessions_in_range", lambda *_: sessions)
+    session = AsyncMock()
+    session.execute.return_value = [
+        SimpleNamespace(
+            time_utc=None,
+            retrieved_at=None,
+            symbol="005930",
+            venue=venue,
+        )
+        for venue in ("KRX", "NTX")
+    ]
+    rows = await intraday.plan_intraday(session, datetime(2026, 12, 8, 10, tzinfo=KST))
+    _, bindings = session.execute.call_args.args
+    assert shifted not in bindings["days"]
+    assert sessions[-22] in bindings["days"]
+    assert len(bindings["days"]) == 21
+    assert [row["baseline_exclusions"] for row in rows] == [
+        [{"date": "2026-11-19", "reason": "different_open_time"}],
+        [{"date": "2026-11-19", "reason": "different_open_time"}],
+    ]
+    assert all(row["reason"] == "missing_session_bar" for row in rows)

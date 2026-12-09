@@ -184,15 +184,17 @@ async def insert_provisional(
             WITH inserted AS (
                 INSERT INTO research.kr_signal_provisional (
                     session_date, evaluated_minute, symbol, venue, basis, signal,
-                    definition_version, bar_minute, first_received_at, status, stage, reason
+                    definition_version, bar_minute, first_received_at, status, stage, reason,
+                    baseline_exclusions
                 )
                 SELECT session_date, evaluated_minute, symbol, venue, basis, signal,
-                       definition_version, bar_minute, first_received_at, status, stage, reason
+                       definition_version, bar_minute, first_received_at, status, stage, reason,
+                       baseline_exclusions
                 FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS p(
                     session_date date, evaluated_minute timestamptz, symbol text,
                     venue text, basis text, signal text, definition_version text,
                     bar_minute timestamptz, first_received_at timestamptz,
-                    status text, stage text, reason text
+                    status text, stage text, reason text, baseline_exclusions jsonb
                 )
                 ON CONFLICT DO NOTHING
                 RETURNING 1

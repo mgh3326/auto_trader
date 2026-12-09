@@ -28,9 +28,8 @@ _MINUTES = text("""
         FROM unnest(
             CAST(:expected_times AS timestamptz[]),
             CAST(:expected_days AS date[]),
-            CAST(:expected_venues AS text[]),
-            CAST(:expected_segments AS text[])
-        ) AS m(minute, day, venue, segment)
+            CAST(:expected_venues AS text[])
+        ) AS m(minute, day, venue)
     ), coverage AS (
         SELECT day, venue, count(*) AS expected_count
         FROM expected GROUP BY day, venue
@@ -42,7 +41,7 @@ _MINUTES = text("""
                close
         FROM research.kr_candles_1m b
         JOIN expected e ON e.minute = b.time_utc AND e.day = b.session_date_kst
-            AND e.venue = b.venue AND e.segment = b.session_segment
+            AND e.venue = b.venue
         JOIN coverage c ON c.day = e.day AND c.venue = e.venue
         WHERE b.session_date_kst = ANY(:days)
           AND b.time_utc >= :start AND b.time_utc < :cutoff
@@ -71,41 +70,68 @@ _MINUTES = text("""
 """)
 
 
-def expected_minutes(days: list[date], cutoff: datetime) -> dict[str, list]:
-    """Exact expected minute keys using the collector's session calendar."""
+def _trading_minutes(venue: str, day: date) -> set[datetime]:
     from app.services.research_candles.session_coverage import (
         expected_minutes_by_segment,
     )
 
+    return {
+        minute
+        for segment, minutes in expected_minutes_by_segment("kr", venue, day).items()
+        if segment != KRX_AFTER
+        for minute in minutes
+    }
+
+
+def comparison_days(
+    sessions: list[date],
+    venue: str,
+    lookback: int,
+) -> tuple[list[date], list[dict[str, str]]]:
+    """Pick sessions by calendar only. A missing stored bar cannot extend the lookback."""
+    target = sessions[-1]
+    selected = [target]
+    excluded = []
+    target_minutes = _trading_minutes(venue, target)
+    if not target_minutes:
+        return selected, excluded
+    target_open = min(target_minutes).astimezone(KST).time()
+    for day in reversed(sessions[:-1]):
+        minutes = _trading_minutes(venue, day)
+        if not minutes:
+            excluded.append({"date": day.isoformat(), "reason": "calendar_unknown"})
+            break
+        if min(minutes).astimezone(KST).time() != target_open:
+            excluded.append({"date": day.isoformat(), "reason": "different_open_time"})
+        else:
+            selected.append(day)
+            if len(selected) == lookback + 1:
+                break
+    return selected, excluded
+
+
+def expected_minutes(
+    days_by_venue: dict[str, list[date]], cutoff: datetime
+) -> dict[str, list]:
+    """Exact minute keys from the exchange calendar, independent of stored labels."""
     columns: dict[str, list] = {
         "expected_times": [],
         "expected_days": [],
         "expected_venues": [],
-        "expected_segments": [],
     }
-    for day in days:
-        clock_cutoff = datetime.combine(day, cutoff.time(), tzinfo=KST)
-        krx_window = krx_equity_window(day, KRX_REGULAR)
-        # KRX continuous trading stops ten minutes before the date-specific
-        # close. The closing auction print belongs to the settled daily path.
-        krx_cutoff = (
-            min(clock_cutoff, krx_window[1] - timedelta(minutes=10))
-            if krx_window is not None
-            else clock_cutoff
-        )
-        for venue in KR_VENUES:
-            venue_cutoff = krx_cutoff if venue == "KRX" else clock_cutoff
-            for segment, minutes in expected_minutes_by_segment(
-                "kr", venue, day
-            ).items():
-                if segment == KRX_AFTER:
-                    continue
-                for minute in sorted(minutes):
-                    if minute < venue_cutoff:
-                        columns["expected_times"].append(minute)
-                        columns["expected_days"].append(day)
-                        columns["expected_venues"].append(venue)
-                        columns["expected_segments"].append(segment)
+    for venue, days in days_by_venue.items():
+        for day in days:
+            clock_cutoff = datetime.combine(day, cutoff.time(), tzinfo=KST)
+            # Only continuous trading, ending ten minutes before the KRX close.
+            window = krx_equity_window(day, KRX_REGULAR) if venue == "KRX" else None
+            if window is not None:
+                clock_cutoff = min(clock_cutoff, window[1] - timedelta(minutes=10))
+            for minute in sorted(_trading_minutes(venue, day)):
+                if minute >= clock_cutoff:
+                    break
+                columns["expected_times"].append(minute)
+                columns["expected_days"].append(day)
+                columns["expected_venues"].append(venue)
     return columns
 
 
@@ -140,7 +166,19 @@ async def plan_intraday(session: AsyncSession, observed_at: datetime) -> list[di
         raise SignalsRefused("not_a_session")
     if len(days) <= _LOOKBACK:
         raise SignalsRefused("calendar_unknown")
-    days = days[-(_LOOKBACK + 1) :]
+    selected_days = {}
+    exclusions = {}
+    for venue in KR_VENUES:
+        selected_days[venue], exclusions[venue] = comparison_days(
+            days, venue, _LOOKBACK
+        )
+    days = sorted(
+        {
+            session_day
+            for selection in selected_days.values()
+            for session_day in selection
+        }
+    )
     rows = await session.execute(
         _MINUTES,
         {
@@ -150,7 +188,7 @@ async def plan_intraday(session: AsyncSession, observed_at: datetime) -> list[di
             "cutoff": cutoff,
             "observed_at": observed_at,
             "excluded_batches": list(BACKFILL_BATCH_LIKE),
-            **expected_minutes(days, cutoff),
+            **expected_minutes(selected_days, cutoff),
         },
     )
     results = []
@@ -170,6 +208,7 @@ async def plan_intraday(session: AsyncSession, observed_at: datetime) -> list[di
                 "status": status,
                 "stage": stage,
                 "reason": reason,
+                "baseline_exclusions": exclusions[row.venue],
             }
         )
     return results
