@@ -13,9 +13,7 @@ class Crossover:
     sells: int
 
 
-def crossover(
-    bars: pd.DataFrame, fast: int, slow: int, fee: float
-) -> Crossover:
+def crossover(bars: pd.DataFrame, fast: int, slow: int, fee: float) -> Crossover:
     """Trade at the next bar's open, mark at close and charge each executed side.
 
     Open and close must use the same adjustment basis. Start flat and require
