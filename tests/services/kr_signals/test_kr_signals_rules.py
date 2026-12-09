@@ -222,6 +222,7 @@ def test_every_undeterminable_reason_is_in_the_closed_list() -> None:
         "insufficient_history",
         "missing_session_bar",
         "unsettled_bar",
+        "official_close_conflict",
         "invalid_bar",
         "halted_suspect",
         "trading_suspended",
