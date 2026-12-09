@@ -44,7 +44,7 @@ def daily(prices: Path, reference: Path) -> None:
         fee = percentage(row["fee"])
         adjusted = prices / f"{ticker}-dividends.csv"
         raw = prices / f"{ticker}-splits.csv"
-        selected = adjusted if adjusted.exists() else prices / f"{ticker}.csv"
+        selected = prices / "BTC.csv" if ticker == "BTC" else adjusted
         frame = bars(selected).loc[start:end]
         run = crossover(frame, fast, slow, fee)
         close_fill = crossover(frame.assign(open=frame.close), fast, slow, fee)
@@ -53,6 +53,19 @@ def daily(prices: Path, reference: Path) -> None:
             if raw.exists()
             else None
         )
+        alternative = prices / f"{ticker}.csv"
+        alternative_cagr = None
+        alternative_close_cagr = None
+        if alternative.exists() and alternative != selected:
+            alt = bars(alternative).loc[start:end]
+            # The older Samsung segment contains a split discontinuity.
+            # Compare providers on the primary feed's dates.
+            if ticker == "005930":
+                alt = alt.loc[frame.index[0] :]
+            alternative_cagr = metrics(crossover(alt, fast, slow, fee).nav)[1]
+            alternative_close_cagr = metrics(
+                crossover(alt.assign(open=alt.close), fast, slow, fee).nav
+            )[1]
         print(
             json.dumps(
                 {
@@ -65,6 +78,8 @@ def daily(prices: Path, reference: Path) -> None:
                     "replay": metrics(run.nav),
                     "buys": run.buys,
                     "sells": run.sells,
+                    "alternate_source_cagr": alternative_cagr,
+                    "alternate_source_next_close_cagr": alternative_close_cagr,
                     "next_close_cagr": metrics(close_fill.nav)[1],
                     "split_only_cagr": metrics(split_only.nav)[1]
                     if split_only
@@ -94,8 +109,13 @@ def monthly(prices: Path, reference: Path, output: Path) -> None:
         | {t for tickers, _ in MACRO_STRATEGIES.values() for t in tickers}
     )
     frame = pd.concat(
-        {t: bars(prices / f"{t}-dividends.csv").close for t in tickers}, axis=1
-    ).sort_index()
+        {t: bars(prices / f"{t}-dividends.csv").close for t in tickers},
+        axis=1,
+        sort=True,
+    )
+    fx = pd.read_csv(
+        prices / "USDKRW.csv", index_col="observation_date", parse_dates=True
+    )["DEXKOUS"].dropna()
     macro = pd.read_csv(prices / "UNRATE.csv", parse_dates=["signal"])
     unemployment = {
         r.signal: Unemployment(r.last, r.mean13, r.lag12)
@@ -111,13 +131,27 @@ def monthly(prices: Path, reference: Path, output: Path) -> None:
     for slug in (*STRATEGIES, *MACRO_STRATEGIES):
         start, end = periods[slug]
         nav, audit = replay(frame, slug, start, end, unemployment)
-        end_nav = nav.groupby(nav.index.to_period("M")).last()
+        fx_at_close = fx.reindex(
+            nav.index, method="ffill", tolerance=pd.Timedelta(days=5)
+        )
+        if fx_at_close.isna().any():
+            raise ValueError(f"incomplete exchange rates for {slug}")
+        values = pd.DataFrame(
+            {
+                "usd": nav,
+                "replica": nav * (fx_at_close / fx_at_close.iloc[0]),
+                "fx": fx_at_close / fx_at_close.iloc[0],
+            }
+        )
+        end_nav = values.groupby(nav.index.to_period("M")).last()
         returns = end_nav / end_nav.shift(fill_value=1.0) - 1
         url = f"https://www.quantus.kr/strategies/{slug}/report"
         quantus = read_heatmap(reports[url])
-        joined = pd.concat([returns.rename("replica"), quantus], axis=1).loc[
-            start.to_period("M") : end.to_period("M")
-        ]
+        joined = (
+            pd.concat([returns, quantus], axis=1)
+            .sort_index()
+            .loc[start.to_period("M") : end.to_period("M")]
+        )
         joined["difference"] = joined.replica - joined.quantus
         joined["comparable"] = (
             (joined.index > nav.index[0].to_period("M"))
@@ -135,12 +169,18 @@ def monthly(prices: Path, reference: Path, output: Path) -> None:
                     "first_trade": str(nav.index[0].date()),
                     "months": len(pairs),
                     "correlation": pairs.replica.corr(pairs.quantus),
+                    "usd_correlation": pairs.usd.corr(pairs.quantus),
+                    "usd_monthly_tracking_error": (pairs.usd - pairs.quantus).std(
+                        ddof=1
+                    ),
                     "monthly_tracking_error": pairs.difference.std(ddof=1),
                     "worst": [
                         {
                             "month": str(m),
                             "replay": pairs.replica[m],
                             "archive": pairs.quantus[m],
+                            "usd": pairs.usd[m],
+                            "fx": pairs.fx[m],
                             "new_target": holdings.get(m),
                             "previous_target": holdings.get(m - 1),
                         }

@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 
+import numpy as np
 import pandas as pd
 
 from research.us_etf_taa.engine import (
@@ -185,6 +186,10 @@ def replay(
     if first is None:
         raise ValueError(f"no shared price history for {slug}")
 
+    usable = frame.iloc[first:].to_numpy()
+    if not np.isfinite(usable).all() or (usable <= 0).any():
+        raise ValueError(f"invalid prices for {slug}")
+
     lookback = {"adm": 6, "dba": 6, "laa": 10}.get(slug, 12)
     last_positions = {
         pd.Period(year=y, month=m, freq="M"): i
@@ -215,7 +220,7 @@ def replay(
             if macro
             else STRATEGIES[slug].rule
         )
-        weights = rule(views)
+        weights = {ticker: weight for ticker, weight in rule(views).items() if weight}
         rebalances[trade] = weights
         audit.append({"signal": date, "trade": frame.index[trade], "weights": weights})
     if not rebalances:
