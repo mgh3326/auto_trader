@@ -61,5 +61,7 @@ gen="$out/at/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$out/at"
 mv "$stage" "$gen"
 trap - EXIT
-python3 -c 'import os,sys; t=sys.argv[1]+".tmp"; os.path.lexists(t) and os.remove(t); os.symlink(sys.argv[2], t); os.replace(t, sys.argv[1])' "$out/at/current" "$gen"
-echo "$gen"
+# the link target is the generation's basename: a relative symlink target is resolved from
+# the link's own directory, so it is correct for absolute and relative OUT_DIR alike
+python3 -c 'import os,sys; t=sys.argv[1]+".tmp"; os.path.lexists(t) and os.remove(t); os.symlink(sys.argv[2], t); os.replace(t, sys.argv[1])' "$out/at/current" "$(basename "$gen")"
+echo "$(cd "$gen" && pwd -P)"

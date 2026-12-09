@@ -97,6 +97,7 @@ tests/research/upbit_data_recon/test_fetch.py
 tests/research/upbit_data_recon/test_load.py
 tests/research/upbit_data_recon/test_quantus.py
 tests/research/upbit_data_recon/test_recon.py
+tests/research/upbit_data_recon/test_run_pointer.py
 tests/research/upbit_intraday/test_fetch_data.py
 tests/research/upbit_intraday/test_rules.py
 tests/research/upbit_intraday/test_run.py

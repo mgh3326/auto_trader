@@ -681,6 +681,21 @@ def notice_placebo(data: Path, at_dir: Path | None = None) -> dict[str, Any]:
     return out
 
 
+def resolve_at_dir(data: Path) -> Path:
+    """The AT snapshot generation to read: the `at/current` pointer resolved once, or the
+    legacy flat layout only when no pointer exists. A pointer that does not resolve to a
+    directory is an error, never a reason to fall back to stale flat files."""
+    pointer = data / "at" / "current"
+    if not pointer.is_symlink() and not pointer.exists():
+        return data
+    resolved = pointer.resolve()
+    if not resolved.is_dir():
+        raise SystemExit(
+            f"AT snapshot pointer {pointer} does not resolve to a directory"
+        )
+    return resolved
+
+
 def input_manifest(data: Path, at_dir: Path | None = None) -> dict[str, str]:
     out = {}
     for p in sorted((data / "pub").glob("*.json")):
@@ -703,8 +718,7 @@ def main() -> int:
     )
     args = ap.parse_args()
     # resolve the AT snapshot generation once; everything below reads (and hashes) it
-    pointer = args.data / "at" / "current"
-    at_dir = pointer.resolve() if pointer.exists() else args.data
+    at_dir = resolve_at_dir(args.data)
     res: dict[str, Any] = {
         "window": "2026-11-16T00:00Z..2026-12-09T05:00Z",
         "inputs_sha256": input_manifest(args.data, at_dir),

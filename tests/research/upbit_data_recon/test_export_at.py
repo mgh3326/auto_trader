@@ -48,3 +48,23 @@ def test_export_reads_the_notice_kind_key_the_normalizers_write():
     assert "raw_payload_json->>'notice_kind'" in text
     assert "ON_ERROR_STOP=1" in text
     assert "HH24:MI:SS.US') as first_rx" in text
+
+
+def test_relative_out_dir_publishes_a_pointer_that_resolves(tmp_path):
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    ssh = fake / "ssh"
+    ssh.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'h|x\\nr|1\\n'\n")
+    ssh.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    done = subprocess.run(
+        ["bash", str(SCRIPT), "data"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    current = tmp_path / "data" / "at" / "current"
+    assert current.resolve().is_dir()
+    assert (current / "db_1m.psv").read_text() == "h|x\nr|1\n"

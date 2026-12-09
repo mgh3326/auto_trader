@@ -268,7 +268,7 @@ AT 덤프는 `bash research/upbit_data_recon/export_at.sh "$DATA"`가 만든다.
 
 hk 6024 봉인 구간(11-30~12-13)의 녹화 파일은 `scan_recording.py`가 **레코드 건수만** 센다(가격·수량을 읽지 않음). 그래서 Quantus 대조(5절)는 녹화가 아니라 공개 일봉·1분봉만 쓴다.
 
-입력 해시는 `aggregates.json`의 `inputs_sha256`. 테스트: `tests/research/upbit_data_recon/` (41개).
+입력 해시는 `aggregates.json`의 `inputs_sha256`. 테스트: `tests/research/upbit_data_recon/` (44개).
 
 ## noticed but not touched
 
