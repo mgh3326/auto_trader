@@ -18,6 +18,10 @@ BAR_METRICS = frozenset(
     {
         "price",
         "ret_1d",
+        "ret_5d",
+        "up_streak_days",
+        "week_high_age",
+        "turnover",
         "w52_pos",
         "rs_rank",
         "rsi",
@@ -41,6 +45,8 @@ def technical_metrics(
     bars: Sequence[Mapping[str, Any]],
     sessions: Sequence[date],
     metrics: set[str],
+    *,
+    market_cap: Decimal | None = None,
 ) -> dict[str, Value]:
     by_date = {row["session_date"]: row for row in bars}
     trail = []
@@ -66,11 +72,24 @@ def technical_metrics(
         key = f"rs_{periods}"
         if key in metrics and len(closes) > periods:
             out[key] = price / closes[-1 - periods] - 1
+    if len(closes) > 5:
+        out["ret_5d"] = (price / closes[-6] - 1) * 100
+        streak = 0
+        for prior, current in zip(
+            reversed(closes[:-1]), reversed(closes[1:]), strict=True
+        ):
+            if current <= prior:
+                break
+            streak += 1
+        out["up_streak_days"] = Decimal(streak)
     if len(closes) >= 252:
-        highs = [row["high"] for row in trail[-252:]]
-        lows = [row["low"] for row in trail[-252:]]
-        if None not in highs and None not in lows and max(highs) > min(lows):
-            out["w52_pos"] = (price - min(lows)) / (max(highs) - min(lows)) * 100
+        window = closes[-252:]
+        low, high = min(window), max(window)
+        if high > low:
+            out["w52_pos"] = (price - low) / (high - low) * 100
+        highs = [row["high"] for row in reversed(trail[-252:])]
+        if None not in highs:
+            out["week_high_age"] = Decimal(highs.index(max(highs)))
     if len(closes) >= 253:
         highs = [row["high"] for row in trail[-253:]]
         if None not in highs:
@@ -87,6 +106,15 @@ def technical_metrics(
             if volume_ratio is not None:
                 out["vol_ratio"] = volume_ratio
 
+    if "turnover" in metrics and len(closes) >= 20:
+        recent = trail[-20:]
+        if all(row["volume"] is not None for row in recent):
+            turnover = ratio(
+                mean(row["close"] * row["volume"] for row in recent), market_cap
+            )
+            if turnover is not None:
+                out["turnover"] = turnover * 100
+
     for name, periods in (("vol", 252), ("vol_60", 60)):
         if (name in metrics or (periods == 252 and "sharpe_252" in metrics)) and len(
             closes
@@ -98,7 +126,7 @@ def technical_metrics(
             ]
             sigma = stdev(returns)
             if name in metrics:
-                out[name] = sigma * Decimal(252).sqrt() * 100
+                out[name] = sigma * 100
             if periods == 252 and "sharpe_252" in metrics and sigma > 0:
                 out["sharpe_252"] = mean(returns) / sigma
 

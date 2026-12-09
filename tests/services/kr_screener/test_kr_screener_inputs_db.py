@@ -333,3 +333,114 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
     run = await read_grade_run(db_session, day)
     assert run is not None and run["id"] == run_id and run["row_count"] == 1
     assert run["rows"][0]["reasons"]["value_grade"] == "small_sector"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_latest_flow_day_is_selected_from_eligible_symbols_only(db_session):
+    from app.services.kr_screener.inputs import _FLOW
+
+    day = date(2090, 1, 5)
+    previous = day - timedelta(days=1)
+    cutoff = datetime(2090, 1, 6, tzinfo=UTC)
+    known = cutoff - timedelta(hours=1)
+    for symbol, observed, shares in (("999991", previous, 10), ("999992", day, 50)):
+        await db_session.execute(
+            text("""
+                INSERT INTO public.investor_flow_snapshots
+                (market, symbol, snapshot_date, source, foreign_net, close,
+                 double_buy, double_sell, created_at, collected_at, updated_at)
+                VALUES ('kr', :symbol, :observed, 'naver_finance', :shares, 100,
+                        false, false, :known, :known, :known)
+            """),
+            {"symbol": symbol, "observed": observed, "shares": shares, "known": known},
+        )
+    rows = await db_session.execute(
+        _FLOW,
+        {
+            "symbols": ["999991"],
+            "day": day,
+            "previous_day": previous,
+            "flow_start": previous,
+            "cutoff": cutoff,
+        },
+    )
+    row = rows.mappings().one()
+    assert row["flow_day"] == row["snapshot_date"] == previous
+    assert row["symbol"] == "999991"
+    assert row["foreign_net"] == 10
+    await db_session.rollback()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
+    db_session,
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services.fnguide_consensus.parser import ParsedPage, ValueRow
+    from app.services.fnguide_consensus.writer import FnguideSnapshotWriter
+    from app.services.kr_screener.inputs import _FNGUIDE
+
+    day = date(2090, 1, 6)
+    symbol = "998821"
+    async with AsyncSession(bind=db_session.bind) as reader:
+        tracks_commits = (
+            await reader.execute(
+                text("SELECT current_setting('track_commit_timestamp')")
+            )
+        ).scalar_one() == "on"
+
+        async def clock():
+            return (await reader.execute(text("SELECT clock_timestamp()"))).scalar_one()
+
+        async def read_visible(cutoff):
+            result = await reader.execute(
+                _FNGUIDE, {"day": day, "symbols": [symbol], "cutoff": cutoff}
+            )
+            return [row["value_text"] for row in result.mappings()]
+
+        async def write_page(observed, amount):
+            writer = FnguideSnapshotWriter(db_session)
+            await writer.write_page(
+                ParsedPage(
+                    symbol=symbol,
+                    page="Finance",
+                    observed_date=observed,
+                    fetched_at=await clock() - timedelta(minutes=1),
+                    source_url=f"https://wcomp.fnguide.com/CompanyInfo/Finance?cmp_cd={symbol}",
+                    page_title=None,
+                    company_name=None,
+                    status="parsed",
+                    reason=None,
+                    headers={},
+                    reports=[],
+                    raw_embedded={},
+                    raw_reason=None,
+                    values=[
+                        ValueRow(
+                            section="finIncome",
+                            item_name="영업이익",
+                            item_code="",
+                            item_qualifier="",
+                            column_key="VAL3",
+                            column_label="2089/12",
+                            value_text=amount,
+                            value_reason=None,
+                            unit=None,
+                            digit=None,
+                        )
+                    ],
+                )
+            )
+
+        await write_page(day - timedelta(days=1), "10")
+        await db_session.commit()
+        await write_page(day, "20")
+        before_commit = await clock()
+        expected = ["10"] if tracks_commits else []
+        assert await read_visible(before_commit) == expected
+        await db_session.commit()
+        assert await read_visible(before_commit) == expected
+        assert await read_visible(await clock()) == (["20"] if tracks_commits else [])

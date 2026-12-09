@@ -3794,22 +3794,26 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
   `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token` 게이트가 DB 의존성보다
   먼저 실행된다. 두 날짜가 필요하며 역순이면 422다.
 
-## KR 프리셋 스크리너 (hk 8614)
+## KR 프리셋 스크리너 (hk 8614, hk 8623)
 
-- `app/services/kr_screener/catalog.py`의 지표 118개와 v1 프리셋 18개를 사용한다. 정의와 출처는 [지표 매핑](../research/8614-quantus-metric-map.md)에 있다. KR 캡처 요청 기준 시가총액 내림차순이고 동률은 종목 코드 오름차순이다.
+- `app/services/kr_screener/catalog.py`에 퀀터스 프리셋 18개(v2)와 Toss 프리셋 11개(`toss_v1`, ID `toss_<capture_id>`, 버전 1)가 있다. 퀀터스는 캡처 요청의 시가총액 내림차순을 사용한다. Toss는 캡처별 정렬과 범위 경계 포함 여부를 적용한다. 동률은 종목 코드 오름차순이다. [지표 및 비교 근거](../research/8623-screener-iteration.md).
 - `python -m scripts.kr_screener run --preset P|--all --date YYYY-MM-DD [--commit]`은 기본 드라이런이다. 확정된 KRX 세션을 선택하며 기본 가용 시각 컷오프는 실행 시각과 다음 KRX 개장 시각 중 이른 쪽이다. `--cutoff`로 해당 세션 종가 확정 이후부터 현재까지의 timezone-aware 시각을 명시할 수 있다. 데이터는 요청 세션 이후의 관측일이나 컷오프 이상인 가용 시각이면 제외한다. 수정 가능한 표는 최초 수신과 마지막 쓰기의 최댓값을 사용한다.
-- 모집단은 컷오프 전에 알려진 `kr_symbol_universe` 현재 행의 활성 KOSPI·KOSDAQ `STOCK`이며 상장·상폐 날짜를 확인한다. 이 표에 이력이 없으므로 컷오프 전부터 존재하던 행을 컷오프 이후 덮어썼거나 적격 행이 없으면 `universe_coverage_unavailable`로 평가를 보류한다. 평가에는 정산된 KRX 일봉, 공식 KRX 일자 자료, 네이버 밸류에이션·수급, FnGuide 연간 ROE 대체값과 DART 공시 재무 스냅샷을 사용한다. 빠진 세션을 건너뛰어 기술지표 기간을 채우지 않는다. 컷오프 이후 일봉이 정정된 경우 첫 정정의 이전 값과 쓰기 시각으로 이미 정산된 봉만 복원한다.
-- 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
+- 모집단은 컷오프 전에 알려진 `kr_symbol_universe` 현재 행의 활성 KOSPI·KOSDAQ `STOCK`이며 상장·상폐 날짜를 확인한다. 이 표에 이력이 없으므로 컷오프 전부터 존재하던 행을 컷오프 이후 덮어썼거나 적격 행이 없으면 `universe_coverage_unavailable`로 평가를 보류한다. 평가는 정산된 KRX 일봉, 공식 KRX 일자 자료, 네이버 밸류에이션·종목 수급, FnGuide 실적 및 DART 공시 스냅샷을 사용한다. 수익률·고저점 등 가격 연속성이 필요한 기술지표는 정산 일봉으로 연속 세션을 채운다. 회전율은 연속 20개 정산 일봉의 종가×거래량 평균과 공식 시가총액을 사용한다. 창에 빠진 세션이 있으면 결측이다. 컷오프 이후 일봉이 정정된 경우 첫 정정의 이전 값과 쓰기 시각으로 이미 정산된 봉만 복원한다.
+- 재무 스냅샷은 관측일이 세션일 이하이고 모든 가용 시각이 컷오프 미만인 행에서 최신본을 고른다. 새 FnGuide Finance·Invest 실적 입력은 페이지의 커밋 시각이 컷오프보다 이르고 값 행이 같은 트랜잭션의 결과인 경우만 사용한다. 커밋 시각이 확인되지 않으면 기존 원천으로 판정한다. Finance TTM은 연간값 + 당기 누적 − 전년 동기 누적으로 계산한다. 회계 기간을 대조하고 전망 및 충돌 값은 제외한다. 기말 자산·자본을 분모로 쓰는 TTM 비율의 두 기말일은 같아야 한다. 퀀터스 ROE는 관측된 TTM 지배순이익과 기말 지배자본을 우선 사용한다. Toss의 공급사 전용 재무 지표는 공개 커밋을 검증할 버전 이력이 없으면 평가하지 않는다. 원천의 공개·확정 버전 이력은 hk 8641에서 다룬다. 네이버 배당수익률 소수는 평가 경계에서 백분율로 바꾼다. 관측 가능한 분기 이력으로 계산할 수 없는 Toss 기간 지표는 `unavailable`이다.
+- 퀀터스 수급은 컷오프 전에 확인된 스크리너 모집단 안의 공통 최신 수급일을 최근 7일 범위에서 선택한다. 실제 종목별 수급 대금 대신 해당 수급 행의 종가로 주식수를 환산한 금액을 부분 지표로 표시한다. Toss 쌍끌이 증분은 요청 세션과 직전 거래 세션에 각각 관측된 순매수 값을 사용한다. 시장별 합계는 종목별 수급을 채우지 않는다.
+- 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 개별 시세는 컷오프 전에 알려진 기존 공식 일자 행을 사용한다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
 - 프리셋에 전역 `unavailable` 지표가 있으면 `not_computable`과 지표 목록을 기록한다. `partial`은 출처·기간 차이를 문구로 표시하며 관측값으로 평가한다. 종목의 관측값 하나라도 조건을 위반하면 해당 값과 조건을 남긴다. 위반 없이 필요한 값이 부족하면 `not_computable`이며 지표별 사유를 집계한다. 사유 건수에는 한 종목이 여러 번 포함될 수 있다.
 - `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
 - `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
 
+- `python -m scripts.kr_screener compare --preset toss_20 --toss FILE --date YYYY-MM-DD [--cutoff TIMESTAMP]`는 선택한 KR Toss 프리셋의 `total`과 중복 없는 `rows`가 일치하는 전체 집합을 비교한다. precision, recall, Jaccard와 양쪽 단독 종목을 반환하며 비교 불가 또는 분모가 없는 수치는 `null`이다. `--all`은 두 프리셋 계열을 실행한다. 운영 입력은 AT에 저장된 자료만 사용한다.
+
 ### KR 업종 내 등급 (hk 8615)
 
 - `python -m scripts.kr_screener grades --date YYYY-MM-DD [--cutoff TIMESTAMP] [--commit]`은 동일한 시점 제한을 사용하며 기본은 읽기 전용 드라이런이다. `grade_*` 프리셋은 같은 트랜잭션에서 등급 점수를 계산하고 기존 공식 시가총액 근거를 요구한다.
 - 등급 정의 v1은 `kr_symbol_universe.sector_id → symbol_sectors`의 업종에서 각 지표를 중간순위 백분위로 변환한다. 관측 가능한 입력이 두 개 이상이면 평균을 구한 뒤 업종 안에서 재순위화한다. 각 입력과 각 등급의 비교 집단은 최소 5종목이다. 종합 점수는 다섯 등급이 모두 나온 종목의 평균을 같은 방식으로 순위화한다. 결측 입력과 산출 불가 사유를 남긴다.
-- 기존 스크리너의 관측값을 우선하며, 등급에 한해 PIT FnGuide Finance 연간 실적을 PSR, 매출·영업이익·순이익 성장률, 매출총이익률·영업이익률, 부채·유동비율의 대체값으로 사용한다. 모멘텀은 연속 정산 KRX 종가 수익률과 252세션 일간 수익률의 평균/표본 표준편차를 사용한다. 비교 정의와 근거는 [퀀터스 등급 비교](../research/8615-kr-grades.md)에 있다.
+- 등급 정의 v1은 hk 8615 당시의 관측값을 우선하며, 등급에 한해 PIT FnGuide Finance 연간 실적을 PSR, 매출·영업이익·순이익 성장률, 매출총이익률·영업이익률, 부채·유동비율의 대체값으로 사용한다. 모멘텀은 연속 정산 KRX 종가 수익률과 252세션 일간 수익률의 평균/표본 표준편차를 사용한다. 비교 정의와 근거는 [퀀터스 등급 비교](../research/8615-kr-grades.md)에 있다.
 - `--commit`은 `research.kr_grade_runs`와 `research.kr_grade_rows`를 한 트랜잭션으로 발행한다. 실행에는 정의 버전·세션·컷오프와 소스별 가용 시각을, 종목별 행에는 업종·점수(십진 문자열)·문자·결측과 사유를 보존한다. UPDATE·DELETE·TRUNCATE와 발행 이후 자식 행 추가를 차단한다. 자식 행의 고유 순번은 선언 행 수 이하여야 하고 발행 트랜잭션에서 전체 행 수를 확인한다. `at_app`에 조건부 SELECT·INSERT, `at_factortrail_reader`에 조건부 SELECT를 두 표에만 부여한다.
 - `GET /trading/api/kr-screener/grades?date=YYYY-MM-DD`는 기존 스크리너 게이트와 인증을 적용한 뒤 세션의 최신 발행 스냅샷을 반환한다. 저장된 실행이 없으면 `run: null`이다.
 
