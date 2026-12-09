@@ -83,23 +83,27 @@ def financial_metrics(
         for r in rows
         if r["period_type"] == "quarterly"
     }
-    # The Q4 snapshot reuses the annual filing. Its EPS amount is annual.
-    for quarter, values in quarterly.items():
-        if quarter % 4 == 3:
-            values.pop("eps", None)
     output: dict[str, Decimal | None] = {}
     if quarterly:
         current = max(quarterly)
-        for name, column, lag in (
-            ("eps_growth_qoq", "eps", 1),
-            ("eps_growth_4q", "eps", 4),
-            ("equity_growth_qoq", "total_equity_abs", 1),
-            ("asset_growth_qoq", "total_asset", 1),
-            ("cash_growth_qoq", "cash", 1),
+        # DART's Q4 row repeats the annual filing and is not a standalone EPS
+        # quarter. Keep Q4 for period-end balance sheet comparisons.
+        eps_quarters = {q: values for q, values in quarterly.items() if q % 4 != 3}
+        if eps_quarters:
+            latest_eps = max(eps_quarters)
+            for name, lag in (("eps_growth_qoq", 1), ("eps_growth_4q", 4)):
+                output[name] = _change(
+                    eps_quarters[latest_eps].get("eps"),
+                    eps_quarters.get(latest_eps - lag, {}).get("eps"),
+                )
+        for name, column in (
+            ("equity_growth_qoq", "total_equity_abs"),
+            ("asset_growth_qoq", "total_asset"),
+            ("cash_growth_qoq", "cash"),
         ):
             output[name] = _change(
                 quarterly[current].get(column),
-                quarterly.get(current - lag, {}).get(column),
+                quarterly.get(current - 1, {}).get(column),
             )
 
     if not annual:

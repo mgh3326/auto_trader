@@ -48,6 +48,8 @@ async def persist(
     *,
     computed_at: datetime,
 ) -> UUID:
+    if inputs.unavailable_reason is not None:
+        raise ValueError(f"cannot publish KR screener run: {inputs.unavailable_reason}")
     run_id = uuid4()
     summary = evaluation.summary()
     for key in ("missing_metrics", "undeterminable", "caveats"):

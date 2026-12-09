@@ -5,7 +5,7 @@ import pytest
 
 from app.services.kr_screener.catalog import METRICS, PRESETS
 from app.services.kr_screener.evaluation import compare_top10, evaluate
-from app.services.kr_screener.financials import fnguide_annual_roe
+from app.services.kr_screener.financials import financial_metrics, fnguide_annual_roe
 from app.services.kr_screener.inputs import session_cutoff
 
 
@@ -102,3 +102,47 @@ def test_fnguide_annual_roe_uses_controlling_equity_and_rejects_conflicts():
     assert fnguide_annual_roe([*rows, rows[-1]]) == Decimal("20")
     assert fnguide_annual_roe([*rows, {**rows[-1], "value_text": "23"}]) is None
     assert fnguide_annual_roe(rows[1:]) is None
+
+
+def test_overlap_is_unknown_for_missing_ranking_and_zero_for_proven_empty_result():
+    preset = PRESETS["low_per_high_roe"]
+    candidate = {"per": Decimal(5), "roe": Decimal(20)}
+    assert (
+        compare_top10(evaluate(preset, {"000001": candidate}), ("000001",))[
+            "overlap_at_10"
+        ]
+        is None
+    )
+    excluded = {**candidate, "per": Decimal(15)}
+    assert (
+        compare_top10(evaluate(preset, {"000001": excluded}), ("000001",))[
+            "overlap_at_10"
+        ]
+        == 0
+    )
+    assert compare_top10(evaluate(preset, {}), ("000001",))["overlap_at_10"] is None
+
+
+def test_latest_supported_eps_quarter_skips_annual_q4():
+    def quarter(month, eps):
+        return {
+            "period_type": "quarterly",
+            "period_end_date": date(2025, month, 28),
+            "raw_payload": {
+                "income_statement": [
+                    {
+                        "sj_div": "IS",
+                        "account_id": "ifrs-full_BasicEarningsLossPerShare",
+                        "thstrm_amount": str(eps),
+                    }
+                ]
+            },
+        }
+
+    metrics = financial_metrics(
+        [quarter(6, 100), quarter(9, 130), quarter(12, 450)], None
+    )
+    assert metrics["eps_growth_qoq"] == Decimal(30)
+    assert "eps_growth_qoq" not in financial_metrics(
+        [quarter(3, 80), quarter(9, 130), quarter(12, 450)], None
+    )

@@ -42,11 +42,11 @@ def read_quantus_top10(
     if day is None:
         raise ValueError("comparison capture has no session date; supply --date")
     rows = capture.get("stocks")
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 10:
-        raise ValueError("comparison capture must contain one to ten ordered stocks")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("comparison capture must contain ordered stocks")
 
     symbols = []
-    for row in rows:
+    for row in rows[:10]:
         symbol = row.get("ticker") if isinstance(row, dict) else None
         match = _TICKER.fullmatch(symbol) if isinstance(symbol, str) else None
         row_country = row.get("country") if isinstance(row, dict) else None
@@ -99,11 +99,14 @@ async def _run(
         )
         inputs = await load_inputs(db, day, cutoff, presets)
         computed_at = datetime.now(UTC)
+        publish = write and inputs.unavailable_reason is None
         runs = []
         for preset in presets:
-            evaluation = evaluate(preset, inputs.universe)
+            evaluation = evaluate(
+                preset, inputs.universe, unavailable_reason=inputs.unavailable_reason
+            )
             run = evaluation.summary()
-            if write:
+            if publish:
                 run["run_id"] = await persist(
                     db, inputs, evaluation, computed_at=computed_at
                 )
@@ -119,11 +122,11 @@ async def _run(
                     for row in evaluation.ranked[:10]
                 ]
             runs.append(run)
-        if write:
+        if publish:
             await db.commit()
 
     return {
-        "mode": "committed"
+        "mode": ("committed" if publish else "refused")
         if write
         else args.command
         if top10 is not None
@@ -149,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-    return 0
+    return 2 if result["mode"] == "refused" else 0
 
 
 if __name__ == "__main__":

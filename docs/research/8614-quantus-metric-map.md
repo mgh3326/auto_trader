@@ -67,7 +67,7 @@
 | `asset_growth` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 회계연도 자산총계 증감률 %. |
 | `gp_growth` | % | partial | financial_fundamentals_snapshots (dart).gross_profit | 인접 회계연도 매출총이익 증감률 %. Quantus 기간 추정. |
 | `gpa_growth` | % | unavailable | GPA 산식과 비교 기간 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
-| `eps_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 분기의 기본 EPS 당기(thstrm_amount) 증감률 %. 양수 기저만 사용. |
+| `eps_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최신 지원 분기(Q1–Q3)의 기본 EPS 당기(thstrm_amount) 전분기 증감률 %. 연간 EPS가 복제된 Q4는 제외하고 양수 기저만 사용. |
 | `accruals_growth` |  | unavailable | 발생액 단위와 연간 비교 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
 | `accruals_accel` |  | unavailable | 발생액 변화의 연간 가속도 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
 | `asset_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 분기의 자산총계 증감률 %. |
@@ -80,7 +80,7 @@
 | `cash_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 분기의 현금및현금성자산 증감률 %. |
 | `div_growth_yoy` | % | partial | financial_fundamentals_snapshots (dart).dividend_per_share | 인접 회계연도 DPS 증감률 %. 지급일 기준 차이 가능. |
 | `div_growth_qoq` | % | unavailable | 지급일 기준 분기 주당 배당 자료 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
-| `eps_growth_4q` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 당기 기본 EPS의 전년 동분기 증감률 %. Quantus 비교 정의 추정. |
+| `eps_growth_4q` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최신 지원 분기(Q1–Q3)의 기본 EPS 전년 동분기 증감률 %. Quantus 비교 정의 추정. |
 | `accruals_growth_1q` |  | unavailable | 이산 분기 현금흐름과 발생액 분모 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
 | `accruals_growth_4q` |  | unavailable | 동일 범위 분기 현금흐름·발생액과 비교 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
 | `accruals_accel_qoq` |  | unavailable | 연속 이산 분기 발생액과 가속도 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
@@ -197,12 +197,12 @@ pi PostgreSQL에서 평가기와 같은 시점 조건을 단일 읽기 전용 SE
 
 | 컷오프 (KST) | 검사 | 통과 | 판정 불가 | overlap@10 |
 |---|---:|---:|---:|---:|
-| 12월 8일 09:00:00 (기본) | 5 | 0 | 3 | 0 |
+| 12월 8일 09:00:00 (기본) | — | — | — | `null` |
 | 12월 9일 15:23:13 (사후 재현) | 2,728 | 135 | 149 | 0 |
 
-기본 컷오프에서는 현재 행의 마지막 쓰기가 늦으면 제외하는 유니버스 규칙에 따라
-상위 10개 모두 `outside_evaluation_universe`였다. 12월 7일 공식 KRX 자료도
-컷오프까지 없었고, 사후 조회에서 마지막 수신 시각은 12월 8일 10:30:57 KST였다.
+기본 컷오프에서는 덮어쓴 모집단 행의 당시 값을 확인할 수 없어 전체 평가가
+`universe_coverage_unavailable`이었다. 12월 7일 공식 KRX 자료의 양 시장 완료
+증거도 컷오프까지 없었다. 완료 증거의 수신 시각은 12월 8일 10:30:57 KST였다.
 사후 재현에는 12월 9일 유니버스와 사후 도착한 12월 7일 공식 시가총액이 포함된다.
 PER·ROE 결측으로 필터 위반을 확정할 수 없거나 시가총액을 확인할 수 없었던 경우가
 149종목이다. 사유별로 PER 93, ROE 130, 시가총액 2이며 같은 종목이 여러 사유에 포함된다.

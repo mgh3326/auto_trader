@@ -198,12 +198,12 @@ METRICS: dict[str, Metric] = {
     "eps_growth_qoq": Metric(
         "partial",
         _XBRL,
-        "인접 분기의 기본 EPS 당기(thstrm_amount) 증감률 %. 양수 기저만 사용.",
+        "최신 지원 분기(Q1–Q3)의 기본 EPS 당기(thstrm_amount) 전분기 증감률 %. 연간 EPS가 복제된 Q4는 제외하고 양수 기저만 사용.",
     ),
     "eps_growth_4q": Metric(
         "partial",
         _XBRL,
-        "당기 기본 EPS의 전년 동분기 증감률 %. Quantus 비교 정의 추정.",
+        "최신 지원 분기(Q1–Q3)의 기본 EPS 전년 동분기 증감률 %. Quantus 비교 정의 추정.",
     ),
     "operating_margin": Metric(
         "partial", _XBRL, "최근 공시 회계연도 영업이익 ÷ 매출 × 100."

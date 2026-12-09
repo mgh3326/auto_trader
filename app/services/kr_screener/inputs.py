@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,6 +33,19 @@ _UNIVERSE = text("""
       AND (u.delist_date IS NULL OR u.delist_date > :day)
       AND GREATEST(u.created_at, u.updated_at) < :cutoff
     ORDER BY u.symbol
+""")
+_UNIVERSE_CHANGED = text("""
+    SELECT EXISTS (
+        SELECT FROM public.kr_symbol_universe
+        WHERE created_at < :cutoff AND updated_at >= :cutoff
+    )
+""")
+_OFFICIAL_COMPLETENESS = text("""
+    SELECT market, max(first_received_at) AS known_at
+    FROM public.krx_official_daily_market_completions
+    WHERE session_date = :day AND first_received_at < :cutoff
+      AND row_count > 0 AND rejected_count = 0
+    GROUP BY market
 """)
 _OFFICIAL = text("""
     SELECT symbol, close_price AS price, market_cap, listed_shares AS shares,
@@ -86,12 +99,30 @@ _FINANCIALS = text("""
     ORDER BY symbol, period_end_date
 """)
 _BARS = text("""
+    WITH version_at_cutoff AS (
+        SELECT c.symbol, c.time, c.first_received_at,
+               CASE WHEN c.ingested_at < :cutoff THEN c.close ELSE r.prev_close END AS close,
+               CASE WHEN c.ingested_at < :cutoff THEN c.high ELSE r.prev_high END AS high,
+               CASE WHEN c.ingested_at < :cutoff THEN c.low ELSE r.prev_low END AS low,
+               CASE WHEN c.ingested_at < :cutoff THEN c.volume ELSE r.prev_volume END AS volume,
+               CASE WHEN c.ingested_at < :cutoff THEN c.ingested_at ELSE r.prev_ingested_at END AS written_at
+        FROM public.kr_candles_1d AS c
+        LEFT JOIN LATERAL (
+            SELECT prev_close, prev_high, prev_low, prev_volume, prev_ingested_at
+            FROM public.kr_candles_1d_revisions AS r
+            WHERE c.ingested_at >= :cutoff AND r.symbol = c.symbol AND r.time = c.time
+              AND r.venue = c.venue AND r.observed_at >= :cutoff
+            ORDER BY r.observed_at, r.id
+            LIMIT 1
+        ) AS r ON true
+        WHERE c.venue = 'KRX' AND c.symbol = ANY(:symbols)
+          AND c.time >= :bar_start AND c.time < :bar_end
+    )
     SELECT symbol, (time AT TIME ZONE 'Asia/Seoul')::date AS session_date,
-           close, high, low, volume, GREATEST(first_received_at, ingested_at) AS known_at
-    FROM public.kr_candles_1d
-    WHERE venue = 'KRX' AND symbol = ANY(:symbols) AND time >= :bar_start AND time < :bar_end
-      AND GREATEST(first_received_at, ingested_at) < :cutoff
-      AND (ingested_at AT TIME ZONE 'Asia/Seoul')::date > (time AT TIME ZONE 'Asia/Seoul')::date
+           close, high, low, volume, GREATEST(first_received_at, written_at) AS known_at
+    FROM version_at_cutoff
+    WHERE GREATEST(first_received_at, written_at) < :cutoff
+      AND (written_at AT TIME ZONE 'Asia/Seoul')::date > (time AT TIME ZONE 'Asia/Seoul')::date
     ORDER BY symbol, time
 """)
 _VALUATION_METRICS = {"per", "pbr", "roe", "dividend_yield", "per_rev"}
@@ -111,6 +142,10 @@ class SessionInputs:
     cutoff: datetime
     universe: dict[str, dict[str, Value]]
     basis: dict[str, str]
+    unavailable_reason: (
+        Literal["universe_coverage_unavailable", "official_market_cap_unavailable"]
+        | None
+    ) = None
 
 
 def session_cutoff(
@@ -161,6 +196,11 @@ async def load_inputs(
             basis[source] = max(row["known_at"] for row in rows).isoformat()
         return rows
 
+    # An overwritten row can also have switched classification or deactivated.
+    # Checking only rows that still match the current selector misses those cases.
+    if (await db.execute(_UNIVERSE_CHANGED, params)).scalar_one():
+        return SessionInputs(day, cutoff, {}, basis, "universe_coverage_unavailable")
+
     universe: dict[str, dict[str, Value]] = {}
     for row in await read("kr_symbol_universe", _UNIVERSE):
         values: dict[str, Value] = {"country": "KR", "exchange": row["exchange"]}
@@ -170,9 +210,35 @@ async def load_inputs(
             basis["symbol_sectors"] = max(known, basis.get("symbol_sectors", known))
         universe[row["symbol"]] = values
     if not universe:
-        return SessionInputs(day, cutoff, universe, basis)
+        return SessionInputs(day, cutoff, {}, basis, "universe_coverage_unavailable")
 
     params["symbols"] = list(universe)
+    if "market_cap" in metric_keys:
+        markets = await read(
+            "krx_official_daily_market_completions", _OFFICIAL_COMPLETENESS
+        )
+        if {row["market"] for row in markets} != {"kospi", "kosdaq"}:
+            return SessionInputs(
+                day, cutoff, universe, basis, "official_market_cap_unavailable"
+            )
+
+    official_prices: dict[str, Decimal] = {}
+    if metric_keys & (_OFFICIAL_METRICS | _FLOW_METRICS | _FINANCIAL_METRICS):
+        for row in await read("krx_official_daily", _OFFICIAL):
+            values = universe[row["symbol"]]
+            for key in ("price", "market_cap", "shares", "amount"):
+                _put(values, key, row[key])
+            if row["price"] is not None:
+                official_prices[row["symbol"]] = row["price"]
+            if (turnover := ratio(row["volume"], row["shares"])) is not None:
+                values["turnover"] = turnover * 100
+        if "market_cap" in metric_keys and not any(
+            "market_cap" in item for item in universe.values()
+        ):
+            return SessionInputs(
+                day, cutoff, universe, basis, "official_market_cap_unavailable"
+            )
+
     bar_keys = metric_keys & BAR_METRICS
     if bar_keys:
         sessions = trading_sessions_in_range("kr", day - timedelta(days=450), day)[
@@ -188,20 +254,12 @@ async def load_inputs(
         for row in await read("kr_candles_1d", _BARS):
             bars[row["symbol"]].append(row)
         for symbol, history in bars.items():
-            universe[symbol].update(technical_metrics(history, sessions, bar_keys))
+            values = technical_metrics(history, sessions, bar_keys)
+            if symbol in official_prices:
+                values.pop("price", None)
+            universe[symbol].update(values)
         if "rs_rank" in bar_keys:
             add_rs_rank(universe)
-
-    official_prices: dict[str, Decimal] = {}
-    if metric_keys & (_OFFICIAL_METRICS | _FLOW_METRICS | _FINANCIAL_METRICS):
-        for row in await read("krx_official_daily", _OFFICIAL):
-            values = universe[row["symbol"]]
-            for key in ("price", "market_cap", "shares", "amount"):
-                _put(values, key, row[key])
-            if row["price"] is not None:
-                official_prices[row["symbol"]] = row["price"]
-            if (turnover := ratio(row["volume"], row["shares"])) is not None:
-                values["turnover"] = turnover * 100
 
     if metric_keys & _VALUATION_METRICS:
         for row in await read("market_valuation_snapshots", _VALUATION):

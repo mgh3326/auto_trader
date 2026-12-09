@@ -37,6 +37,7 @@ class Evaluation:
     decisions: dict[str, Decision] = field(default_factory=dict)
     missing_metrics: tuple[str, ...] = ()
     undeterminable: dict[str, int] = field(default_factory=dict)
+    unavailable_reason: str | None = None
 
     def summary(self) -> dict:
         return {
@@ -46,6 +47,11 @@ class Evaluation:
             "checked": self.checked,
             "passed": len(self.ranked),
             "missing_metrics": self.missing_metrics,
+            **(
+                {"unavailable_reason": self.unavailable_reason}
+                if self.unavailable_reason
+                else {}
+            ),
             "undeterminable": self.undeterminable,
             "undeterminable_symbols": (
                 self.checked
@@ -68,17 +74,23 @@ def _matches(rule: Filter, value: Value) -> bool:
     return _COMPARATORS[rule.op](value, rule.value)
 
 
-def evaluate(preset: Preset, universe: dict[str, dict[str, Value]]) -> Evaluation:
+def evaluate(
+    preset: Preset,
+    universe: dict[str, dict[str, Value]],
+    *,
+    unavailable_reason: str | None = None,
+) -> Evaluation:
     missing = tuple(
         key for key in preset.metrics if METRICS[key].status == "unavailable"
     )
-    if missing:
+    if missing or unavailable_reason:
         return Evaluation(
             preset,
             "not_computable",
             len(universe),
             missing_metrics=missing,
-            undeterminable={"unavailable_metric": len(universe)},
+            undeterminable={unavailable_reason or "unavailable_metric": len(universe)},
+            unavailable_reason=unavailable_reason,
         )
 
     decisions: dict[str, Decision] = {}
@@ -146,6 +158,11 @@ def compare_top10(evaluation: Evaluation, quantus_symbols: tuple[str, ...]) -> d
                 reason = {
                     "status": "not_computable",
                     "missing": evaluation.missing_metrics,
+                    **(
+                        {"reason": evaluation.unavailable_reason}
+                        if evaluation.unavailable_reason
+                        else {}
+                    ),
                 }
         else:
             reason = asdict(decision)
@@ -153,11 +170,14 @@ def compare_top10(evaluation: Evaluation, quantus_symbols: tuple[str, ...]) -> d
                 "ranked_below_10" if decision.rank is not None else decision.status
             )
         missed.append({**reason, "symbol": symbol})
-    # An unavailable preset has no comparison denominator on the AT side.
+    # A fully evaluated empty result has a measured zero. An unexplained empty
+    # ranking has no overlap to measure.
+    all_filtered_out = bool(evaluation.decisions) and all(
+        row.status == "filtered_out" for row in evaluation.decisions.values()
+    )
+    comparable = evaluation.status == "computed" and (bool(ours) or all_filtered_out)
     return {
-        "overlap_at_10": (
-            len(quantus_set & our_symbols) if evaluation.status == "computed" else None
-        ),
+        "overlap_at_10": (len(quantus_set & our_symbols) if comparable else None),
         "quantus_top10": quantus_symbols,
         "at_top10": [row.symbol for row in ours],
         "missed": missed,

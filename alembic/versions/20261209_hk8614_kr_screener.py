@@ -17,6 +17,7 @@ def upgrade() -> None:
     op.execute("""
         CREATE TABLE research.kr_screener_runs (
             id uuid PRIMARY KEY,
+            publication_xid xid8 NOT NULL,
             preset_id text NOT NULL,
             preset_version integer NOT NULL CHECK (preset_version > 0),
             session_date date NOT NULL,
@@ -69,6 +70,64 @@ def upgrade() -> None:
             "FOR EACH STATEMENT EXECUTE FUNCTION research.kr_screener_reject_mutation()"
         )
     op.execute("""
+        CREATE FUNCTION research.kr_screener_set_publication_xid() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.publication_xid := pg_current_xact_id();
+            RETURN NEW;
+        END;
+        $$
+    """)
+    op.execute("""
+        CREATE TRIGGER trg_kr_screener_runs_publication_xid
+        BEFORE INSERT ON research.kr_screener_runs
+        FOR EACH ROW EXECUTE FUNCTION research.kr_screener_set_publication_xid()
+    """)
+    op.execute("""
+        CREATE FUNCTION research.kr_screener_guard_child_insert() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        DECLARE
+            run_xid xid8;
+            run_passed integer;
+        BEGIN
+            SELECT publication_xid, passed INTO run_xid, run_passed
+            FROM research.kr_screener_runs WHERE id = NEW.run_id;
+            IF run_xid IS DISTINCT FROM pg_current_xact_id() OR NEW.rank > run_passed THEN
+                RAISE EXCEPTION 'KR screener ranks require their run publication transaction'
+                    USING ERRCODE = 'restrict_violation';
+            END IF;
+            RETURN NEW;
+        END;
+        $$
+    """)
+    op.execute("""
+        CREATE TRIGGER trg_kr_screener_rows_publication_xid
+        BEFORE INSERT ON research.kr_screener_rows
+        FOR EACH ROW EXECUTE FUNCTION research.kr_screener_guard_child_insert()
+    """)
+    op.execute("""
+        CREATE FUNCTION research.kr_screener_check_rank_count() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        DECLARE
+            stored_count bigint;
+            last_rank integer;
+        BEGIN
+            SELECT count(*), coalesce(max(rank), 0) INTO stored_count, last_rank
+            FROM research.kr_screener_rows WHERE run_id = NEW.id;
+            IF stored_count <> NEW.passed OR last_rank <> NEW.passed THEN
+                RAISE EXCEPTION 'KR screener rank count does not match the published run'
+                    USING ERRCODE = 'check_violation';
+            END IF;
+            RETURN NULL;
+        END;
+        $$
+    """)
+    op.execute("""
+        CREATE CONSTRAINT TRIGGER trg_kr_screener_runs_rank_count
+        AFTER INSERT ON research.kr_screener_runs DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION research.kr_screener_check_rank_count()
+    """)
+    op.execute("""
         DO $$
         BEGIN
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
@@ -95,4 +154,7 @@ def downgrade() -> None:
             raise RuntimeError(f"{table} contains records")
     for table in reversed(_TABLES):
         op.execute(f"DROP TABLE {table}")
+    op.execute("DROP FUNCTION research.kr_screener_check_rank_count()")
+    op.execute("DROP FUNCTION research.kr_screener_guard_child_insert()")
+    op.execute("DROP FUNCTION research.kr_screener_set_publication_xid()")
     op.execute("DROP FUNCTION research.kr_screener_reject_mutation()")
