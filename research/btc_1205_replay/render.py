@@ -139,6 +139,7 @@ def repro_tables(rows: list[dict]) -> dict[str, str]:
                 if fr["lag_s_after_bar_close"] is not None
                 else "UNKNOWN",
                 bar.get("confirmed_at_kst", _bar_text(bar)),
+                fr["db_written_latest_kst"],
             ]
         )
         t_bars.append(
@@ -177,6 +178,7 @@ def repro_tables(rows: list[dict]) -> dict[str, str]:
                 "AT 최초 수신",
                 "봉 마감→수신",
                 "확정(봉 마감) 시각",
+                "DB 기록 시각(ingested_at, 참고)",
             ],
             t_times,
         ),

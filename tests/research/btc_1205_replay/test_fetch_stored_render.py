@@ -173,3 +173,64 @@ def test_repro_tables_render_the_sparse_rows_the_builder_emits() -> None:
     # a row whose deciding candle is absent entirely also renders
     rows = T.build_table([], [], {**stored, "candles_1m": []}, moments=(T.MOMENTS[0],))
     assert "UNKNOWN" in "\n".join(R.repro_tables(rows).values())
+
+
+def _fills_file(tmp_path, **over):
+    import hashlib as h
+    import json as j
+
+    from research.btc_1205_replay import cli as C
+
+    payload = {
+        "data_kind": "unsealed_recordings",
+        "meta": {
+            "days_read": ["2026-11-16", "2026-11-17"],
+            "recording_sha256": {"2026-11-16": "a" * 64, "2026-11-17": "b" * 64},
+        },
+        "taker_half_spread_bp_median": "1.05",
+        "rows": [
+            {"dist_bp": 25, "n_reach_through": 10, "mean_fraction_given_through": 1.0}
+        ],
+    }
+    payload.update(over)
+    payload["integrity_sha256"] = C._integrity(payload)
+    del h
+    path = tmp_path / "f.json"
+    path.write_text(j.dumps(payload))
+    return C, path
+
+
+def test_conversions_accept_only_a_verified_unsealed_fills_run(tmp_path) -> None:
+    C, path = _fills_file(tmp_path)
+    conv, slip, source = C.conversions(path)
+    assert source == "unsealed_recordings" and conv["through"] == Decimal(1)
+    # a figure edited after the run no longer matches its digest
+    edited = json.loads(path.read_text())
+    edited["rows"][0]["mean_fraction_given_through"] = 0.5
+    path.write_text(json.dumps(edited))
+    with pytest.raises(ValueError, match="integrity"):
+        C.conversions(path)
+
+
+def test_a_fills_file_that_read_a_sealed_day_is_refused_even_with_a_valid_digest(
+    tmp_path,
+) -> None:
+    from research.btc_1205_replay import sealed
+
+    C, path = _fills_file(
+        tmp_path,
+        meta={
+            "days_read": ["2026-11-29", "2026-12-05"],
+            "recording_sha256": {"2026-11-29": "a" * 64, "2026-12-05": "b" * 64},
+        },
+    )
+    with pytest.raises(sealed.SealedWindowError):
+        C.conversions(path)
+
+
+def test_a_foreign_conversions_file_is_refused_or_labelled_synthetic(tmp_path) -> None:
+    C, path = _fills_file(tmp_path, data_kind="whatever")
+    with pytest.raises(ValueError, match="unsealed recordings"):
+        C.conversions(path)
+    _, _, source = C.conversions(path, synthetic=True)
+    assert source == "synthetic"

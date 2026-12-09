@@ -12,6 +12,7 @@ database or to the hk 6024 registry.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from datetime import UTC, date, datetime
@@ -51,12 +52,14 @@ def cmd_fills(out: Path, rec_root: Path, life_s: int, step_s: int) -> None:
     bench = L.taker_benchmark(results, bars, slip_bp=slip)
     payload = {
         "data": "UNSEALED recordings 2026-11-16..11-24 (hk 6024 exploration window + state days)",
+        "data_kind": "unsealed_recordings",
         "sealed_registry_state": sealed.registry_state(),
         "meta": meta,
         "taker_half_spread_bp_median": str(slip),
         "rows": rows,
         "taker_benchmark": bench,
     }
+    payload["integrity_sha256"] = _integrity(payload)
     name = f"fills_life{life_s}_step{step_s}.json"
     (out / name).write_text(json.dumps(payload, indent=1, default=str))
     print(name, json.dumps({"episodes": len(results)}))
@@ -93,11 +96,43 @@ def cmd_table(out: Path) -> None:
     print("table.json", len(rows))
 
 
-def conversions(fills_json: Path) -> tuple[dict[str, Decimal], Decimal]:
-    """Fill fractions of a reach, from an UNSEALED fills run: ``through`` pooled over
-    distances >= 25 bp (where the order is not at the touch); ``touch`` is 0 because
-    hk 6024's queue rule gives a limit below the displayed depth no queue fill."""
+def _integrity(payload: dict) -> str:
+    """sha256 over the figures a conversion is read from, bound to the files they came from."""
+    body = {
+        k: payload[k]
+        for k in ("data_kind", "meta", "taker_half_spread_bp_median", "rows")
+    }
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def conversions(
+    fills_json: Path, *, synthetic: bool = False
+) -> tuple[dict[str, Decimal], Decimal, str]:
+    """Fill fractions of a reach from a fills run: ``through`` pooled over distances
+    >= 25 bp (where the order is not at the touch); ``touch`` is 0 because hk 6024's
+    queue rule gives a limit below the displayed depth no queue fill.
+
+    The file must be the output of ``fills`` over unsealed days: ``data_kind`` is
+    ``unsealed_recordings``, every day read is unsealed and has a recorded file hash, and
+    the integrity digest matches. Anything else is refused unless the caller passes
+    ``synthetic=True``, in which case the returned source label is ``synthetic``."""
     d = json.loads(fills_json.read_text())
+    if synthetic:
+        source = "synthetic"
+    else:
+        if d.get("data_kind") != "unsealed_recordings":
+            raise ValueError("fills file is not marked as an unsealed recordings run")
+        days = d["meta"]["days_read"]
+        sealed.assert_unsealed([date.fromisoformat(x) for x in days])
+        hashed = d["meta"].get("recording_sha256") or {}
+        if not hashed or set(hashed) - set(days):
+            raise ValueError(
+                "fills file lacks hashes of the unsealed recordings it read"
+            )
+        if d.get("integrity_sha256") != _integrity(d):
+            raise ValueError("fills file does not match its integrity digest")
+        source = "unsealed_recordings"
     rows = [r for r in d["rows"] if r["dist_bp"] >= 25 and r["n_reach_through"]]
     n = sum(r["n_reach_through"] for r in rows)
     frac = (
@@ -106,13 +141,14 @@ def conversions(fills_json: Path) -> tuple[dict[str, Decimal], Decimal]:
     return (
         {"through": Decimal(str(round(frac, 6))), "touch": Decimal(0)},
         Decimal(d["taker_half_spread_bp_median"]) / 10000,
+        source,
     )
 
 
-def cmd_options(out: Path, fills_json: Path) -> None:
+def cmd_options(out: Path, fills_json: Path, *, synthetic: bool = False) -> None:
     b1 = _load_bars(out / "KRW-BTC.upbit_1m.json")
     b15 = _load_bars(out / "KRW-BTC.upbit_15m.json")
-    conv, slip = conversions(fills_json)
+    conv, slip, source = conversions(fills_json, synthetic=synthetic)
     rr = O.recovery_and_retest(b15)
     levels = O.ladder_levels(b15)
     report = {
@@ -127,7 +163,8 @@ def cmd_options(out: Path, fills_json: Path) -> None:
             )
             for k, v in rr.items()
         },
-        "conversions_from_unsealed": {k: str(v) for k, v in conv.items()},
+        "conversions": {k: str(v) for k, v in conv.items()},
+        "conversions_source": source,
         "slippage_each_taker_leg_bp": str(slip * 10000),
         "results": [],
     }
@@ -174,6 +211,11 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("options")
     c.add_argument("--out", type=Path, required=True)
     c.add_argument("--fills-json", type=Path, required=True)
+    c.add_argument(
+        "--synthetic-conversions",
+        action="store_true",
+        help="the fills file is synthetic, not an unsealed recordings run; labelled so",
+    )
     args = ap.parse_args(argv)
     repo = Path(__file__).resolve().parents[2]
     if args.out.resolve().is_relative_to(repo):
@@ -186,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "table":
             cmd_table(args.out)
         elif args.cmd == "options":
-            cmd_options(args.out, args.fills_json)
+            cmd_options(args.out, args.fills_json, synthetic=args.synthetic_conversions)
         elif args.cmd == "fills":
             cmd_fills(args.out, args.rec_root, args.life_s, args.step_s)
     except sealed.SealedWindowError as exc:
