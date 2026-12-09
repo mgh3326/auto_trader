@@ -378,6 +378,7 @@ class BoardRow(NameFields):
         Literal[
             "no_plan_for_run",
             "no_reduce_plan",
+            "no_plan_for_row",
             "not_applicable_board",
             "row_kind_mismatch",
             "plan_product_unsupported",
@@ -479,6 +480,11 @@ class DerivedLevelPlan(StoredLevelPlan):
     side: Literal["buy", "reduce"] | None = None
     horizon: Literal["short", "long"] | None = None
     row_kind: Literal["new_entry", "add_on"] | None = None
+    # hk 8594: the stored account type (null on a pre-v2 plan) and the board row
+    # the plan was built from (null when the build did not record them).
+    account_type: Literal["live", "mock", "demo", "shadow"] | None = None
+    scoring_board: Literal["buy", "sell"] | None = None
+    scoring_row_kind: Literal["new_entry", "add_on"] | None = None
     trigger: Trigger | None = None
     order_price: OrderPrice | None = None
     long_horizon: LongHorizon | None = None
