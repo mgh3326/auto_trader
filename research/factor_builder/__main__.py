@@ -4,12 +4,13 @@ import argparse
 import csv
 import json
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
 from app.services.market_events.session_calendar import trading_sessions_in_range
 from research.factor_builder import (
+    KST,
     Factor,
     Membership,
     MetricObservation,
@@ -77,22 +78,24 @@ def main() -> None:
             f"Incomplete XKRX close coverage: {len(missing)} of {len(sessions)} sessions missing.\n",
         )
     inputs = _strategy_inputs(directory)
-    try:
-        result = backtest(
-            Strategy((Factor("per", "high"),)),
-            inputs,
-            {day: closes[day] for day in sessions},
-        )
-    except ValueError as exc:
-        parser.exit(1, f"{exc}\n")
+    strategy = Strategy((Factor("per", "high"),))
     if args.december_fallback:
-        selected = result.rebalances[0].holdings
+        ranked = inputs.rank(strategy, datetime.combine(sessions[0], time(9), KST))
+        selected = ranked[: strategy.holding_count]
         if not selected:
             parser.exit(1, "No eligible securities in the December fallback.\n")
         for symbol in selected:
             series = {listed_shares.get((day, symbol)) for day in sessions}
             if None in series or len(series) != 1:
-                parser.exit(1, f"Missing or changed listed shares for {symbol}.\n")
+                parser.exit(
+                    1,
+                    f"Missing or changed listed shares for {symbol}. "
+                    f"Eligible: {len(ranked)}, selected: {len(selected)}.\n",
+                )
+    try:
+        result = backtest(strategy, inputs, {day: closes[day] for day in sessions})
+    except ValueError as exc:
+        parser.exit(1, f"{exc}\n")
     print(
         json.dumps(
             {
