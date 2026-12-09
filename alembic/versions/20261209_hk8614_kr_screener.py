@@ -6,7 +6,7 @@ from sqlalchemy import text
 from alembic import op
 
 revision = "20261209_hk8614_kr_screener"
-down_revision = "20261209_hk8577_draft_skipped"
+down_revision = "20261209_hk8611_market_temp"
 branch_labels = None
 depends_on = None
 

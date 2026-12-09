@@ -126,7 +126,7 @@ def test_migration_ddl_and_downgrade(monkeypatch):
     monkeypatch.setattr(migration.op, "execute", statements.append)
     migration.upgrade()
     ddl = "\n".join(statements)
-    assert migration.down_revision == "20261209_hk8577_draft_skipped"
+    assert migration.down_revision == "20261209_hk8611_market_temp"
     for table in ("kr_screener_runs", "kr_screener_rows"):
         assert f"BEFORE UPDATE OR DELETE ON research.{table}" in ddl
         assert f"BEFORE TRUNCATE ON research.{table}" in ddl
