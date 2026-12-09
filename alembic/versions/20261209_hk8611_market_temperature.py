@@ -1,5 +1,6 @@
 """Add append-only KR market temperature snapshots (hk 8611)."""
 
+# expand-contract: contract-step 8611
 from alembic import op
 
 revision = "20261209_hk8611_market_temp"
@@ -9,7 +10,6 @@ TABLE = "research.kr_market_temperature"
 
 
 def upgrade() -> None:
-    # expand-contract: expand-step 8611
     op.execute(f"""
         CREATE TABLE {TABLE} (
             session_date DATE NOT NULL,
@@ -29,7 +29,6 @@ def upgrade() -> None:
             PRIMARY KEY (session_date, definition_version)
         )
     """)
-    # expand-contract: expand-step 8611
     op.execute("""
         CREATE FUNCTION research.kr_market_temperature_reject_mutation()
         RETURNS trigger LANGUAGE plpgsql AS $$
@@ -39,17 +38,14 @@ def upgrade() -> None:
         $$
     """)
     # Statement triggers also reject UPDATE or DELETE that matches zero rows.
-    # expand-contract: expand-step 8611
     op.execute(f"""
         CREATE TRIGGER kr_market_temperature_append_only
         BEFORE UPDATE OR DELETE OR TRUNCATE ON {TABLE}
         FOR EACH STATEMENT EXECUTE FUNCTION research.kr_market_temperature_reject_mutation()
     """)
-    # expand-contract: expand-step 8611
     op.execute(
         f"ALTER TABLE {TABLE} ENABLE ALWAYS TRIGGER kr_market_temperature_append_only"
     )
-    # expand-contract: expand-step 8611
     op.execute(f"""
         DO $$
         BEGIN
@@ -71,7 +67,5 @@ def downgrade() -> None:
     connection.exec_driver_sql(f"LOCK TABLE {TABLE} IN ACCESS EXCLUSIVE MODE")
     if connection.exec_driver_sql(f"SELECT EXISTS (SELECT FROM {TABLE})").scalar_one():
         raise RuntimeError(f"refusing to downgrade: {TABLE} contains records")
-    # expand-contract: contract-step 8611
     op.execute(f"DROP TABLE {TABLE}")
-    # expand-contract: contract-step 8611
     op.execute("DROP FUNCTION research.kr_market_temperature_reject_mutation()")

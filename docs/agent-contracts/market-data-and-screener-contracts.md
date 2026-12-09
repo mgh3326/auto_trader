@@ -3755,9 +3755,13 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
   다운그레이드를 거부한다.
 - `python -m scripts.kr_market_temperature --date YYYY-MM-DD [--commit]`은 기본 드라이런이다.
   날짜를 생략하면 직전 거래일을 선택하며, 직전 거래일보다 이전을 계산하면
-  `backfilled=true`다. 대상 세션에 정착 봉이 하나도 없으면 행을 만들지 않는다.
-  `deploy/dagu/at-kr-market-temperature/`는 미등록 평일 07:30 KST 사본이다.
-  그 시점에 미수신인 공식 봉은 같은 세션의 정착 KRX 봉으로 평가하며 이후 다시 쓰지 않는다.
+  `backfilled=true`다. `--commit`은 정착 봉이 하나 이상 있고 활성 종목 전부에 해당 세션의
+  정착 봉 또는 결손 근거(거래정지, 상장폐지, 두 시장의 공식 수집 완료 후 목록 부재 또는
+  거래량 0)가 있을 때만 쓴다. 근거 없는 결손이 있으면 `collection_incomplete`로 종료한다.
+  중복 삽입의 응답에는 상태와 세션일·정의 버전만 들어간다.
+  `deploy/dagu/at-kr-market-temperature/`는 미등록 평일 07:30 KST 사본이다. 실패 시
+  10분 간격으로 최대 9회 재시도한다. 공식 봉이 미수신이면 같은 세션의 정착 KRX 봉을 쓰며
+  기존 행은 보존한다.
 - `GET /trading/api/kr-market-temperature?from=YYYY-MM-DD&to=YYYY-MM-DD`는 양 끝 날짜를
   포함하며 세션일·정의 버전 순서로 `sessions`를 반환한다. `kr-swing`과 같은
   `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token` 게이트가 DB 의존성보다

@@ -153,3 +153,10 @@ async def test_snapshot_uses_single_timestamp_and_excludes_same_day_receipt(
     assert "COALESCE(o.close_price, c.close)" in sql
     assert "c.open = o.open_price" in sql
     assert "o.high_price > 0 AND o.low_price > 0 AND o.close_price > 0" in sql
+
+
+def test_strictly_rising_window_is_overheated():
+    series = {session: bar(100 + i) for i, session in enumerate(SESSIONS[-15:])}
+    values, counts = temperature.calculate_temperature({"stock": series}, SESSIONS)
+    assert values["overheat_minus_oversold"] == 100
+    assert counts["overheat_minus_oversold"] == {"checked": 1, "excluded": {}}

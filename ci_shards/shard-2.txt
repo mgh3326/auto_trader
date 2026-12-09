@@ -345,6 +345,10 @@ tests/services/kis_mock_runner/test_session.py
 tests/services/kis_websocket/test_approval_key_single_flight.py
 tests/services/kis_websocket/test_events.py
 tests/services/kis_websocket/test_parsers.py
+tests/services/kr_market_temperature/test_api.py
+tests/services/kr_market_temperature/test_cli.py
+tests/services/kr_market_temperature/test_migration.py
+tests/services/kr_market_temperature/test_temperature.py
 tests/services/kr_session_replay/test_book_tape.py
 tests/services/kr_session_replay/test_evaluator.py
 tests/services/kr_session_replay/test_report_and_cli.py

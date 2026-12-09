@@ -8,7 +8,11 @@ import json
 from datetime import date
 
 from app.core.timezone import today_kst
-from app.services.kr_market_temperature import build_snapshot, insert_snapshot
+from app.services.kr_market_temperature import (
+    DEFINITION_VERSION,
+    build_snapshot,
+    insert_snapshot,
+)
 from app.services.market_events.session_calendar import (
     is_trading_session,
     previous_trading_session,
@@ -29,19 +33,29 @@ async def record(day: date | None, *, commit: bool) -> int:
     from app.core.db import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
-        snapshot = await build_snapshot(db, target, backfilled=target < previous)
+        snapshot = await build_snapshot(
+            db, target, backfilled=target < previous, require_complete=commit
+        )
         if snapshot is None:
-            print(
-                json.dumps(
-                    {"status": "refused", "reason": "settled_inputs_unavailable"}
-                )
-            )
+            reason = "collection_incomplete" if commit else "settled_inputs_unavailable"
+            print(json.dumps({"status": "refused", "reason": reason}))
             return 2
         status = "dry_run"
         if commit:
             inserted = await insert_snapshot(db, snapshot)
             await db.commit()
-            status = "committed" if inserted else "already_recorded"
+            if not inserted:
+                print(
+                    json.dumps(
+                        {
+                            "status": "already_recorded",
+                            "session_date": target.isoformat(),
+                            "definition_version": DEFINITION_VERSION,
+                        }
+                    )
+                )
+                return 0
+            status = "committed"
         print(json.dumps({"status": status, **snapshot}, default=str, sort_keys=True))
     return 0
 

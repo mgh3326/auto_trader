@@ -103,10 +103,12 @@ def _evaluate(
     if any(not _valid(close) for close in closes):
         return "invalid_price"
     if component == "overheat_minus_oversold":
-        rsi = calculate_rsi_series(pd.Series([float(close) for close in closes])).iloc[
-            -1
-        ]
+        prices = pd.Series([float(close) for close in closes])
+        rsi = calculate_rsi_series(prices).iloc[-1]
         if pd.isna(rsi):
+            # The shared calculation leaves zero Wilder loss undefined.
+            if prices.is_monotonic_increasing and prices.iloc[-1] > prices.iloc[0]:
+                return 1
             return "undefined_rsi"
         return int(rsi >= 70) - int(rsi <= 30)
     if component == "rising_share":
@@ -148,12 +150,34 @@ def composite(values: dict[str, float | None]) -> float | None:
 # A single statement gives the universe, candles and official overlay one MVCC
 # snapshot. Explicit KST bounds preserve chunk pruning on the candle hypertable.
 _INPUTS = text("""
+    WITH complete_lists AS (
+        SELECT count(DISTINCT market) = 2 AS both_complete
+        FROM public.krx_official_daily_market_completions
+        WHERE session_date = :session_date AND row_count > 0 AND rejected_count = 0
+          AND first_received_at <= statement_timestamp()
+    )
     -- hk 8568: matching opens preserve the adjusted candle price basis.
     SELECT u.symbol, c.time, c.ingested_at, c.first_received_at,
            statement_timestamp() AS input_basis_at,
+           (
+               u.krx_trading_suspended IS TRUE
+               OR COALESCE(u.delist_date <= :session_date, FALSE)
+               OR (lists.both_complete AND (
+                   evidence.symbol IS NULL OR (
+                       evidence.market = lower(u.exchange)
+                       AND evidence.full_day_zero_volume IS TRUE
+                       AND (evidence.first_received_at AT TIME ZONE 'Asia/Seoul')::date
+                           > :session_date
+                   )
+               ))
+           ) AS documented_no_bar,
            COALESCE(o.close_price, c.close) AS close,
            COALESCE(o.high_price, c.high) AS high
     FROM public.kr_symbol_universe AS u
+    CROSS JOIN complete_lists AS lists
+    LEFT JOIN public.krx_official_daily AS evidence
+      ON evidence.symbol = u.symbol AND evidence.session_date = :session_date
+      AND evidence.first_received_at <= statement_timestamp()
     LEFT JOIN public.kr_candles_1d AS c
       ON c.symbol = u.symbol AND c.venue = 'KRX'
       AND c.time >= :start AND c.time < :end
@@ -170,7 +194,7 @@ _INPUTS = text("""
 
 
 async def build_snapshot(
-    db: AsyncSession, day: date, *, backfilled: bool
+    db: AsyncSession, day: date, *, backfilled: bool, require_complete: bool = False
 ) -> dict[str, object] | None:
     # Keep a full 52 calendar weeks and up to 250 trailing sessions for RSI.
     schedule = trading_sessions_in_range("kr", day - timedelta(days=400), day)
@@ -182,15 +206,19 @@ async def build_snapshot(
     result = await db.execute(
         _INPUTS,
         {
+            "session_date": day,
             "start": datetime.combine(sessions[0], time.min, tzinfo=KST),
             "end": datetime.combine(day + timedelta(days=1), time.min, tzinfo=KST),
         },
     )
     universe: dict[str, dict[date, Bar]] = {}
     session_days = set(sessions)
+    documented_no_bar: set[str] = set()
     for row in result:
         input_basis_at = row.input_basis_at
         series = universe.setdefault(row.symbol, {})
+        if require_complete and row.documented_no_bar:
+            documented_no_bar.add(row.symbol)
         if row.time is None:
             continue
         session_day = kr_daily_bar_kst_date(row.time)
@@ -203,9 +231,14 @@ async def build_snapshot(
             kr_daily_bar_kst_date(row.ingested_at) > session_day
             and received_at <= input_basis_at,
         )
-    if input_basis_at is None or not any(
-        day in series and series[day].settled for series in universe.values()
-    ):
+    settled = {
+        symbol
+        for symbol, series in universe.items()
+        if day in series and series[day].settled
+    }
+    if input_basis_at is None or not settled:
+        return None
+    if require_complete and universe.keys() - settled - documented_no_bar:
         return None
     values, counts = calculate_temperature(universe, sessions)
     return {

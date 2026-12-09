@@ -11,3 +11,6 @@ steps:
     script: |
       docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.kr_market_temperature --commit
     timeout_sec: 900
+    retry_policy:
+      limit: 9
+      interval_sec: 600
