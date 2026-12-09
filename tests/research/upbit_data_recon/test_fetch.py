@@ -75,3 +75,18 @@ def test_allowlist_accepts_the_public_paths_used():
         "https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT",
     ):
         check_url(url, ENDPOINTS)
+
+
+def test_pull_writes_manifest_with_fake_fetch(tmp_path, monkeypatch):
+    from research.upbit_data_recon import pull
+
+    monkeypatch.setattr(
+        pull, "make_fetch", lambda: lambda _u: FetchResponse(200, b"[]")
+    )
+    monkeypatch.setattr("sys.argv", ["pull", "--out", str(tmp_path)])
+    assert pull.main() == 0
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert len(manifest) == 30 and all(v[0] == 0 for v in manifest.values())
+    assert (tmp_path / "KRW-LINK.1m.json").exists() and (
+        tmp_path / "LINKUSDT.oi1h.json"
+    ).exists()

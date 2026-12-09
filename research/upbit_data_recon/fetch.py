@@ -12,7 +12,7 @@ import json
 import time
 import urllib.parse
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -206,6 +206,5 @@ __all__ = [
     "fetch_binance_klines",
     "fetch_binance_open_interest",
     "fetch_upbit_candles",
-    "timedelta",
     "write_raw",
 ]
