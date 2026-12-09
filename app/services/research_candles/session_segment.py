@@ -102,6 +102,20 @@ NXT_MAIN_OPEN_KST = time(9, 0)
 NXT_MAIN_CLOSE_KST = time(15, 20)
 NXT_AFTER_OPEN_KST = time(15, 40)
 
+# Nextrade's 2026-11-19 CSAT notice closes the premarket and delays actual
+# main/aftermarket trading. The 10:00:30 opening is in the 10:00 bar.
+# https://nextrade.co.kr/menu/notice/view.do?scBbsKndCode=notice&scNttCl=general&scNttNo=46
+_NXT_CSAT_2026 = date(2026, 11, 19)
+_NXT_CSAT_2026_WINDOWS = (
+    (time(10), time(16, 20), NXT_OVERLAP),
+    (time(16, 40), NXT_CLOSE_KST, NXT_POST),
+)
+_NXT_REGULAR_WINDOWS = (
+    (KR_PREMARKET_OPEN_KST, KR_PREMARKET_CLOSE_KST, NXT_PRE),
+    (NXT_MAIN_OPEN_KST, NXT_MAIN_CLOSE_KST, NXT_OVERLAP),
+    (NXT_AFTER_OPEN_KST, NXT_CLOSE_KST, NXT_POST),
+)
+
 FUTURES_NIGHT_OPEN_KST = time(18, 0)
 FUTURES_NIGHT_CLOSE_KST = time(6, 0)
 #: Calendar days searched for the next trading day after a night session start.
@@ -180,12 +194,14 @@ def _kr_segment(venue: str, bar_start_utc: datetime) -> str:
         return UNKNOWN
     clock = local.time()
     if venue == "NTX" and _kr_session_day(local.date()):
-        if _in(clock, KR_PREMARKET_OPEN_KST, KR_PREMARKET_CLOSE_KST):
-            return NXT_PRE
-        if _in(clock, NXT_MAIN_OPEN_KST, NXT_MAIN_CLOSE_KST):
-            return NXT_OVERLAP
-        if _in(clock, NXT_AFTER_OPEN_KST, NXT_CLOSE_KST):
-            return NXT_POST
+        windows = (
+            _NXT_CSAT_2026_WINDOWS
+            if local.date() == _NXT_CSAT_2026
+            else _NXT_REGULAR_WINDOWS
+        )
+        for start, end, segment in windows:
+            if _in(clock, start, end):
+                return segment
     return UNKNOWN
 
 

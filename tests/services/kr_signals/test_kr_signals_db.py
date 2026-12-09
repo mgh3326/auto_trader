@@ -79,9 +79,10 @@ async def candidate_scoring_table(db_session):
         with Operations.context(MigrationContext.configure(connection)):
             module.upgrade()
 
+    # The reader shares this transaction. Session teardown rolls back the DDL
+    # so later candidate-scoring tests can exercise their own migration.
     connection = await db_session.connection()
     await connection.run_sync(ensure_table)
-    await db_session.commit()
 
 
 def _version() -> str:
@@ -292,3 +293,122 @@ async def test_old_events_stay_readable_after_a_definition_change(
     assert earlier["run"]["definition_versions"]["high52"] == old
     assert latest["run"]["run_id"] != earlier["run"]["run_id"]
     assert latest["run"]["run_count"] == earlier["run"]["run_count"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gap", "expected"),
+    [
+        (None, ("hit", "breakout", None)),
+        ("target", ("not_evaluable", None, "incomplete_session_coverage")),
+        ("history", ("not_evaluable", None, "insufficient_history")),
+        ("legacy_ntx_labels", ("hit", "breakout", None)),
+        ("promotion", ("not_evaluable", None, "insufficient_history")),
+    ],
+)
+async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected):
+    from datetime import timedelta
+
+    from app.core.timezone import KST
+    from app.services.kr_signals.intraday import _MINUTES, volume_outcome
+    from app.services.research_candles.session_coverage import BACKFILL_BATCH_LIKE
+
+    await db_session.execute(
+        text("""
+        CREATE TEMP TABLE signal_minute_test (
+            symbol text, venue text, session_date_kst date, time_utc timestamptz,
+            retrieved_at timestamptz, volume numeric, high numeric, close numeric,
+            session_segment text, batch_id text
+        ) ON COMMIT DROP
+    """)
+    )
+    await db_session.execute(
+        text("""
+        CREATE TEMP TABLE signal_universe_test (
+            symbol text, is_active boolean, security_type text, exchange text
+        ) ON COMMIT DROP
+    """)
+    )
+    await db_session.execute(
+        text("""
+        INSERT INTO signal_universe_test VALUES
+            ('000001', true, 'STOCK', 'KOSPI'), ('000002', true, 'STOCK', 'KOSPI')
+    """)
+    )
+    cutoff = datetime(2026, 11, 19, 16, 1, tzinfo=KST)
+    days = [cutoff.date() - timedelta(days=n) for n in range(20, -1, -1)]
+    # Each venue has its own baseline. The historic 16:01 bars would suppress
+    # the KRX hit if the same-clock filter admitted the next minute.
+    await db_session.execute(
+        text("""
+        INSERT INTO signal_minute_test
+        SELECT '000001', venue, day,
+               (day + bar_time) AT TIME ZONE 'Asia/Seoul',
+               (day + bar_time + interval '1 minute') AT TIME ZONE 'Asia/Seoul',
+               CASE WHEN bar_time = time '16:01' THEN 10000
+                    WHEN day = :target THEN 90 ELSE baseline END,
+               CASE WHEN day = :target THEN 101 ELSE 100 END, 100,
+               CASE WHEN day = :target AND venue = 'NTX'
+                         AND CAST(:gap AS text) = 'legacy_ntx_labels'
+                    THEN 'NXT_POST' ELSE segment END,
+               CASE WHEN day = :affected AND venue = 'KRX' AND bar_time = time '15:59'
+                         AND CAST(:gap AS text) = 'promotion'
+                    THEN 'promote-test' ELSE 'collector-test' END
+        FROM unnest(CAST(:days AS date[])) AS dates(day)
+        CROSS JOIN (VALUES ('KRX', 'KRX_REGULAR', 50),
+                           ('NTX', 'NXT_OVERLAP', 200)) AS venues(venue, segment, baseline)
+        CROSS JOIN (VALUES (time '15:59'), (time '16:00'), (time '16:01')) AS times(bar_time)
+        WHERE NOT (day = :affected AND venue = 'KRX' AND bar_time = time '15:59'
+                   AND COALESCE(CAST(:gap AS text), '') IN ('target', 'history'))
+    """),
+        {
+            "days": days,
+            "target": cutoff.date(),
+            "gap": gap,
+            "affected": cutoff.date() if gap == "target" else days[0],
+        },
+    )
+    statement = text(
+        _MINUTES.text.replace("research.kr_candles_1m", "signal_minute_test").replace(
+            "public.kr_symbol_universe", "signal_universe_test"
+        )
+    )
+    expected_keys = [
+        (
+            datetime.combine(day, cutoff.time(), tzinfo=KST) - timedelta(minutes=ago),
+            day,
+            venue,
+        )
+        for day in days
+        for venue in ("KRX", "NTX")
+        for ago in (1, 2)
+    ]
+    times, expected_days, venues = map(list, zip(*expected_keys, strict=True))
+    rows = (
+        await db_session.execute(
+            statement,
+            {
+                "days": days,
+                "day": cutoff.date(),
+                "start": cutoff - timedelta(days=21),
+                "cutoff": cutoff,
+                "observed_at": cutoff + timedelta(minutes=1),
+                "expected_times": times,
+                "expected_days": expected_days,
+                "expected_venues": venues,
+                "excluded_batches": list(BACKFILL_BATCH_LIKE),
+            },
+        )
+    ).all()
+    outcomes = {(row.symbol, row.venue): volume_outcome(row) for row in rows}
+    if gap == "legacy_ntx_labels":
+        ntx = next(row for row in rows if row.symbol == "000001" and row.venue == "NTX")
+        assert ntx.complete
+        assert ntx.time_utc == cutoff - timedelta(minutes=1)
+        assert ntx.retrieved_at == cutoff
+    assert outcomes == {
+        ("000001", "KRX"): expected,
+        ("000001", "NTX"): ("no_signal", None, None),
+        ("000002", "KRX"): ("not_evaluable", None, "missing_session_bar"),
+        ("000002", "NTX"): ("not_evaluable", None, "missing_session_bar"),
+    }

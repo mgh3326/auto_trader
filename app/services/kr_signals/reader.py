@@ -147,6 +147,7 @@ def shape_run(row: Any) -> dict[str, Any]:
 
 def shape_event(row: Any, candidate: Mapping[str, Any]) -> dict[str, Any]:
     return {
+        "basis": "confirmed",
         "symbol": row.symbol,
         "name": row.name,
         "exchange": row.exchange,
@@ -170,7 +171,18 @@ async def read_signals(
     limit: int = 100,
     offset: int = 0,
     version: str | None = None,
+    basis: str = "confirmed",
 ) -> dict[str, Any]:
+    if basis == "provisional":
+        return await read_provisional(
+            session,
+            day,
+            signal=signal,
+            stage=stage,
+            limit=limit,
+            offset=offset,
+            version=version,
+        )
     run_row = (
         await session.execute(
             _RUN_SQL, {"session_date": day, "version": version, "signal": signal}
@@ -257,4 +269,65 @@ async def read_signals(
         "offset": offset,
         "candidate_scoring_run": scoring_run,
         "signals": [shape_event(row, presence[row.symbol]) for row in event_rows],
+    }
+
+
+_PROVISIONAL = text("""
+    WITH latest AS (
+        SELECT max(evaluated_minute) AS minute
+        FROM research.kr_signal_provisional
+        WHERE session_date = :day
+          AND (CAST(:version AS text) IS NULL OR definition_version = :version)
+    ), matches AS (
+        SELECT p.*
+        FROM research.kr_signal_provisional p, latest
+        WHERE p.session_date = :day AND p.evaluated_minute = latest.minute
+          AND (CAST(:version AS text) IS NULL OR p.definition_version = :version)
+          AND (CAST(:signal AS text) IS NULL OR p.signal = :signal)
+          AND (CAST(:stage AS text) IS NULL OR p.stage = :stage)
+    )
+    SELECT (SELECT count(*) FROM matches) AS total, latest.minute,
+           COALESCE((
+               SELECT jsonb_agg(to_jsonb(page) ORDER BY symbol, venue, definition_version)
+               FROM (
+                   SELECT * FROM matches
+                   ORDER BY symbol, venue, definition_version
+                   LIMIT :limit OFFSET :offset
+               ) page
+           ), '[]'::jsonb) AS signals
+    FROM latest
+""")
+
+
+async def read_provisional(
+    session: AsyncSession,
+    day: date,
+    *,
+    signal: str | None,
+    stage: str | None,
+    limit: int,
+    offset: int,
+    version: str | None,
+) -> dict[str, Any]:
+    row = (
+        await session.execute(
+            _PROVISIONAL,
+            {
+                "day": day,
+                "signal": signal,
+                "stage": stage,
+                "limit": limit,
+                "offset": offset,
+                "version": version,
+            },
+        )
+    ).one()
+    return {
+        "basis": "provisional",
+        "evaluated_minute": _iso(row.minute),
+        "definition_version_filter": version,
+        "total": row.total,
+        "limit": limit,
+        "offset": offset,
+        "signals": row.signals,
     }

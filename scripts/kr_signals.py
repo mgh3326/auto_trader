@@ -1,6 +1,7 @@
 """Manual KR confirmed daily signals (hk 8600).
 
     python -m scripts.kr_signals [--date YYYY-MM-DD] [--commit]
+    python -m scripts.kr_signals --provisional [--as-of ISO8601_WITH_OFFSET] [--commit]
 
 Computes the three v1 signals (52-week-high proximity, volume surge, relative
 strength) for one settled KRX session over every active KOSPI/KOSDAQ ``STOCK``
@@ -23,13 +24,14 @@ import asyncio
 import json
 import sys
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 
-from app.core.timezone import today_kst
+from app.core.timezone import KST, today_kst
 from app.services.kr_signals.definitions import (
     DEFINITIONS_V1,
     definition_versions,
 )
+from app.services.kr_signals.intraday import COLLECTION_GRACE, plan_intraday
 from app.services.kr_signals.pipeline import (
     UNIVERSE_BASIS,
     SignalsRefused,
@@ -39,6 +41,7 @@ from app.services.kr_signals.store import (
     DefinitionDrift,
     ensure_definitions,
     insert_events,
+    insert_provisional,
     insert_run,
 )
 from app.services.market_events.session_calendar import previous_trading_session
@@ -117,6 +120,42 @@ async def _run(day: date | None, *, commit: bool) -> int:
     return 0
 
 
+async def _run_provisional(cutoff: datetime, *, commit: bool) -> int:
+    from app.core.db import AsyncSessionLocal
+
+    inserted = 0
+
+    async with AsyncSessionLocal() as session:
+        try:
+            rows = await plan_intraday(session, cutoff)
+            if commit:
+                await ensure_definitions(session, {"vol": DEFINITIONS_V1["vol"]})
+                inserted = await insert_provisional(session, rows)
+                await session.commit()
+        except SignalsRefused as exc:
+            return _refusal(exc.code, cutoff.date())
+        except DefinitionDrift as exc:
+            return _refusal(f"definition_drift: {exc}", cutoff.date())
+    counts = Counter(
+        (row["venue"], row["stage"] or row["reason"] or row["status"]) for row in rows
+    )
+    summary = {
+        "basis": "provisional",
+        "status": "committed" if commit else "dry_run",
+        "observed_at": cutoff.isoformat(timespec="minutes"),
+        "evaluated_minute": (cutoff - COLLECTION_GRACE).isoformat(timespec="minutes"),
+        "planned_counts": {
+            f"{venue}.{outcome}": n for (venue, outcome), n in sorted(counts.items())
+        },
+    }
+    if commit:
+        summary.update(
+            rows_inserted=inserted, rows_already_captured=len(rows) - inserted
+        )
+    print(json.dumps(summary, sort_keys=True))
+    return 0
+
+
 def _iso(value: object) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else None
 
@@ -124,14 +163,29 @@ def _iso(value: object) -> str | None:
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--date", type=date.fromisoformat, default=None)
+    parser.add_argument("--provisional", action="store_true")
+    parser.add_argument("--as-of", type=datetime.fromisoformat)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--commit", action="store_true")
     group.add_argument("--dry-run", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.provisional and args.date is not None:
+        parser.error("--provisional uses --as-of instead of --date")
+    if args.as_of is not None and not args.provisional:
+        parser.error("--as-of requires --provisional")
+    if args.as_of is not None and args.as_of.tzinfo is None:
+        parser.error("--as-of requires a UTC offset")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
+    if args.provisional:
+        now = datetime.now(KST)
+        cutoff = (args.as_of or now).astimezone(KST)
+        if cutoff > now:
+            return _refusal("future_cutoff", cutoff.date())
+        return asyncio.run(_run_provisional(cutoff, commit=args.commit))
     return asyncio.run(_run(args.date, commit=bool(args.commit)))
 
 

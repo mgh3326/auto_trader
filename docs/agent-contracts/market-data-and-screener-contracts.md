@@ -3812,3 +3812,10 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - 기존 스크리너의 관측값을 우선하며, 등급에 한해 PIT FnGuide Finance 연간 실적을 PSR, 매출·영업이익·순이익 성장률, 매출총이익률·영업이익률, 부채·유동비율의 대체값으로 사용한다. 모멘텀은 연속 정산 KRX 종가 수익률과 252세션 일간 수익률의 평균/표본 표준편차를 사용한다. 비교 정의와 근거는 [퀀터스 등급 비교](../research/8615-kr-grades.md)에 있다.
 - `--commit`은 `research.kr_grade_runs`와 `research.kr_grade_rows`를 한 트랜잭션으로 발행한다. 실행에는 정의 버전·세션·컷오프와 소스별 가용 시각을, 종목별 행에는 업종·점수(십진 문자열)·문자·결측과 사유를 보존한다. UPDATE·DELETE·TRUNCATE와 발행 이후 자식 행 추가를 차단한다. 자식 행의 고유 순번은 선언 행 수 이하여야 하고 발행 트랜잭션에서 전체 행 수를 확인한다. `at_app`에 조건부 SELECT·INSERT, `at_factortrail_reader`에 조건부 SELECT를 두 표에만 부여한다.
 - `GET /trading/api/kr-screener/grades?date=YYYY-MM-DD`는 기존 스크리너 게이트와 인증을 적용한 뒤 세션의 최신 발행 스냅샷을 반환한다. 저장된 실행이 없으면 `run: null`이다.
+
+### KR 장중 잠정 거래량 신호 (hk 8601)
+
+- `python -m scripts.kr_signals --provisional [--as-of ISO8601_WITH_OFFSET] [--commit]`으로 실행한다. 기본은 dry-run이고 `--as-of`를 생략하면 현재 KST 분 경계를 관측 시각으로 쓴다. 수집 유예 1분을 둬 관측 시각보다 1분 전을 평가 경계로 삼는다. `planned_counts`는 계산 결과이며 커밋 출력에 실제 삽입 수와 기존 기록 수도 표시한다.
+- `research.kr_candles_1m`의 종료된 분봉 중 관측 시각까지 처음 수신한 행을 사용하고 승격·백필 배치는 제외한다. 거래소 일정에서 예상한 분봉 키가 모두 있어야 누적을 평가한다. 무거래는 저장된 0 거래량 봉으로만 인정한다. KRX 연속매매와 NTX 프리·중첩·포스트를 거래소별로 합산한다. 날짜별 개장 시간을 적용하며 KRX 종가 단일가 체결은 확정 일봉에서 처리한다. 같은 개장 시각의 직전 20개 거래일을 거래소별로 골라 동일 KST 시각까지 누적한 거래량의 평균을 분모로 쓴다. 개장 시각이 다른 날은 이전 거래일로 보충하고 제외 날짜와 사유를 `baseline_exclusions`에 남긴다. 선택한 날짜에서 분봉이 비면 해당 기준선은 미평가다. 원본은 거래소·KST 날짜·분봉 시각으로 고른다. 가격 판정은 같은 거래소·시각 범위의 장중 고가와 마지막 분봉 종가에 일봉 v1 임계값을 적용한다.
+- 분봉이 없거나 20개 세션 기준선을 만들 수 없으면 `not_evaluable`과 사유를 기록한다. `research.kr_signal_provisional`은 세션·평가 분 경계·종목·거래소·신호·정의 버전별 최초 평가만 추가한다. 각 행에 `basis=provisional`, 원본 분봉 시각과 최초 수신 시각을 포함한다. 분봉이 없는 행의 두 원본 시각은 null이다.
+- 기존 게이트 뒤의 `GET /trading/api/kr-signals?date=YYYY-MM-DD&basis=provisional`은 해당 날짜의 최신 분 평가를 페이지로 반환한다. `basis=confirmed`가 기본값이며 일봉 실행과 확정 이벤트를 조회한다.
