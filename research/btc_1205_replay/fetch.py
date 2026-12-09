@@ -36,7 +36,7 @@ ENDPOINTS: dict[str, tuple[str, ...]] = {
 
 UPBIT_PAGE = 200
 BINANCE_PAGE = 1000
-MAX_PAGES = 40
+MAX_PAGES = 120
 
 
 class FetchError(RuntimeError):

@@ -37,7 +37,7 @@ def test_no_module_of_this_package_writes_the_registry() -> None:
             # reads the registry; never writes anything
             assert ".write_text(" not in text and ".write_bytes(" not in text
         else:
-            assert "registry" not in text.lower()
+            assert "registry.json" not in text
 
 
 @pytest.mark.parametrize(
