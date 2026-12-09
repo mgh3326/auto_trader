@@ -1,8 +1,11 @@
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
-from app.services.kr_screener.catalog import PRESETS
+import pytest
+
+from app.services.kr_screener.catalog import PRESETS, Filter, Preset
 from app.services.kr_screener.evaluation import compare_full_set, evaluate
+from app.services.kr_screener.inputs import _FLOW, _UNIVERSE, load_inputs
 from app.services.kr_screener.technicals import technical_metrics
 
 
@@ -81,3 +84,61 @@ def test_52_week_position_uses_closes_but_new_high_age_uses_highs():
     result = technical_metrics(bars, dates, {"w52_pos", "week_high_age"})
     assert result["w52_pos"] == 100
     assert result["week_high_age"] == 21
+
+
+@pytest.mark.asyncio
+async def test_flow_amount_can_use_visible_lag_but_toss_delta_needs_both_sessions():
+    day = date(2026, 12, 8)
+    previous = date(2026, 12, 7)
+    cutoff = datetime(2026, 12, 9, tzinfo=UTC)
+    known = datetime(2026, 12, 8, tzinfo=UTC)
+
+    class Result(list):
+        def mappings(self):
+            return self
+
+        def scalar_one(self):
+            return False
+
+    class Reader:
+        async def execute(self, statement, params):
+            if statement == _UNIVERSE:
+                return Result(
+                    [
+                        {
+                            "symbol": "000001",
+                            "exchange": "KOSPI",
+                            "sector": None,
+                            "known_at": known,
+                        }
+                    ]
+                )
+            if statement == _FLOW:
+                assert params["day"] == day and params["previous_day"] == previous
+                assert params["cutoff"] == cutoff
+                query = str(statement)
+                assert query.index(
+                    "GREATEST(created_at, collected_at, updated_at) < :cutoff"
+                ) < query.index("max(snapshot_date)")
+                prior = {
+                    "symbol": "000001",
+                    "snapshot_date": previous,
+                    "flow_day": previous,
+                    "foreign_net": 7,
+                    "institution_net": 6,
+                    "individual_net": -13,
+                    "close": Decimal(10),
+                    "known_at": known,
+                }
+                return Result([prior])
+            return Result()
+
+    probe = Preset(
+        "flow_probe",
+        (Filter("frgn_net_delta", ">", Decimal(0)),),
+        sort_metric="frgn_net",
+    )
+    inputs = await load_inputs(Reader(), day, cutoff, (probe,))
+    assert inputs.universe["000001"]["frgn_net"] == 70
+    assert inputs.universe["000001"]["frgn_net_vol"] == 7
+    assert "frgn_net_delta" not in inputs.universe["000001"]

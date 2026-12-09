@@ -51,7 +51,7 @@ _OFFICIAL_COMPLETENESS = text("""
 """)
 _OFFICIAL = text("""
     SELECT symbol, close_price AS price, market_cap, listed_shares AS shares,
-           trade_value / 100000000 AS amount, volume, first_received_at AS known_at
+           trade_value / 100000000 AS amount, first_received_at AS known_at
     FROM public.krx_official_daily
     WHERE session_date = :day AND first_received_at < :cutoff
       AND symbol = ANY(:symbols)
@@ -108,12 +108,13 @@ _FLOW = text("""
                GREATEST(created_at, collected_at, updated_at) AS known_at
         FROM public.investor_flow_snapshots
         WHERE market = 'kr' AND source = 'naver_finance'
-          AND snapshot_date BETWEEN :flow_start AND :day
+          AND (snapshot_date BETWEEN :flow_start AND :day OR snapshot_date = :previous_day)
           AND GREATEST(created_at, collected_at, updated_at) < :cutoff
     ), latest AS (
         SELECT max(snapshot_date) AS flow_day
         FROM visible
-        WHERE close IS NOT NULL AND (foreign_net IS NOT NULL OR institution_net IS NOT NULL)
+        WHERE snapshot_date >= :flow_start
+          AND (foreign_net IS NOT NULL OR institution_net IS NOT NULL)
     )
     SELECT v.*, l.flow_day
     FROM visible v CROSS JOIN latest l
@@ -198,7 +199,7 @@ _FNGUIDE_METRICS = {
     key
     for key, metric in METRICS.items()
     if metric.status != "unavailable" and "fnguide_snapshots" in metric.source
-}
+} | {"per_rev", "psr_rev", "pcr_rev", "pgpr_rev", "por_rev"}
 _PROVIDER_COLUMNS = {
     "roe_ttm": "roe_ttm",
     "gross_margin_ttm": "gross_margin_ttm",
@@ -303,9 +304,7 @@ async def load_inputs(
                 day, cutoff, universe, basis, "official_market_cap_unavailable"
             )
 
-    if metric_keys & (
-        _OFFICIAL_METRICS | _FLOW_METRICS | _FINANCIAL_METRICS | _FNGUIDE_METRICS
-    ):
+    if metric_keys & (_OFFICIAL_METRICS | _FINANCIAL_METRICS | _FNGUIDE_METRICS):
         for row in await read("krx_official_daily", _OFFICIAL):
             values = universe[row["symbol"]]
             for key in ("price", "market_cap", "shares", "amount"):
@@ -365,7 +364,7 @@ async def load_inputs(
     if metric_keys & _FLOW_METRICS:
         previous = previous_trading_session("kr", day)
         params.update(
-            flow_start=min(day - timedelta(days=7), previous or day),
+            flow_start=day - timedelta(days=7),
             previous_day=previous,
         )
         flow_by_symbol: dict[str, dict[date, Mapping[str, Any]]] = defaultdict(dict)
@@ -408,7 +407,7 @@ async def load_inputs(
                 financial_metrics(statements, cap if isinstance(cap, Decimal) else None)
             )
 
-    if metric_keys & (_FINANCIAL_METRICS | _VALUATION_METRICS | _FNGUIDE_METRICS):
+    if metric_keys & _FNGUIDE_METRICS:
         by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for row in await read("fnguide_snapshots", _FNGUIDE):
             by_symbol[row["symbol"]].append(row)
