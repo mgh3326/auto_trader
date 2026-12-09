@@ -18,13 +18,13 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import settings
-from app.models.base import Base
 from app.models.paper_cohort import (
     PaperValidationCohort,
     PaperValidationCohortAssignment,
 )
 from app.models.research_backtest import ResearchBacktestRun, ResearchStrategyExperiment
 from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS
+from tests._schema_bootstrap import create_metadata_without_decision_evidence
 
 pytestmark = pytest.mark.integration
 
@@ -170,7 +170,7 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 await connection.execute(
                     text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 )
-            await connection.run_sync(Base.metadata.create_all)
+            await connection.run_sync(create_metadata_without_decision_evidence)
             # The new alert ORM tables belong to a later migration boundary.
             await connection.execute(
                 text("DROP TABLE research.tradingview_alert_duplicates")

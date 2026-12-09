@@ -721,3 +721,22 @@ def test_retro_index_migration_replaces_only_invalid_indexes(monkeypatch):
     assert statements[statements.index(drops[0]) + 1].startswith(
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_decision_reference_prices_decision_id_id "
     )
+
+
+def test_metadata_bootstrap_leaves_decision_tables_for_actual_migrations(monkeypatch):
+    from unittest.mock import Mock, sentinel
+
+    from app.models.base import Base
+    from tests._schema_bootstrap import create_metadata_without_decision_evidence
+
+    decision_tables = {"review.decision_evidence", "review.decision_reference_prices"}
+    assert decision_tables <= Base.metadata.tables.keys()
+    create_all = Mock()
+    monkeypatch.setattr(Base.metadata, "create_all", create_all)
+
+    create_metadata_without_decision_evidence(sentinel.connection)
+
+    assert create_all.call_args.args == (sentinel.connection,)
+    created = {table.key for table in create_all.call_args.kwargs["tables"]}
+    assert created == Base.metadata.tables.keys() - decision_tables
+    assert "review.strategy_sleeves" in created

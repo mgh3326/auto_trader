@@ -21,7 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
-from app.models.base import Base
 from app.models.paper_cohort import (
     PaperValidationCohort,
     PaperValidationCohortAssignment,
@@ -36,6 +35,7 @@ from app.models.research_backtest import ResearchBacktestRun, ResearchStrategyEx
 from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS
 from app.services.paper_evaluation.service import PaperEvaluationService, _request_hash
 from tests._run_owned_database import validate_run_owned_database_url
+from tests._schema_bootstrap import create_metadata_without_decision_evidence
 from tests.services.paper_evaluation.conftest import make_evaluation_config
 from tests.services.paper_evaluation.test_integration import make_evidence
 
@@ -170,7 +170,7 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
                 await connection.execute(
                     text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                 )
-            await connection.run_sync(Base.metadata.create_all)
+            await connection.run_sync(create_metadata_without_decision_evidence)
             # hk 7406 tables are migration-owned but current metadata creates
             # them here; drop them so the upgrade chain exercises their DDL.
             await connection.execute(

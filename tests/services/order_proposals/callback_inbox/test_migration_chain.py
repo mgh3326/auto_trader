@@ -69,6 +69,7 @@ from app.services.buy_gate_ab_shadow.spec_v2 import (
 )
 from app.services.buy_gate_ab_shadow.termination import ROB_1301_TERMINATION
 from tests._run_owned_database import validate_run_owned_database_url
+from tests._schema_bootstrap import create_metadata_without_decision_evidence
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -260,7 +261,6 @@ async def scratch_database() -> AsyncIterator[str]:
     from sqlalchemy.ext.asyncio import create_async_engine
 
     import app.models  # noqa: F401  (register current-head ORM tables)
-    from app.models.base import Base
 
     base = validate_run_owned_database_url(os.environ["DATABASE_URL"])
     name = _scratch_name()
@@ -279,7 +279,7 @@ async def scratch_database() -> AsyncIterator[str]:
                     await connection.execute(
                         text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
                     )
-                await connection.run_sync(Base.metadata.create_all)
+                await connection.run_sync(create_metadata_without_decision_evidence)
                 # The new alert ORM tables belong to a later migration boundary.
                 await connection.execute(
                     text("DROP TABLE research.tradingview_alert_duplicates")
