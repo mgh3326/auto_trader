@@ -1,0 +1,226 @@
+//@version=6
+// AT-SOURCE: research/upbit_support_ladder/config.py
+// AT-SOURCE: research/upbit_support_ladder/events.py (detect, find_supports)
+// AT-SOURCE: research/upbit_support_ladder/arms.py (simulate)
+// AT-RULE: upbit-support-ladder-v1 (hk 8590, pre-registered; arms a, b, d)
+// AT-CONSTANTS: ATR_PERIOD=14 ATR_BASE_LOOKBACK=672 DROP_LOOKBACK=96 D_TRIGGER=15 D_REARM=8 RANGE_WINDOW=192 RANGE_MAX=30 LOCKOUT=96 REDROP_WINDOW=672 REDROP_BOUNCE=1/3 SWING_K=8 SUPPORT_LOOKBACK=2880 TOL=2 SEP=2 N_MAX=3 W1=1 W2=1/3,2/3 W3=0.2,0.4,0.4 REC_BOUNCE=3 PB_DEPTH=2 H1_MINUTES=60 H24_MINUTES=1440 FEE=0.0005 SLIP_TAKER=0.001
+// FILLS: strategy.* orders below are TradingView backtester simulation only —
+// virtual fills. They are not broker fills and never reach an AT ledger.
+// CHART: UPBIT:BTCKRW (or ETHKRW, SOLKRW, XRPKRW, LINKKRW), 15 minute bars, chart
+// timezone UTC, Strategy Tester "Bar Magnifier" ON (the strategy() call asks for
+// it) so limit orders are judged on 1-minute data, Properties: commission 0.05 %
+// per side (set here), slippage in ticks = round(SLIP_TAKER x price / mintick)
+// for the price level of the test window (the AT rule charges 10 bp on market
+// executions and none on resting limits; TradingView applies one tick count to
+// both), initial capital >= the budget input.
+// ARMS: pick one with the "Arm" input. a = resting ladder. b = tranches released
+// by a 15m recovery close and later pullback confirmations. d = tranche 1 rests,
+// the rest is released like b. The cash arm (c) is "no trade". The mark input
+// closes everything and cancels open orders 1 h (4 bars) or 24 h (96 bars) after
+// the decision bar, as the AT 1 h / 24 h snapshots do.
+// LIMIT FILLS: TradingView fills a buy limit when the low reaches the limit
+// (touch). AT requires the price to trade through it (low < limit). The mirror
+// places each limit one tick below the AT limit price so that, on the tick grid,
+// "low <= limit - tick" is exactly "low < limit".
+// KNOWN DIFFERENCES: the re_drop label is not mirrored (D marks drop or re_drop,
+// R marks the range context; the arms do not depend on the label); clustering across coins is not mirrored
+// (one chart is one coin); the AT rule reserves the last minute before a mark
+// as the mark bar (a fill there is ignored), TradingView does not; Upbit candles
+// have no bar for a slot without trades, a chart may differ in the same slot;
+// b/d recovery market quantities use the signal close. A higher fill price
+// after a gap can spend more than the tranche budget (with costs); use Python
+// results for budget-matched metrics.
+// tie-breaking between equal lows (AT takes the oldest) can pick another bar;
+// the tick is syminfo.mintick, AT uses the Upbit KRW price-unit table.
+// UNVERIFIED: this file was written without a TradingView compiler available to
+// the author. Treat the first compile as part of the cross-check.
+strategy("AT upbit support ladder mirror (hk 8590)", overlay=true, use_bar_magnifier=true, process_orders_on_close=false, commission_type=strategy.commission.percent, commission_value=0.05, slippage=0, pyramiding=3, initial_capital=10000000, default_qty_type=strategy.fixed, default_qty_value=1, max_bars_back=5000)
+
+string arm = input.string("a", "Arm", options=["a", "b", "d"])
+int markHours = input.int(24, "Mark hours", options=[1, 24])
+float budget = input.float(1000000.0, "Budget KRW", minval=1.0)
+
+int ATR_PERIOD = input.int(14, "ATR_PERIOD", minval=2)
+int ATR_BASE_LOOKBACK = input.int(672, "ATR_BASE_LOOKBACK", minval=50)
+int DROP_LOOKBACK = input.int(96, "DROP_LOOKBACK", minval=10)
+float D_TRIGGER = input.float(15.0, "D_TRIGGER", step=0.5)
+float D_REARM = input.float(8.0, "D_REARM", step=0.5)
+int RANGE_WINDOW = input.int(192, "RANGE_WINDOW", minval=10)
+float RANGE_MAX = input.float(30.0, "RANGE_MAX", step=0.5)
+int LOCKOUT = input.int(96, "LOCKOUT", minval=1)
+int SWING_K = input.int(8, "SWING_K", minval=1)
+int SUPPORT_LOOKBACK = input.int(2880, "SUPPORT_LOOKBACK", minval=20)
+float TOL = input.float(2.0, "TOL", step=0.1)
+float SEP = input.float(2.0, "SEP", step=0.1)
+int N_MAX = input.int(3, "N_MAX", minval=1, maxval=3)
+float REC_BOUNCE = input.float(3.0, "REC_BOUNCE", step=0.1)
+float PB_DEPTH = input.float(2.0, "PB_DEPTH", step=0.1)
+float FEE = input.float(0.0005, "FEE", step=0.0001)
+float SLIP_TAKER = input.float(0.001, "SLIP_TAKER", step=0.0001)
+
+int horizonBars = markHours == 1 ? 4 : 96
+float tick = syminfo.mintick
+
+// ---- indicators on closed bars ---------------------------------------------
+float atrNow = ta.atr(ATR_PERIOD)
+float atrBase = ta.median(atrNow[1], ATR_BASE_LOOKBACK)
+float h96 = ta.highest(high, DROP_LOOKBACK)[1]
+float depth = (h96 - close) / atrBase
+float rangeHi = ta.highest(high, RANGE_WINDOW)[1]
+float rangeLo = ta.lowest(low, RANGE_WINDOW)[1]
+float supportRangeLow = ta.lowest(low, SUPPORT_LOOKBACK + 1)
+int supportRangeLowOffset = ta.lowestbars(low, SUPPORT_LOOKBACK + 1)
+
+// ---- event state ------------------------------------------------------------
+var int lockedUntil = 0
+var bool armed = true
+var bool active = false
+var bool stopped = false
+var bool halted = false
+var int decBar = 0
+var int pointer = 0
+var int lastRelease = -1
+var float trough = na
+var float troughRef = na
+var float stopLevel = na
+var float eventBase = na
+var float[] limits = array.new_float()
+var float[] weights = array.new_float()
+var float[] candLvl = array.new_float()
+var int[] relOrder = array.new_int()
+
+f_weights(int n) =>
+    array.clear(weights)
+    if n == 1
+        array.push(weights, 1.0)
+    else if n == 2
+        array.push(weights, 1.0 / 3.0)
+        array.push(weights, 2.0 / 3.0)
+    else
+        array.push(weights, 0.2)
+        array.push(weights, 0.4)
+        array.push(weights, 0.4)
+
+// Unbroken swing lows and the range low below the decision price, any order.
+f_collect(float p0, float w, float rl, int rlOffset) =>
+    array.clear(candLvl)
+    float runMin = low
+    for o = 1 to SUPPORT_LOOKBACK
+        if o >= SWING_K and not na(low[o])
+            bool isSwing = true
+            for q = 1 to SWING_K
+                if not (low[o] < low[o + q]) or not (low[o] <= low[o - q])
+                    isSwing := false
+                    break
+            if isSwing
+                float lvl = low[o]
+                if lvl + 2 * w <= p0 and runMin >= lvl - w
+                    array.push(candLvl, lvl)
+        runMin := math.min(runMin, low[o])
+    if rlOffset != 0 and rl + 2 * w <= p0
+        array.push(candLvl, rl)
+
+// Fills `limits` (nearest support first) and returns the stop level.
+f_prepare(float p0, float ab, float rl, int rlOffset) =>
+    float w = TOL * ab
+    f_collect(p0, w, rl, rlOffset)
+    array.clear(limits)
+    float lastLvl = na
+    float stopOut = na
+    int idxCount = array.size(candLvl)
+    if idxCount > 0
+        int[] ord = array.sort_indices(candLvl, order.descending)
+        for k = 0 to idxCount - 1
+            float lvl = array.get(candLvl, array.get(ord, k))
+            if na(lastLvl) or lastLvl - lvl >= SEP * w
+                array.push(limits, math.floor((lvl + w) / tick) * tick)
+                lastLvl := lvl
+                stopOut := lvl - w
+            if array.size(limits) == N_MAX
+                break
+    stopOut
+
+// ---- horizon: cancel and mark ------------------------------------------------
+if active and bar_index >= decBar + horizonBars
+    strategy.cancel_all()
+    strategy.close_all(comment="mark", immediately=true)
+    active := false
+
+// ---- signals on the closed bar --------------------------------------------------
+bool prevHigh = not na(high[1])
+if active and bar_index > decBar and not stopped
+    trough := math.min(trough, low)
+    if close < stopLevel
+        stopped := true
+        strategy.cancel_all()
+        strategy.close_all(comment="stop")
+    else if not halted and pointer < array.size(relOrder)
+        bool green = close > open and prevHigh and close > high[1]
+        if lastRelease < 0
+            if green and close >= trough + REC_BOUNCE * eventBase
+                int tr = array.get(relOrder, pointer)
+                float qty = array.get(weights, tr) * budget / (close * (1 + SLIP_TAKER) * (1 + FEE))
+                strategy.order("T" + str.tostring(tr), strategy.long, qty)
+                pointer += 1
+                troughRef := trough
+                lastRelease := bar_index
+        else
+            if close < troughRef
+                halted := true
+            else
+                float pbLow = low
+                float hiSince = high[1]
+                // a Pine "for a to b" counts down when b < a, so guard both loops
+                if bar_index - lastRelease - 1 >= 1
+                    for k = 1 to bar_index - lastRelease - 1
+                        pbLow := math.min(pbLow, low[k])
+                if bar_index - lastRelease >= 2
+                    for k = 2 to bar_index - lastRelease
+                        hiSince := math.max(hiSince, high[k])
+                if green and pbLow > troughRef and hiSince - pbLow >= PB_DEPTH * eventBase
+                    int tr = array.get(relOrder, pointer)
+                    float qty = array.get(weights, tr) * budget / (close * (1 + SLIP_TAKER) * (1 + FEE))
+                    strategy.order("T" + str.tostring(tr), strategy.long, qty)
+                    pointer += 1
+                    lastRelease := bar_index
+
+// ---- trigger: a new event on the closed bar ---------------------------------------
+if not na(depth) and depth < D_REARM
+    armed := true
+bool canTrigger = not active and armed and bar_index >= lockedUntil and not na(atrBase) and not na(h96) and not na(depth)
+bool trigger = canTrigger and depth >= D_TRIGGER
+bool rangeContext = not na(rangeHi) and (rangeHi - rangeLo) / atrBase <= RANGE_MAX
+if trigger
+    lockedUntil := bar_index + LOCKOUT
+    armed := false
+    float newStop = f_prepare(close, atrBase, supportRangeLow, supportRangeLowOffset)
+    int n = array.size(limits)
+    if n > 0
+        f_weights(n)
+        decBar := bar_index
+        stopLevel := newStop
+        eventBase := atrBase
+        active := true
+        stopped := false
+        halted := false
+        pointer := 0
+        lastRelease := -1
+        trough := low
+        troughRef := na
+        array.clear(relOrder)
+        if arm == "a" or arm == "d"
+            int restN = arm == "a" ? n : 1
+            for i = 0 to restN - 1
+                float lim = array.get(limits, i)
+                float qty = array.get(weights, i) * budget / (lim * (1 + FEE))
+                strategy.order("T" + str.tostring(i), strategy.long, qty, limit=lim - tick)
+        if arm == "b"
+            for i = 0 to n - 1
+                array.push(relOrder, i)
+        if arm == "d" and n > 1
+            for i = 1 to n - 1
+                array.push(relOrder, i)
+
+plotchar(trigger and active and not rangeContext, "drop / re_drop context", "D", location.belowbar, color.red, size=size.tiny)
+plotchar(trigger and active and rangeContext, "range context", "R", location.belowbar, color.orange, size=size.tiny)
+plot(active ? stopLevel : na, "stop level", color.gray, style=plot.style_linebr)
