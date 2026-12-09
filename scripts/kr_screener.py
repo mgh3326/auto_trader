@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import re
+from dataclasses import asdict
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -13,13 +14,10 @@ from sqlalchemy import text
 
 from app.core.symbol import KR_SHORT_CODE
 from app.services.kr_screener.catalog import PRESETS
-from app.services.kr_screener.evaluation import (
-    compare_full_set,
-    compare_top10,
-    evaluate,
-)
+from app.services.kr_screener.evaluation import compare_top10, evaluate
+from app.services.kr_screener.grades import DEFINITION_VERSION
 from app.services.kr_screener.inputs import load_inputs, session_cutoff
-from app.services.kr_screener.store import persist
+from app.services.kr_screener.store import persist, persist_grades
 
 _TICKER = re.compile(r"A?([0-9][0-9A-Z]{5})")
 
@@ -112,9 +110,41 @@ def _parse(
     reference.add_argument("--quantus", type=Path)
     reference.add_argument("--toss", type=Path)
     compare.add_argument("--date", type=date.fromisoformat)
-    for command in (run, compare):
+    grades = commands.add_parser("grades", help="compute KR grade rows")
+    grades.add_argument("--date", required=True, type=date.fromisoformat)
+    grades.add_argument("--commit", action="store_true")
+    for command in (run, compare, grades):
         command.add_argument("--cutoff", type=datetime.fromisoformat)
     return parser, parser.parse_args(argv)
+
+
+async def _run_grades(day: date, cutoff: datetime, *, write: bool) -> dict:
+    from app.core.db import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+                + ("" if write else " READ ONLY")
+            )
+        )
+        inputs = await load_inputs(db, day, cutoff, (), grades=True)
+        computed_at = datetime.now(UTC)
+        run_id = None
+        if write and inputs.grades:
+            run_id = await persist_grades(db, inputs, computed_at=computed_at)
+            await db.commit()
+    return {
+        "mode": "committed" if run_id else "refused" if write else "dry_run",
+        "run_id": run_id,
+        "definition_version": DEFINITION_VERSION,
+        "session_date": day,
+        "cutoff": cutoff,
+        "computed_at": computed_at,
+        "input_basis": inputs.basis,
+        "unavailable_reason": inputs.unavailable_reason,
+        "rows": [asdict(row) for row in inputs.grades],
+    }
 
 
 async def _run(
@@ -193,7 +223,11 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("Quantus presets require --quantus")
                 day, reference = read_quantus_top10(args.quantus, args.preset, day)
         cutoff = session_cutoff(day, datetime.now(UTC), args.cutoff)
-        result = asyncio.run(_run(args, day, cutoff, reference))
+        result = asyncio.run(
+            _run_grades(day, cutoff, write=args.commit)
+            if args.command == "grades"
+            else _run(args, day, cutoff, top10)
+        )
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))

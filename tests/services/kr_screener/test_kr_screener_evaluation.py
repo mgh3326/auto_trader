@@ -38,9 +38,9 @@ def test_catalog_and_evaluation():
     assert result.summary()["undeterminable_symbols"] == 1
     assert set(result.summary()["caveats"]) == {"per", "roe"}
 
-    unavailable = evaluate(PRESETS["grade_quality_value"], rows)
+    unavailable = evaluate(PRESETS["high_roic_low_accruals"], rows)
     assert unavailable.status == "not_computable"
-    assert unavailable.missing_metrics == ("value_grade", "quality_grade")
+    assert unavailable.missing_metrics == ("roic",)
     assert unavailable.undeterminable == {"unavailable_metric": 4}
     assert compare_top10(unavailable, ("000001",))["overlap_at_10"] is None
 

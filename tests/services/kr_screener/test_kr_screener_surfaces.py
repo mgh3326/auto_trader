@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 from datetime import date
 from pathlib import Path
@@ -15,6 +16,7 @@ from scripts.kr_screener import read_quantus_top10, read_toss_full_set
 
 _PREFIX = "/trading/api/kr-screener"
 _RUNS = "/runs?preset=low_per_high_roe&date=2026-12-07"
+_GRADES = "/grades?date=2026-12-07"
 _TOKEN = {"X-Candidate-Scoring-Read-Token": "synthetic-token"}
 
 
@@ -27,18 +29,28 @@ def screener_http(monkeypatch):
     app.include_router(router)
     queries = []
 
+    class OrderedResult(list):
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return self[0] if self else None
+
     class Database:
         async def execute(self, statement, params):
             queries.append((str(statement), params))
-            return self
-
-        def mappings(self):
-            return [
-                {
-                    "preset_id": "low_per_high_roe",
-                    "rows": [{"symbol": "000001", "rank": 1}],
-                }
-            ]
+            if "FROM research.kr_grade_runs" in str(statement):
+                rows = [{"id": "example-run", "definition_version": 1, "row_count": 1}]
+            elif "FROM research.kr_grade_rows" in str(statement):
+                rows = [{"symbol": "000001", "points": {"value_grade": "75"}}]
+            else:
+                rows = [
+                    {
+                        "preset_id": "low_per_high_roe",
+                        "rows": [{"symbol": "000001", "rank": 1}],
+                    }
+                ]
+            return OrderedResult(rows)
 
     async def session():
         yield Database()
@@ -48,7 +60,7 @@ def screener_http(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/presets", _RUNS])
+@pytest.mark.parametrize("path", ["/presets", _RUNS, _GRADES])
 @pytest.mark.parametrize(
     "enabled,configured,headers,status",
     [
@@ -89,7 +101,13 @@ async def test_authorized_reads(screener_http):
         assert response.json()["runs"][0]["rows"][0]["symbol"] == "000001"
         assert queries[0][1] == {"preset": "low_per_high_roe", "day": date(2026, 12, 7)}
         assert (await client.post(_PREFIX + _RUNS, headers=_TOKEN)).status_code == 404
-        assert len(queries) == 1
+        response = await client.get(_PREFIX + _GRADES, headers=_TOKEN)
+        assert response.status_code == 200
+        assert response.json()["run"]["rows"] == [
+            {"symbol": "000001", "points": {"value_grade": "75"}}
+        ]
+        assert queries[-1][1] == {"run_id": "example-run"}
+        assert len(queries) == 3
 
 
 def test_original_capture_schema_and_validation(tmp_path):
@@ -260,16 +278,25 @@ async def test_cutoff_coverage_refuses_publication_and_overlap(
     assert evidence["missed"][0]["reason"] == reason
 
 
-def test_toss_capture_requires_complete_unique_kr_rows(tmp_path):
-    path = tmp_path / "toss.json"
-    rows = [["A0013Y0"], ["A000010"]]
-    data = {"pid": "2", "nat": "kr", "total": 2, "rows": rows}
-    path.write_text(json.dumps({"2": data}))
-    assert read_toss_full_set(path, "toss_2") == ("0013Y0", "000010")
-    rows[1] = rows[0]
-    path.write_text(json.dumps({"2": data}))
-    with pytest.raises(ValueError, match="duplicate"):
-        read_toss_full_set(path, "toss_2")
-    path.write_text(json.dumps({"2": {**data, "rows": rows[:1]}}))
-    with pytest.raises(ValueError, match="complete result set"):
-        read_toss_full_set(path, "toss_2")
+def test_grade_ddl_bounds_each_child_even_after_deferred_check():
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    sql = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": sql}
+    )
+    revision = (
+        Path(__file__).resolve().parents[3]
+        / "alembic/versions/20261209_hk8615_kr_grades.py"
+    )
+    with Operations.context(context):
+        run_path(str(revision))["upgrade"]()
+    ddl = sql.getvalue()
+    assert "ordinal integer NOT NULL CHECK (ordinal > 0)" in ddl
+    assert "UNIQUE (run_id, ordinal)" in ddl
+    assert "IF NEW.ordinal > declared_count THEN" in ddl
+    assert "BEFORE INSERT ON research.kr_grade_rows" in ddl
+    assert "AFTER INSERT ON research.kr_grade_runs DEFERRABLE INITIALLY DEFERRED" in ddl

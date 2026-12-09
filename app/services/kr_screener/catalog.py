@@ -183,9 +183,9 @@ for _key in (
     "momentum_grade",
 ):
     METRICS[_key] = Metric(
-        "unavailable",
-        "KR 등급 산식과 기준 자료 (hk 8615)",
-        "정량 등급 경계와 모집단 필요.",
+        "partial",
+        "KR 업종 내 등급 (hk 8615)",
+        "0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다.",
     )
 
 for _key, _required in {

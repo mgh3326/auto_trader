@@ -3806,4 +3806,11 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
 - `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
-- `python -m scripts.kr_screener compare --preset toss_20 --toss FILE --date YYYY-MM-DD [--cutoff TIMESTAMP]`는 선택한 KR Toss 프리셋의 `total`과 중복 없는 `rows`가 일치하는 전체 집합을 비교한다. precision, recall, Jaccard와 양쪽 단독 종목을 반환하며 비교 불가 또는 분모가 없는 수치는 `null`이다. `--all`은 두 프리셋 계열을 실행한다. 운영 입력은 AT에 저장된 자료만 사용한다.
+
+### KR 업종 내 등급 (hk 8615)
+
+- `python -m scripts.kr_screener grades --date YYYY-MM-DD [--cutoff TIMESTAMP] [--commit]`은 동일한 시점 제한을 사용하며 기본은 읽기 전용 드라이런이다. `grade_*` 프리셋은 같은 트랜잭션에서 등급 점수를 계산하고 기존 공식 시가총액 근거를 요구한다.
+- 등급 정의 v1은 `kr_symbol_universe.sector_id → symbol_sectors`의 업종에서 각 지표를 중간순위 백분위로 변환한다. 관측 가능한 입력이 두 개 이상이면 평균을 구한 뒤 업종 안에서 재순위화한다. 각 입력과 각 등급의 비교 집단은 최소 5종목이다. 종합 점수는 다섯 등급이 모두 나온 종목의 평균을 같은 방식으로 순위화한다. 결측 입력과 산출 불가 사유를 남긴다.
+- 기존 스크리너의 관측값을 우선하며, 등급에 한해 PIT FnGuide Finance 연간 실적을 PSR, 매출·영업이익·순이익 성장률, 매출총이익률·영업이익률, 부채·유동비율의 대체값으로 사용한다. 모멘텀은 연속 정산 KRX 종가 수익률과 252세션 일간 수익률의 평균/표본 표준편차를 사용한다. 비교 정의와 근거는 [퀀터스 등급 비교](../research/8615-kr-grades.md)에 있다.
+- `--commit`은 `research.kr_grade_runs`와 `research.kr_grade_rows`를 한 트랜잭션으로 발행한다. 실행에는 정의 버전·세션·컷오프와 소스별 가용 시각을, 종목별 행에는 업종·점수(십진 문자열)·문자·결측과 사유를 보존한다. UPDATE·DELETE·TRUNCATE와 발행 이후 자식 행 추가를 차단한다. 자식 행의 고유 순번은 선언 행 수 이하여야 하고 발행 트랜잭션에서 전체 행 수를 확인한다. `at_app`에 조건부 SELECT·INSERT, `at_factortrail_reader`에 조건부 SELECT를 두 표에만 부여한다.
+- `GET /trading/api/kr-screener/grades?date=YYYY-MM-DD`는 기존 스크리너 게이트와 인증을 적용한 뒤 세션의 최신 발행 스냅샷을 반환한다. 저장된 실행이 없으면 `run: null`이다.

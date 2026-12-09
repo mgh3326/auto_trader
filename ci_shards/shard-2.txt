@@ -359,6 +359,7 @@ tests/services/kr_market_temperature/test_api.py
 tests/services/kr_market_temperature/test_kr_market_temperature_cli.py
 tests/services/kr_market_temperature/test_kr_market_temperature_migration.py
 tests/services/kr_market_temperature/test_temperature.py
+tests/services/kr_screener/test_kr_grades.py
 tests/services/kr_screener/test_kr_screener_evaluation.py
 tests/services/kr_screener/test_kr_screener_fnguide.py
 tests/services/kr_screener/test_kr_screener_inputs_db.py
