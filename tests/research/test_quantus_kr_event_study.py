@@ -1,9 +1,18 @@
+import gzip
+import json
 from dataclasses import replace
 from datetime import date, datetime
 
 import pytest
 
-from research.quantus_kr_event_study import KST, Session, Signal, entry_index, study
+from research.quantus_kr_event_study import (
+    KST,
+    Session,
+    Signal,
+    entry_index,
+    read_signals,
+    study,
+)
 
 
 def close(day):
@@ -72,3 +81,29 @@ def test_incompatible_mixed_source_endpoint_is_unmeasured():
     ]
     assert result.unmeasured == 1
     assert result.baseline_unmeasured_members == 1
+
+
+def test_quantus_code_matches_settled_krx_short_code(tmp_path):
+    archive = tmp_path / "digest.json.gz"
+    with gzip.open(archive, "wt") as stream:
+        json.dump(
+            {
+                "digests": {
+                    "2026-12-07": {
+                        "close_dates": {"KR": "2026-12-07"},
+                        "rows": [
+                            {
+                                "country": "KR",
+                                "code": "A0256C0",
+                                "badges": ["strong"],
+                                "rs": 90,
+                            }
+                        ],
+                    }
+                }
+            },
+            stream,
+        )
+    signals, excluded = read_signals(archive, {})
+    assert excluded == 0
+    assert signals[0].symbol == "0256C0"

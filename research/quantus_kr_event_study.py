@@ -15,6 +15,8 @@ from random import Random
 from statistics import mean, median, quantiles
 from zoneinfo import ZoneInfo
 
+from app.core.symbol import KR_SHORT_CODE
+
 KST = ZoneInfo("Asia/Seoul")
 HORIZONS = (1, 5, 20)
 COSTS = (0.0045, 0.0025)
@@ -72,9 +74,12 @@ def read_signals(
             if digest.get("backfilled") and built_at is None:
                 excluded_backfilled += 1
                 continue
+            prefix, symbol = row["code"][:1], row["code"][1:]
+            if prefix != "A" or not KR_SHORT_CODE.fullmatch(symbol):
+                raise ValueError("invalid Quantus KR code")
             signals.append(
                 Signal(
-                    symbol=row["code"],
+                    symbol=symbol,
                     close_date=date.fromisoformat(digest["close_dates"]["KR"]),
                     built_at=built_at,
                     badges=tuple(row["badges"]),
