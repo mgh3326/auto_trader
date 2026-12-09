@@ -18,11 +18,11 @@
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 |
 |---|---|---|---|---|
-| `value_grade` | 점 | unavailable | KR 등급 산식과 기준 자료 (hk 8615) | 정량 등급 경계와 모집단 필요. |
-| `growth_grade` | 점 | unavailable | KR 등급 산식과 기준 자료 (hk 8615) | 정량 등급 경계와 모집단 필요. |
-| `profit_grade` | 점 | unavailable | KR 등급 산식과 기준 자료 (hk 8615) | 정량 등급 경계와 모집단 필요. |
-| `quality_grade` | 점 | unavailable | KR 등급 산식과 기준 자료 (hk 8615) | 정량 등급 경계와 모집단 필요. |
-| `momentum_grade` | 점 | unavailable | KR 등급 산식과 기준 자료 (hk 8615) | 정량 등급 경계와 모집단 필요. |
+| `value_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
+| `growth_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
+| `profit_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
+| `quality_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
+| `momentum_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
 
 ## valuation
 
