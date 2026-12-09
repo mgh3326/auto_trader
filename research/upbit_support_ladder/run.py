@@ -42,6 +42,7 @@ FROZEN_FILES = (
     "events.py",
     "arms.py",
     "stats.py",
+    "run.py",
 )
 PACKAGE = Path(__file__).resolve().parent
 

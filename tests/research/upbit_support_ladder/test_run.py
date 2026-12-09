@@ -127,3 +127,90 @@ def test_the_window_results_are_json_serialisable_for_the_one_test_look():
     out = strip(window_results(prep, *WINDOW))
     assert json.loads(canonical(out))["counts"]["events"] == out["counts"]["events"]
     assert all(isinstance(k, str) for k in out["counts"]["skipped"])
+
+
+def _registration(tmp_path, *, looks=None, tamper=None):
+    """A tiny registered world: dataset root, manifest and registry that agree."""
+
+    import json
+
+    from research.upbit_support_ladder import config as C
+    from research.upbit_support_ladder.run import (
+        HYPOTHESIS_ID,
+        canonical_manifest_sha,
+        frozen_code_hashes,
+        manifest_sha,
+    )
+
+    root = tmp_path / "data"
+    root.mkdir()
+    (root / "manifest.json").write_text("{}")
+    hashes = {
+        f"code_{name.removesuffix('.py')}_sha256": h
+        for name, h in frozen_code_hashes().items()
+    }
+    hashes["rule_constants"] = C.constants_line()
+    hashes["dataset_full_manifest_sha256"] = manifest_sha(root)
+    hashes.update(tamper or {})
+    manifest = tmp_path / "m.json"
+    manifest.write_text(
+        json.dumps(
+            {"hypothesis_id": HYPOTHESIS_ID, "status": "sealed", "hashes": hashes}
+        )
+    )
+    registry = tmp_path / "r.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "hypotheses": [
+                    {
+                        "id": HYPOTHESIS_ID,
+                        "manifest_sha256": canonical_manifest_sha(manifest),
+                        "test_looks": looks or [],
+                    }
+                ]
+            }
+        )
+    )
+    return root, manifest, registry
+
+
+def test_registration_check_passes_only_for_the_registered_code_data_and_manifest(
+    tmp_path,
+):
+    from research.upbit_support_ladder.run import verify_registration
+
+    root, manifest, registry = _registration(tmp_path)
+    assert len(verify_registration(root, manifest, registry)) == 64
+
+    (tmp_path / "x").mkdir()
+    root, manifest, registry = _registration(
+        tmp_path / "x", tamper={"code_events_sha256": "0" * 64}
+    )
+    with pytest.raises(RuntimeError, match="frozen code changed"):
+        verify_registration(root, manifest, registry)
+
+
+def test_registration_check_refuses_a_counted_look_and_a_changed_dataset(tmp_path):
+    from research.upbit_support_ladder.run import verify_registration
+
+    root, manifest, registry = _registration(tmp_path, looks=[{"seq": 1}])
+    with pytest.raises(RuntimeError, match="already counts a look"):
+        verify_registration(root, manifest, registry)
+
+    (tmp_path / "y").mkdir()
+    root, manifest, registry = _registration(tmp_path / "y")
+    (root / "manifest.json").write_text('{"changed": true}')
+    with pytest.raises(RuntimeError, match="not the registered one"):
+        verify_registration(root, manifest, registry)
+
+
+def test_the_sealed_test_refuses_a_second_opening(tmp_path):
+    from research.upbit_support_ladder.run import test_look
+
+    root, manifest, registry = _registration(tmp_path)
+    out = tmp_path / "results.json"
+    (tmp_path / "test_look.done").write_text("done")
+    with pytest.raises(RuntimeError, match="already opened"):
+        test_look(root, out, manifest, registry)
+    assert not out.exists()

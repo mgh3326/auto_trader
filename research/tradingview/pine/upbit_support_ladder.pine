@@ -59,8 +59,8 @@ int horizonBars = markHours == 1 ? 4 : 96
 float tick = syminfo.mintick
 
 // ---- indicators on closed bars ---------------------------------------------
-float atr = ta.atr(ATR_PERIOD)
-float atrBase = ta.median(atr[1], ATR_BASE_LOOKBACK)
+float atrNow = ta.atr(ATR_PERIOD)
+float atrBase = ta.median(atrNow[1], ATR_BASE_LOOKBACK)
 float h96 = ta.highest(high, DROP_LOOKBACK)[1]
 float depth = (h96 - close) / atrBase
 float rangeHi = ta.highest(high, RANGE_WINDOW)[1]
@@ -126,9 +126,9 @@ f_prepare(float p0, float ab, float rl, int rlOffset) =>
     float stopOut = na
     int idxCount = array.size(candLvl)
     if idxCount > 0
-        int[] order = array.sort_indices(candLvl, order.descending)
+        int[] ord = array.sort_indices(candLvl, order.descending)
         for k = 0 to idxCount - 1
-            float lvl = array.get(candLvl, array.get(order, k))
+            float lvl = array.get(candLvl, array.get(ord, k))
             if na(lastLvl) or lastLvl - lvl >= SEP * w
                 array.push(limits, math.floor((lvl + w) / tick) * tick)
                 lastLvl := lvl
