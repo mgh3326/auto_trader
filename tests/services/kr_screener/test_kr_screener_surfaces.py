@@ -11,7 +11,7 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers.kr_screener import router
-from scripts.kr_screener import read_quantus_top10
+from scripts.kr_screener import read_quantus_top10, read_toss_full_set
 
 _PREFIX = "/trading/api/kr-screener"
 _RUNS = "/runs?preset=low_per_high_roe&date=2026-12-07"
@@ -80,7 +80,9 @@ async def test_authorized_reads(screener_http):
     ) as client:
         response = await client.get(_PREFIX + "/presets", headers=_TOKEN)
         assert response.status_code == 200
-        assert len(response.json()["presets"]) == 18
+        assert len(response.json()["presets"]) == 29
+        toss = next(p for p in response.json()["presets"] if p["id"] == "toss_10")
+        assert toss["family"] == "toss_v1" and toss["version"] == 1
         assert not queries
         response = await client.get(_PREFIX + _RUNS, headers=_TOKEN)
         assert response.status_code == 200
@@ -256,3 +258,18 @@ async def test_cutoff_coverage_refuses_publication_and_overlap(
     evidence = result["runs"][0]["comparison"]
     assert evidence["overlap_at_10"] is None
     assert evidence["missed"][0]["reason"] == reason
+
+
+def test_toss_capture_requires_complete_unique_kr_rows(tmp_path):
+    path = tmp_path / "toss.json"
+    rows = [["A0013Y0"], ["A000010"]]
+    data = {"pid": "2", "nat": "kr", "total": 2, "rows": rows}
+    path.write_text(json.dumps({"2": data}))
+    assert read_toss_full_set(path, "toss_2") == ("0013Y0", "000010")
+    rows[1] = rows[0]
+    path.write_text(json.dumps({"2": data}))
+    with pytest.raises(ValueError, match="duplicate"):
+        read_toss_full_set(path, "toss_2")
+    path.write_text(json.dumps({"2": {**data, "rows": rows[:1]}}))
+    with pytest.raises(ValueError, match="complete result set"):
+        read_toss_full_set(path, "toss_2")

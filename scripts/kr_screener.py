@@ -11,8 +11,13 @@ from pathlib import Path
 
 from sqlalchemy import text
 
+from app.core.symbol import KR_SHORT_CODE
 from app.services.kr_screener.catalog import PRESETS
-from app.services.kr_screener.evaluation import compare_top10, evaluate
+from app.services.kr_screener.evaluation import (
+    compare_full_set,
+    compare_top10,
+    evaluate,
+)
 from app.services.kr_screener.inputs import load_inputs, session_cutoff
 from app.services.kr_screener.store import persist
 
@@ -58,6 +63,36 @@ def read_quantus_top10(
     return day, tuple(symbols)
 
 
+def read_toss_full_set(path: Path, preset: str) -> tuple[str, ...]:
+    capture = json.loads(path.read_text(encoding="utf-8"))
+    capture_id = preset.removeprefix("toss_")
+    data = capture.get(capture_id) if isinstance(capture, dict) else None
+    if (
+        not isinstance(data, dict)
+        or data.get("nat") != "kr"
+        or data.get("pid") != capture_id
+    ):
+        raise ValueError("comparison capture must contain the selected KR Toss preset")
+    rows = data.get("rows")
+    total = data.get("total")
+    if not isinstance(rows, list) or type(total) is not int or len(rows) != total:
+        raise ValueError("Toss comparison requires the complete result set")
+
+    symbols = []
+    for row in rows:
+        code = row[0] if isinstance(row, list) and row else None
+        if (
+            not isinstance(code, str)
+            or not code.startswith("A")
+            or not KR_SHORT_CODE.fullmatch(code[1:])
+        ):
+            raise ValueError("Toss comparison row is missing a valid KR stockCode")
+        symbols.append(code[1:])
+    if len(set(symbols)) != total:
+        raise ValueError("Toss comparison rows contain duplicate stockCodes")
+    return tuple(symbols)
+
+
 def _parse(
     argv: list[str] | None,
 ) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
@@ -71,9 +106,11 @@ def _parse(
     run.add_argument("--date", required=True, type=date.fromisoformat)
     run.add_argument("--commit", action="store_true")
 
-    compare = commands.add_parser("compare", help="compare with a captured KR top ten")
+    compare = commands.add_parser("compare", help="compare a KR preset with a capture")
     compare.add_argument("--preset", choices=PRESETS, required=True)
-    compare.add_argument("--quantus", type=Path, required=True)
+    reference = compare.add_mutually_exclusive_group(required=True)
+    reference.add_argument("--quantus", type=Path)
+    reference.add_argument("--toss", type=Path)
     compare.add_argument("--date", type=date.fromisoformat)
     for command in (run, compare):
         command.add_argument("--cutoff", type=datetime.fromisoformat)
@@ -84,7 +121,7 @@ async def _run(
     args: argparse.Namespace,
     day: date,
     cutoff: datetime,
-    top10: tuple[str, ...] | None,
+    reference: tuple[str, ...] | None,
 ) -> dict:
     from app.core.db import AsyncSessionLocal
 
@@ -110,8 +147,11 @@ async def _run(
                 run["run_id"] = await persist(
                     db, inputs, evaluation, computed_at=computed_at
                 )
-            if top10 is not None:
-                run["comparison"] = compare_top10(evaluation, top10)
+            if reference is not None:
+                compare = (
+                    compare_full_set if preset.family == "toss_v1" else compare_top10
+                )
+                run["comparison"] = compare(evaluation, reference)
             else:
                 run["top10"] = [
                     {
@@ -129,7 +169,7 @@ async def _run(
         "mode": ("committed" if publish else "refused")
         if write
         else args.command
-        if top10 is not None
+        if reference is not None
         else "dry_run",
         "session_date": day,
         "cutoff": cutoff,
@@ -142,13 +182,18 @@ async def _run(
 def main(argv: list[str] | None = None) -> int:
     parser, args = _parse(argv)
     try:
-        day, top10 = (
-            read_quantus_top10(args.quantus, args.preset, args.date)
-            if args.command == "compare"
-            else (args.date, None)
-        )
+        day, reference = args.date, None
+        if args.command == "compare":
+            if PRESETS[args.preset].family == "toss_v1":
+                if args.toss is None or day is None:
+                    raise ValueError("Toss presets require --toss and --date")
+                reference = read_toss_full_set(args.toss, args.preset)
+            else:
+                if args.quantus is None:
+                    raise ValueError("Quantus presets require --quantus")
+                day, reference = read_quantus_top10(args.quantus, args.preset, day)
         cutoff = session_cutoff(day, datetime.now(UTC), args.cutoff)
-        result = asyncio.run(_run(args, day, cutoff, top10))
+        result = asyncio.run(_run(args, day, cutoff, reference))
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))

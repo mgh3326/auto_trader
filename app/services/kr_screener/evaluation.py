@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from decimal import Decimal
 from operator import eq, ge, gt, le, lt
 from typing import Literal
 
@@ -43,6 +44,7 @@ class Evaluation:
         return {
             "preset_id": self.preset.id,
             "version": self.preset.version,
+            "family": self.preset.family,
             "status": self.status,
             "checked": self.checked,
             "passed": len(self.ranked),
@@ -144,32 +146,11 @@ def compare_top10(evaluation: Evaluation, quantus_symbols: tuple[str, ...]) -> d
     ours = evaluation.ranked[:10]
     our_symbols = {row.symbol for row in ours}
     quantus_set = set(quantus_symbols)
-    missed = []
-    for symbol in quantus_symbols:
-        if symbol in our_symbols:
-            continue
-        decision = evaluation.decisions.get(symbol)
-        if decision is None:
-            reason = {
-                "status": "not_computable",
-                "reason": "outside_evaluation_universe",
-            }
-            if evaluation.status == "not_computable":
-                reason = {
-                    "status": "not_computable",
-                    "missing": evaluation.missing_metrics,
-                    **(
-                        {"reason": evaluation.unavailable_reason}
-                        if evaluation.unavailable_reason
-                        else {}
-                    ),
-                }
-        else:
-            reason = asdict(decision)
-            reason["status"] = (
-                "ranked_below_10" if decision.rank is not None else decision.status
-            )
-        missed.append({**reason, "symbol": symbol})
+    missed = [
+        _miss(evaluation, symbol, below_top10=True)
+        for symbol in quantus_symbols
+        if symbol not in our_symbols
+    ]
     # A fully evaluated empty result has a measured zero. An unexplained empty
     # ranking has no overlap to measure.
     all_filtered_out = bool(evaluation.decisions) and all(
@@ -196,5 +177,53 @@ def compare_top10(evaluation: Evaluation, quantus_symbols: tuple[str, ...]) -> d
             }
             for row in ours
             if row.symbol not in quantus_set
+        ],
+    }
+
+
+def _miss(evaluation: Evaluation, symbol: str, *, below_top10: bool = False) -> dict:
+    decision = evaluation.decisions.get(symbol)
+    if decision is not None:
+        reason = asdict(decision)
+        if below_top10 and decision.rank is not None:
+            reason["status"] = "ranked_below_10"
+        return reason
+    result = {"symbol": symbol, "status": "not_computable"}
+    if evaluation.status == "computed":
+        return {**result, "reason": "outside_evaluation_universe"}
+    if evaluation.unavailable_reason:
+        result["reason"] = evaluation.unavailable_reason
+    return {**result, "missing": evaluation.missing_metrics}
+
+
+def compare_full_set(
+    evaluation: Evaluation, reference_symbols: tuple[str, ...]
+) -> dict:
+    ours = {row.symbol for row in evaluation.ranked}
+    reference = set(reference_symbols)
+    hits = len(ours & reference)
+    comparable = evaluation.status == "computed" and (
+        bool(ours)
+        or (
+            bool(evaluation.decisions)
+            and all(
+                row.status == "filtered_out" for row in evaluation.decisions.values()
+            )
+        )
+    )
+    return {
+        "at_total": len(ours) if comparable else None,
+        "reference_total": len(reference),
+        "intersection": hits if comparable else None,
+        "precision": Decimal(hits) / len(ours) if comparable and ours else None,
+        "recall": Decimal(hits) / len(reference) if comparable and reference else None,
+        "jaccard": Decimal(hits) / len(ours | reference)
+        if comparable and (ours or reference)
+        else None,
+        "missed": [_miss(evaluation, symbol) for symbol in sorted(reference - ours)],
+        "extra": [
+            {**asdict(row), "reason": "absent_from_reference_set"}
+            for row in evaluation.ranked
+            if row.symbol not in reference
         ],
     }

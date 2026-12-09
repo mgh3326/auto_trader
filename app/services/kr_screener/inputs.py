@@ -18,7 +18,8 @@ from app.services.market_events.session_calendar import (
 )
 
 from .catalog import METRICS, Preset, Value
-from .financials import financial_metrics, fnguide_annual_roe, ratio
+from .financials import financial_metrics, fnguide_annual_roe
+from .fnguide import fnguide_metrics
 from .technicals import BAR_METRICS, add_rs_rank, technical_metrics
 
 _UNIVERSE = text("""
@@ -62,29 +63,61 @@ _VALUATION = text("""
       AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
     ORDER BY symbol, snapshot_date DESC
 """)
-_FNGUIDE_ROE = text("""
+_FNGUIDE = text("""
     WITH latest AS (
-        SELECT DISTINCT ON (symbol) id, symbol,
+        SELECT DISTINCT ON (symbol, page) id, symbol,
                GREATEST(fetched_at, created_at) AS known_at
         FROM public.fnguide_snapshots
-        WHERE page = 'Invest' AND symbol = ANY(:symbols)
+        WHERE page IN ('Finance', 'Invest') AND symbol = ANY(:symbols)
           AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
-        ORDER BY symbol, observed_date DESC
+        ORDER BY symbol, page, observed_date DESC
     )
-    SELECT s.symbol, s.known_at, v.column_label, v.item_name, v.value_text
+    SELECT s.symbol, s.known_at, v.section, v.column_key, v.column_label,
+           v.item_name, v.item_qualifier, v.value_text
     FROM latest AS s
     JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
-    WHERE v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
-      AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
-      AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
-      AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
+    WHERE (v.section = 'finIncome' AND v.item_name IN (
+               '매출액(수익)', '매출총이익', '영업이익', '(지배주주지분)당기순이익',
+               '법인세비용차감전계속사업이익', '법인세비용'))
+       OR (v.section = 'finBalance' AND v.item_name IN (
+               '자산총계', '지배주주지분', '부채총계', '유동자산', '유동부채', '현금및현금성자산',
+               '단기차입금', '장기차입금', '사채', '유동성장기부채'))
+       OR (v.section = 'finCashFlow' AND v.item_name = '영업활동으로인한현금흐름')
+       OR (v.section = 'invValueIndex' AND v.item_name IN (
+               'EPS', 'EBITDA', 'EV/EBITDA', 'CAPEX', 'FCF'))
+       OR (v.section = 'invDividend' AND v.item_name IN ('DPS', '배당성향'))
+       OR (v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
+           AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
+           AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
+           AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM'))
+""")
+_PROVIDER_FUNDAMENTALS = text("""
+    SELECT DISTINCT ON (symbol) symbol, roe_ttm, gross_margin_ttm, payout_ratio_ttm,
+           per AS toss_per, pbr AS toss_pbr, dividend_yield AS toss_dividend_yield,
+           eps_yoy, eps_qoq, continuous_dividend_payout, continuous_dividend_growth,
+           GREATEST(created_at, computed_at, updated_at) AS known_at
+    FROM public.invest_kr_fundamentals_snapshots
+    WHERE source = 'tvscreener_kr' AND symbol = ANY(:symbols)
+      AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
+    ORDER BY symbol, snapshot_date DESC
 """)
 _FLOW = text("""
-    SELECT symbol, foreign_net, institution_net, individual_net,
-           GREATEST(created_at, collected_at, updated_at) AS known_at
-    FROM public.investor_flow_snapshots
-    WHERE market = 'kr' AND source = 'naver_finance' AND symbol = ANY(:symbols)
-      AND snapshot_date = :day AND GREATEST(created_at, collected_at, updated_at) < :cutoff
+    WITH visible AS (
+        SELECT symbol, snapshot_date, close, foreign_net, institution_net, individual_net,
+               GREATEST(created_at, collected_at, updated_at) AS known_at
+        FROM public.investor_flow_snapshots
+        WHERE market = 'kr' AND source = 'naver_finance'
+          AND snapshot_date BETWEEN :flow_start AND :day
+          AND GREATEST(created_at, collected_at, updated_at) < :cutoff
+    ), latest AS (
+        SELECT max(snapshot_date) AS flow_day
+        FROM visible
+        WHERE close IS NOT NULL AND (foreign_net IS NOT NULL OR institution_net IS NOT NULL)
+    )
+    SELECT v.*, l.flow_day
+    FROM visible v CROSS JOIN latest l
+    WHERE v.symbol = ANY(:symbols)
+      AND (v.snapshot_date = l.flow_day OR v.snapshot_date IN (:day, :previous_day))
 """)
 _FINANCIALS = text("""
     SELECT symbol, period_type, period_end_date, revenue, net_income, gross_profit,
@@ -125,15 +158,59 @@ _BARS = text("""
       AND (written_at AT TIME ZONE 'Asia/Seoul')::date > (time AT TIME ZONE 'Asia/Seoul')::date
     ORDER BY symbol, time
 """)
-_VALUATION_METRICS = {"per", "pbr", "roe", "dividend_yield", "per_rev"}
+_OFFICIAL_BARS = text("""
+    SELECT symbol, session_date, close_price AS close, high_price AS high,
+           low_price AS low, volume, first_received_at AS known_at
+    FROM public.krx_official_daily
+    WHERE session_date BETWEEN :lookback_start AND :day
+      AND first_received_at < :cutoff AND symbol = ANY(:symbols)
+      AND close_price > 0
+""")
+_VALUATION_METRICS = {
+    "per",
+    "pbr",
+    "roe",
+    "dividend_yield",
+    "per_rev",
+    "toss_per",
+    "toss_pbr",
+    "toss_dividend_yield",
+}
 _OFFICIAL_METRICS = {"market_cap", "price", "amount", "shares", "turnover"}
-_FLOW_METRICS = {"frgn_net", "inst_net", "indv_net", "frgn_net_vol", "inst_net_vol"}
+_FLOW_METRICS = {
+    "frgn_net",
+    "inst_net",
+    "indv_net",
+    "frgn_net_vol",
+    "inst_net_vol",
+    "frgn_net_delta",
+    "inst_net_delta",
+}
 _FINANCIAL_METRICS = {
     key
     for key, metric in METRICS.items()
     if metric.status != "unavailable"
     and "financial_fundamentals_snapshots" in metric.source
 } | {"psr_rev", "pcr_rev", "pgpr_rev", "por_rev"}
+
+_FNGUIDE_METRICS = {
+    key
+    for key, metric in METRICS.items()
+    if metric.status != "unavailable" and "fnguide_snapshots" in metric.source
+}
+_PROVIDER_COLUMNS = {
+    "roe_ttm": "roe_ttm",
+    "gross_margin_ttm": "gross_margin_ttm",
+    "payout_ratio": "payout_ratio_ttm",
+    "toss_per": "toss_per",
+    "toss_pbr": "toss_pbr",
+    "toss_dividend_yield": "toss_dividend_yield",
+    "eps_growth": "eps_yoy",
+    "eps_growth_qoq": "eps_qoq",
+    "div_streak_years": "continuous_dividend_payout",
+    "div_growth_streak_years": "continuous_dividend_growth",
+}
+_PROVIDER_METRICS = set(_PROVIDER_COLUMNS)
 
 
 @dataclass(frozen=True)
@@ -222,16 +299,13 @@ async def load_inputs(
                 day, cutoff, universe, basis, "official_market_cap_unavailable"
             )
 
-    official_prices: dict[str, Decimal] = {}
-    if metric_keys & (_OFFICIAL_METRICS | _FLOW_METRICS | _FINANCIAL_METRICS):
+    if metric_keys & (
+        _OFFICIAL_METRICS | _FLOW_METRICS | _FINANCIAL_METRICS | _FNGUIDE_METRICS
+    ):
         for row in await read("krx_official_daily", _OFFICIAL):
             values = universe[row["symbol"]]
             for key in ("price", "market_cap", "shares", "amount"):
                 _put(values, key, row[key])
-            if row["price"] is not None:
-                official_prices[row["symbol"]] = row["price"]
-            if (turnover := ratio(row["volume"], row["shares"])) is not None:
-                values["turnover"] = turnover * 100
         if "market_cap" in metric_keys and not any(
             "market_cap" in item for item in universe.values()
         ):
@@ -250,51 +324,69 @@ async def load_inputs(
         params["bar_end"] = datetime.combine(
             day + timedelta(days=1), time.min, tzinfo=KST
         )
-        bars: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        params["lookback_start"] = sessions[0]
+        bars: dict[str, dict[date, Mapping[str, Any]]] = defaultdict(dict)
+        for row in await read("krx_official_daily", _OFFICIAL_BARS):
+            bars[row["symbol"]][row["session_date"]] = row
         for row in await read("kr_candles_1d", _BARS):
-            bars[row["symbol"]].append(row)
+            if row["close"] is not None and row["close"] > 0:
+                bars[row["symbol"]][row["session_date"]] = row
         for symbol, history in bars.items():
-            values = technical_metrics(history, sessions, bar_keys)
-            if symbol in official_prices:
+            observed = universe[symbol]
+            cap = observed.get("market_cap")
+            values = technical_metrics(
+                tuple(history.values()),
+                sessions,
+                bar_keys,
+                market_cap=cap if isinstance(cap, Decimal) else None,
+            )
+            if "price" in observed:
                 values.pop("price", None)
-            universe[symbol].update(values)
+            observed.update(values)
         if "rs_rank" in bar_keys:
             add_rs_rank(universe)
 
     if metric_keys & _VALUATION_METRICS:
         for row in await read("market_valuation_snapshots", _VALUATION):
             values = universe[row["symbol"]]
-            for key in ("per", "pbr", "roe", "dividend_yield"):
+            for key in ("per", "pbr", "roe"):
                 _put(values, key, row[key])
-
-    if "roe" in metric_keys:
-        missing_roe = [
-            symbol for symbol, values in universe.items() if "roe" not in values
-        ]
-        if missing_roe:
-            params["symbols"] = missing_roe
-            by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-            for row in await read("fnguide_snapshots", _FNGUIDE_ROE):
-                by_symbol[row["symbol"]].append(row)
-            for symbol, facts in by_symbol.items():
-                _put(universe[symbol], "roe", fnguide_annual_roe(facts))
-            params["symbols"] = list(universe)
+            for key in ("per", "pbr"):
+                _put(values, f"toss_{key}", row[key])
+            if row["dividend_yield"] is not None:
+                values["dividend_yield"] = row["dividend_yield"] * 100
+                values["toss_dividend_yield"] = values["dividend_yield"]
 
     if metric_keys & _FLOW_METRICS:
+        previous = trading_sessions_in_range("kr", day - timedelta(days=10), day)[-2]
+        params.update(flow_start=day - timedelta(days=7), previous_day=previous)
+        flow_by_symbol: dict[str, dict[date, Mapping[str, Any]]] = defaultdict(dict)
         for row in await read("investor_flow_snapshots", _FLOW):
-            values = universe[row["symbol"]]
-            price = official_prices.get(row["symbol"])
-            for key, column in (
-                ("frgn_net", "foreign_net"),
-                ("inst_net", "institution_net"),
-                ("indv_net", "individual_net"),
-            ):
-                shares = row[column]
-                if shares is not None:
-                    if key != "indv_net":
-                        values[f"{key}_vol"] = Decimal(shares)
-                    if price is not None:
-                        values[key] = price * shares
+            flow_by_symbol[row["symbol"]][row["snapshot_date"]] = row
+        for symbol, history in flow_by_symbol.items():
+            values = universe[symbol]
+            for flow_day, row in history.items():
+                if flow_day != row["flow_day"]:
+                    continue
+                for key, column in (
+                    ("frgn_net", "foreign_net"),
+                    ("inst_net", "institution_net"),
+                    ("indv_net", "individual_net"),
+                ):
+                    shares = row[column]
+                    if shares is not None:
+                        if key != "indv_net":
+                            values[f"{key}_vol"] = Decimal(shares)
+                        if row["close"] is not None:
+                            values[key] = row["close"] * shares
+            current, prior = history.get(day), history.get(previous)
+            if current is not None and prior is not None:
+                for key, column in (
+                    ("frgn_net_delta", "foreign_net"),
+                    ("inst_net_delta", "institution_net"),
+                ):
+                    if current[column] is not None and prior[column] is not None:
+                        values[key] = Decimal(current[column] - prior[column])
 
     if metric_keys & _FINANCIAL_METRICS:
         params["financial_start"] = date(max(day.year - 20, 1), 1, 1)
@@ -307,6 +399,39 @@ async def load_inputs(
             values.update(
                 financial_metrics(statements, cap if isinstance(cap, Decimal) else None)
             )
+
+    if metric_keys & (_FINANCIAL_METRICS | _VALUATION_METRICS | _FNGUIDE_METRICS):
+        by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in await read("fnguide_snapshots", _FNGUIDE):
+            by_symbol[row["symbol"]].append(row)
+        for symbol, facts in by_symbol.items():
+            values = universe[symbol]
+            cap = values.get("market_cap")
+            values.update(
+                fnguide_metrics(facts, day, cap if isinstance(cap, Decimal) else None)
+            )
+            if "roe" in metric_keys and "roe" not in values:
+                annual_roe = fnguide_annual_roe(
+                    [
+                        row
+                        for row in facts
+                        if row["item_name"] in ("당기순이익(지배)", "자본총계(지배)")
+                    ]
+                )
+                _put(values, "roe", annual_roe)
+
+    if metric_keys & _PROVIDER_METRICS:
+        for row in await read(
+            "invest_kr_fundamentals_snapshots", _PROVIDER_FUNDAMENTALS
+        ):
+            values = universe[row["symbol"]]
+            for key, column in _PROVIDER_COLUMNS.items():
+                value = row[column]
+                if value is not None:
+                    if key == "payout_ratio":
+                        values[key] = value
+                    else:
+                        values.setdefault(key, value)
 
     for values in universe.values():
         for name in ("per", "psr", "pcr", "pgpr", "por"):

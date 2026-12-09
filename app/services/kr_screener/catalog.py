@@ -1,6 +1,6 @@
 """KR screener metric definitions and versioned preset thresholds (hk 8614)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Literal
 
@@ -19,7 +19,7 @@ class Metric:
 _UNIVERSE = "kr_symbol_universe"
 _OFFICIAL = "krx_official_daily"
 _VALUATION = "market_valuation_snapshots (naver_finance)"
-_BARS = "kr_candles_1d (KRX)"
+_BARS = "kr_candles_1d (KRX) / krx_official_daily"
 _FLOW = "investor_flow_snapshots (naver_finance)"
 _DART = "financial_fundamentals_snapshots (dart)"
 _XBRL = f"{_DART}.raw_payload.income_statement"
@@ -66,38 +66,38 @@ METRICS: dict[str, Metric] = {
         "네이버 ROE 우선. 없으면 FnGuide 최근 회계연도 지배순이익 ÷ 기초·기말 평균 지배자본 × 100. 퀀터스 기간 차이 가능.",
     ),
     "turnover": Metric(
-        "available",
-        f"{_OFFICIAL}.volume, listed_shares",
-        "공식 거래량 ÷ 상장주식수 × 100.",
+        "partial",
+        f"{_BARS}.close, volume / {_OFFICIAL}.market_cap",
+        "20세션 평균 종가×거래량 ÷ 공식 시가총액 × 100.",
     ),
     "frgn_net": Metric(
         "partial",
-        f"{_FLOW}.foreign_net × {_OFFICIAL}.close_price",
-        "일 순매수 주식수 × 공식 종가. 실제 순매수 대금과 다르다.",
+        f"{_FLOW}.foreign_net × 동일 수급 스냅샷 종가",
+        "최근 가용 수급일 순매수 주식수 × 같은 수급 스냅샷 종가. 실제 대금과 차이 가능.",
     ),
     "inst_net": Metric(
         "partial",
-        f"{_FLOW}.institution_net × {_OFFICIAL}.close_price",
-        "일 순매수 주식수 × 공식 종가. 실제 순매수 대금과 다르다.",
+        f"{_FLOW}.institution_net × 동일 수급 스냅샷 종가",
+        "최근 가용 수급일 순매수 주식수 × 같은 수급 스냅샷 종가. 실제 대금과 차이 가능.",
     ),
     "indv_net": Metric(
         "partial",
-        f"{_FLOW}.individual_net × {_OFFICIAL}.close_price",
+        f"{_FLOW}.individual_net × 동일 수급 스냅샷 종가",
         "개인 순매수 주식수는 잔차 추정일 수 있고 대금은 종가로 근사한다.",
     ),
     "frgn_net_vol": Metric(
-        "available", f"{_FLOW}.foreign_net", "해당 세션 순매수 주식수."
+        "available", f"{_FLOW}.foreign_net", "최근 가용 수급일 순매수 주식수."
     ),
     "inst_net_vol": Metric(
-        "available", f"{_FLOW}.institution_net", "해당 세션 순매수 주식수."
+        "available", f"{_FLOW}.institution_net", "최근 가용 수급일 순매수 주식수."
     ),
     "ret_1d": Metric(
         "partial", _BARS, "직전 1세션 대비 종가 수익률 %. 수정주가 정의는 미확인."
     ),
     "w52_pos": Metric(
         "partial",
-        f"{_BARS}.high, low, close",
-        "최근 252세션의 (종가−최저가)/(최고가−최저가) × 100. 창 정의 추정.",
+        f"{_BARS}.close",
+        "최근 252세션의 종가 범위 안 현재 종가 위치 (백분율).",
     ),
     "rs_rank": Metric(
         "partial",
@@ -123,12 +123,12 @@ METRICS: dict[str, Metric] = {
     "vol": Metric(
         "partial",
         f"{_BARS}.close",
-        "252개 일간 수익률의 표본 표준편차 × √252 × 100. 기간 추정.",
+        "252개 일간 수익률의 표본 표준편차 (백분율).",
     ),
     "vol_60": Metric(
         "partial",
         f"{_BARS}.close",
-        "60개 일간 수익률의 표본 표준편차 × √252 × 100. 연율화 추정.",
+        "60개 일간 수익률의 표본 표준편차 (백분율).",
     ),
     "sig_ma_aligned": Metric(
         "partial",
@@ -332,6 +332,107 @@ for _key, _required in {
         "정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다.",
     )
 
+_FNGUIDE = "fnguide_snapshots + fnguide_values"
+_PROVIDER = "invest_kr_fundamentals_snapshots (tvscreener_kr)"
+for _key, (_source, _definition) in {
+    "per": (
+        f"{_OFFICIAL} / {_FNGUIDE} / {_VALUATION}",
+        "시가총액 ÷ TTM 지배순이익 우선, 네이버 PER 대체.",
+    ),
+    "pbr": (
+        f"{_OFFICIAL} / {_FNGUIDE} / {_VALUATION}",
+        "시가총액 ÷ 최근 지배자본 우선, 네이버 PBR 대체.",
+    ),
+    "dividend_yield": (
+        _VALUATION,
+        "최신 네이버 배당수익률 소수를 백분율로 변환. 배당 기준 기간 차이 가능.",
+    ),
+    "roe": (
+        f"{_FNGUIDE} / {_VALUATION}",
+        "TTM 지배순이익 ÷ 최근 지배자본 × 100 우선. 연간 ROE 대체 가능.",
+    ),
+    "eps_growth": (
+        f"{_FNGUIDE} / {_DART} / {_PROVIDER}",
+        "인접 연간 EPS 성장률 %. 기본 또는 희석 EPS 출처 차이 가능.",
+    ),
+    "eps_growth_qoq": (
+        f"{_DART} / {_PROVIDER}",
+        "이산 분기 EPS 전분기 성장률 %. 기본 또는 희석 EPS 출처 차이 가능.",
+    ),
+    "gp_growth": (
+        f"{_FNGUIDE} / {_DART}",
+        "FnGuide 인접 회계연도 매출총이익 성장률 %. DART 대체.",
+    ),
+    "div_streak_years": (
+        f"{_DART} / {_PROVIDER}",
+        "연속 배당 지급 연수. 회계연도와 지급 관측 차이 가능.",
+    ),
+    "dps": (f"{_FNGUIDE} / {_DART}", "최근 실적 회계연도 주당 현금 배당 (원)."),
+    "div_growth_yoy": (f"{_FNGUIDE} / {_DART}", "인접 회계연도 DPS 증감률 %."),
+    "gross_margin": (
+        f"{_FNGUIDE} / {_DART}",
+        "TTM 매출총이익률 % 우선. 퀀터스의 단분기 수치와 기간 차이.",
+    ),
+    "operating_margin": (
+        f"{_FNGUIDE} / {_DART}",
+        "TTM 영업이익률 % 우선. 퀀터스의 단분기 수치와 기간 차이.",
+    ),
+    "net_margin": (f"{_FNGUIDE} / {_DART}", "TTM 지배순이익률 % 우선."),
+    "revenue": (f"{_FNGUIDE} / {_DART}", "TTM 매출 우선 (억원)."),
+    "gross_profit_abs": (f"{_FNGUIDE} / {_DART}", "TTM 매출총이익 우선 (억원)."),
+    "net_income_abs": (f"{_FNGUIDE} / {_DART}", "TTM 지배순이익 우선 (억원)."),
+    "op_income": (f"{_FNGUIDE} / {_DART}", "TTM 영업이익 우선 (억원)."),
+    "op_cashflow": (
+        f"{_FNGUIDE} / {_DART}",
+        "TTM 영업활동 현금흐름 우선 (억원). 동기 누적치 필요.",
+    ),
+    "debt_ratio": (f"{_FNGUIDE} / {_DART}", "최신 부채총계 ÷ 지배자본 × 100 우선."),
+    "current_ratio": (f"{_FNGUIDE} / {_DART}", "최신 유동자산 ÷ 유동부채 × 100 우선."),
+    "roa": (f"{_FNGUIDE} / {_DART}", "TTM 지배순이익 ÷ 기말자산 × 100 우선."),
+    "gpa": (f"{_FNGUIDE} / {_DART}", "TTM 매출총이익 ÷ 기말자산 × 100 우선."),
+    "asset_turnover": (f"{_FNGUIDE} / {_DART}", "TTM 매출 ÷ 기말자산 × 100 우선."),
+    "asset_turnover_ttm": (_FNGUIDE, "TTM 매출 ÷ 최신 자산총계 × 100."),
+    "accruals": (
+        f"{_FNGUIDE} / {_DART}",
+        "동일 기간 지배순이익−영업현금흐름 ÷ 최신 자산. 연결 범위 및 퀀터스 발생액 정의 차이 가능.",
+    ),
+    "ic": (
+        _FNGUIDE,
+        "최신 지배자본 + 명시된 단기·장기 차입금, 사채, 유동성장기부채 − 현금 (억원). 모든 구성 항목 필요.",
+    ),
+    "roic": (
+        _FNGUIDE,
+        "유효세율 조정 TTM 영업이익 ÷ 기말 투하자본 × 100. 퀀터스 산식 차이 가능.",
+    ),
+    "roic_rev": (_FNGUIDE, "양수 ROIC 백분율 수치의 역수."),
+    "fcf_abs": (_FNGUIDE, "Invest GRP_CD=4 실적 잉여현금흐름 (억원)."),
+    "capex": (_FNGUIDE, "Invest GRP_CD=4 실적 CAPEX (억원)."),
+    "fcf_yield": (
+        f"{_FNGUIDE} / {_OFFICIAL}",
+        "Invest 실적 FCF ÷ 시가총액 × 100. FnGuide 기간과 TTM 정의 차이 가능.",
+    ),
+    "ebitda_abs": (_FNGUIDE, "Invest GRP_CD=3 EBITDA (억원)."),
+    "ev_ebitda": (_FNGUIDE, "Invest 실적 스냅샷 EV/EBITDA. 기준 가격 시점 차이 가능."),
+    "evebitda_rev": (_FNGUIDE, "양수 FnGuide EV/EBITDA의 역수."),
+}.items():
+    METRICS[_key] = Metric("partial", _source, _definition)
+
+for _key in (
+    "total_asset",
+    "total_equity_abs",
+    "total_liab",
+    "equity_growth",
+    "asset_growth",
+    "cash_growth_yoy",
+):
+    METRICS[_key] = replace(METRICS[_key], source=f"{_FNGUIDE} / {_DART}")
+for _key in ("psr", "pcr", "pgpr", "por"):
+    METRICS[_key] = replace(
+        METRICS[_key],
+        source=f"{_OFFICIAL} / {_FNGUIDE} / {_DART}",
+        definition="공식 시가총액 ÷ 양수 TTM 재무 항목 우선, DART 연간 값 대체.",
+    )
+
 
 @dataclass(frozen=True)
 class Filter:
@@ -346,8 +447,11 @@ class Preset:
     filters: tuple[Filter, ...]
     sort_metric: str = "market_cap"
     descending: bool = True
-    version: int = 1
-    sort_basis: Literal["quantus_capture", "inferred"] = "quantus_capture"
+    version: int = 2
+    sort_basis: Literal["quantus_capture", "inferred", "toss_capture"] = (
+        "quantus_capture"
+    )
+    family: Literal["quantus", "toss_v1"] = "quantus"
 
     @property
     def metrics(self) -> tuple[str, ...]:
@@ -500,3 +604,183 @@ PRESETS = {
         ),
     )
 }
+
+
+# Toss capture thresholds use ratios. Screener percentage metrics use percentage
+# points; integer windows, ranks and valuation multiples have their original unit.
+METRICS.update(
+    {
+        "toss_per": Metric(
+            "partial",
+            f"{_VALUATION} / {_PROVIDER}",
+            "네이버 PER 우선, TradingView 대체.",
+        ),
+        "toss_pbr": Metric(
+            "partial",
+            f"{_VALUATION} / {_PROVIDER}",
+            "네이버 PBR 우선, TradingView 대체.",
+        ),
+        "toss_dividend_yield": Metric(
+            "partial",
+            f"{_VALUATION} / {_PROVIDER}",
+            "네이버 배당수익률 % 우선, TradingView 대체.",
+        ),
+        "roe_ttm": Metric(
+            "partial", _PROVIDER, "공급사 TTM ROE %. 공급사 FY 대체 가능."
+        ),
+        "gross_margin_ttm": Metric(
+            "partial",
+            f"{_FNGUIDE} / {_PROVIDER}",
+            "동일 기간의 TTM 매출총이익 ÷ 매출 × 100. TradingView 대체.",
+        ),
+        "payout_ratio": Metric(
+            "partial",
+            f"{_PROVIDER} / {_FNGUIDE}",
+            "TradingView 배당성향 % 우선. 공급사 또는 FnGuide FY 대체 가능.",
+        ),
+        "div_growth_streak_years": Metric(
+            "partial", _PROVIDER, "연속 배당 증액 연수. 공급사 정의 차이 가능."
+        ),
+        "revenue_cagr_3y_ttm": Metric(
+            "unavailable",
+            "3년 전 동분기 기준 TTM 매출",
+            "연간 매출을 분기 종료 TTM의 대용으로 쓰지 않는다.",
+        ),
+        "income_cagr_3y_ttm": Metric(
+            "unavailable",
+            "3년 전 동분기 기준 TTM 순이익",
+            "3년 양 끝점의 비교 가능한 TTM 순이익 필요.",
+        ),
+        "income_growth_streak_ttm": Metric(
+            "unavailable",
+            "직전 3회 성장 비교가 가능한 같은 기준 TTM 순이익 이력",
+            "연간 순이익은 TTM 연속 증가의 대용이 아니다.",
+        ),
+        "income_growth_q": Metric(
+            "unavailable",
+            "최신 및 전년 동기 이산 분기 순이익",
+            "누적 순이익 증감률은 이산 분기 증감률을 대체할 수 없다.",
+        ),
+        "ret_5d": Metric(
+            "partial", _BARS, "5세션 전 대비 종가 수익률 %. 시간·거래소 기준 차이 가능."
+        ),
+        "up_streak_days": Metric(
+            "partial", _BARS, "현재부터 종가가 연속으로 오른 KRX 세션 수."
+        ),
+        "week_high_age": Metric(
+            "partial",
+            _BARS,
+            "252세션 장중 고가 최고점의 최근 발생 이후 지난 KRX 세션 수.",
+        ),
+        "frgn_net_delta": Metric(
+            "partial", _FLOW, "당일−직전 KRX 세션 외국인 순매수 주식수. 두 관측 필수."
+        ),
+        "inst_net_delta": Metric(
+            "partial", _FLOW, "당일−직전 KRX 세션 기관 순매수 주식수. 두 관측 필수."
+        ),
+    }
+)
+
+
+def _toss(
+    capture_id: int,
+    sort: str,
+    *rules: tuple[str, Operator, str],
+    descending: bool = True,
+) -> Preset:
+    return Preset(
+        f"toss_{capture_id}",
+        tuple(Filter(key, op, Decimal(value)) for key, op, value in rules),
+        sort,
+        descending,
+        version=1,
+        sort_basis="toss_capture",
+        family="toss_v1",
+    )
+
+
+PRESETS.update(
+    {
+        p.id: p
+        for p in (
+            _toss(2, "ret_5d", ("ret_5d", ">=", "0"), ("up_streak_days", ">=", "5")),
+            _toss(
+                4,
+                "revenue_cagr_3y_ttm",
+                ("revenue_cagr_3y_ttm", ">=", "10"),
+                ("toss_per", ">=", "0"),
+                ("toss_per", "<=", "20"),
+                ("income_cagr_3y_ttm", ">=", "20"),
+            ),
+            _toss(
+                6,
+                "toss_pbr",
+                ("toss_pbr", ">=", "0"),
+                ("toss_pbr", "<=", "1.5"),
+                ("toss_per", ">=", "0"),
+                ("toss_per", "<=", "15"),
+                ("income_cagr_3y_ttm", ">=", "0"),
+                descending=False,
+            ),
+            _toss(
+                8,
+                "toss_dividend_yield",
+                ("toss_dividend_yield", ">=", "3"),
+                ("payout_ratio", ">=", "30"),
+                ("div_streak_years", ">=", "3"),
+                ("income_growth_streak_ttm", ">=", "3"),
+            ),
+            _toss(
+                10,
+                "gross_margin_ttm",
+                ("gross_margin_ttm", ">=", "20"),
+                ("roe_ttm", ">=", "15"),
+            ),
+            _toss(
+                12,
+                "toss_per",
+                ("toss_per", ">=", "0"),
+                ("toss_per", "<=", "10"),
+                ("toss_pbr", ">=", "0"),
+                ("toss_pbr", "<=", "1"),
+                ("week_high_age", "<=", "20"),
+                descending=False,
+            ),
+            _toss(
+                14,
+                "toss_dividend_yield",
+                ("toss_dividend_yield", ">=", "1"),
+                ("div_growth_streak_years", ">=", "3"),
+                ("income_growth_streak_ttm", ">=", "3"),
+                ("payout_ratio", ">=", "30"),
+            ),
+            _toss(
+                16,
+                "income_cagr_3y_ttm",
+                ("income_cagr_3y_ttm", ">=", "3"),
+                ("income_growth_q", ">=", "10"),
+            ),
+            _toss(
+                18,
+                "ret_1d",
+                ("ret_1d", ">=", "0"),
+                ("frgn_net_delta", ">", "0"),
+                ("inst_net_delta", ">", "0"),
+            ),
+            _toss(
+                20,
+                "roe_ttm",
+                ("roe_ttm", ">=", "15"),
+                ("toss_per", ">=", "0"),
+                ("toss_per", "<=", "10"),
+            ),
+            _toss(
+                22,
+                "roe_ttm",
+                ("roe_ttm", ">=", "15"),
+                ("income_cagr_3y_ttm", ">=", "10"),
+                ("income_growth_streak_ttm", ">=", "3"),
+            ),
+        )
+    }
+)

@@ -1,0 +1,66 @@
+from datetime import date, timedelta
+from decimal import Decimal
+
+from app.services.kr_screener.catalog import PRESETS
+from app.services.kr_screener.evaluation import compare_full_set, evaluate
+from app.services.kr_screener.technicals import technical_metrics
+
+
+def test_toss_filter_boundaries_sort_and_full_set_reasons():
+    preset = PRESETS["toss_20"]
+    universe = {
+        "000001": {"roe_ttm": Decimal(15), "toss_per": Decimal(10)},
+        "000002": {"roe_ttm": Decimal(20), "toss_per": Decimal(0)},
+        "000003": {"roe_ttm": Decimal(15), "toss_per": Decimal("10.01")},
+        "000004": {"roe_ttm": Decimal(20)},
+    }
+    eval_ = evaluate(preset, universe)
+    assert [row.symbol for row in eval_.ranked] == ["000002", "000001"]
+    info = compare_full_set(eval_, ("000002", "000003", "000004", "000005"))
+    assert info["precision"] == Decimal("0.5")
+    assert info["recall"] == Decimal("0.25")
+    assert info["jaccard"] == Decimal("0.2")
+    assert [row["status"] for row in info["missed"]] == [
+        "filtered_out",
+        "not_computable",
+        "not_computable",
+    ]
+    assert info["missed"][1]["missing"] == ("toss_per",)
+    assert info["missed"][2]["reason"] == "outside_evaluation_universe"
+    assert info["extra"][0]["symbol"] == "000001"
+    assert (
+        compare_full_set(evaluate(PRESETS["toss_4"], universe), ("000001",))["jaccard"]
+        is None
+    )
+
+
+def test_full_set_distinguishes_proven_empty_and_no_data():
+    preset = PRESETS["toss_20"]
+    reference = ("000001",)
+    rejected = compare_full_set(
+        evaluate(preset, {"000001": {"roe_ttm": Decimal(0)}}), reference
+    )
+    assert rejected["at_total"] == rejected["recall"] == rejected["jaccard"] == 0
+    assert rejected["precision"] is None
+    unknown = compare_full_set(evaluate(preset, {"000001": {}}), reference)
+    assert unknown["at_total"] is unknown["recall"] is unknown["jaccard"] is None
+
+
+def test_five_session_return_and_streak_require_the_full_window():
+    dates = [date(2026, 12, 1) + timedelta(days=offset) for offset in range(6)]
+    bars = [
+        {
+            "session_date": day,
+            "close": Decimal(100 + index),
+            "high": 110,
+            "low": 95,
+            "volume": 10,
+        }
+        for index, day in enumerate(dates)
+    ]
+    metrics = technical_metrics(bars, dates, {"ret_5d", "up_streak_days"})
+    assert metrics["ret_5d"] == metrics["up_streak_days"] == 5
+    del bars[3]
+    metrics = technical_metrics(bars, dates, {"ret_5d", "up_streak_days"})
+    assert "ret_5d" not in metrics
+    assert "up_streak_days" not in metrics
