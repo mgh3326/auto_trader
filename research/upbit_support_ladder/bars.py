@@ -23,6 +23,7 @@ from . import config as C
 
 MINUTE = 60
 SLOT = C.SIGNAL_MINUTES * MINUTE
+_EPOCH0 = pd.Timestamp("1970-01-01", tz="UTC")
 
 
 class DatasetError(RuntimeError):
@@ -31,7 +32,7 @@ class DatasetError(RuntimeError):
 
 def _epoch(series: pd.Series) -> np.ndarray:
     stamps = pd.to_datetime(series, format="%Y-%m-%dT%H:%M:%S", utc=True)
-    return (stamps.astype("int64") // 10**9).to_numpy(dtype=np.int64)
+    return ((stamps - _EPOCH0) // pd.Timedelta(seconds=1)).to_numpy(dtype=np.int64)
 
 
 def read_minutes(path: Path) -> pd.DataFrame:

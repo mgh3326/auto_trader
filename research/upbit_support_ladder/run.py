@@ -210,17 +210,64 @@ def canonical(obj: Any) -> bytes:
     ).encode()
 
 
+HYPOTHESIS_ID = "HK-8590-upbit-support-ladder"
+
+
+def canonical_manifest_sha(manifest_path: Path) -> str:
+    obj = json.loads(manifest_path.read_text(encoding="utf-8"))
+    text = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def verify_registration(
+    root: Path, manifest_path: Path, registry_path: Path, *, allow_counted: bool = False
+) -> str:
+    """Refuse to run unless the code, data and manifest are the registered ones.
+
+    Returns the registered manifest sha256. The sealed test is opened by exactly
+    one run: the registry must hold the hypothesis with this manifest and no
+    counted look yet (the look is counted in the same commit as its report).
+    """
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (
+        manifest.get("hypothesis_id") != HYPOTHESIS_ID
+        or manifest.get("status") != "sealed"
+    ):
+        raise RuntimeError("manifest is not the sealed manifest of this hypothesis")
+    sha = canonical_manifest_sha(manifest_path)
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    entry = next((h for h in registry["hypotheses"] if h["id"] == HYPOTHESIS_ID), None)
+    if entry is None or entry["manifest_sha256"] != sha:
+        raise RuntimeError("the registry does not hold this manifest hash")
+    if entry["test_looks"] and not allow_counted:
+        raise RuntimeError("the registry already counts a look for this hypothesis")
+    hashes = manifest["hashes"]
+    code = frozen_code_hashes()
+    for name in FROZEN_FILES:
+        if hashes[f"code_{name.removesuffix('.py')}_sha256"] != code[name]:
+            raise RuntimeError(f"frozen code changed since registration: {name}")
+    if hashes["rule_constants"] != C.constants_line():
+        raise RuntimeError("rule constants differ from the manifest")
+    if hashes["dataset_full_manifest_sha256"] != manifest_sha(root):
+        raise RuntimeError("the dataset is not the registered one")
+    return sha
+
+
 def develop(root: Path) -> dict[str, Any]:
     prep = load_perf(root)
     return strip(window_results(prep, C.DEV_START, C.DEV_END))
 
 
-def test_look(root: Path, out: Path) -> dict[str, Any]:
+def test_look(
+    root: Path, out: Path, manifest_path: Path, registry_path: Path
+) -> dict[str, Any]:
     """The one opening of the test window. Writes ``out`` and a guard file."""
 
     guard = out.parent / "test_look.done"
     if guard.exists():
         raise RuntimeError("the sealed test window was already opened")
+    sha = verify_registration(root, manifest_path, registry_path)
     prep = load_perf(root)
     main = window_results(prep, C.TEST_START, C.TEST_END)
     sens = {
@@ -232,6 +279,7 @@ def test_look(root: Path, out: Path) -> dict[str, Any]:
         main["_events"], main["_results"], main["_clusters"], prep.panels
     )
     results = {
+        "manifest_sha256": sha,
         "dataset_manifest_sha256": manifest_sha(root),
         "constants": C.constants_line(),
         "code_sha256": frozen_code_hashes(),
@@ -255,7 +303,27 @@ def test_look(root: Path, out: Path) -> dict[str, Any]:
     return results
 
 
-def _event_row(ev: Event, runs: dict[str, ArmRun], t0: int) -> dict[str, Any]:
+def _forward(panel: Panel, ev: Event) -> dict[str, float | None]:
+    m0 = panel.minute_of(ev.t_decision)
+    lows = panel.m_low[m0 : m0 + C.H24_MINUTES]
+    closes = panel.m_close
+
+    def last(minute: int) -> float | None:
+        window = closes[max(0, minute - 30) : minute]
+        vals = window[~np.isnan(window)]
+        return float(vals[-1]) if len(vals) else None
+
+    return {
+        "fwd_min_low_24h": float(np.nanmin(lows))
+        if not np.all(np.isnan(lows))
+        else None,
+        "fwd_close_1h": last(m0 + C.H1_MINUTES),
+        "fwd_close_24h": last(m0 + C.H24_MINUTES),
+    }
+
+
+def _event_row(ev: Event, runs: dict[str, ArmRun], panel: Panel) -> dict[str, Any]:
+    t0 = panel.t0
     row: dict[str, Any] = {
         "market": ev.market,
         "decision_utc": datetime.fromtimestamp(ev.t_decision, UTC).isoformat(),
@@ -265,6 +333,7 @@ def _event_row(ev: Event, runs: dict[str, ArmRun], t0: int) -> dict[str, Any]:
         "supports": [[s.kind, s.level] for s in ev.supports],
         "limits": list(ev.limits),
         "stop_level": ev.stop_level,
+        **_forward(panel, ev),
     }
     for arm, run in runs.items():
         row[arm] = {
@@ -299,7 +368,7 @@ def _listing(
     cid = {(m.market, m.slot): c.cluster_id for c in clusters for m in c.members}
     rows = []
     for ev in events:
-        row = _event_row(ev, results[(ev.market, ev.slot)], panels[ev.market].t0)
+        row = _event_row(ev, results[(ev.market, ev.slot)], panels[ev.market])
         row["cluster"] = cid[(ev.market, ev.slot)]
         rows.append(row)
     return rows

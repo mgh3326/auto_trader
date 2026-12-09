@@ -3,7 +3,7 @@
 // AT-SOURCE: research/upbit_support_ladder/events.py (detect, find_supports)
 // AT-SOURCE: research/upbit_support_ladder/arms.py (simulate)
 // AT-RULE: upbit-support-ladder-v1 (hk 8590, pre-registered; arms a, b, d)
-// AT-CONSTANTS: @CONSTANTS@
+// AT-CONSTANTS: ATR_PERIOD=14 ATR_BASE_LOOKBACK=672 DROP_LOOKBACK=96 D_TRIGGER=15 D_REARM=8 RANGE_WINDOW=192 RANGE_MAX=30 LOCKOUT=96 REDROP_WINDOW=672 REDROP_BOUNCE=1/3 SWING_K=8 SUPPORT_LOOKBACK=2880 TOL=2 SEP=2 N_MAX=3 W1=1 W2=1/3,2/3 W3=0.2,0.4,0.4 REC_BOUNCE=3 PB_DEPTH=2 H1_MINUTES=60 H24_MINUTES=1440 FEE=0.0005 SLIP_TAKER=0.001
 // FILLS: strategy.* orders below are TradingView backtester simulation only —
 // virtual fills. They are not broker fills and never reach an AT ledger.
 // CHART: UPBIT:BTCKRW (or ETHKRW, SOLKRW, XRPKRW, LINKKRW), 15 minute bars, chart
@@ -46,7 +46,7 @@ int RANGE_WINDOW = input.int(192, "RANGE_WINDOW", minval=10)
 float RANGE_MAX = input.float(30.0, "RANGE_MAX", step=0.5)
 int LOCKOUT = input.int(96, "LOCKOUT", minval=1)
 int SWING_K = input.int(8, "SWING_K", minval=1)
-int SUPPORT_LOOKBACK = input.int(672, "SUPPORT_LOOKBACK", minval=20)
+int SUPPORT_LOOKBACK = input.int(2880, "SUPPORT_LOOKBACK", minval=20)
 float TOL = input.float(2.0, "TOL", step=0.1)
 float SEP = input.float(2.0, "SEP", step=0.1)
 int N_MAX = input.int(3, "N_MAX", minval=1, maxval=3)

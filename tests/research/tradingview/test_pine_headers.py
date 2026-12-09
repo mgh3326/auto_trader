@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from research.upbit_support_ladder import config as ladder_config
+
 pytestmark = pytest.mark.unit
 
 PINE_ROOT = Path(__file__).resolve().parents[3] / "research" / "tradingview" / "pine"
@@ -75,6 +77,14 @@ HEADERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "WINDOW=20",
             "ROUND_TRIP_COST=0.0025",
         ),
+    ),
+    "upbit_support_ladder.pine": (
+        (
+            "research/upbit_support_ladder/config.py",
+            "research/upbit_support_ladder/events.py",
+            "research/upbit_support_ladder/arms.py",
+        ),
+        tuple(f"{k}={v}" for k, v in ladder_config.constants_pairs()),
     ),
     "rsi_band_reentry.pine": (
         (

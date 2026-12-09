@@ -1,11 +1,17 @@
 """Manual commands for upbit-support-ladder-v1. No scheduler, no orders, no DB.
 
 python -m research.upbit_support_ladder.cli fetch --root DIR --dataset perf|repro
+python -m research.upbit_support_ladder.cli counts --root DIR
+python -m research.upbit_support_ladder.cli develop --root DIR --out FILE
+python -m research.upbit_support_ladder.cli test --root DIR --out FILE
+python -m research.upbit_support_ladder.cli case --root DIR --repro-root DIR --out FILE
+python -m research.upbit_support_ladder.cli report --results FILE --case FILE ...
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +55,75 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
     return 1 if manifest["failures"] else 0
 
 
+REPO = Path(__file__).resolve().parents[2]
+MANIFEST = REPO / "research/experiments/manifests/hk-8590-upbit-support-ladder.json"
+REGISTRY = REPO / "research/experiments/registry.json"
+
+
+def _cmd_counts(args: argparse.Namespace) -> int:
+    from . import config as C
+    from . import run
+
+    prep = run.load_perf(Path(args.root))
+    out = {
+        "dev": run.counts(prep, C.DEV_START, C.DEV_END),
+        "test": run.counts(prep, C.TEST_START, C.TEST_END),
+    }
+    print(json.dumps(out, sort_keys=True, indent=1, default=str))
+    return 0
+
+
+def _cmd_develop(args: argparse.Namespace) -> int:
+    from . import run
+
+    out = run.develop(Path(args.root))
+    Path(args.out).write_bytes(run.canonical(out))
+    print(json.dumps(out["primary"], sort_keys=True, indent=1))
+    return 0
+
+
+def _cmd_test(args: argparse.Namespace) -> int:
+    from . import run
+
+    results = run.test_look(
+        Path(args.root),
+        Path(args.out),
+        Path(args.manifest or MANIFEST),
+        Path(args.registry or REGISTRY),
+    )
+    print(json.dumps(results["test"]["primary"], sort_keys=True, indent=1))
+    return 0
+
+
+def _cmd_case(args: argparse.Namespace) -> int:
+    from . import run
+
+    out = run.case_day(Path(args.root), Path(args.repro_root))
+    clean = run.strip(out)
+    Path(args.out).write_bytes(run.canonical(clean))
+    print(
+        json.dumps({k: clean[k] for k in ("window", "n_events", "skipped")}, indent=1)
+    )
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    from . import report as R
+    from . import run
+
+    results = json.loads(Path(args.results).read_text())
+    case = json.loads(Path(args.case).read_text()) if args.case else None
+    text = R.render(
+        results,
+        case,
+        manifest_sha256=run.canonical_manifest_sha(Path(args.manifest or MANIFEST)),
+        conclusion=Path(args.conclusion).read_text(),
+        commands=Path(args.commands).read_text(),
+    )
+    Path(args.out).write_text(text, encoding="utf-8")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="research.upbit_support_ladder.cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -59,6 +134,34 @@ def main(argv: list[str] | None = None) -> int:
     p_fetch.add_argument("--workers", type=int, default=4)
     p_fetch.add_argument("--interval", type=float, default=0.12)
     p_fetch.set_defaults(func=_cmd_fetch)
+    p_counts = sub.add_parser("counts", help="event counts only, no arm simulation")
+    p_counts.add_argument("--root", required=True)
+    p_counts.set_defaults(func=_cmd_counts)
+    p_dev = sub.add_parser("develop", help="arms on the development window only")
+    p_dev.add_argument("--root", required=True)
+    p_dev.add_argument("--out", required=True)
+    p_dev.set_defaults(func=_cmd_develop)
+    p_test = sub.add_parser("test", help="the single opening of the sealed test window")
+    p_test.add_argument("--root", required=True)
+    p_test.add_argument("--out", required=True)
+    p_test.add_argument("--manifest")
+    p_test.add_argument("--registry")
+    p_test.set_defaults(func=_cmd_test)
+    p_case = sub.add_parser(
+        "case", help="frozen rules over KST 2026-12-05 (not performance)"
+    )
+    p_case.add_argument("--root", required=True, help="perf dataset root")
+    p_case.add_argument("--repro-root", required=True)
+    p_case.add_argument("--out", required=True)
+    p_case.set_defaults(func=_cmd_case)
+    p_rep = sub.add_parser("report", help="render the markdown report")
+    p_rep.add_argument("--results", required=True)
+    p_rep.add_argument("--case")
+    p_rep.add_argument("--conclusion", required=True)
+    p_rep.add_argument("--commands", required=True)
+    p_rep.add_argument("--manifest")
+    p_rep.add_argument("--out", required=True)
+    p_rep.set_defaults(func=_cmd_report)
     args = parser.parse_args(argv)
     return args.func(args)
 

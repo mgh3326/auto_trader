@@ -34,7 +34,7 @@ REDROP_BOUNCE = 1 / 3  # ... and a bounce of this fraction of its depth in betwe
 
 # --- supports -------------------------------------------------------------
 SWING_K = 8  # a swing low is the lowest low of 8 slots either side
-SUPPORT_LOOKBACK = 672
+SUPPORT_LOOKBACK = 2880  # 30 days of 15-minute slots (counts only: 672 left 64 % of triggers without a support)
 TOL = 2.0  # tolerance w = TOL * ATR_BASE (half-width of a support band)
 SEP = 2.0  # supports at least SEP * w apart
 N_MAX = 3

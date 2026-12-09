@@ -123,6 +123,8 @@ def test_stop_cancels_resting_orders_and_exits_after_the_signal_slot():
     # the exit executes in the first minute of the slot after the signal slot,
     # never inside the signal slot itself
     assert run.stop_minute == m0 + 30
+    # a fill and the stop exit never share a 1-minute bar
+    assert all(f.minute < run.stop_minute for f in run.fills)
 
 
 def test_b_recovery_close_releases_tranche_one_at_the_next_open_with_slippage():
@@ -201,3 +203,15 @@ def test_missed_pnl_counts_only_unfilled_tranches():
         (1 + C.SLIP_TAKER) * (1 + C.FEE)
     ) - 1  # flat mark
     assert run.h24.missed == pytest.approx((2 / 3) * ref)
+
+
+def test_a_crash_slot_that_fills_and_breaks_the_stop_exits_in_a_later_bar():
+    """The same slot crosses the limit and closes below the stop: fill, then exit later."""
+
+    panel, arrs, ev, m0 = _setup((990.0,), stop_below=900.0)
+    set_slot(arrs, DECISION_SLOT + 1, 1000.0, 1000.0, 850.0, 860.0)
+    set_slot(arrs, DECISION_SLOT + 2, 860.0, 860.0, 840.0, 850.0)
+    run = simulate(rebuild(arrs), ev, "a")
+    assert len(run.fills) == 1
+    assert run.stop_minute is not None and run.stop_minute > run.fills[0].minute
+    assert run.stop_minute >= m0 + 15  # not before the signal slot has closed
