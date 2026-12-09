@@ -94,6 +94,7 @@ tests/research/rob1391_us_resubmit_shadow/test_fills.py
 tests/research/rob1391_us_resubmit_shadow/test_isolation.py
 tests/research/rob1391_us_resubmit_shadow/test_ledger_manifest.py
 tests/research/test_adjacent_window_predicate.py
+tests/research/test_factor_builder.py
 tests/research/test_kr_backfill_count_witness_removal.py
 tests/research/test_krb1_c_stress_reducer.py
 tests/research/test_rob1383_buy_drought_core.py
