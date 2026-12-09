@@ -236,6 +236,6 @@ HTTP API는 ASCII 영숫자·밑줄·하이픈 1–64자의 `X-Request-ID`를 �
 요청 로그는 라우트 템플릿·응답 상태·전체 경과 ms·연결 획득 ms·SQL 실행 ms를
 한 줄에 쓴다. 연결 획득에는 pool 대기·connect·pre-ping 시간이 포함된다.
 SQL 시간은 공유 엔진의 cursor 실행을 합산한다. SQL 본문과 바인드 값은 이 로그에 없다.
-PostgreSQL 트랜잭션에는 `SET LOCAL application_name`으로 `at-` + 요청
+PostgreSQL 트랜잭션에는 바인드 파라미터를 쓰는 `set_config(..., true)`로 `at-` + 요청
 ID SHA-256의 앞 32개 소문자 hex를 지정한다. 같은 값이 `db_tag`이고,
 PostgreSQL 로그의 `log_line_prefix`에 `%a`가 있으면 두 로그를 연결할 수 있다.

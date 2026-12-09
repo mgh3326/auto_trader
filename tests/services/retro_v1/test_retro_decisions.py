@@ -818,3 +818,14 @@ async def test_latest_decision_reads_only_stored_summary() -> None:
         "review.decision_evidence_rungs",
         "review.decision_reference_prices",
     }
+
+
+@pytest.mark.asyncio
+async def test_latest_decision_rejects_unrepresentable_window() -> None:
+    db = session([])
+    with pytest.raises(RetroReadError) as exc:
+        await read_latest_decision(
+            db, market="kr", symbol="005930", to="9999-12-31", **{"from": "9999-12-31"}
+        )
+    assert exc.value.code == "validation_error"
+    assert not db.statements

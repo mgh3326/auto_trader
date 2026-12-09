@@ -7,31 +7,41 @@ down_revision = "20261209_hk8615_kr_grades"
 branch_labels = None
 depends_on = None
 
-_INDEXES = (
-    (
-        "ix_decision_evidence_market_symbol_time",
-        "decision_evidence",
-        ("market", "symbol", "decided_at", "id"),
-    ),
-    (
-        "ix_decision_reference_prices_decision_id_id",
-        "decision_reference_prices",
-        ("decision_id", "id"),
-    ),
-    (
-        "ix_trade_journals_account_status_exit_date_id",
-        "trade_journals",
-        ("account_type", "status", "exit_date", "id"),
-    ),
-)
-
 
 def upgrade() -> None:
-    # Index scans use the existing table grants. No new relation is exposed.
-    for name, table, columns in _INDEXES:
-        op.create_index(name, table, columns, schema="review")
+    op.create_index(
+        "ix_decision_evidence_market_symbol_time",
+        "decision_evidence",
+        ["market", "symbol", "decided_at", "id"],
+        schema="review",
+    )
+    op.create_index(
+        "ix_decision_reference_prices_decision_id_id",
+        "decision_reference_prices",
+        ["decision_id", "id"],
+        schema="review",
+    )
+    op.create_index(
+        "ix_trade_journals_account_status_exit_date_id",
+        "trade_journals",
+        ["account_type", "status", "exit_date", "id"],
+        schema="review",
+    )
 
 
 def downgrade() -> None:
-    for name, table, _columns in reversed(_INDEXES):
-        op.drop_index(name, table_name=table, schema="review")
+    op.drop_index(
+        "ix_trade_journals_account_status_exit_date_id",
+        table_name="trade_journals",
+        schema="review",
+    )
+    op.drop_index(
+        "ix_decision_reference_prices_decision_id_id",
+        table_name="decision_reference_prices",
+        schema="review",
+    )
+    op.drop_index(
+        "ix_decision_evidence_market_symbol_time",
+        table_name="decision_evidence",
+        schema="review",
+    )

@@ -17,23 +17,43 @@ from app.services.retro_v1.envelope import read_snapshot
 def test_request_id_passthrough_and_db_tagging():
     engine = build_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/test_db")
     conn = Mock()
+    conn.info = {}
     app = FastAPI()
     app.add_middleware(RequestTraceMiddleware)
+    dispatch = engine.sync_engine.dispatch
 
     @app.get("/test")
     async def handler():
-        engine.sync_engine.dispatch.begin(conn)
+        dispatch.begin(conn)
+        dispatch.before_cursor_execute(
+            conn, None, "SET TRANSACTION READ ONLY", (), Mock(), False
+        )
+        assert not conn.execute.called
+        for _ in range(2):
+            dispatch.before_cursor_execute(conn, None, "SELECT 1", (), Mock(), False)
 
-    response = TestClient(app).get("/test", headers={"X-Request-ID": "board-123"})
-    assert response.headers["X-Request-ID"] == "board-123"
-    tag = hashlib.sha256(b"board-123").hexdigest()[:32]
-    conn.exec_driver_sql.assert_called_once_with(
-        f"SET LOCAL application_name = 'at-{tag}'"
-    )
+    client = TestClient(app)
+    statements = []
+    for request_id in ("board-123", "board-456"):
+        conn.reset_mock()
+        assert (
+            client.get("/test", headers={"X-Request-ID": request_id}).headers[
+                "X-Request-ID"
+            ]
+            == request_id
+        )
+        conn.execute.assert_called_once()
+        statement, parameters = conn.execute.call_args.args
+        statements.append(str(statement))
+        tag = "at-" + hashlib.sha256(request_id.encode()).hexdigest()[:32]
+        assert parameters == {"request_tag": tag}
+        assert tag not in str(statement)
+    assert statements[0] == statements[1]
 
     conn.reset_mock()
-    engine.sync_engine.dispatch.begin(conn)
-    conn.exec_driver_sql.assert_not_called()
+    dispatch.begin(conn)
+    dispatch.before_cursor_execute(conn, None, "SELECT 1", (), Mock(), False)
+    conn.execute.assert_not_called()
 
 
 def test_request_id_generated_for_missing_or_invalid_header():
@@ -81,3 +101,30 @@ async def test_postgres_tag_is_local_to_the_request_transaction(
         assert application_name != tag
     finally:
         await engine.dispose()
+
+
+def test_main_trace_reports_mapped_domain_error_status(caplog):
+    from app.main import create_app
+    from app.services.domain_errors import SymbolNotFoundError
+
+    app = create_app()
+
+    @app.get("/health/trace-domain-error")
+    async def handler():
+        raise SymbolNotFoundError("missing")
+
+    with caplog.at_level("INFO", logger="app.monitoring.request_trace"):
+        response = TestClient(app, raise_server_exceptions=False).get(
+            "/health/trace-domain-error", headers={"X-Request-ID": "board-123"}
+        )
+
+    assert response.status_code == 404
+    assert response.headers["X-Request-ID"] == "board-123"
+    assert len(caplog.records) >= 1
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "app.monitoring.request_trace"
+    ]
+    assert len(messages) == 1
+    assert "route=/health/trace-domain-error status=404 " in messages[0]

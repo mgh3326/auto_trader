@@ -190,7 +190,7 @@ ORDER BY s.queryid;
 \endif
 ```
 
-요청 비교는 날짜별 동일 창의 API 로그 파일을 준비한 뒤 실행한다. 첫 창은 `2026-12-09T05:00:00Z`–`2026-12-09T07:40:00Z`이고 다음 창도 KST 14:00–16:40이다. `BEFORE`와 `AFTER`에는 준비한 파일 경로를 넘긴다. `log_line_prefix`에 `%a`를 반영한 후에는 `at-pg` 로그의 `db_tag`별 statement timeout도 합산한다.
+요청 비교는 두 창 모두 액세스 로그로 HTTP 상태를 집계하고 추적 로그로 지연을 집계한다. 인증 단계에서 중단된 요청도 액세스 로그 집계에 포함한다. 날짜별 동일 창의 API 로그 파일을 준비한 뒤 실행한다. 첫 창은 `2026-12-09T05:00:00Z`–`2026-12-09T07:40:00Z`이고 다음 창도 KST 14:00–16:40이다. `BEFORE`와 `AFTER`에는 준비한 파일 경로를 넘긴다. `log_line_prefix`에 `%a`를 반영한 후에는 `at-pg` 로그의 `db_tag`별 statement timeout도 합산한다.
 
 ```bash
 # FROM과 TO는 해당 거래일의 UTC 경계다.
@@ -222,9 +222,8 @@ for label, api, pg in (("before", *sys.argv[1:3]), ("after", *sys.argv[3:5])):
                 route, status, *values, tag = match.groups()
                 if route.rsplit("/", 1)[-1] in operations:
                     routes_by_tag[tag].add(route)
-                    counts[route][int(status)] += 1
                     durations[route].append(tuple(map(float, values)))
-            elif label == "before" and (match := access.search(line)):
+            elif match := access.search(line):
                 route, status = match.groups()
                 if route.rsplit("/", 1)[-1] in operations:
                     route = re.sub(r"/strategies/[^/]+/activity$", "/strategies/{strategy_id}/activity", route)

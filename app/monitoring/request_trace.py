@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from time import perf_counter
 from uuid import uuid4
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool, Pool
 from starlette.datastructures import Headers, MutableHeaders
@@ -16,6 +16,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 REQUEST_ID_HEADER = "X-Request-ID"
 _VALID_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_SET_TRANSACTION = re.compile(r"^\s*SET\s+TRANSACTION\b", re.IGNORECASE)
+_TAG_SQL = text("SELECT set_config('application_name', :request_tag, true)")
+_PENDING_TAG = "request_trace.pending_tag"
 logger = logging.getLogger(__name__)
 
 
@@ -41,7 +44,6 @@ class RequestTraceMiddleware:
 
         incoming = Headers(scope=scope).get(REQUEST_ID_HEADER, "")
         request_id = incoming if _VALID_ID.fullmatch(incoming) else uuid4().hex
-        scope.setdefault("state", {})["request_id"] = request_id
         tag = "at-" + hashlib.sha256(request_id.encode("ascii")).hexdigest()[:32]
         trace = RequestTrace(tag)
         token = _trace.set(trace)
@@ -99,9 +101,18 @@ def install_sql_trace(engine: Engine) -> None:
         def tag_transaction(conn):
             trace = _trace.get()
             if trace is not None and trace.active:
-                # The tag is internally generated hex. SET LOCAL is a utility
-                # statement and does not take a snapshot before SET TRANSACTION.
-                conn.exec_driver_sql(f"SET LOCAL application_name = '{trace.tag}'")
+                conn.info[_PENDING_TAG] = trace.tag
+            else:
+                conn.info.pop(_PENDING_TAG, None)
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def apply_tag(conn, cursor, statement, parameters, context, executemany):
+            if _PENDING_TAG not in conn.info or _SET_TRANSACTION.match(statement):
+                return
+            # SET TRANSACTION must precede the SELECT that sets the tag.
+            # Remove the pending tag before executing SQL so this hook cannot recurse.
+            tag = conn.info.pop(_PENDING_TAG)
+            conn.execute(_TAG_SQL, {"request_tag": tag})
 
     @event.listens_for(engine, "before_cursor_execute")
     def start_sql(conn, cursor, statement, parameters, context, executemany):
