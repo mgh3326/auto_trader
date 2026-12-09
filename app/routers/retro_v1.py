@@ -13,6 +13,7 @@ from app.core.db import get_db
 from app.services import retro_v1 as readers
 from app.services.account_value import retro_scoreboard
 from app.services.retro_v1 import RetroReadError
+from app.services.retro_v1.retro_decisions import read_latest_decision
 
 PREFIX = "/trading/api/retro/v1"
 #: ``session_observation`` integers; their ranges are the reader's to check.
@@ -26,6 +27,7 @@ OPERATIONS = {
     "retro_positions": ("cutoff_date",),
     "retro_trades": ("from", "to"),
     "retro_decisions": ("from", "to"),
+    "latest_decision": ("market", "symbol", "from", "to"),
     "retro_timeline": ("market", "date"),
     "session_observation": ("date",),
     "us_mover_causes": ("date",),
@@ -44,6 +46,7 @@ READERS = {
     "retro_positions": readers.read_retro_positions,
     "retro_trades": readers.read_retro_trades,
     "retro_decisions": readers.read_retro_decisions,
+    "latest_decision": read_latest_decision,
     "retro_timeline": readers.read_retro_timeline,
     "session_observation": readers.read_session_observation,
     "us_mover_causes": readers.read_us_mover_causes,
@@ -63,7 +66,9 @@ def error(code: str, message: str, status: int) -> JSONResponse:
 def _query(request: Request, operation: str) -> dict[str, Any]:
     params = request.query_params
     required = OPERATIONS[operation]
-    allowed = {*required, "limit", "cursor"}
+    allowed = set(required)
+    if operation != "latest_decision":
+        allowed.update(("limit", "cursor"))
     if operation == "retro_trades":
         allowed.update(("market", "strategy"))
     if operation == "retro_decisions":

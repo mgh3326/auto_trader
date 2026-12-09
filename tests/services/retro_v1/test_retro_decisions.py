@@ -11,6 +11,7 @@ import pytest
 
 from app.services.retro_v1 import RetroReadError, read_retro_decisions
 from app.services.retro_v1.envelope import make_ref
+from app.services.retro_v1.retro_decisions import read_latest_decision
 from tests.services.retro_v1.support import (
     FakeSession,
     WithParams,
@@ -797,3 +798,23 @@ async def test_declined_sell_stays_a_sell_without_fill_keys_leaking_buy() -> Non
     # No order resolves to this decision: null with a reason, never a buy 0.
     assert row["sell_filled_quantity"] is None
     assert row["sell_fill_reason"] == "no_linked_order"
+
+
+@pytest.mark.asyncio
+async def test_latest_decision_reads_only_stored_summary() -> None:
+    db = linked_session()
+    response = await read_latest_decision(
+        db, market="kr", symbol="005930", to="2026-01-31", **{"from": "2026-01-01"}
+    )
+    validate(response, "LatestDecisionResponse")
+    assert response["total"] == 1
+    assert response["data"][0]["reference_price"] == "70000"
+    assert response["data"][0]["stop_price"] == "69000"
+    selects = [s for s in db.statements if "FROM review." in s]
+    assert len(selects) == 3
+    assert "ORDER BY review.decision_evidence.decided_at DESC" in selects[0]
+    assert {sql.split("FROM ")[1].split()[0] for sql in selects} == {
+        "review.decision_evidence",
+        "review.decision_evidence_rungs",
+        "review.decision_reference_prices",
+    }
