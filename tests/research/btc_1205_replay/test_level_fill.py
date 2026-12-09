@@ -229,3 +229,46 @@ def test_aggregate_counts_reach_fill_and_partial() -> None:
     assert row["p_fill_given_touch_only"] == 0.0
     assert row["mean_filled_fraction"] == pytest.approx((1 + 0.4) / 4)
     assert BASE_S and NS  # fixture constants imported for tau units
+
+
+def test_reach_is_tracked_after_the_order_is_filled_by_the_queue() -> None:
+    # join the best bid (2,999, queue 100); a 200-lot print at 2,999 drains the queue
+    # and fills all ~33; a later print at 2,990 is a through-reach that a tracker
+    # limited to still-resting orders would miss (kind would read "touch")
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(300, 2999, 200, "ASK"),
+        trade(600, 2990, 1, "BID"),
+    ] + tail()
+    _, res = run(recs, dist=(0,))
+    r = res[0]
+    assert r.filled == r.qty and r.fills[0][3] == "queue"
+    assert r.min_trade_px == Decimal(2990)
+    assert r.reach_kind == "through"
+
+
+def test_reach_is_tracked_for_an_order_filled_on_arrival() -> None:
+    # a limit above the best ask is swept by the taker rule at arrival, so the frozen
+    # replay never rests it; a later lower print must still count as reach
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(300, 2990, 1, "BID"),
+    ] + tail()
+    with L.order_life(3600):
+        rp = L.LevelReplay("KRW-XRP", [at(0)], size_krw=SIZE, dist_bp=(0,))
+        orig = rp._open
+
+        def open_high(ep, b):  # noqa: ANN001
+            orig(ep, b)
+            ep.orders[0].limit = Decimal(3010)
+
+        rp._open = open_high  # type: ignore[method-assign]
+        for line in lines(recs):
+            rp.feed(decode_line(line))
+        rp.finish()
+    o = rp.episodes[0].orders[0]
+    assert o.fills and o.fills[0].source == "taker"
+    assert id(o) in rp.reach
+    assert rp.low[id(o)] == Decimal(2990)

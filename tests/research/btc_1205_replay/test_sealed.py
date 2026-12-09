@@ -12,21 +12,62 @@ import pytest
 
 from research.btc_1205_replay import sealed
 
-# hk 6024 registry baseline when this package was written. If a look is ever
-# opened legitimately (on or after 2026-12-15T01:00Z, by the hk 6024 CLI), update
-# these two numbers in that PR - this package must never be the thing that moves them.
-BASELINE_K = 0
-BASELINE_LOOKS = 0
+def _exercise_the_package(tmp_path: Path) -> None:
+    """Everything this package does with recordings, on exploration-window fixtures."""
+    d = tmp_path / "ex" / "upbit" / "2026-11-17"
+    d.mkdir(parents=True)
+    with gzip.open(d / "KRW-BTC.jsonl.gz", "wb") as fh:
+        fh.write(_record("KRW-BTC", "2026-11-17T00:00:00Z"))
+    list(
+        sealed.guarded_iter_market(tmp_path / "ex", "KRW-BTC", [date(2026, 11, 17)], [])
+    )
+    with pytest.raises(sealed.SealedWindowError):
+        list(
+            sealed.guarded_iter_market(
+                tmp_path / "ex", "KRW-BTC", [date(2026, 12, 5)], []
+            )
+        )
 
 
-def test_registry_look_count_is_unchanged() -> None:
-    state = sealed.registry_state()
-    assert state["id"] == "HK-6024"
-    assert state["status"] == "sealed"
-    assert (state["k"], state["looks"]) == (BASELINE_K, BASELINE_LOOKS)
+def test_this_package_leaves_the_hk_6024_registry_and_manifest_untouched(
+    tmp_path: Path,
+) -> None:
+    """The look count is compared before/after against the same live snapshot, so the
+    authorized first look (registry k=1) does not break this test; only a change made
+    by this package does."""
+    before_bytes = sealed.REGISTRY.read_bytes()
+    before = sealed.registry_state()
+    _exercise_the_package(tmp_path)
+    after = sealed.registry_state()
+    assert sealed.REGISTRY.read_bytes() == before_bytes
+    assert after == before
+    assert before["id"] == "HK-6024"
     # the registry still pins the manifest that pins the frozen replay files
-    assert state["manifest_sha256"] == state["manifest_canonical_sha256"]
+    assert before["manifest_sha256"] == before["manifest_canonical_sha256"]
     assert sealed.frozen_hashes_hold() == []
+
+
+def test_a_pinned_zero_look_registry_reads_as_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = {
+        "hypotheses": [
+            {
+                "id": "HK-6024",
+                "status": "sealed",
+                "k": 0,
+                "test_looks": [],
+                "manifest": "research/experiments/manifests/hk-6024-upbit-book-replay.json",
+                "manifest_sha256": "x",
+            }
+        ]
+    }
+    fake = tmp_path / "registry.json"
+    fake.write_text(json.dumps(reg))
+    monkeypatch.setattr(sealed, "REGISTRY", fake)
+    # the manifest path is relative to the repo root and still real
+    state = sealed.registry_state()
+    assert (state["k"], state["looks"]) == (0, 0)
 
 
 def test_no_module_of_this_package_writes_the_registry() -> None:
@@ -162,3 +203,57 @@ def test_a_fill_run_that_would_need_a_sealed_day_is_refused_before_any_open(
             step_s=900,
         )  # reads 11-28..11-30: 11-30 is the first sealed day
     assert opened == []
+
+
+def _fixture_tree(tmp_path: Path) -> tuple[Path, Path]:
+    root = tmp_path / "ex"
+    sealed_dir = tmp_path / "elsewhere" / "upbit" / "2026-12-05"
+    sealed_dir.mkdir(parents=True)
+    with gzip.open(sealed_dir / "KRW-BTC.jsonl.gz", "wb") as fh:
+        fh.write(_record("KRW-BTC", "2026-12-05T00:00:00Z"))
+    (root / "upbit").mkdir(parents=True)
+    return root, sealed_dir
+
+
+def test_an_allowed_day_file_that_is_a_symlink_to_a_sealed_recording_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, sealed_dir = _fixture_tree(tmp_path)
+    day = root / "upbit" / "2026-11-17"
+    day.mkdir()
+    (day / "KRW-BTC.jsonl.gz").symlink_to(sealed_dir / "KRW-BTC.jsonl.gz")
+    opened: list[str] = []
+    monkeypatch.setattr(gzip, "open", lambda p, *a, **k: opened.append(str(p)))
+    with pytest.raises(sealed.SealedWindowError):
+        list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))
+    assert opened == []
+
+
+def test_an_allowed_day_directory_that_is_a_symlink_to_a_sealed_day_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, sealed_dir = _fixture_tree(tmp_path)
+    (root / "upbit" / "2026-11-17").symlink_to(sealed_dir, target_is_directory=True)
+    opened: list[str] = []
+    monkeypatch.setattr(gzip, "open", lambda p, *a, **k: opened.append(str(p)))
+    with pytest.raises(sealed.SealedWindowError):
+        list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))
+    assert opened == []
+
+
+def test_a_symlinked_recording_root_component_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, sealed_dir = _fixture_tree(tmp_path)
+    (root / "upbit").rmdir()
+    (root / "upbit").symlink_to(sealed_dir.parent, target_is_directory=True)
+    # upbit/2026-11-17 does not exist behind the link, so nothing is read ...
+    assert list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))[
+        0
+    ].kind == "gap"
+    # ... and the link itself is refused as soon as an allowed day exists behind it
+    (sealed_dir.parent / "2026-11-17").mkdir()
+    with gzip.open(sealed_dir.parent / "2026-11-17" / "KRW-BTC.jsonl.gz", "wb") as fh:
+        fh.write(_record("KRW-BTC", "2026-11-17T00:00:00Z"))
+    with pytest.raises(sealed.SealedWindowError):
+        list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))

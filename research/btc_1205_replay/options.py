@@ -285,17 +285,21 @@ def evaluate(
             out[f"h{h}"] = {"pnl_krw": None, "note": "UNKNOWN: 출구 구간 1분봉 결손"}
             continue
         exit_px = exit_bar.close * (1 - slip)
+        # only tranches bought by the exit time are sold; later ones are pending at this horizon
+        held = [f for f in fills if f[0] <= end]
+        pending = sum((n for a, _, n, _ in fills if a > end), Decimal(0))
+        held_notional = sum((n for _, _, n, _ in held), Decimal(0))
         pnl = Decimal(0)
-        for _, px, notional, _ in fills:
+        for _, px, notional, _ in held:
             qty = notional / px
             pnl += qty * exit_px * (1 - FEE) - notional * (1 + FEE)
         low = min(b.low for b in window)  # type: ignore[union-attr]
         out[f"h{h}"] = {
             "pnl_krw": str(pnl.quantize(Decimal("1"))),
             "pnl_pct_of_budget": float(pnl / BUDGET),
-            "pnl_pct_of_filled": float(
-                pnl / sum((n for _, _, n, _ in fills), Decimal(0))
-            ),
+            "pnl_pct_of_filled": float(pnl / held_notional),
+            "held_notional": str(held_notional),
+            "pending_after_exit_notional": str(pending),
             "exit_px": str(exit_px.quantize(Decimal("1"))),
             "worst_drop_after_first_fill": float(low / first_px - 1),
             "worst_low_px": str(low),

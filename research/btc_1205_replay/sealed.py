@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 
-from research.upbit_book_replay.records import Event, day_range, iter_market
+from research.upbit_book_replay.records import Event, day_path, day_range, iter_market
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = REPO_ROOT / "research/experiments/registry.json"
@@ -46,11 +46,44 @@ def assert_unsealed(days: list[date]) -> None:
         )
 
 
+def verify_recorder_files(root: Path, market: str, days: list[date]) -> None:
+    """Refuse linked or out-of-root recorder files before any is opened.
+
+    ``records.day_path`` follows symlinks, so an exploration-window path could
+    otherwise lead to a sealed recording while the day labels still look unsealed.
+    Every file that would be opened must be a regular file reached through real
+    directories only, resolve inside ``root``, and sit in its own requested day's
+    folder under ``upbit/``.
+    """
+    real_root = Path(root).resolve()
+    for d in days:
+        p = day_path(root, d, market)
+        if p is None:
+            continue
+        probe = Path(root)
+        for part in p.relative_to(root).parts:
+            probe = probe / part
+            if probe.is_symlink():
+                raise SealedWindowError(
+                    f"recorder path contains a symlink, refusing before any open: {probe}"
+                )
+        resolved = p.resolve()
+        if (
+            real_root not in resolved.parents
+            or resolved.parent != real_root / "upbit" / d.isoformat()
+        ):
+            raise SealedWindowError(
+                f"recorder file for {d.isoformat()} resolves outside its day folder: {p}"
+            )
+
+
 def guarded_iter_market(
     root: Path, market: str, days: list[date], missing: list[str]
 ) -> Iterator[Event]:
-    """``records.iter_market`` that refuses a sealed day before any file is opened."""
+    """``records.iter_market`` that refuses a sealed day, and any linked or
+    out-of-place recorder file, before the first file is opened."""
     assert_unsealed(days)
+    verify_recorder_files(root, market, days)
     yield from iter_market(root, market, days, missing)
 
 

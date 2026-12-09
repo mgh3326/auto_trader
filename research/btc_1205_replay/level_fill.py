@@ -86,6 +86,9 @@ class LevelReplay(MarketReplay):
         self.reach: dict[int, int] = {}
         #: id(order) -> lowest recorded trade price after arrival and before expiry
         self.low: dict[int, Decimal] = {}
+        #: every order from arrival to expiry, whether or not the frozen replay still
+        #: rests it: reach is a property of the recorded trade stream, not of our fill
+        self._tracked: list[Order] = []
 
     def _open(self, ep: Episode, b: Book) -> None:
         if not ep.strategy.startswith(PREFIX):
@@ -104,10 +107,16 @@ class LevelReplay(MarketReplay):
         ep.orders.append(o)
         self._pending.append((ep, o))
 
+    def _arrive(self, ep: Episode, o: Order, depth: tuple, at: int) -> None:
+        super()._arrive(ep, o, depth, at)
+        if o.side == "buy":
+            self._tracked.append(o)
+
     def _on_trade(self, t: Trade) -> None:
         if not t.snapshot and not self._in_gap:
-            for _ep, o in self._resting:
-                if o.state != "resting" or t.at >= o.expiry:
+            self._tracked = [o for o in self._tracked if t.at < o.expiry]
+            for o in self._tracked:
+                if o.state == "void_gap":
                     continue
                 if t.price < self.low.get(id(o), t.price + 1):
                     self.low[id(o)] = t.price

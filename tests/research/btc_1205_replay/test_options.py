@@ -188,3 +188,33 @@ def test_cost_of_unfilled_has_no_negative_zero() -> None:
     assert O.cost_of_unfilled(ev, imm) == {"h1": "0", "h24": "0"}
     ev = {"unfilled_budget": "1000000"}
     assert O.cost_of_unfilled(ev, imm) == {"h1": "-11900", "h24": "10000"}
+
+
+def test_a_tranche_bought_after_the_exit_is_not_sold_at_that_horizon() -> None:
+    bars = flat_1m(O.T0, 3, "100")
+    early = O.Tranche(
+        "a",
+        O.BUDGET / 2,
+        "limit",
+        level=Decimal("100"),
+        reach="through",
+        reach_at=O.T0.astimezone(UTC),
+    )
+    late_at = (O.T0 + timedelta(minutes=90)).astimezone(UTC)  # after the 1h exit
+    late = O.Tranche(
+        "b",
+        O.BUDGET / 2,
+        "limit",
+        level=Decimal("100"),
+        reach="through",
+        reach_at=late_at,
+    )
+    ev = O.evaluate(
+        "x", [early, late], bars, "reach_full", {}, Decimal(0), horizons_h=(1,)
+    )
+    assert ev["h1"]["held_notional"] == str(O.BUDGET / 2)
+    assert ev["h1"]["pending_after_exit_notional"] == str(O.BUDGET / 2)
+    # flat price: only the early half pays fees (0.05% buy + 0.05% sell on 500,000)
+    assert Decimal(ev["h1"]["pnl_krw"]) == (
+        O.BUDGET / 2 * (1 - O.FEE) - O.BUDGET / 2 * (1 + O.FEE)
+    ).quantize(Decimal(1))
