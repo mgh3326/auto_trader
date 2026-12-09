@@ -38,6 +38,7 @@
 - KR 부스팅 베이스라인·동결 대조군 (ROB-1441)
 - Upbit KRW 15분 봉 장중 신호 사전등록·과거 재생 (hk 6035)
 - Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
+- Upbit 급락 지지 사다리 네 방식 비교 — 사전등록 연구 (hk 8590)
 - 세션 분봉 타임라인 — research 분봉 수집·커버리지 진단 (hk 6145)
 - 미국 데이마켓 Toss 1분봉 — `TOSS_INTEGRATED` venue·달력 기반 `US_DAY` (hk 6322)
 - KIS 주간거래 분봉 — `KIS_DAY` venue·달력 기반 `US_DAY` (hk 7037)
@@ -1554,6 +1555,15 @@ CLI는 `scripts/prune_nonprice_history.py` 하나이며 정본 설명은 `docs/r
 - kimchi: 입력별 `inputs.<leg>.source_at`/`source_time_basis`를 남긴다(Binance 현물 가격은 시각을 주지 않아 요청 시각을 상한으로 쓰고 `source_at=null`). Upbit 마지막 체결이 120초보다 오래됐거나, FX 발행이 36시간(FX 휴장 금 22:00~일 22:00 UTC 구간에서는 84시간)보다 오래됐거나, 출처 시각이 수신보다 5초 넘게 미래이거나, 출처 시각을 읽을 수 없으면 행 없이 경고만 남는다. `timing`에 `max_skew_seconds`·`spot_skew_seconds`·`fx_age_seconds`·`fx_weekend_carry`와 가정 문구 `usdt_usd_assumption`(USDT=1 USD, USDT/USD 환산 없음)을 기록한다. FX 출처는 open.er-api(`time_last_update_unix`)다. `snapshot_at`은 주입된 `now`가 아니라 `event_at`이다.
 - funding: 행마다 `settlement_period_seconds`를 기록하고, 정확히 3회가 단일 정산 주기(1·2·4·8시간, ±60초)로 연속일 때만 쓴다 — 주기가 창 안에서 바뀌면 행 없이 경고(`select_funding_window`는 저장된 행에서 같은 판정으로 `missing`/`period_changed` 사유를 돌려준다). 정산율 0 은 실제 값(`value_state="zero"`, 라벨 neutral)이고 필드 누락·빈 값·비수치는 행이 없다.
 - **테스트**: `tests/test_crypto_gate_input_timing.py`(cutoff 이후 도착·누락 뒤 backfill·정산 주기 변경·stale 출처·0 대 누락·삽입 전용). 게이트 판정 로직·DAG 등록·주문은 이 변경의 범위 밖이다.
+
+### Upbit 급락 지지 사다리 네 방식 비교 — 사전등록 연구 (hk 8590)
+
+`research/upbit_support_ladder/` — KRW-BTC·ETH·SOL·XRP·LINK 의 하락 이벤트에서 (a) 사전 지정가 사다리, (b) 15분 회복 뒤 분할, (c) 현금, (d) 소량 지정가 + 회복 뒤 나머지를 같은 최대 예산·같은 청산·같은 비용으로 비교한다. 연구 전용이다: 공개 Upbit `GET /v1/candles/minutes/1` 만 허용 목록 URL 검사 후 읽고(키·계좌·주문·websocket·DB·스케줄러 없음, 정적 시험이 `app`·브로커 import 부재를 고정), 원자료는 해시와 함께 레포 밖에 두며 레포에는 `data_manifest.json`·집계·보고서만 둔다. 규칙·상수·판정식은 `PREREG.md` 와 `config.py` 에 있고 sha256 이 `research/experiments/manifests/hk-8590-upbit-support-ladder.json` 에 핀되어 있다(`HK-8590-upbit-support-ladder`, 시험 열람 k = 1, 판정 INCONCLUSIVE).
+
+- 🔴 신호는 마감된 15분 슬롯만 읽고, 체결은 결정 시각 이후 시작하는 1분 봉에서만 판정한다. 지정가는 `low < 지정가`(trade-through)일 때만 체결이며 터치(`low == 지정가`)는 체결이 아니다. 같은 1분 봉에서 신호·체결·청산을 되돌리지 않는다. 호가 큐·호가 단위 체결은 이 연구가 다루지 않는다(hk 8591).
+- 🔴 이벤트 당일 KST 2026-12-05 는 성과 표본에 없다(성과 데이터는 그 직전에서 끝나고 로더가 더 늦은 파일을 거부한다). 그날은 `caseday.py` 의 서술 재현에만 쓰며 규칙을 바꾸지 않는다. 동시에 움직이는 코인의 이벤트는 24시간 앵커 군집으로 하나로 센다(추론 단위는 군집).
+- 결과는 `docs/research/8590-upbit-support-ladder.md` 와 레지스트리 사본 `research/experiments/reports/hk-8590-upbit-support-ladder.md` 에 있다. 이 연구는 레벨 플랜·점수·주문·정책을 바꾸지 않는다. Pine 미러 `research/tradingview/pine/upbit_support_ladder.pine` 은 TradingView 컴파일러 없이 작성했다(UNVERIFIED).
+- 테스트: `tests/research/upbit_support_ladder/`(체결 순서·터치≠체결·군집·12-05 제외·등록 일치·보고서 서식).
 
 ### 세션 분봉 타임라인 — research 분봉 수집·커버리지 진단 (hk 6145)
 
