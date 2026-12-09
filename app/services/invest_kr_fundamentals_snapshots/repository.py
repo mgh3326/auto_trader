@@ -4,18 +4,14 @@ import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
-from uuid import uuid4
 
 import sqlalchemy as sa
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.invest_kr_fundamentals_snapshot import (
-    PIT_COMPUTED_AT_BASIS,
-    InvestKrFundamentalsSnapshot,
-)
+from app.models.invest_kr_fundamentals_snapshot import InvestKrFundamentalsSnapshot
 
 
 class KrFundamentalsSnapshotUpsert(BaseModel):
@@ -61,19 +57,10 @@ class KrFundamentalsCoverageCounts:
 class InvestKrFundamentalsSnapshotsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
-        self._batch_token = uuid4().hex
 
     async def upsert(self, payload: KrFundamentalsSnapshotUpsert) -> None:
         values = payload.model_dump()
-        # A collector may start its transaction before requesting the provider.
-        # Stamp each version at the DB write, after the provider returned.
-        provenance = values["raw_payload"]
-        provenance.pop("pit_published_at", None)
-        provenance["pit_batch_token"] = self._batch_token
-        provenance["pit_computed_at_basis"] = PIT_COMPUTED_AT_BASIS
-        stmt = insert(InvestKrFundamentalsSnapshot).values(
-            **values, computed_at=func.clock_timestamp()
-        )
+        stmt = insert(InvestKrFundamentalsSnapshot).values(**values)
         stmt = stmt.on_conflict_do_update(
             constraint="uq_invest_kr_fundamentals_snapshots_symbol_date",
             set_={
@@ -83,34 +70,10 @@ class InvestKrFundamentalsSnapshotsRepository:
                     if k not in {"symbol", "snapshot_date"}
                 },
                 "updated_at": func.now(),
-                "computed_at": func.clock_timestamp(),
+                "computed_at": func.now(),
             },
         )
         await self._session.execute(stmt)
-
-    async def commit_and_publish(self, snapshot_date: dt.date) -> None:
-        """Attest the exact versions after their data transaction commits."""
-        await self._session.commit()
-        published_at = (
-            await self._session.execute(select(func.clock_timestamp()))
-        ).scalar_one()
-        await self._session.execute(
-            text("""
-                UPDATE public.invest_kr_fundamentals_snapshots
-                SET raw_payload = raw_payload || jsonb_build_object(
-                    'pit_published_at', CAST(:published_at AS text)
-                )
-                WHERE snapshot_date = :snapshot_date
-                  AND raw_payload ->> 'pit_batch_token' = :batch_token
-                  AND NOT (raw_payload ? 'pit_published_at')
-            """),
-            {
-                "published_at": published_at.isoformat(),
-                "snapshot_date": snapshot_date,
-                "batch_token": self._batch_token,
-            },
-        )
-        await self._session.commit()
 
     async def latest_partition(self) -> dt.date | None:
         result = await self._session.execute(

@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.krx_official_daily import (
     KRXOfficialDaily,
     KRXOfficialDailyMarketCompletion,
-    KRXOfficialDailySettled,
 )
 
 # 16 bound columns per row (including first_received_at): 1000 rows = 16,000 parameters.
@@ -46,38 +45,6 @@ async def insert_official_daily(
         inserted += int(result.rowcount or 0)
     await session.flush()
     return inserted
-
-
-async def insert_settled_official_daily(
-    session: AsyncSession,
-    *,
-    rows: Sequence[Mapping[str, Any]],
-    first_received_at: datetime,
-) -> None:
-    """Persist a next-date settled version without changing the original row."""
-    for start in range(0, len(rows), CHUNK_ROWS):
-        chunk = [
-            {
-                **{
-                    key: row.get(key)
-                    for key in (
-                        "session_date",
-                        "symbol",
-                        "close_price",
-                        "market_cap",
-                        "listed_shares",
-                        "trade_value",
-                    )
-                },
-                "first_received_at": first_received_at,
-            }
-            for row in rows[start : start + CHUNK_ROWS]
-        ]
-        await session.execute(
-            insert(KRXOfficialDailySettled)
-            .values(chunk)
-            .on_conflict_do_nothing(index_elements=["session_date", "symbol"])
-        )
 
 
 async def insert_market_completions(

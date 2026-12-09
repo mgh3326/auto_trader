@@ -84,7 +84,6 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
                 "symbol": "000001",
                 "price": None,
                 "market_cap": Decimal("30000000000"),
-                "settled": True,
                 "shares": None,
                 "amount": None,
                 "volume": None,
@@ -143,6 +142,13 @@ def test_ttm_return_ratios_require_matching_balance_end(actuals):
     ]
     rows += [
         fact("finBalance", "자산총계", "VAL3", "2025/12", "180"),
+        fact(
+            "finCashFlow",
+            "영업활동으로인한현금흐름",
+            "VAL4",
+            "2026/09 (최근분기)",
+            "10",
+        ),
     ]
     for item, annual, current, prior in (
         ("매출액(수익)", "105", "90", "80"),
@@ -154,7 +160,10 @@ def test_ttm_return_ratios_require_matching_balance_end(actuals):
             fact("finIncome", item, "VAL5", "2025/09 (전년동기)", prior),
         ]
     metrics = fnguide_metrics(rows, date(2026, 12, 8), Decimal("30000000000"))
-    assert not {"roe", "roa", "gpa", "asset_turnover_ttm", "roic"} & metrics.keys()
+    assert (
+        not {"roe", "roa", "gpa", "asset_turnover_ttm", "roic", "accruals"}
+        & metrics.keys()
+    )
     assert metrics["net_income_abs"] == 30 and "gross_margin_ttm" in metrics
 
 
@@ -184,9 +193,14 @@ def test_dart_asset_turnover_fallback_uses_percentage_points():
 
 
 @pytest.mark.asyncio
-async def test_one_unresolved_early_row_refuses_market_cap_ranking():
+async def test_grade_v1_inputs_keep_original_roe_and_valuation_basis(
+    actuals, monkeypatch
+):
+    from app.services.kr_screener import inputs as module
+
     day = date(2026, 12, 8)
     cutoff = datetime(2026, 12, 9, tzinfo=UTC)
+    known = datetime(2026, 12, 8, 17, tzinfo=UTC)
 
     class Result(list):
         def mappings(self):
@@ -195,32 +209,38 @@ async def test_one_unresolved_early_row_refuses_market_cap_ranking():
         def scalar_one(self):
             return False
 
+    valuation = {
+        "symbol": "000001",
+        "per": Decimal(5),
+        "pbr": Decimal(2),
+        "roe": Decimal(10),
+        "dividend_yield": Decimal("0.03"),
+    }
+    facts = [{"symbol": "000001", **row} for row in actuals]
+    facts.append(
+        {
+            "symbol": "000001",
+            **fact("invValueIndex", "EV/EBITDA", "VAL4", "2025/12", "7"),
+        }
+    )
+    rows = {
+        _UNIVERSE: [{"symbol": "000001", "exchange": "KOSPI", "sector": None}],
+        _VALUATION: [valuation],
+        _FNGUIDE: facts,
+    }
+
     class Reader:
         async def execute(self, statement, params):
-            rows = {
-                _UNIVERSE: [
-                    {"symbol": "000001", "exchange": "KOSPI", "sector": None},
-                    {"symbol": "000002", "exchange": "KOSDAQ", "sector": None},
-                ],
-                _OFFICIAL_COMPLETENESS: [{"market": "kospi"}, {"market": "kosdaq"}],
-                _OFFICIAL: [
-                    {
-                        "symbol": "000001",
-                        "market_cap": Decimal(1000000),
-                        "settled": True,
-                        "price": None,
-                        "amount": None,
-                        "shares": None,
-                    },
-                    {
-                        "symbol": "000002",
-                        "market_cap": Decimal(2000000),
-                        "settled": False,
-                    },
-                ],
-            }
-            return Result(dict(row, known_at=cutoff) for row in rows.get(statement, []))
+            return Result(dict(row, known_at=known) for row in rows.get(statement, []))
 
-    inputs = await load_inputs(Reader(), day, cutoff, (PRESETS["low_per_high_roe"],))
-    assert inputs.unavailable_reason == "official_market_cap_unavailable"
-    assert "market_cap" not in inputs.universe["000002"]
+    def compute(grade_inputs):
+        grade = grade_inputs["000001"]
+        assert grade["roe"] == Decimal(10)
+        assert grade["dividend_yield"] == Decimal("0.03")
+        assert "ev_ebitda" not in grade and "roic" not in grade
+        return []
+
+    monkeypatch.setattr(module, "compute_grades", compute)
+    result = await load_inputs(Reader(), day, cutoff, (), grades=True)
+    assert result.universe["000001"]["roe"] == 20
+    assert result.universe["000001"]["ev_ebitda"] == 7

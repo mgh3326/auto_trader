@@ -235,7 +235,7 @@ def fnguide_metrics(
         cashflow_date, op_cashflow = latest("finCashFlow", _CASHFLOW, "VAL4")
         if income_date != cashflow_date:
             op_cashflow = None
-    if income is not None and op_cashflow is not None:
+    if income_date == balance_date and income is not None and op_cashflow is not None:
         out["accruals"] = ratio(income - op_cashflow, balance["total_asset"])
 
     for name, item in (("ebitda_abs", "EBITDA"), ("ev_ebitda", "EV/EBITDA")):
@@ -255,7 +255,6 @@ def fnguide_metrics(
     dps = series("invDividend", "DPS")
     paid_period = max(dps, default=date.min)
     out["dps"] = dps.get(paid_period)
-    out["payout_ratio"] = latest("invDividend", "배당성향")[1]
     if paid_period.year > 1:
         out["div_growth_yoy"] = _change(
             dps[paid_period], dps.get(paid_period.replace(year=paid_period.year - 1))

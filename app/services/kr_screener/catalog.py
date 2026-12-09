@@ -49,8 +49,8 @@ METRICS: dict[str, Metric] = {
     ),
     "turnover": Metric(
         "partial",
-        f"({_BARS} / {_OFFICIAL}).close, volume / {_OFFICIAL}.market_cap",
-        "20세션 평균 종가×거래량 ÷ 공식 시가총액 × 100.",
+        f"{_BARS}.close, volume / {_OFFICIAL}.market_cap",
+        "연속 20세션 정산 일봉의 평균 종가×거래량 ÷ 공식 시가총액 × 100.",
     ),
     "frgn_net": Metric(
         "partial",
@@ -227,7 +227,7 @@ for _key, _required in {
     )
 
 _FNGUIDE = "fnguide_snapshots + fnguide_values"
-_PROVIDER = "invest_kr_fundamentals_snapshots (tvscreener_kr)"
+_PROVIDER_PUBLICATION = "TradingView 공급사 버전별 커밋 공개 이력 (hk 8642)"
 for _key, (_source, _definition) in {
     "per": (
         f"{_OFFICIAL} / {_FNGUIDE} / {_VALUATION}",
@@ -246,20 +246,20 @@ for _key, (_source, _definition) in {
         "TTM 지배순이익 ÷ 최근 지배자본 × 100 우선. 연간 ROE 대체 가능.",
     ),
     "eps_growth": (
-        f"{_FNGUIDE} / {_DART} / {_PROVIDER}",
+        f"{_FNGUIDE} / {_DART}",
         "인접 연간 EPS 성장률 %. 기본 또는 희석 EPS 출처 차이 가능.",
     ),
     "eps_growth_qoq": (
-        f"{_DART} / {_PROVIDER}",
-        "이산 분기 EPS 전분기 성장률 %. 기본 또는 희석 EPS 출처 차이 가능.",
+        _DART,
+        "최신 지원 이산 분기 기본 EPS의 전분기 성장률 %.",
     ),
     "gp_growth": (
         f"{_FNGUIDE} / {_DART}",
         "FnGuide 인접 회계연도 매출총이익 성장률 %. DART 대체.",
     ),
     "div_streak_years": (
-        f"{_DART} / {_PROVIDER}",
-        "연속 배당 지급 연수. 회계연도와 지급 관측 차이 가능.",
+        _DART,
+        "연속 양수 연간 DPS. 저장 이력이 부족하면 결측.",
     ),
     "dps": (f"{_FNGUIDE} / {_DART}", "최근 실적 회계연도 주당 현금 배당 (원)."),
     "div_growth_yoy": (f"{_FNGUIDE} / {_DART}", "인접 회계연도 DPS 증감률 %."),
@@ -314,14 +314,13 @@ for _key, (_source, _definition) in {
 }.items():
     METRICS[_key] = Metric("partial", _source, _definition)
 
-for _key in (
-    "total_asset",
-    "total_equity_abs",
-    "total_liab",
-    "equity_growth",
-    "asset_growth",
-    "cash_growth_yoy",
-):
+for _key, _definition in {
+    "total_asset": "최근 일치하는 FnGuide 자산총계 (연간 또는 VAL4 분기, 억원). DART 연간 대체.",
+    "total_equity_abs": "최근 일치하는 FnGuide 지배주주지분 (연간 또는 VAL4 분기, 억원). DART 연간 총자본 대체.",
+    "total_liab": "최근 일치하는 FnGuide 부채총계 (연간 또는 VAL4 분기, 억원). DART 연간 대체.",
+}.items():
+    METRICS[_key] = Metric("partial", f"{_FNGUIDE} / {_DART}", _definition)
+for _key in ("equity_growth", "asset_growth", "cash_growth_yoy"):
     METRICS[_key] = replace(METRICS[_key], source=f"{_FNGUIDE} / {_DART}")
 for _key in ("psr", "pcr", "pgpr", "por"):
     METRICS[_key] = replace(
@@ -509,34 +508,38 @@ METRICS.update(
     {
         "toss_per": Metric(
             "partial",
-            f"{_VALUATION} / {_PROVIDER}",
-            "네이버 PER 우선, TradingView 대체.",
+            _VALUATION,
+            "저장된 네이버 PER. 이익 기간과 적자 처리 차이 가능.",
         ),
         "toss_pbr": Metric(
             "partial",
-            f"{_VALUATION} / {_PROVIDER}",
-            "네이버 PBR 우선, TradingView 대체.",
+            _VALUATION,
+            "저장된 네이버 PBR. 장부가 기준 시각 차이 가능.",
         ),
         "toss_dividend_yield": Metric(
             "partial",
-            f"{_VALUATION} / {_PROVIDER}",
-            "네이버 배당수익률 % 우선, TradingView 대체.",
+            _VALUATION,
+            "저장된 네이버 배당수익률을 백분율로 변환.",
         ),
         "roe_ttm": Metric(
-            "partial", _PROVIDER, "공급사 TTM ROE %. 공급사 FY 대체 가능."
+            "unavailable",
+            _PROVIDER_PUBLICATION,
+            "Toss TTM ROE와 비교할 공급사 공개 시점별 버전이 필요하다.",
         ),
         "gross_margin_ttm": Metric(
             "partial",
-            f"{_FNGUIDE} / {_PROVIDER}",
-            "동일 기간의 TTM 매출총이익 ÷ 매출 × 100. TradingView 대체.",
+            _FNGUIDE,
+            "동일 기간의 FnGuide TTM 매출총이익 ÷ 매출 × 100.",
         ),
         "payout_ratio": Metric(
-            "partial",
-            f"{_PROVIDER} / {_FNGUIDE}",
-            "TradingView 배당성향 % 우선. 공급사 또는 FnGuide FY 대체 가능.",
+            "unavailable",
+            _PROVIDER_PUBLICATION,
+            "토스 배당성향 비교에 필요한 공급사 공개 시점별 버전이 필요하다.",
         ),
         "div_growth_streak_years": Metric(
-            "partial", _PROVIDER, "연속 배당 증액 연수. 공급사 정의 차이 가능."
+            "unavailable",
+            _PROVIDER_PUBLICATION,
+            "공급사 연속 배당 증액 연수의 공개 시점별 버전이 필요하다.",
         ),
         "revenue_cagr_3y_ttm": Metric(
             "unavailable",

@@ -899,19 +899,3 @@ async def test_reader_refuses_a_non_short_code_symbol() -> None:
         await read_zero_volume_fact(
             FakeReadSession(None), symbol="KR7005930003", session_date=SESSION
         )
-
-
-@pytest.mark.asyncio
-async def test_settled_store_records_next_date_version_under_its_own_key() -> None:
-    from app.services.krx_official_daily.store import insert_settled_official_daily
-
-    session = FakeSession()
-    rows = [{"symbol": "005930", "session_date": SESSION, "market_cap": 1100}]
-    await insert_settled_official_daily(
-        session, rows=rows, first_received_at=datetime(2026, 11, 27, tzinfo=UTC)
-    )
-    (statement,) = session.executed
-    compiled = statement.compile(dialect=postgresql.dialect())
-    assert "INSERT INTO krx_official_daily_settled" in str(compiled)
-    assert "ON CONFLICT (session_date, symbol) DO NOTHING" in str(compiled)
-    assert compiled.params["market_cap_m0"] == 1100

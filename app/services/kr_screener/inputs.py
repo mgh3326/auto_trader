@@ -11,7 +11,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import KST
-from app.models.invest_kr_fundamentals_snapshot import PIT_COMPUTED_AT_BASIS
 from app.services.market_events.session_calendar import (
     next_trading_session,
     previous_trading_session,
@@ -57,20 +56,11 @@ _OFFICIAL_COMPLETENESS = text("""
     GROUP BY market
 """)
 _OFFICIAL = text("""
-    SELECT d.symbol,
-           CASE WHEN s.symbol IS NOT NULL THEN s.close_price ELSE d.close_price END AS price,
-           CASE WHEN s.symbol IS NOT NULL THEN s.market_cap ELSE d.market_cap END AS market_cap,
-           CASE WHEN s.symbol IS NOT NULL THEN s.listed_shares ELSE d.listed_shares END AS shares,
-           (CASE WHEN s.symbol IS NOT NULL THEN s.trade_value ELSE d.trade_value END) / 100000000 AS amount,
-           COALESCE(s.first_received_at, d.first_received_at) AS known_at,
-           s.symbol IS NOT NULL
-             OR (d.first_received_at AT TIME ZONE 'Asia/Seoul')::date > d.session_date AS settled
-    FROM public.krx_official_daily AS d
-    LEFT JOIN public.krx_official_daily_settled AS s
-      ON s.session_date = d.session_date AND s.symbol = d.symbol
-      AND s.first_received_at < :cutoff
-    WHERE d.session_date = :day AND d.first_received_at < :cutoff
-      AND d.symbol = ANY(:symbols)
+    SELECT symbol, close_price AS price, market_cap, listed_shares AS shares,
+           trade_value / 100000000 AS amount, volume, first_received_at AS known_at
+    FROM public.krx_official_daily
+    WHERE session_date = :day AND first_received_at < :cutoff
+      AND symbol = ANY(:symbols)
 """)
 _VALUATION = text("""
     SELECT DISTINCT ON (symbol) symbol, per, pbr, roe, dividend_yield,
@@ -102,24 +92,11 @@ _FNGUIDE = text("""
        OR (v.section = 'finCashFlow' AND v.item_name = '영업활동으로인한현금흐름')
        OR (v.section = 'invValueIndex' AND v.item_name IN (
                'EPS', 'EBITDA', 'EV/EBITDA', 'CAPEX', 'FCF', '매출액'))
-       OR (v.section = 'invDividend' AND v.item_name IN ('DPS', '배당성향'))
+       OR (v.section = 'invDividend' AND v.item_name = 'DPS')
        OR (v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
            AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
            AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
            AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM'))
-""")
-_PROVIDER_FUNDAMENTALS = text(f"""
-    SELECT DISTINCT ON (symbol) symbol, roe_ttm, gross_margin_ttm, payout_ratio_ttm,
-           per AS toss_per, pbr AS toss_pbr, dividend_yield AS toss_dividend_yield,
-           eps_yoy, eps_qoq, continuous_dividend_payout, continuous_dividend_growth,
-           GREATEST(created_at, computed_at, updated_at,
-               CAST(raw_payload ->> 'pit_published_at' AS timestamptz)) AS known_at
-    FROM public.invest_kr_fundamentals_snapshots
-    WHERE source = 'tvscreener_kr' AND symbol = ANY(:symbols)
-      AND raw_payload ->> 'pit_computed_at_basis' = '{PIT_COMPUTED_AT_BASIS}'
-      AND CAST(raw_payload ->> 'pit_published_at' AS timestamptz) < :cutoff
-      AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
-    ORDER BY symbol, snapshot_date DESC
 """)
 _FNGUIDE_FINANCE = text("""
     WITH latest AS (
@@ -195,15 +172,6 @@ _BARS = text("""
       AND (written_at AT TIME ZONE 'Asia/Seoul')::date > (time AT TIME ZONE 'Asia/Seoul')::date
     ORDER BY symbol, time
 """)
-_OFFICIAL_BARS = text("""
-    SELECT symbol, session_date, close_price AS close, high_price AS high,
-           low_price AS low, volume, first_received_at AS known_at
-    FROM public.krx_official_daily
-    WHERE session_date BETWEEN :lookback_start AND :day
-      AND first_received_at < :cutoff AND symbol = ANY(:symbols)
-      AND (first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date
-      AND close_price > 0
-""")
 _VALUATION_METRICS = {
     "per",
     "pbr",
@@ -236,19 +204,6 @@ _FNGUIDE_METRICS = {
     for key, metric in METRICS.items()
     if metric.status != "unavailable" and "fnguide_snapshots" in metric.source
 } | {"per_rev", "psr_rev", "pcr_rev", "pgpr_rev", "por_rev"}
-_PROVIDER_COLUMNS = {
-    "roe_ttm": "roe_ttm",
-    "gross_margin_ttm": "gross_margin_ttm",
-    "payout_ratio": "payout_ratio_ttm",
-    "toss_per": "toss_per",
-    "toss_pbr": "toss_pbr",
-    "toss_dividend_yield": "toss_dividend_yield",
-    "eps_growth": "eps_yoy",
-    "eps_growth_qoq": "eps_qoq",
-    "div_streak_years": "continuous_dividend_payout",
-    "div_growth_streak_years": "continuous_dividend_growth",
-}
-_PROVIDER_METRICS = set(_PROVIDER_COLUMNS)
 
 
 @dataclass(frozen=True)
@@ -349,16 +304,12 @@ async def load_inputs(
             )
 
     if metric_keys & (_OFFICIAL_METRICS | _FINANCIAL_METRICS | _FNGUIDE_METRICS):
-        unresolved = False
         for row in await read("krx_official_daily", _OFFICIAL):
-            if not row["settled"]:
-                unresolved = True
-                continue
             values = universe[row["symbol"]]
             for key in ("price", "market_cap", "shares", "amount"):
                 _put(values, key, row[key])
-        if "market_cap" in metric_keys and (
-            unresolved or not any("market_cap" in item for item in universe.values())
+        if "market_cap" in metric_keys and not any(
+            "market_cap" in item for item in universe.values()
         ):
             return SessionInputs(
                 day, cutoff, universe, basis, "official_market_cap_unavailable"
@@ -377,27 +328,19 @@ async def load_inputs(
         params["bar_end"] = datetime.combine(
             day + timedelta(days=1), time.min, tzinfo=KST
         )
-        params["lookback_start"] = sessions[0]
-        sources = [("kr_candles_1d", _BARS)]
-        if "turnover" in bar_keys:
-            sources.append(("krx_official_daily", _OFFICIAL_BARS))
-        for source, statement in sources:
-            bars: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-            for row in await read(source, statement):
-                bars[row["symbol"]].append(row)
-            for symbol, history in bars.items():
-                observed = universe[symbol]
-                cap = observed.get("market_cap")
-                # Raw official close × same-day shares supports turnover.
-                # Split-sensitive indicators require the settled candle series.
-                for key, value in technical_metrics(
-                    history,
-                    sessions,
-                    bar_keys,
-                    market_cap=cap if isinstance(cap, Decimal) else None,
-                ).items():
-                    if statement == _BARS or key == "turnover":
-                        observed.setdefault(key, value)
+        bars: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in await read("kr_candles_1d", _BARS):
+            bars[row["symbol"]].append(row)
+        for symbol, history in bars.items():
+            observed = universe[symbol]
+            cap = observed.get("market_cap")
+            for key, value in technical_metrics(
+                history,
+                sessions,
+                bar_keys,
+                market_cap=cap if isinstance(cap, Decimal) else None,
+            ).items():
+                observed.setdefault(key, value)
         if "rs_rank" in bar_keys:
             add_rs_rank(universe)
 
@@ -458,38 +401,36 @@ async def load_inputs(
                 financial_metrics(statements, cap if isinstance(cap, Decimal) else None)
             )
 
+    by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     if metric_keys & _FNGUIDE_METRICS:
-        by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for row in await read("fnguide_snapshots", _FNGUIDE):
             by_symbol[row["symbol"]].append(row)
-        for symbol, facts in by_symbol.items():
-            values = universe[symbol]
-            cap = values.get("market_cap")
-            values.update(
-                fnguide_metrics(facts, day, cap if isinstance(cap, Decimal) else None)
-            )
-            if "roe" in metric_keys and "roe" not in values:
-                annual_roe = fnguide_annual_roe(
-                    [
+        if "roe" in metric_keys:
+            for symbol, facts in by_symbol.items():
+                values = universe[symbol]
+                if "roe" not in values:
+                    annual = [
                         row
                         for row in facts
                         if row["item_name"] in ("당기순이익(지배)", "자본총계(지배)")
                     ]
-                )
-                _put(values, "roe", annual_roe)
+                    _put(values, "roe", fnguide_annual_roe(annual))
 
-    if metric_keys & _PROVIDER_METRICS:
-        for row in await read(
-            "invest_kr_fundamentals_snapshots", _PROVIDER_FUNDAMENTALS
-        ):
-            values = universe[row["symbol"]]
-            for key, column in _PROVIDER_COLUMNS.items():
-                value = row[column]
-                if value is not None:
-                    if key == "payout_ratio":
-                        values[key] = value
-                        continue
-                    values.setdefault(key, value)
+    # hk 8615 v1 uses its original observations before new raw metrics.
+    grade_inputs = (
+        {symbol: values.copy() for symbol, values in universe.items()} if grades else {}
+    )
+    for values in grade_inputs.values():
+        yield_ratio = values.get("dividend_yield")
+        if isinstance(yield_ratio, Decimal):
+            values["dividend_yield"] = yield_ratio / 100
+
+    for symbol, facts in by_symbol.items():
+        values = universe[symbol]
+        cap = values.get("market_cap")
+        values.update(
+            fnguide_metrics(facts, day, cap if isinstance(cap, Decimal) else None)
+        )
 
     for values in universe.values():
         for name in ("per", "psr", "pcr", "pgpr", "por"):
@@ -505,7 +446,6 @@ async def load_inputs(
                 finance[row["symbol"]].append(row)
         # Keep fallback observations local to grades. Raw screener metrics
         # retain their own source priority.
-        grade_inputs = {symbol: values.copy() for symbol, values in universe.items()}
         for symbol, facts in finance.items():
             values = grade_inputs[symbol]
             cap = values.get("market_cap")

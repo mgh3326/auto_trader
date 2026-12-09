@@ -10,12 +10,13 @@ from app.services.kr_screener.technicals import technical_metrics
 
 
 def test_toss_filter_boundaries_sort_and_full_set_reasons():
-    preset = PRESETS["toss_20"]
+    preset = PRESETS["toss_12"]
+    within_other_bounds = {"toss_pbr": Decimal(1), "week_high_age": Decimal(20)}
     universe = {
-        "000001": {"roe_ttm": Decimal(15), "toss_per": Decimal(10)},
-        "000002": {"roe_ttm": Decimal(20), "toss_per": Decimal(0)},
-        "000003": {"roe_ttm": Decimal(15), "toss_per": Decimal("10.01")},
-        "000004": {"roe_ttm": Decimal(20)},
+        "000001": {**within_other_bounds, "toss_per": Decimal(10)},
+        "000002": {**within_other_bounds, "toss_per": Decimal(0)},
+        "000003": {**within_other_bounds, "toss_per": Decimal("10.01")},
+        "000004": within_other_bounds,
     }
     eval_ = evaluate(preset, universe)
     assert [row.symbol for row in eval_.ranked] == ["000002", "000001"]
@@ -38,10 +39,10 @@ def test_toss_filter_boundaries_sort_and_full_set_reasons():
 
 
 def test_full_set_distinguishes_proven_empty_and_no_data():
-    preset = PRESETS["toss_20"]
+    preset = PRESETS["toss_12"]
     reference = ("000001",)
     rejected = compare_full_set(
-        evaluate(preset, {"000001": {"roe_ttm": Decimal(0)}}), reference
+        evaluate(preset, {"000001": {"toss_per": Decimal(-1)}}), reference
     )
     assert rejected["at_total"] == rejected["recall"] == rejected["jaccard"] == 0
     assert rejected["precision"] is None
@@ -146,15 +147,18 @@ async def test_flow_amount_can_use_visible_lag_but_toss_delta_needs_both_session
 
 
 @pytest.mark.asyncio
-async def test_official_raw_prices_cannot_supply_split_sensitive_returns():
-    from app.services.kr_screener.inputs import _OFFICIAL, _OFFICIAL_BARS
+@pytest.mark.parametrize("sessions_present", [19, 20])
+async def test_turnover_requires_twenty_settled_candle_sessions(sessions_present):
+    from app.services.kr_screener.inputs import _BARS, _OFFICIAL
     from app.services.market_events.session_calendar import trading_sessions_in_range
 
     day = date(2026, 12, 8)
     cutoff = datetime(2026, 12, 9, tzinfo=UTC)
     known = datetime(2026, 12, 8, 18, tzinfo=UTC)
-    dates = trading_sessions_in_range("kr", day - timedelta(days=45), day)[-20:]
-    assert len(dates) == 20
+    dates = trading_sessions_in_range("kr", day - timedelta(days=45), day)[
+        -sessions_present:
+    ]
+    assert len(dates) == sessions_present
 
     class Result(list):
         def mappings(self):
@@ -181,43 +185,41 @@ async def test_official_raw_prices_cannot_supply_split_sensitive_returns():
                     [
                         {
                             "symbol": "000001",
-                            "price": Decimal(50),
+                            "price": Decimal(100),
                             "market_cap": Decimal(1000000),
                             "amount": None,
                             "shares": None,
                             "known_at": known,
-                            "settled": True,
                         }
                     ]
                 )
-            if statement == _OFFICIAL_BARS:
+            if statement == _BARS:
                 return Result(
                     {
                         "symbol": "000001",
                         "session_date": session,
                         "known_at": known,
-                        "close": Decimal(100 if ix < 18 else 50),
+                        "close": Decimal(100),
                         "high": Decimal(100),
-                        "low": Decimal(50),
-                        "volume": 100 if ix < 18 else 200,
+                        "low": Decimal(100),
+                        "volume": 100,
                     }
-                    for ix, session in enumerate(dates)
+                    for session in dates
                 )
+            assert "FROM public.krx_official_daily" not in str(statement)
             return Result()
 
-    probe = Preset(
-        "split_probe", (Filter("ret_5d", ">=", Decimal(0)),), sort_metric="turnover"
+    preset = Preset(
+        "turnover_probe", (Filter("ret_5d", ">=", Decimal(0)),), sort_metric="turnover"
     )
-    inputs = await load_inputs(Reader(), day, cutoff, (probe,))
-    assert inputs.universe["000001"]["turnover"] == Decimal(1)
-    assert "ret_5d" not in inputs.universe["000001"]
-
-
-def test_official_bar_receipt_must_follow_its_own_session_date():
-    from app.services.kr_screener.inputs import _OFFICIAL_BARS
-
-    statement = str(_OFFICIAL_BARS)
-    assert (
-        "(first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date"
-        in statement
+    inputs = await load_inputs(Reader(), day, cutoff, (preset,))
+    assert inputs.universe["000001"]["ret_5d"] == 0
+    assert inputs.universe["000001"].get("turnover") == (
+        Decimal(1) if sessions_present == 20 else None
     )
+
+
+def test_toss_provider_only_roe_unavailable_without_committed_versions():
+    result = evaluate(PRESETS["toss_20"], {"000001": {"toss_per": Decimal(5)}})
+    assert result.status == "not_computable"
+    assert result.missing_metrics == ("roe_ttm",)

@@ -337,47 +337,36 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_early_official_row_uses_clean_settled_version_without_rewriting_first_receipt(
-    db_session,
-):
-    from app.services.kr_screener.inputs import _OFFICIAL
-    from app.services.krx_official_daily.store import (
-        insert_official_daily,
-        insert_settled_official_daily,
-    )
+async def test_latest_flow_day_is_selected_from_eligible_symbols_only(db_session):
+    from app.services.kr_screener.inputs import _FLOW
 
     day = date(2090, 1, 5)
-    early = datetime(2090, 1, 5, 7, tzinfo=UTC)
-    late = datetime(2090, 1, 6, 1, tzinfo=UTC)
-    row = {
-        "symbol": "999995",
-        "session_date": day,
-        "market": "kospi",
-        "source": "krx_open_api",
-        "close_price": Decimal(100),
-        "market_cap": Decimal(1000),
-    }
-    await insert_official_daily(db_session, rows=[row], first_received_at=early)
-    official = {**row, "close_price": Decimal(110), "market_cap": Decimal(1100)}
-    await insert_official_daily(db_session, rows=[official], first_received_at=late)
-    await insert_settled_official_daily(
-        db_session, rows=[official], first_received_at=late
-    )
-
-    params = {"day": day, "symbols": ["999995"], "cutoff": late}
-    at_boundary = (await db_session.execute(_OFFICIAL, params)).mappings().one()
-    assert not at_boundary["settled"]
-    assert at_boundary["known_at"] == early
-    params["cutoff"] += timedelta(seconds=1)
-    after = (await db_session.execute(_OFFICIAL, params)).mappings().one()
-    assert after["settled"] and after["known_at"] == late
-    assert after["market_cap"] == Decimal(1100)
-    original = (
+    previous = day - timedelta(days=1)
+    cutoff = datetime(2090, 1, 6, tzinfo=UTC)
+    known = cutoff - timedelta(hours=1)
+    for symbol, observed, shares in (("999991", previous, 10), ("999992", day, 50)):
         await db_session.execute(
-            text(
-                "SELECT market_cap, first_received_at FROM public.krx_official_daily WHERE symbol='999995'"
-            )
+            text("""
+                INSERT INTO public.investor_flow_snapshots
+                (market, symbol, snapshot_date, source, foreign_net, close,
+                 double_buy, double_sell, created_at, collected_at, updated_at)
+                VALUES ('kr', :symbol, :observed, 'naver_finance', :shares, 100,
+                        false, false, :known, :known, :known)
+            """),
+            {"symbol": symbol, "observed": observed, "shares": shares, "known": known},
         )
-    ).one()
-    assert original == (Decimal(1000), early)
+    rows = await db_session.execute(
+        _FLOW,
+        {
+            "symbols": ["999991"],
+            "day": day,
+            "previous_day": previous,
+            "flow_start": previous,
+            "cutoff": cutoff,
+        },
+    )
+    row = rows.mappings().one()
+    assert row["flow_day"] == row["snapshot_date"] == previous
+    assert row["symbol"] == "999991"
+    assert row["foreign_net"] == 10
     await db_session.rollback()

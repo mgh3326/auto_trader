@@ -38,7 +38,7 @@
 | `por` | 배 | partial | krx_official_daily / fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 양수 TTM 재무 항목 우선, DART 연간 값 대체. | — |
 | `ev_ebitda` | 배 | partial | fnguide_snapshots + fnguide_values | Invest 실적 스냅샷 EV/EBITDA. 기준 가격 시점 차이 가능. | EV/EBITDA (토스 표기 최근 4개 분기) |
 | `dividend_yield` | % | partial | market_valuation_snapshots (naver_finance) | 최신 네이버 배당수익률 소수를 백분율로 변환. 배당 기준 기간 차이 가능. | 배당수익률 (최근 4개 분기 DPS ÷ 주가) |
-| `div_streak_years` | 년 | partial | financial_fundamentals_snapshots (dart) / invest_kr_fundamentals_snapshots (tvscreener_kr) | 연속 배당 지급 연수. 회계연도와 지급 관측 차이 가능. | 배당 연속지급 (연속 지급 연수. 회계연도와 지급 기준 차이 가능) |
+| `div_streak_years` | 년 | partial | financial_fundamentals_snapshots (dart) | 연속 양수 연간 DPS. 저장 이력이 부족하면 결측. | 배당 연속지급 (연속 지급 연수. 회계연도와 지급 기준 차이 가능) |
 | `fcf_yield` | % | partial | fnguide_snapshots + fnguide_values / krx_official_daily | Invest 실적 FCF ÷ 시가총액 × 100. FnGuide 기간과 TTM 정의 차이 가능. | 변환 · PFCR (같은 가격·잉여현금흐름 기준에서 양수 PFCR의 역수 × 100) |
 | `dividend_ttm` |  | unavailable | 지급일이 있는 주당 배당 내역 | 연간 DPS만으로 지급일 기준 후행 12개월을 복원할 수 없다. | 관련 · 주당배당금 (토스는 최근 4개 분기의 주당 지급액. 원 지표의 단위·집계 확인 필요) |
 | `dps` | 원 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 실적 회계연도 주당 현금 배당 (원). | 주당배당금 (최근 4개 분기 지급액. 공시 회계연도와 기간 차이) |
@@ -64,12 +64,12 @@
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 | 토스 대응 필터 |
 |---|---|---|---|---|---|
-| `eps_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) / invest_kr_fundamentals_snapshots (tvscreener_kr) | 인접 연간 EPS 성장률 %. 기본 또는 희석 EPS 출처 차이 가능. | — |
+| `eps_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 인접 연간 EPS 성장률 %. 기본 또는 희석 EPS 출처 차이 가능. | — |
 | `equity_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 인접 회계연도 자본총계 증감률 %. | — |
 | `asset_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 인접 회계연도 자산총계 증감률 %. | — |
 | `gp_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | FnGuide 인접 회계연도 매출총이익 성장률 %. DART 대체. | 매출총이익 증감률 (`QUARTER` 또는 `TTM`. AT 회계연도 비교와 기간 차이) |
 | `gpa_growth` | % | unavailable | GPA 산식과 비교 기간 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `eps_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart) / invest_kr_fundamentals_snapshots (tvscreener_kr) | 이산 분기 EPS 전분기 성장률 %. 기본 또는 희석 EPS 출처 차이 가능. | — |
+| `eps_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart) | 최신 지원 이산 분기 기본 EPS의 전분기 성장률 %. | — |
 | `accruals_growth` |  | unavailable | 발생액 단위와 연간 비교 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `accruals_accel` |  | unavailable | 발생액 변화의 연간 가속도 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `asset_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 분기의 자산총계 증감률 %. | — |
@@ -104,7 +104,7 @@
 | `indv_net` | 원 | partial | investor_flow_snapshots (naver_finance).individual_net × 동일 수급 스냅샷 종가 | 개인 순매수 주식수는 잔차 추정일 수 있고 대금은 종가로 근사한다. | 관련 · 개인 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
 | `frgn_net_vol` |  | available | investor_flow_snapshots (naver_finance).foreign_net | 최근 가용 수급일 순매수 주식수. | 관련 · 외국인 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
 | `inst_net_vol` |  | available | investor_flow_snapshots (naver_finance).institution_net | 최근 가용 수급일 순매수 주식수. | 관련 · 기관 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
-| `turnover` | % | partial | (kr_candles_1d (KRX) / krx_official_daily).close, volume / krx_official_daily.market_cap | 20세션 평균 종가×거래량 ÷ 공식 시가총액 × 100. | 관련 · 거래량, 거래대금비율 (토스의 거래대금비율은 N일 평균 거래대금 대비) |
+| `turnover` | % | partial | kr_candles_1d (KRX).close, volume / krx_official_daily.market_cap | 연속 20세션 정산 일봉의 평균 종가×거래량 ÷ 공식 시가총액 × 100. | 관련 · 거래량, 거래대금비율 (토스의 거래대금비율은 N일 평균 거래대금 대비) |
 
 ## risk
 
@@ -173,9 +173,9 @@
 | `op_cashflow` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 영업활동 현금흐름 우선 (억원). 동기 누적치 필요. | — |
 | `ebitda_abs` | 억 | partial | fnguide_snapshots + fnguide_values | Invest GRP_CD=3 EBITDA (억원). | 관련 · EV/EBITDA (EBITDA는 분모) |
 | `fcf_abs` | 억 | partial | fnguide_snapshots + fnguide_values | Invest GRP_CD=4 실적 잉여현금흐름 (억원). | 관련 · PFCR (주당 잉여현금흐름은 분모) |
-| `total_asset` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 공시 회계연도 자산총계 ÷ 1억. | — |
-| `total_equity_abs` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 공시 회계연도 자본총계 ÷ 1억. | — |
-| `total_liab` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 공시 회계연도 부채총계 ÷ 1억. | — |
+| `total_asset` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 일치하는 FnGuide 자산총계 (연간 또는 VAL4 분기, 억원). DART 연간 대체. | — |
+| `total_equity_abs` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 일치하는 FnGuide 지배주주지분 (연간 또는 VAL4 분기, 억원). DART 연간 총자본 대체. | — |
+| `total_liab` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 일치하는 FnGuide 부채총계 (연간 또는 VAL4 분기, 억원). DART 연간 대체. | — |
 | `capex` | 억 | partial | fnguide_snapshots + fnguide_values | Invest GRP_CD=4 실적 CAPEX (억원). | — |
 | `rnd` | 억 | unavailable | 연구개발비 주석 및 비용·자산화 구분 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `ad_exp` | 억 | unavailable | 광고선전비 주석 또는 표준 계정 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |

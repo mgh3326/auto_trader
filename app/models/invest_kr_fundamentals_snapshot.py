@@ -21,8 +21,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
-PIT_COMPUTED_AT_BASIS = "post_provider_write_clock_v1"
-
 
 class InvestKrFundamentalsSnapshot(Base):
     """Daily tvscreener-backed KR valuation + fundamentals snapshot (ROB-428).
