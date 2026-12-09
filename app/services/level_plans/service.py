@@ -550,6 +550,11 @@ def _derived_plan(row, *, market: str, run_id: str) -> dict[str, Any]:
         "horizon": fields.horizon,
         # hk 8079: the buy row kind the plan took; absent before that key existed.
         "row_kind": row.scoring_row_kind,
+        # hk 8594: the stored account type and the board row the plan was built
+        # from. Null on a pre-v2 plan / a plan without a recorded board or kind.
+        "account_type": row.account_type,
+        "scoring_board": row.scoring_board,
+        "scoring_row_kind": row.scoring_row_kind,
         "trigger": _trigger(fields),
         "order_price": _order_price(fields),
         "long_horizon": _long_horizon(fields),
