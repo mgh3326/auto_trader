@@ -215,3 +215,42 @@ def test_a_crash_slot_that_fills_and_breaks_the_stop_exits_in_a_later_bar():
     assert len(run.fills) == 1
     assert run.stop_minute is not None and run.stop_minute > run.fills[0].minute
     assert run.stop_minute >= m0 + 15  # not before the signal slot has closed
+
+
+@pytest.mark.parametrize("horizon", [C.H1_MINUTES, C.H24_MINUTES])
+def test_marks_use_the_last_traded_close_before_the_reserved_minute(horizon):
+    _, arrs, ev, m0 = _setup((990.0, 980.0))
+    set_minute(arrs, m0 + 5, PRICE, PRICE, 989.0, PRICE)
+    set_minute(arrs, m0 + horizon - 3, 1010, 1010, 1010, 1010)
+    set_minute(arrs, m0 + horizon - 2, *([float("nan")] * 4))
+    set_minute(arrs, m0 + horizon - 1, 1100, 1100, 1100, 1100)
+    run = simulate(rebuild(arrs), ev, "a")
+    snap = run.h1 if horizon == C.H1_MINUTES else run.h24
+    fill = run.fills[0]
+    assert snap.net == pytest.approx(
+        fill.qty * 1010 * (1 - C.SLIP_TAKER) * (1 - C.FEE) - fill.cost
+    )
+    benchmark = (
+        1010
+        * (1 - C.SLIP_TAKER)
+        * (1 - C.FEE)
+        / (ev.p0 * (1 + C.SLIP_TAKER) * (1 + C.FEE))
+    )
+    assert snap.missed == pytest.approx((2 / 3) * (benchmark - 1))
+
+
+@pytest.mark.parametrize("arm, tranche", [("b", 0), ("d", 1)])
+def test_recovery_buys_at_first_traded_minute_across_empty_slots(arm, tranche):
+    _, arrs, ev, m0 = _setup((990.0, 980.0), stop_below=500.0)
+    set_slot(arrs, DECISION_SLOT + 1, 1000.0, 1000.0, 960.0, 962.0)
+    set_slot(arrs, DECISION_SLOT + 2, 962.0, 1002.0, 961.0, 1001.0)
+    first_trade = m0 + 2 * 15 + 2 * 15 + 3
+    for values in arrs.values():
+        values[m0 + 2 * 15 : first_trade] = float("nan")
+    set_minute(arrs, first_trade, 1020, 1020, 1020, 1020)
+    run = simulate(rebuild(arrs), ev, arm)
+    market_fills = [fill for fill in run.fills if fill.kind == "market"]
+    assert [(fill.tranche, fill.minute) for fill in market_fills] == [
+        (tranche, first_trade)
+    ]
+    assert market_fills[0].price == pytest.approx(1020 * (1 + C.SLIP_TAKER))

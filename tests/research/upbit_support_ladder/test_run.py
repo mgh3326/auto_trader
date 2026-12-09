@@ -205,12 +205,46 @@ def test_registration_check_refuses_a_counted_look_and_a_changed_dataset(tmp_pat
         verify_registration(root, manifest, registry)
 
 
-def test_the_sealed_test_refuses_a_second_opening(tmp_path):
-    from research.upbit_support_ladder.run import test_look
+def test_the_sealed_test_claim_survives_failure_and_ignores_output_location(
+    tmp_path, monkeypatch
+):
+    from research.upbit_support_ladder import run
 
     root, manifest, registry = _registration(tmp_path)
-    out = tmp_path / "results.json"
-    (tmp_path / "test_look.done").write_text("done")
+    monkeypatch.setattr(run.Path, "home", lambda: tmp_path)
+    second_dir = tmp_path / "second"
+    second_dir.mkdir()
+    second = second_dir / "results.json"
+
+    def fail_during_load(_root):
+        # A second invocation while the first is inside the look must lose.
+        with pytest.raises(RuntimeError, match="already opened"):
+            run.test_look(root, second, manifest, registry)
+        raise ValueError("synthetic load failure")
+
+    monkeypatch.setattr(run, "load_perf", fail_during_load)
+    with pytest.raises(ValueError, match="synthetic load failure"):
+        run.test_look(root, tmp_path / "results.json", manifest, registry)
     with pytest.raises(RuntimeError, match="already opened"):
-        test_look(root, out, manifest, registry)
-    assert not out.exists()
+        run.test_look(root, second, manifest, registry)
+    assert not second.exists()
+
+
+def test_regime_uses_all_and_only_members_of_clusters_anchored_in_it():
+    from .helpers import event, make_panel, rebuild, set_minute
+
+    btc_panel, _ = make_panel()
+    _, eth_minutes = make_panel(market="KRW-ETH")
+    anchor = event(regime="drop")
+    member = event(market="KRW-ETH", regime="range", slot=anchor.slot + 1)
+    set_minute(eth_minutes, (member.slot + 1) * 15, 1000, 1000, 989, 1000)
+    prep = Prepared(
+        {"KRW-BTC": btc_panel, "KRW-ETH": rebuild(eth_minutes, "KRW-ETH")},
+        [anchor, member],
+        [],
+    )
+    rows = window_results(prep, *WINDOW)["per_regime"]
+    assert rows["drop"]["n_events"] == 2
+    assert rows["drop"]["n_clusters"] == 1
+    assert rows["drop"]["arms"]["a"]["fill_rate_events"] == 0.5
+    assert rows["range"]["n_events"] == rows["range"]["n_clusters"] == 0

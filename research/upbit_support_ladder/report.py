@@ -38,14 +38,14 @@ def num(x: float | None, digits: int = 2) -> str:
 
 def _arm_table(table: dict[str, Any]) -> list[str]:
     head = (
-        "| 팔 | 순 1h | 순 24h 평균 | 24h 중앙값 | 최악 추가 낙폭 평균 (최악) | "
+        "| 팔 | 순 1h 평균 | 1h 중앙값 | 순 24h 평균 | 24h 중앙값 | 최악 추가 낙폭 평균 (최악) | "
         "체결 이벤트 비율 | 투입 비중 | 미체결 비용 24h | 정지 | 중단 | 평균 체결 회차 |"
     )
-    lines = [head, "|" + "---|" * 11]
+    lines = [head, "|" + "---|" * 12]
     for arm in ARMS:
         r = table["arms"][arm]
         lines.append(
-            f"| ({arm}) {ARM_NAMES[arm]} | {pct(r['net_1h'])} | {pct(r['net_24h'])} | "
+            f"| ({arm}) {ARM_NAMES[arm]} | {pct(r['net_1h'])} | {pct(r.get('net_1h_median'))} | {pct(r['net_24h'])} | "
             f"{pct(r['net_24h_median'])} | {pct(r['worst_dd_mean'])} ({pct(r['worst_dd_min'])}) | "
             f"{pct(r['fill_rate_events'], 0, False)} | {pct(r['deployed_24h'], 0, False)} | "
             f"{pct(r['missed_24h'])} | {pct(r['stopped_share'], 0, False)} | "
@@ -86,11 +86,13 @@ def render(
     conclusion: str,
     commands: str,
     registered_copy: str | None = None,
+    exploratory: bool = False,
 ) -> str:
     test = results["test"]
     out: list[str] = []
     add = out.append
-    add("# 8590 Upbit 급락 지지 사다리 비교: 사전등록과 시험 결과")
+    title = "v1 탐색 결과" if exploratory else "사전등록과 시험 결과"
+    add(f"# 8590 Upbit 급락 지지 사다리 비교: {title}")
     add("")
     if registered_copy is None:
         add(f"Experiment-Manifest-Sha256: {manifest_sha256}")
@@ -105,6 +107,12 @@ def render(
         "규칙은 `research/upbit_support_ladder/PREREG.md` 로 결과 계산 전에 고정했다. 결과는 예산 `B` 대비 %이며 1% = 예산 100만 원 기준 1만 원이다."
     )
     add("")
+    if exploratory:
+        add(
+            "> v1 탐색 결과. 예정된 시험 구간의 군집 수를 비교해 깊이 15를 골랐다. "
+            "아래 숫자와 판정 문자열은 기존 열람의 기록이다."
+        )
+        add("")
     add("## 1. 결론")
     add("")
     add(conclusion.strip())
@@ -123,10 +131,11 @@ def render(
     add(f"- 규칙 상수: `{results['constants']}`")
     add(f"- 시험 구간 {_counts_line(test['counts'])}")
     add("")
-    add("## 3. 사전등록 주 비교 (시험, 24시간 순결과, 군집 단위)")
+    comparison = "v1 탐색 비교" if exploratory else "사전등록 주 비교"
+    add(f"## 3. {comparison} (시험, 24시간 순결과, 군집 단위)")
     add("")
     add(
-        f"판정: **{test['primary']['verdict']}** (군집 {test['primary']['n_clusters']}개, 비교당 α = {test['primary']['alpha_per_comparison']:.4f})."
+        f"{'v1 출력' if exploratory else '판정'}: **{test['primary']['verdict']}** (군집 {test['primary']['n_clusters']}개, 비교당 α = {test['primary']['alpha_per_comparison']:.4f})."
     )
     add("")
     out += _primary_table(test["primary"])

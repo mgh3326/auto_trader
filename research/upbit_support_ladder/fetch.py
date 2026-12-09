@@ -10,10 +10,12 @@ a digest of every response page go into ``manifest.json``.
 from __future__ import annotations
 
 import csv
+import fcntl
 import gzip
 import hashlib
 import io
 import json
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -178,6 +180,17 @@ def canonical_json(obj: Any) -> bytes:
     )
 
 
+def _write_atomic(path: Path, blob: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        staged = Path(tmp.name)
+        try:
+            tmp.write(blob)
+            tmp.close()
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
 def collect(
     fetch: Fetch,
     root: Path,
@@ -195,74 +208,125 @@ def collect(
 ) -> dict[str, Any]:
     """Fetch the given markets into ``root`` and write ``manifest.json``.
 
-    Resumable: a market whose file and sidecar already exist is skipped. The
-    manifest holds, per market, the file sha256, row count, first/last bar and
-    one digest over the ordered per-page response hashes.
+    Resumes only matching, verified files. A completed matching manifest keeps
+    its original bytes (including fetched_at_utc).
     """
     root.mkdir(parents=True, exist_ok=True)
-    out_dir = root / subdir
-    out_dir.mkdir(exist_ok=True)
-    pacer = pacer or Pacer()
-    lock = threading.Lock()
-    failures: dict[str, str] = {}
-
-    def one(market: str) -> None:
-        data_path = out_dir / f"{market}.csv.gz"
-        meta_path = out_dir / f"{market}.meta.json"
-        if data_path.exists() and meta_path.exists():
-            return
-        try:
-            rows, hashes = fetch_market(
-                fetch, market, start, end_exclusive, pacer, unit
-            )
-        except (FetchError, OSError, ValueError) as exc:
-            with lock:
-                failures[market] = f"{type(exc).__name__}: {exc}"
-            return
-        blob = rows_to_gzip_csv(rows)
-        data_path.write_bytes(blob)
-        meta = {
-            "market": market,
-            "file": f"{subdir}/{market}.csv.gz",
-            "sha256": hashlib.sha256(blob).hexdigest(),
-            "rows": len(rows),
-            "first_time_utc": rows[0].time_utc if rows else None,
-            "last_time_utc": rows[-1].time_utc if rows else None,
-            "pages": len(hashes),
-            "page_digest_sha256": hashlib.sha256(
-                "\n".join(hashes).encode()
-            ).hexdigest(),
+    with (root / ".collect.lock").open("a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        out_dir = root / subdir
+        out_dir.mkdir(exist_ok=True)
+        manifest_path = root / "manifest.json"
+        identity = {
+            "manifest_format": MANIFEST_FORMAT,
+            "dataset": dataset,
+            "source": f"{CANDLES_URL if unit == 1 else CANDLES_15_URL} (public GET, no keys)",
+            "unit_minutes": unit,
+            "window": {
+                "start_utc": iso_z(start),
+                "end_exclusive_utc": iso_z(end_exclusive),
+            },
         }
-        meta_path.write_text(json.dumps(meta, sort_keys=True))
-        progress(f"{market} rows={len(rows)} pages={len(hashes)}")
+        previous = (
+            json.loads(manifest_path.read_bytes()) if manifest_path.exists() else None
+        )
+        if previous is not None and (
+            any(previous.get(key) != value for key, value in identity.items())
+            or set(previous["markets"]) | set(previous["failures"]) != set(markets)
+        ):
+            raise FetchError("existing manifest has a different collection identity")
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(one, markets))
+        entries: dict[str, Any] = {}
+        for market in markets:
+            data_path = out_dir / f"{market}.csv.gz"
+            meta_path = out_dir / f"{market}.meta.json"
+            meta = previous["markets"].get(market) if previous is not None else None
+            if meta is None and meta_path.exists():
+                sidecar = json.loads(meta_path.read_bytes())
+                if sidecar.get("collection") != identity:
+                    raise FetchError(f"{market}: incompatible or unverified sidecar")
+                meta = sidecar["entry"]
+            if meta is None:
+                if data_path.exists():
+                    raise FetchError(f"{market}: candle file has no verified metadata")
+                continue
+            if (
+                meta.get("market") != market
+                or meta.get("file") != data_path.relative_to(root).as_posix()
+                or not data_path.is_file()
+            ):
+                raise FetchError(
+                    f"{market}: existing candle path does not match metadata"
+                )
+            with data_path.open("rb") as data:
+                sha = hashlib.file_digest(data, "sha256").hexdigest()
+            if sha != meta.get("sha256"):
+                raise FetchError(
+                    f"{market}: existing candle hash does not match metadata"
+                )
+            entries[market] = meta
 
-    entries: dict[str, Any] = {}
-    for market in markets:
-        meta_path = out_dir / f"{market}.meta.json"
-        if meta_path.exists():
-            entries[market] = json.loads(meta_path.read_text())
-    manifest = {
-        "manifest_format": MANIFEST_FORMAT,
-        "dataset": dataset,
-        "source": f"{CANDLES_URL if unit == 1 else CANDLES_15_URL} (public GET, no keys)",
-        "unit_minutes": unit,
-        "window": {
-            "start_utc": iso_z(start),
-            "end_exclusive_utc": iso_z(end_exclusive),
-        },
-        "fetched_at_utc": iso_z(now()),
-        "coverage_notes": [
-            "A minute without trades has no candle and no row; gaps are not filled.",
-            "Markets are fetched by name; none is chosen by its outcome.",
-        ],
-        "markets": entries,
-        "failures": failures,
-    }
-    (root / "manifest.json").write_bytes(canonical_json(manifest))
-    return manifest
+        if (
+            previous is not None
+            and not previous["failures"]
+            and len(entries) == len(markets)
+        ):
+            return previous
+
+        pacer = pacer or Pacer()
+
+        def one(market: str) -> tuple[str, dict[str, Any] | None, str | None]:
+            try:
+                rows, hashes = fetch_market(
+                    fetch, market, start, end_exclusive, pacer, unit
+                )
+            except (FetchError, OSError, ValueError) as exc:
+                return market, None, f"{type(exc).__name__}: {exc}"
+
+            blob = rows_to_gzip_csv(rows)
+            data_path = out_dir / f"{market}.csv.gz"
+            meta = {
+                "market": market,
+                "file": data_path.relative_to(root).as_posix(),
+                "sha256": hashlib.sha256(blob).hexdigest(),
+                "rows": len(rows),
+                "first_time_utc": rows[0].time_utc if rows else None,
+                "last_time_utc": rows[-1].time_utc if rows else None,
+                "pages": len(hashes),
+                "page_digest_sha256": hashlib.sha256(
+                    "\n".join(hashes).encode()
+                ).hexdigest(),
+            }
+            _write_atomic(data_path, blob)
+            _write_atomic(
+                out_dir / f"{market}.meta.json",
+                canonical_json({"collection": identity, "entry": meta}),
+            )
+            progress(f"{market} rows={len(rows)} pages={len(hashes)}")
+            return market, meta, None
+
+        failures: dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for market, meta, error in pool.map(
+                one, [m for m in markets if m not in entries]
+            ):
+                if meta is not None:
+                    entries[market] = meta
+                elif error is not None:
+                    failures[market] = error
+
+        manifest = {
+            **identity,
+            "fetched_at_utc": iso_z(now()),
+            "coverage_notes": [
+                "A minute without trades has no candle and no row; gaps are not filled.",
+                "Markets are fetched by name; none is chosen by its outcome.",
+            ],
+            "markets": entries,
+            "failures": failures,
+        }
+        _write_atomic(manifest_path, canonical_json(manifest))
+        return manifest
 
 
 def expected_slots(start: datetime, end_exclusive: datetime, unit: int = 1) -> int:

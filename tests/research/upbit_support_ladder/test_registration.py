@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 
 from research.upbit_support_ladder import config as C
-from research.upbit_support_ladder.run import FROZEN_FILES, frozen_code_hashes
+from research.upbit_support_ladder.run import (
+    FROZEN_FILES,
+    frozen_code_hashes,
+    verify_registration,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -47,17 +51,17 @@ def test_the_manifest_carries_exactly_the_config_constants():
     )
 
 
-def test_the_manifest_pins_the_committed_dataset_manifest():
+def test_draft_leaves_future_data_pending_and_preserves_historical_coverage():
     hashes = _manifest()["hashes"]
     data = PACKAGE / "data_manifest.json"
-    assert hashes["dataset_manifest_file_sha256"] == _sha(data)
+    assert "pending" in hashes["dataset_manifest_file_sha256"]
     parsed = json.loads(data.read_text())
     assert parsed["window"]["end_exclusive_utc"] == C.DATA_END
     assert sorted(parsed["markets"]) == sorted(C.MARKETS)
     assert not parsed["failures"]
 
 
-def test_the_registry_entry_is_sealed_and_matches_the_manifest():
+def test_the_registry_keeps_the_historical_look_and_blocks_the_draft(tmp_path):
     registry = json.loads(REGISTRY.read_text())
     entry = next(h for h in registry["hypotheses"] if h["id"] == HYPOTHESIS)
     manifest = json.loads(MANIFEST.read_bytes())
@@ -65,7 +69,13 @@ def test_the_registry_entry_is_sealed_and_matches_the_manifest():
         manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     assert entry["manifest_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
-    assert manifest["status"] == "sealed"
+    assert manifest["status"] == entry["status"] == "draft"
+    assert manifest["cumulative_k"]["prior_k"] == entry["k"] == 1
+    (look,) = entry["test_looks"]
+    assert look["manifest_sha256"] in entry["previous_manifest_sha256"]
+    assert look["report_sha256"] == _sha(ROOT / look["report"])
+    with pytest.raises(RuntimeError, match="not the sealed manifest"):
+        verify_registration(tmp_path, MANIFEST, REGISTRY)
     assert manifest["hypothesis_id"] == HYPOTHESIS
 
 
@@ -108,3 +118,10 @@ def test_the_pine_inputs_default_to_the_config_values():
         "SLIP_TAKER",
     ):
         assert name in inputs, f"Pine has no input for {name}"
+
+
+def test_draft_range_low_uses_the_configured_lookback_and_decision_slot():
+    feature = next(
+        f for f in _manifest()["features"] if f["name"].startswith("지지 후보")
+    )
+    assert f"직전 {C.SUPPORT_LOOKBACK}슬롯 및 결정 슬롯" in feature["name"]

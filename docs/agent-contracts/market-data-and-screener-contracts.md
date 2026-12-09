@@ -1558,7 +1558,7 @@ CLI는 `scripts/prune_nonprice_history.py` 하나이며 정본 설명은 `docs/r
 
 ### Upbit 급락 지지 사다리 네 방식 비교 — 사전등록 연구 (hk 8590)
 
-`research/upbit_support_ladder/` — KRW-BTC·ETH·SOL·XRP·LINK 의 하락 이벤트에서 (a) 사전 지정가 사다리, (b) 15분 회복 뒤 분할, (c) 현금, (d) 소량 지정가 + 회복 뒤 나머지를 같은 최대 예산·같은 청산·같은 비용으로 비교한다. 연구 전용이다: 공개 Upbit `GET /v1/candles/minutes/1` 만 허용 목록 URL 검사 후 읽고(키·계좌·주문·websocket·DB·스케줄러 없음, 정적 시험이 `app`·브로커 import 부재를 고정), 원자료는 해시와 함께 레포 밖에 두며 레포에는 `data_manifest.json`·집계·보고서만 둔다. 규칙·상수·판정식은 `PREREG.md` 와 `config.py` 에 있고 sha256 이 `research/experiments/manifests/hk-8590-upbit-support-ladder.json` 에 핀되어 있다(`HK-8590-upbit-support-ladder`, 시험 열람 k = 1, 판정 INCONCLUSIVE).
+`research/upbit_support_ladder/` — KRW-BTC·ETH·SOL·XRP·LINK 의 하락 이벤트에서 (a) 사전 지정가 사다리, (b) 15분 회복 뒤 분할, (c) 현금, (d) 소량 지정가 + 회복 뒤 나머지를 같은 최대 예산·같은 청산·같은 비용으로 비교한다. 연구 전용이다: 공개 Upbit `GET /v1/candles/minutes/1` 만 허용 목록 URL 검사 후 읽고(키·계좌·주문·websocket·DB·스케줄러 없음, 정적 시험이 `app`·브로커 import 부재를 고정), 원자료는 해시와 함께 레포 밖에 두며 레포에는 `data_manifest.json`·집계·보고서만 둔다. 규칙·상수·판정식은 `PREREG.md` 와 `config.py` 에 있다. v1은 시험 구간의 군집 수를 사용해 깊이를 선택한 탐색 결과다. 레지스트리는 원래 열람 `k=1`과 보고서를 보존하며, 현행 manifest v2는 새 시험 구간과 데이터 해시가 정해지지 않은 실행 불가 초안이다.
 
 - 🔴 신호는 마감된 15분 슬롯만 읽고, 체결은 결정 시각 이후 시작하는 1분 봉에서만 판정한다. 지정가는 `low < 지정가`(trade-through)일 때만 체결이며 터치(`low == 지정가`)는 체결이 아니다. 같은 1분 봉에서 신호·체결·청산을 되돌리지 않는다. 호가 큐·호가 단위 체결은 이 연구가 다루지 않는다(hk 8591).
 - 🔴 이벤트 당일 KST 2026-12-05 는 성과 표본에 없다(성과 데이터는 그 직전에서 끝나고 로더가 더 늦은 파일을 거부한다). 그날은 `caseday.py` 의 서술 재현에만 쓰며 규칙을 바꾸지 않는다. 동시에 움직이는 코인의 이벤트는 24시간 앵커 군집으로 하나로 센다(추론 단위는 군집).

@@ -27,6 +27,9 @@
 // (one chart is one coin); the AT rule reserves the last minute before a mark
 // as the mark bar (a fill there is ignored), TradingView does not; Upbit candles
 // have no bar for a slot without trades, a chart may differ in the same slot;
+// b/d recovery market quantities use the signal close. A higher fill price
+// after a gap can spend more than the tranche budget (with costs); use Python
+// results for budget-matched metrics.
 // tie-breaking between equal lows (AT takes the oldest) can pick another bar;
 // the tick is syminfo.mintick, AT uses the Upbit KRW price-unit table.
 // UNVERIFIED: this file was written without a TradingView compiler available to

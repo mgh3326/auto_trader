@@ -93,7 +93,7 @@ def _snap(
     counted = [f for f in fills if f.minute <= last_ok]
     cost = sum(f.cost for f in counted)
     qty = sum(f.qty for f in counted)
-    mark = _last_close(panel, end_minute - 1, ev.p0)
+    mark = _last_close(panel, last_ok, ev.p0)
     exited = exit_minute is not None and exit_minute <= last_ok
     if exited:
         proceeds = exit_proceeds
@@ -132,8 +132,8 @@ def simulate(
         raise ValueError(arm)
 
     fills: list[Fill] = []
-    pending: list[str] = []  # "buy" | "sell_all"; executes at the next interval start
-    pending_tranche: list[int] = []
+    pending_tranche: int | None = None
+    stop_pending = False
     exit_minute: int | None = None
     exit_proceeds = 0.0
     stopped = False
@@ -144,35 +144,32 @@ def simulate(
     last_release = -1
     run = ArmRun(arm=arm, h1=Snap(0, 0, 0, 0), h24=Snap(0, 0, 0, 0), worst_dd=None)
 
-    def execute_pending(a: int) -> None:
-        nonlocal exit_minute, exit_proceeds, pending, pending_tranche
-        todo, tranches = pending, pending_tranche
-        pending, pending_tranche = [], []
-        for action in todo:
-            mx = _first_present(panel.m_open, a, a + INTERVAL)
-            if mx is None or mx > last_ok:
-                continue
-            price = float(panel.m_open[mx])
-            if action == "buy":
-                tr = tranches.pop(0)
-                buy_price = price * (1.0 + slip)
-                qty = weights[tr] / (buy_price * (1.0 + C.FEE))
-                fills.append(
-                    Fill(
-                        tr, mx, buy_price, qty, buy_price * qty * (1 + C.FEE), "market"
-                    )
-                )
-            else:
-                qty = sum(f.qty for f in fills if f.minute < mx)
-                if qty > 0:
-                    exit_minute = mx
-                    exit_proceeds = qty * price * (1.0 - slip) * (1.0 - C.FEE)
-                    run.stop_minute = mx
-
     for k in range(N_INTERVALS):
         a = m0 + k * INTERVAL
         b = a + INTERVAL
-        execute_pending(a)
+        if pending_tranche is not None or stop_pending:
+            mx = _first_present(panel.m_open, a, min(b, last_ok + 1))
+            if mx is not None:
+                price = float(panel.m_open[mx])
+                if stop_pending:
+                    qty = sum(f.qty for f in fills if f.minute < mx)
+                    exit_minute = run.stop_minute = mx
+                    exit_proceeds = qty * price * (1.0 - slip) * (1.0 - C.FEE)
+                elif pending_tranche is not None:
+                    buy_price = price * (1.0 + slip)
+                    qty = weights[pending_tranche] / (buy_price * (1.0 + C.FEE))
+                    fills.append(
+                        Fill(
+                            pending_tranche,
+                            mx,
+                            buy_price,
+                            qty,
+                            buy_price * qty * (1.0 + C.FEE),
+                            "market",
+                        )
+                    )
+                    pending_tranche = None
+            stop_pending = False
         if not stopped:
             for m in range(a, min(b, last_ok + 1)):
                 low = panel.m_low[m]
@@ -195,9 +192,8 @@ def simulate(
         if close < ev.stop_level:
             stopped = True
             live.clear()
-            pending, pending_tranche = [], []
-            if any(f.minute <= last_ok for f in fills):
-                pending = ["sell_all"]
+            pending_tranche = None
+            stop_pending = bool(fills)
             run.stop_signal_slot = j
             continue
         if halted or pointer >= len(release_order):
@@ -206,7 +202,7 @@ def simulate(
         green = close > open_ and not np.isnan(prev_high) and close > prev_high
         if last_release < 0:
             if green and close >= trough + C.REC_BOUNCE * ev.ab:
-                pending, pending_tranche = ["buy"], [release_order[pointer]]
+                pending_tranche = release_order[pointer]
                 pointer += 1
                 trough_ref = trough
                 last_release = j
@@ -227,7 +223,7 @@ def simulate(
                 and pb_low > trough_ref
                 and hi_since - pb_low >= C.PB_DEPTH * ev.ab
             ):
-                pending, pending_tranche = ["buy"], [release_order[pointer]]
+                pending_tranche = release_order[pointer]
                 pointer += 1
                 last_release = j
                 run.release_slots.append(j)

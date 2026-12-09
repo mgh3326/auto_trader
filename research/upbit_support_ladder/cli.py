@@ -119,8 +119,22 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
     results = json.loads(Path(args.results).read_text())
     case = json.loads(Path(args.case).read_text()) if args.case else None
+    manifest = Path(args.manifest or MANIFEST)
+    sha = run.canonical_manifest_sha(manifest)
+    spec = json.loads(manifest.read_text())
+    dataset_sha = spec["hashes"]["dataset_full_manifest_sha256"]
+    if results["manifest_sha256"] != sha:
+        raise ValueError("results manifest hash does not match the selected manifest")
+    if results["dataset_manifest_sha256"] != dataset_sha:
+        raise ValueError("results dataset hash does not match the selected manifest")
+    if case is not None and case["dataset_perf_sha256"] != dataset_sha:
+        raise ValueError(
+            "case performance dataset hash does not match the selected manifest"
+        )
     kwargs = {
-        "manifest_sha256": run.canonical_manifest_sha(Path(args.manifest or MANIFEST)),
+        "manifest_sha256": sha,
+        "exploratory": spec.get("hypothesis_id") == run.HYPOTHESIS_ID
+        and spec.get("version") == 1,
         "conclusion": Path(args.conclusion).read_text(),
         "commands": Path(args.commands).read_text(),
     }

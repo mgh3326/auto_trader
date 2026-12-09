@@ -136,12 +136,8 @@ def table(
                 if (v := cluster_value(cl, results, arm, metric)) is not None
             ]
             row[metric] = float(np.mean(vals)) if vals else None
-        vals24 = [
-            v
-            for cl in clusters
-            if (v := cluster_value(cl, results, arm, "net_24h")) is not None
-        ]
-        row["net_24h_median"] = float(np.median(vals24)) if vals24 else None
+            if metric in ("net_1h", "net_24h"):
+                row[f"{metric}_median"] = float(np.median(vals)) if vals else None
         dd = [
             e
             for ev in events

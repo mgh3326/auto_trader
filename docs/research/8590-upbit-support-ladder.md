@@ -1,12 +1,14 @@
-# 8590 Upbit 급락 지지 사다리 비교: 사전등록과 시험 결과
+# 8590 Upbit 급락 지지 사다리 비교: v1 탐색 결과와 방법 정정
 
-레지스트리에 등록된 사본(manifest 해시 인용·시험 열람 계수): `research/experiments/reports/hk-8590-upbit-support-ladder.md`. 이 문서는 같은 내용이다.
+레지스트리에 등록된 사본(manifest 해시 인용·시험 열람 계수): `research/experiments/reports/hk-8590-upbit-support-ladder.md`. 이 문서는 당시 수치를 보존하고 해석과 재현 절차를 정정한다.
 
-가설 `HK-8590-upbit-support-ladder`, 시험 열람(look) 1회. 연구 전용이다(주문·websocket·DB 쓰기·스케줄러·정책 변경 없음). 규칙은 `research/upbit_support_ladder/PREREG.md` 로 결과 계산 전에 고정했다. 결과는 예산 `B` 대비 %이며 1% = 예산 100만 원 기준 1만 원이다.
+가설 `HK-8590-upbit-support-ladder`, 시험 열람(look) 1회. 연구 전용이다(주문·websocket·DB 쓰기·스케줄러·정책 변경 없음). `D_TRIGGER=15`를 선택하기 전에 예정된 시험 구간의 군집 수를 확인했다. 아래 수치는 모두 v1 탐색 결과다. 결과는 예산 `B` 대비 %이며 1% = 예산 100만 원 기준 1만 원이다.
+
+> 네 코인 시험 구간에서 깊이 12·15·20·25의 군집 수 91·51·17·9개를 비교해 30개 기준을 충족하는 가장 깊은 설정을 골랐다. 지지 룩백 672·2880도 비교했다. 독립 확인에는 아직 보지 않은 별도 기간의 사전등록이 필요하다. v1 숫자와 레지스트리 열람 `k=1`은 보존했고 성과 창을 다시 열지 않았다.
 
 ## 1. 결론
 
-**사전등록 판정: INCONCLUSIVE.** 시험 구간(2026-01-07 ~ 2026-12-03T15Z)에서 이벤트 132건, 독립 군집 59개(체제별 drop 9 · range 27 · re_drop 23)로 군집 수는 충분했지만, 세 주 비교 모두 98.33% 구간이 0을 포함한다.
+**v1 출력: INCONCLUSIVE (탐색용).** 시험 구간(2026-01-07 ~ 2026-12-03T15Z)에서 이벤트 132건, 독립 군집 59개(체제별 drop 9 · range 27 · re_drop 23)로 군집 수는 충분했지만, 세 주 비교 모두 98.33% 구간이 0을 포함한다.
 
 | 주 비교(24시간 순결과, 예산 대비, 군집 평균) | 평균 차이 | 98.33% 구간 |
 |---|---|---|
@@ -14,12 +16,12 @@
 | (d) − (b) | −0.19% | [−0.72%, +0.24%] |
 | (d) − (c) | −0.20% | [−0.59%, +0.22%] |
 
-- 가설 "(d) 가 (a)·(b)·(c) 보다 낫다" 는 지지되지 않았다. 세 평균이 모두 음수이고 구간은 0을 가로지른다. 팔 사이의 평균 차이 크기는 예산의 0.3% 미만이다.
+- 이 표의 차이는 탐색 표본에서 관찰한 값이다. 세 평균이 모두 음수이고 구간은 0을 가로지른다. 팔 사이의 평균 차이 크기는 예산의 0.3% 미만이다.
 - 팔별 24시간 순결과 평균(예산 대비): (a) +0.03%, (b) −0.01%, (c) 0, (d) −0.20%. 효과는 비용(편도 0.05%, 시장가형 슬리피지 0.10%)과 같은 크기라 "어느 방식이 낫다" 는 결론을 낼 수 없다. 이 연구는 어떤 계획·정책·주문 규칙도 바꾸지 않는다.
 - 체결 모습: (a) 사다리는 이벤트의 53% 에서만 1회 이상 체결되고 투입은 예산의 24% 에 그쳤다. (b)·(d) 는 92~98% 에서 체결되어 75~79% 를 투입했고 평균 최악 추가 낙폭이 −1.6%(최악 −10.3% / −8.9%)로 (a) 의 −0.7%(최악 −2.9%)보다 깊다. (b) 는 이벤트의 26%, (d) 는 14% 에서 중단 규칙이 남은 비중을 막았다.
 - 체제별(서술): drop(군집 9개)에서만 (b) 가 +0.87% 로 눈에 띄지만 표본이 작아 판정에 쓰지 않았다. range·re_drop 에서는 (a) 가 0 근처, (b)·(d) 는 음수다.
 - BTC 단독(30건 = 30군집)도 INCONCLUSIVE 다: (d)−(c) −0.44% [−0.98%, +0.02%].
-- 슬리피지 민감도(서술): 0% 에서도 판정은 INCONCLUSIVE, 0.20% 에서는 (d)−(a) 구간이 [−0.67%, −0.01%] 로 0 아래에 놓여 NOT_SUPPORTED 로 읽히지만, 사전등록 판정은 기본 비용(0.10%) 시험 하나다.
+- 슬리피지 민감도(서술): 0% 에서도 판정은 INCONCLUSIVE, 0.20% 에서는 (d)−(a) 구간이 [−0.67%, −0.01%] 로 0 아래에 놓여 NOT_SUPPORTED 로 읽히지만, v1 출력의 기본 비용은 0.10%다.
 
 **2026-12-05 재현은 이 규칙이 그날을 포착하지 못했음을 보여 준다.** KST 12-05 에 결정되는 이벤트는 0건이다. BTC 는 12-03 06:15Z 에 트리거가 났지만, 가격(7,684만 원)이 이미 30일 최저가(7,643만 원) 바로 위여서 지정가 자격(결정 가격보다 허용폭의 2배 이상 아래)을 가진 지지가 없어 `no_support` 로 빠졌고, 그 뒤 깊이가 한 번도 재무장 기준 8 아래로 내려가지 않아(최소 11.3) 12-05 에 24시간 고가 대비 −19.9% 까지 더 떨어지는 동안 새 트리거가 나지 않았다. 같은 하락의 다른 코인(ETH 12-04 08:00Z, SOL 12-04 13:00Z)은 지지 하나에 지정가를 걸었고, 체결된 뒤 정지에 걸려 (a)·(d) 가 예산의 −4.3%, −2.4%, (b) 가 −8.8%, −6.5% 를 잃었다(§9). 즉 "이미 관측한 지지에 사다리를 건다" 는 설계는 새 저점으로 밀리는 하락에서는 지지가 없거나 부러져서 대응할 수 없다. 운영자가 12-05 에 필요로 한 상황(지지가 없는 새 저점 구간의 분할 매수)은 이 연구가 답하지 못했고, 답하려면 과거 관측 지지가 아닌 수준(예: 호가 단위 라운드 가격, 거래량 프로파일)을 쓰는 새 manifest 가 필요하다. 이 후속은 이 PR 의 범위 밖이다.
 
@@ -31,9 +33,9 @@
 - 규칙 상수: `ATR_PERIOD=14 ATR_BASE_LOOKBACK=672 DROP_LOOKBACK=96 D_TRIGGER=15 D_REARM=8 RANGE_WINDOW=192 RANGE_MAX=30 LOCKOUT=96 REDROP_WINDOW=672 REDROP_BOUNCE=1/3 SWING_K=8 SUPPORT_LOOKBACK=2880 TOL=2 SEP=2 N_MAX=3 W1=1 W2=1/3,2/3 W3=0.2,0.4,0.4 REC_BOUNCE=3 PB_DEPTH=2 H1_MINUTES=60 H24_MINUTES=1440 FEE=0.0005 SLIP_TAKER=0.001`
 - 시험 구간 이벤트 132건 → 군집 59개 (체제별 이벤트 {'drop': 14, 'range': 59, 're_drop': 59}, 군집 {'drop': 9, 'range': 27, 're_drop': 23}), 지지 개수 분포 {'1': 23, '2': 22, '3': 87}, 제외 {'drop/no_support': 3, 'range/no_support': 33, 're_drop/no_support': 40}
 
-## 3. 사전등록 주 비교 (시험, 24시간 순결과, 군집 단위)
+## 3. v1 탐색 비교 (시험, 24시간 순결과, 군집 단위)
 
-판정: **INCONCLUSIVE** (군집 59개, 비교당 α = 0.0167).
+v1 출력은 **INCONCLUSIVE** (군집 59개, 비교당 α = 0.0167).
 
 | 비교 | 평균 차이 (예산 대비) | 98.33% 구간 | 군집 |
 |---|---|---|---|
@@ -56,6 +58,8 @@
 | (d) small resting first + recovery rest | -0.02% | -0.20% | -0.23% | -1.62% (-8.94%) | 92% | 75% | +0.40% | 6% | 14% | 1.87 |
 
 ## 5. 체제별
+
+v1 체제 표의 군집 지표는 앵커 체제를, 이벤트 지표는 개별 체제를 사용했다. 두 집계의 모집단이 다르므로 같은 모집단의 지표로 비교할 수 없다. 이후 집계 코드는 한 군집의 모든 구성원을 앵커 체제에 귀속시킨다. v1 산출물에는 1시간 중앙값이 없으며, 이후 결과의 표에는 군집별 1시간·24시간 순손익의 평균과 중앙값을 모두 표시한다.
 
 ### drop(하락) — 이벤트 14건, 독립 군집 9개
 
@@ -173,21 +177,23 @@
 - 2026년은 BTC 가 길게 내린 해다. 가격이 직전 저점 근처이면 지정가 자격을 가진 지지가 없어 이벤트가 `no_support` 로 모든 팔에서 빠진다(시험 구간 트리거의 약 37%, 개수는 §2). 그래서 결과는 ‘아래에 지지가 있던 하락’에 한정된다.
 - 군집 수가 적으면 구간이 넓다. 체제별 표는 서술이며 판정에 쓰지 않았다.
 - 1시간·24시간 결과는 같은 경로의 두 시점이며 독립 표본이 아니다.
-- Pine 미러는 TradingView 컴파일러 없이 작성했다. 첫 컴파일이 교차 점검의 일부다.
+- Pine 미러는 TradingView 컴파일러 없이 작성했다. 회복 주문 수량은 신호 종가로 정해지므로 다음 체결 가격이 갭으로 오르면 (b)·(d)의 회차 예산을 초과할 수 있다. 비용과 투입을 맞춘 수치는 Python 모형에서 확인한다.
 
-## 11. 재현
+## 11. 저장된 결과 렌더링
 
+기존 레지스트리 보고서는 해시로 고정돼 있다. 아래 절차는 보관된 v1 JSON을 읽어 임시 디렉터리에 두 사본을 생성한다. v1 원문을 바이트 단위로 확인하려면 결과 커밋 `643edd6e9`의 보고서를 읽는다.
+
+`$ART/conclusion.md`는 당시 작성자가 넣은 결론 조각, `$ART/commands.md`는 재현 지침 조각이다. 조각을 따로 보관하지 않았다면 등록 보고서의 §1 본문과 §11의 커맨드·설명에서 각각 작성할 수 있다. 결론에는 위 탐색 결과 정정을 포함한다.
+
+```bash
+git show 643edd6e9:research/experiments/manifests/hk-8590-upbit-support-ladder.json > "$ART/manifest-v1.json"
+uv run python -m research.upbit_support_ladder.cli report \
+  --manifest "$ART/manifest-v1.json" \
+  --results "$ART/test_results.json" --case "$ART/case_results.json" \
+  --conclusion "$ART/conclusion.md" --commands "$ART/commands.md" \
+  --out "$ART/rendered.md" --registered-out "$ART/rendered-registered.md"
 ```
-# 자료(공개 GET만, 키 없음; 원자료는 레포 밖)
-uv run python -m research.upbit_support_ladder.cli fetch --root $ART/perf --dataset perf
-uv run python -m research.upbit_support_ladder.cli fetch --root $ART/repro --dataset repro
-# 이벤트 수만(팔 시뮬레이션 없음) / 개발 구간 점검
-uv run python -m research.upbit_support_ladder.cli counts  --root $ART/perf
-uv run python -m research.upbit_support_ladder.cli develop --root $ART/perf --out $ART/dev_results.json
-# 사전등록(registry + manifest) 커밋 뒤 한 번만 여는 시험 구간
-uv run python -m research.upbit_support_ladder.cli test --root $ART/perf --out $ART/test_results.json
-# 12-05 재현(성과 아님)과 보고서
-uv run python -m research.upbit_support_ladder.cli case --root $ART/perf --repro-root $ART/repro --out $ART/case_results.json
-uv run python -m research.upbit_support_ladder.cli report --results $ART/test_results.json --case $ART/case_results.json --conclusion conclusion.md --commands commands.md --out docs/research/8590-upbit-support-ladder.md
-```
+
 `$ART` 는 레포 밖 산출물 디렉터리다. 결과 파일 sha256: `test_results.json` f96e324b631de0d5da5a986666dfcc6b528470ff423b351342eb0d341ea9d6cb, `case_results.json` 1a916dc6669115e012e6c9ae9e865952213bbbd9e5c54f98040e2d5ee9f2018e, `dev_results.json` fc117bbc02b63d61eea5d2879ae1853fe2917c138b7cabb59bba93149e2e0b01. 같은 데이터·같은 코드는 같은 결과 바이트를 낸다(결과 JSON 은 정렬된 키의 결정적 직렬화).
+
+현행 구현에서 1시간·24시간 청산은 예약 분 직전까지 관측된 마지막 종가를 사용하고, 회복 매수는 빈 슬롯을 넘어 첫 거래 분에서 실행한다. 범위 저점 창은 직전 2880슬롯과 결정 슬롯이다. 이 정정은 v2 초안에 반영했다.

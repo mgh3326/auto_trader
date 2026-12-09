@@ -63,3 +63,52 @@ def test_the_performance_loader_refuses_a_dataset_that_reaches_the_event_day(tmp
 
 def test_t0_helper_is_slot_aligned():
     assert T0 % 900 == 0
+
+
+@pytest.mark.parametrize("change", ["none", "window", "dataset", "unit", "bytes"])
+def test_fetch_resume_preserves_sealed_metadata_and_rejects_incompatible_root(
+    tmp_path, change
+):
+    from datetime import UTC, datetime, timedelta
+
+    from research.upbit_support_ladder import fetch
+    from research.upbit_support_ladder.public_http import FetchResponse
+
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    options = {
+        "markets": ["KRW-BTC"],
+        "dataset": "perf",
+        "pacer": fetch.Pacer(0),
+    }
+    manifest = fetch.collect(
+        lambda _: FetchResponse(200, b"[]"),
+        tmp_path,
+        start,
+        end,
+        **options,
+        now=lambda: start,
+    )
+    path = tmp_path / "manifest.json"
+    original = path.read_bytes()
+
+    def unexpected_fetch(_url):
+        pytest.fail("verified artifact must not be fetched again")
+
+    if change == "dataset":
+        options["dataset"] = "repro"
+    elif change == "window":
+        start += timedelta(hours=1)
+    elif change == "unit":
+        options["unit"] = 15
+    elif change == "bytes":
+        (tmp_path / manifest["markets"]["KRW-BTC"]["file"]).write_bytes(b"corrupt")
+
+    if change == "none":
+        assert (
+            fetch.collect(unexpected_fetch, tmp_path, start, end, **options) == manifest
+        )
+    else:
+        with pytest.raises(fetch.FetchError):
+            fetch.collect(unexpected_fetch, tmp_path, start, end, **options)
+    assert path.read_bytes() == original

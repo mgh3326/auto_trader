@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -126,8 +127,8 @@ def window_results(
     clusters = cluster_events(events)
     per_regime: dict[str, Any] = {}
     for regime in ("drop", "range", "re_drop"):
-        ev_r = [e for e in events if e.regime == regime]
         cl_r = [c for c in clusters if c.regime == regime]
+        ev_r = [event for cluster in cl_r for event in cluster.members]
         per_regime[regime] = S.table(ev_r, cl_r, results)
     btc_events = [e for e in events if e.market == "KRW-BTC"]
     btc_clusters = cluster_events(btc_events)
@@ -263,12 +264,24 @@ def develop(root: Path) -> dict[str, Any]:
 def test_look(
     root: Path, out: Path, manifest_path: Path, registry_path: Path
 ) -> dict[str, Any]:
-    """The one opening of the test window. Writes ``out`` and a guard file."""
+    """Claim one look per registered manifest on this host before reading candles."""
 
-    guard = out.parent / "test_look.done"
-    if guard.exists():
-        raise RuntimeError("the sealed test window was already opened")
     sha = verify_registration(root, manifest_path, registry_path)
+    claims = Path.home() / ".local/state/upbit-support-ladder/test-looks"
+    claims.mkdir(mode=0o700, parents=True, exist_ok=True)
+    guard = claims / f"{sha}.claim"
+    try:
+        with guard.open("x", encoding="utf-8") as claim:
+            claim.write(datetime.now(UTC).isoformat() + "\n")
+            claim.flush()
+            os.fsync(claim.fileno())
+    except FileExistsError as exc:
+        raise RuntimeError("the sealed test window was already opened") from exc
+    dir_fd = os.open(claims, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
     prep = load_perf(root)
     main = window_results(prep, C.TEST_START, C.TEST_END)
     sens = {
@@ -300,7 +313,6 @@ def test_look(
         ],
     }
     out.write_bytes(canonical(results))
-    guard.write_text(datetime.now(UTC).isoformat() + "\n")
     return results
 
 
