@@ -86,6 +86,9 @@ boards:
       side: buy
       horizon: short
       row_kind: null
+      account_type: mock
+      scoring_board: buy
+      scoring_row_kind: null
       trigger: null
       order_price: null
       long_horizon: null

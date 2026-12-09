@@ -51,13 +51,29 @@ def _plan_for_row(
     candidates = [plan for plan in plans.get(row["symbol"], []) if plan["side"] == side]
     if not candidates:
         return None, "no_reduce_plan" if side == "reduce" else "no_plan_for_run"
-    row_kind = row.get("row_kind")
-    if row_kind is None:
-        return candidates[0], None
     for plan in candidates:
-        if plan["row_kind"] in (None, row_kind):
+        if _plan_belongs_to_row(plan, board, row.get("row_kind")):
             return plan, None
-    return None, "row_kind_mismatch"
+    # Plans exist for the symbol but none was built from this (board, row kind).
+    return None, "no_plan_for_row"
+
+
+def _plan_belongs_to_row(
+    plan: Mapping[str, Any], board: str, row_kind: str | None
+) -> bool:
+    """True when the plan was built from this board row (hk 8594).
+
+    The plan records the board and buy row kind it came from. A plan with no
+    recorded board matches by side only; a plan with no recorded row kind is a
+    new-entry plan. A row without a kind (an old run, or the sell board) cannot
+    tell kinds apart, so it takes any plan of its side.
+    """
+    plan_board = plan.get("scoring_board")
+    if plan_board is not None and plan_board != board:
+        return False
+    if row_kind is None:
+        return True
+    return (plan.get("scoring_row_kind") or "new_entry") == row_kind
 
 
 async def attach_derived_plans(
