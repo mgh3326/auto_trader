@@ -79,9 +79,10 @@ async def candidate_scoring_table(db_session):
         with Operations.context(MigrationContext.configure(connection)):
             module.upgrade()
 
+    # The reader shares this transaction. Session teardown rolls back the DDL
+    # so later candidate-scoring tests can exercise their own migration.
     connection = await db_session.connection()
     await connection.run_sync(ensure_table)
-    await db_session.commit()
 
 
 def _version() -> str:
