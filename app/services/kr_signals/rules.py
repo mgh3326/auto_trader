@@ -11,6 +11,8 @@ params of one definition so an older version can be re-run unchanged.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from calendar import monthrange
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -168,30 +170,38 @@ def evaluate_high52(
     window_n = int(params["window_sessions"])
     near = decimal_param(params, "near_pct")
     breakout_pct = decimal_param(params, "breakout_pct")
-    breakout_days = int(params["breakout_max_days"])
+    breakout_days = int(params["breakout_recent_sessions"])
     day = sessions[-1]
     early = _precheck(inp, day)
     if early is not None:
         return Outcome(HIGH52, reason=early)
-    needed = list(sessions[-window_n:])
     first_bar = min(inp.bars) if inp.bars else None
-    if len(needed) < window_n:
+    if first_bar is None:
         return Outcome(HIGH52, reason="insufficient_history")
+    available = sessions[bisect_left(sessions, first_bar) :]
+    if len(available) < int(params["minimum_sessions"]):
+        return Outcome(HIGH52, reason="insufficient_history")
+    needed = available[-(window_n + breakout_days) :]
     problem = window_problem(inp.bars, needed, first_bar)
     if problem is not None:
         return Outcome(HIGH52, reason=problem)
     if _halted(inp.bars, sessions):
         return Outcome(HIGH52, reason="halted_suspect")
     highs = [inp.bars[d].high for d in needed]
-    window_high = max(highs)
-    last_index = max(i for i, h in enumerate(highs) if h == window_high)
-    days_since = len(needed) - 1 - last_index
+    window = highs[-window_n:]
+    window_high = max(window)
+    last_index = max(i for i, high in enumerate(window) if high == window_high)
+    days_since = len(window) - 1 - last_index
     close = inp.bars[day].close
     pct = close / window_high - ONE
     stage: str | None = None
-    if days_since <= breakout_days and pct >= -breakout_pct:
-        stage = "breakout"
-    elif pct >= -near:
+    if -breakout_pct <= pct <= 0:
+        for index in range(len(highs) - 1, len(highs) - breakout_days - 1, -1):
+            prior = highs[max(0, index - window_n) : index]
+            if highs[index] == window_high and highs[index] > max(prior):
+                stage = "breakout"
+                break
+    if stage is None and -near <= pct <= 0:
         stage = "near"
     values = {
         "close": _dec(close),
@@ -199,7 +209,7 @@ def evaluate_high52(
         "high_window": _dec(window_high),
         "pct": _quant(pct, _PCT_QUANT),
         "days_since_high": days_since,
-        "window_sessions": window_n,
+        "window_sessions": len(window),
     }
     return Outcome(HIGH52, stage=stage, values=values)
 
@@ -233,10 +243,12 @@ def evaluate_vol(
         return Outcome(VOL, reason="no_volume")
     ratio = today.volume / average
     prior_high = max(inp.bars[d].high for d in sessions[-(near_n + 1) : -1])
-    near_high = today.close >= near_fraction * prior_high
+    near_high = today.close >= near_fraction * today.high
+    new_high = today.high > prior_high
     stage: str | None = None
     if ratio >= surge:
-        stage = "breakout" if near_high else "surge"
+        breakout = near_high and (new_high or not params["require_new_high"])
+        stage = "breakout" if breakout else "surge"
     values = {
         "close": _dec(today.close),
         "close_source": today.close_source,
@@ -244,10 +256,20 @@ def evaluate_vol(
         "avg_volume": _quant(average, Decimal("0.01")),
         "ratio": _quant(ratio, _RATIO_QUANT),
         "near_high": near_high,
+        "new_high": new_high,
         "prior_high": _dec(prior_high),
         "baseline_sessions": base_n,
     }
     return Outcome(VOL, stage=stage, values=values)
+
+
+def rs_anchor_dates(day: date, horizon_months: Sequence[int]) -> list[date]:
+    dates = []
+    for months in horizon_months:
+        year, month_index = divmod(day.year * 12 + day.month - 1 - months, 12)
+        month = month_index + 1
+        dates.append(date(year, month, min(day.day, monthrange(year, month)[1])))
+    return dates
 
 
 def evaluate_rs_blend(
@@ -255,16 +277,18 @@ def evaluate_rs_blend(
 ) -> Outcome:
     """The blend of one symbol; the percentile needs the whole universe."""
     params = definition.params
-    horizons = [int(h) for h in params["horizons"]]
+    horizons = [int(h) for h in params["horizon_months"]]
     weights = [Decimal(str(w)) for w in params["weights"]]
     day = sessions[-1]
     early = _precheck(inp, day)
     if early is not None:
         return Outcome(RS, reason=early)
-    deepest = max(horizons)
-    if len(sessions) < deepest + 1:
+    anchor_indexes = [
+        bisect_right(sessions, target) - 1 for target in rs_anchor_dates(day, horizons)
+    ]
+    if min(anchor_indexes) < 0:
         return Outcome(RS, reason="insufficient_history")
-    anchors = [sessions[-1 - h] for h in horizons]
+    anchors = [sessions[index] for index in anchor_indexes]
     needed = [*anchors, day]
     first_bar = min(inp.bars) if inp.bars else None
     problem = window_problem(inp.bars, needed, first_bar)
@@ -330,7 +354,7 @@ def compute_session(
     rs_outcomes: dict[str, Outcome] = {}
     used: list[Bar] = []
     for inp in universe:
-        if day in inp.bars:
+        if day in inp.bars and inp.bars[day].settled:
             used.append(inp.bars[day])
         for signal, evaluate in (
             (HIGH52, evaluate_high52),
@@ -392,7 +416,7 @@ def compute_session(
         bar.ingested_at
         for inp in universe
         for d, bar in inp.bars.items()
-        if d in in_window and bar.ingested_at is not None
+        if d in in_window and bar.settled and bar.ingested_at is not None
     ]
     return SessionResult(
         session_date=day,

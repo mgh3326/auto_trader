@@ -18,6 +18,7 @@ times or an RS percentile computed over a partial universe.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -47,8 +48,7 @@ from app.services.market_events.session_calendar import (
 
 MARKET = "kr"
 UNIVERSE_BASIS = "kr_symbol_universe:current_row_at_record(STOCK,KOSPI|KOSDAQ,active)"
-#: Calendar days of history loaded before the signal session. 253 sessions (the
-#: 252-session RS anchor) fit inside about 370 calendar days.
+#: Calendar lookback for the 252-session high and calendar-year RS anchor.
 LOOKBACK_DAYS = 420
 
 
@@ -114,11 +114,11 @@ def _to_decimal(value: object) -> Decimal:
 
 
 def required_sessions(definitions: dict[str, Definition] | None = None) -> int:
-    """Sessions needed so every anchor exists: deepest RS horizon plus one."""
+    """Session-count lookback needed for the high and volume signals."""
     defs = definitions if definitions is not None else DEFINITIONS_V1
     return max(
-        max(int(h) for h in defs[RS].params["horizons"]) + 1,
-        int(defs[HIGH52].params["window_sessions"]),
+        int(defs[HIGH52].params["window_sessions"])
+        + int(defs[HIGH52].params["breakout_recent_sessions"]),
         int(defs[VOL].params["baseline_sessions"]) + 1,
         int(defs[VOL].params["near_high_sessions"]) + 1,
     )
@@ -128,14 +128,16 @@ def session_window(
     day: date, definitions: dict[str, Definition] | None = None
 ) -> list[date]:
     """The KRX sessions ending at ``day`` (inclusive) that the definitions need."""
-    needed = required_sessions(definitions)
+    defs = definitions if definitions is not None else DEFINITIONS_V1
+    needed = required_sessions(defs)
     sessions = trading_sessions_in_range(
         MARKET, day - timedelta(days=LOOKBACK_DAYS), day
     )
-    window = sessions[-needed:]
-    if len(window) < needed or window[-1] != day:
+    earliest_rs = min(rules.rs_anchor_dates(day, defs[RS].params["horizon_months"]))
+    anchor_index = bisect_right(sessions, earliest_rs) - 1
+    if len(sessions) < needed or sessions[-1] != day or anchor_index < 0:
         raise SignalsRefused("calendar_unknown")
-    return window
+    return sessions[min(len(sessions) - needed, anchor_index) :]
 
 
 def assemble_universe(

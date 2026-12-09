@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -25,13 +26,14 @@ from app.services.kr_signals.rules import Bar, SymbolInput
 pytestmark = pytest.mark.unit
 
 START = date(2025, 1, 1)
-N = 253
+N = 275
 KST = timezone(timedelta(hours=9))
 D = Decimal
 
 
 def _sessions(count: int = N) -> list[date]:
-    return [START + timedelta(days=i) for i in range(count)]
+    days = (START + timedelta(days=i) for i in range(count * 2))
+    return [day for day in days if day.weekday() < 5][:count]
 
 
 def _series(
@@ -122,11 +124,11 @@ def test_high52_near_boundary_is_inclusive_at_minus_five_percent() -> None:
 def test_high52_breakout_needs_the_high_within_three_sessions_and_three_percent() -> (
     None
 ):
-    # high three sessions ago, close 1% below it: still a breakout.
-    recent = _series(overrides={-4: {"high": "200"}, -1: {"close": "198"}})
+    # The third most recent session is inside the breakout window.
+    recent = _series(overrides={-3: {"high": "200"}, -1: {"close": "198"}})
     assert _high52(_input("000001", recent)).stage == "breakout"
-    # high four sessions ago: near, no longer a breakout.
-    older = _series(overrides={-5: {"high": "200"}, -1: {"close": "198"}})
+    # The fourth most recent session is outside the breakout window.
+    older = _series(overrides={-4: {"high": "200"}, -1: {"close": "198"}})
     assert _high52(_input("000001", older)).stage == "near"
     # fresh high but close 4% below it: near, not a breakout.
     deep = _series(overrides={-1: {"close": "192", "high": "200"}})
@@ -134,17 +136,30 @@ def test_high52_breakout_needs_the_high_within_three_sessions_and_three_percent(
 
 
 def test_high52_none_when_far_below_the_high() -> None:
-    bars = _series(overrides={10: {"high": "300"}})
+    bars = _series(overrides={50: {"high": "300"}})
     outcome = _high52(_input("000001", bars))
     assert outcome.reason is None
     assert outcome.stage is None
 
 
 def test_high52_days_since_high_counts_from_the_latest_equal_high() -> None:
-    bars = _series(overrides={10: {"high": "200"}, -2: {"high": "200"}})
+    bars = _series(
+        overrides={50: {"high": "200"}, -2: {"high": "200"}, -1: {"close": "198"}}
+    )
     outcome = _high52(_input("000001", bars))
     assert outcome.values is not None
     assert outcome.values["days_since_high"] == 1
+    assert outcome.stage == "near"
+
+
+def test_high52_can_judge_exactly_200_sessions() -> None:
+    bars = _series(count=200, overrides={-1: {"high": "103", "close": "103"}})
+    result = _high52(_input("000001", bars))
+    assert result.stage == "breakout"
+    assert result.values is not None
+    assert result.values["window_sessions"] == 200
+    short = _series(count=199)
+    assert _high52(_input("000001", short)).reason == "insufficient_history"
 
 
 @pytest.mark.parametrize(
@@ -162,7 +177,7 @@ def test_high52_days_since_high_counts_from_the_latest_equal_high() -> None:
             "missing_session_bar",
         ),
         (lambda: _series(unsettled=[-1]), {}, "unsettled_bar"),
-        (lambda: _series(unsettled=[5]), {}, "unsettled_bar"),
+        (lambda: _series(unsettled=[40]), {}, "unsettled_bar"),
         (
             lambda: _series(overrides={30: {"close": "0", "high": "0", "low": "0"}}),
             {},
@@ -220,7 +235,9 @@ def test_every_undeterminable_reason_is_in_the_closed_list() -> None:
 
 
 def test_vol_surge_at_exactly_one_point_eight_times_the_prior_average() -> None:
-    bars = _series(high="101", overrides={-1: {"volume": "1800", "close": "90"}})
+    bars = _series(
+        high="101", overrides={-1: {"volume": "1800", "close": "90", "high": "101"}}
+    )
     outcome = _vol(_input("000001", bars))
     assert outcome.stage == "surge"
     assert outcome.values is not None
@@ -235,18 +252,17 @@ def test_vol_just_below_the_threshold_is_not_a_signal() -> None:
     assert outcome.stage is None
 
 
-def test_vol_breakout_when_surge_and_close_within_two_percent_of_the_20_day_high() -> (
-    None
-):
-    # prior 20-session high is 101 (flat closes of 100 with high 101).
-    near = _series(
-        high="101", overrides={-1: {"volume": "3000", "close": "99", "high": "99"}}
+def test_vol_breakout_requires_new_high_and_close_within_two_percent() -> None:
+    at_limit = _series(
+        high="101", overrides={-1: {"volume": "3000", "close": "102.9", "high": "105"}}
     )
-    far = _series(
-        high="101", overrides={-1: {"volume": "3000", "close": "98.9", "high": "99"}}
+    below_limit = _series(
+        high="101", overrides={-1: {"volume": "3000", "close": "102.8", "high": "105"}}
     )
-    assert _vol(_input("000001", near)).stage == "breakout"
-    assert _vol(_input("000001", far)).stage == "surge"
+    equal_high = _series(high="101", overrides={-1: {"volume": "3000"}})
+    assert _vol(_input("000001", at_limit)).stage == "breakout"
+    assert _vol(_input("000001", below_limit)).stage == "surge"
+    assert _vol(_input("000001", equal_high)).stage == "surge"
 
 
 def test_vol_baseline_excludes_the_signal_session() -> None:
@@ -306,12 +322,19 @@ def _rs_input(symbol: str, last_return: str) -> SymbolInput:
 
 
 def test_rs_blend_is_the_weighted_sum_of_the_four_horizon_returns() -> None:
-    inp = _rs_input("000001", "0.5")
+    bars = _series(overrides={-1: {"close": "150"}})
+    anchor = max(
+        day
+        for day in _sessions()
+        if day <= rules.rs_anchor_dates(_sessions()[-1], [3])[0]
+    )
+    bars[anchor] = replace(bars[anchor], close=D("125"), high=D("126"))
+    inp = _input("000001", bars)
     outcome = rules.evaluate_rs_blend(inp, _sessions(), V1[RS])
     assert outcome.reason is None
-    assert outcome.blend == D("0.5")  # flat anchors: every horizon return is 0.5
+    assert outcome.blend == D("1.9")  # 2 × 0.2 + 3 × 0.5
     assert outcome.values is not None
-    assert set(outcome.values["returns"]) == {"63", "126", "189", "252"}
+    assert set(outcome.values["returns"]) == {"3", "6", "9", "12"}
 
 
 def test_rs_needs_the_deepest_anchor() -> None:
@@ -382,7 +405,7 @@ def test_every_symbol_is_checked_or_undeterminable_for_every_signal() -> None:
 
 
 def test_counts_report_every_known_stage_even_when_zero() -> None:
-    quiet = _series(overrides={10: {"high": "300"}})  # far below its 52-week high
+    quiet = _series(overrides={50: {"high": "300"}})  # far below its 52-week high
     result = rules.compute_session([_input("000001", quiet)], _sessions(), V1)
     for signal in SIGNALS:
         assert set(result.counts[signal]["signaled"]) == set(STAGES[signal])
@@ -399,7 +422,14 @@ def test_input_times_are_the_latest_window_ingest_and_the_signal_session_receipt
     newest = datetime(2026, 1, 6, 9, 0, tzinfo=KST)
     bars[days[50]] = rules.Bar(**{**bars[days[50]].__dict__, "ingested_at": newest})
     bars[days[-1]] = rules.Bar(**{**bars[days[-1]].__dict__, "ingested_at": late})
-    result = rules.compute_session([_input("000001", bars)], days, V1)
+    later_unsettled = replace(
+        bars[days[-1]], ingested_at=newest + timedelta(days=1), settled=False
+    )
+    result = rules.compute_session(
+        [_input("000001", bars), _input("000002", {days[-1]: later_unsettled})],
+        days,
+        V1,
+    )
     assert result.input_basis_at == newest
     assert result.last_good_receipt_at == late
     assert old < late

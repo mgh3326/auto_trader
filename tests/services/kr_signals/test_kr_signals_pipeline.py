@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace as NS
 
@@ -183,8 +183,8 @@ def test_backfilled_unless_the_session_is_the_latest_settled_one() -> None:
 
 
 def test_the_session_window_covers_the_deepest_anchor() -> None:
-    assert pipeline.required_sessions() == 253
+    assert pipeline.required_sessions() == 255
     window = pipeline.session_window(date(2026, 12, 7))
-    assert len(window) == 253
+    assert len(window) == 255
     assert window[-1] == date(2026, 12, 7)
-    assert datetime(2026, 1, 1, tzinfo=UTC) < datetime(2027, 1, 1, tzinfo=UTC)
+    assert window[0] <= date(2025, 12, 7)
