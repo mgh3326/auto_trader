@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.services.kr_screener.catalog import PRESETS
+from app.services.kr_screener.catalog import PRESETS, Preset
 from app.services.kr_screener.fnguide import fnguide_metrics
 from app.services.kr_screener.inputs import (
     _FNGUIDE,
@@ -62,8 +62,10 @@ def test_ttm_rejects_wrong_comparative_periods_and_conflicts(actuals):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True])
 async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales_naver(
     actuals,
+    committed,
 ):
     day = date(2026, 12, 8)
     cutoff = datetime(2026, 12, 9, tzinfo=UTC)
@@ -98,7 +100,9 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
                 "dividend_yield": Decimal("0.0319"),
             }
         ],
-        _FNGUIDE: [{"symbol": "000001", **fact} for fact in actuals],
+        _FNGUIDE: [{"symbol": "000001", **fact} for fact in actuals]
+        if committed
+        else [],
     }
 
     class Reader:
@@ -109,6 +113,8 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
                 assert query.index(
                     "GREATEST(fetched_at, created_at) < :cutoff"
                 ) < query.index("ORDER BY")
+                assert "pg_xact_commit_timestamp(xmin)" in query
+                assert "WHERE committed_at < :cutoff" in query.split("ORDER BY", 1)[0]
                 assert params["cutoff"] == cutoff
                 assert params["day"] == day
             if statement == _UNIVERSE_CHANGED:
@@ -116,10 +122,12 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
             return Result({**row, "known_at": known} for row in rows.get(statement, ()))
 
     inputs = await load_inputs(Reader(), day, cutoff, (PRESETS["low_per_high_roe"],))
-    assert inputs.universe["000001"]["per"] == 10
-    assert inputs.universe["000001"]["roe"] == 20
+    assert inputs.universe["000001"]["per"] == (10 if committed else 90)
+    assert inputs.universe["000001"]["roe"] == (20 if committed else 3)
     assert inputs.universe["000001"]["dividend_yield"] == Decimal("3.19")
-    assert inputs.basis["fnguide_snapshots"] == known.isoformat()
+    assert inputs.basis.get("fnguide_committed") == (
+        known.isoformat() if committed else None
+    )
 
 
 def test_margins_require_period_alignment(actuals):
@@ -252,6 +260,7 @@ async def test_grade_v1_inputs_keep_original_roe_and_valuation_basis(
         return []
 
     monkeypatch.setattr(module, "compute_grades", compute)
-    result = await load_inputs(Reader(), day, cutoff, (), grades=True)
+    probe = Preset("roe_probe", (), sort_metric="roe")
+    result = await load_inputs(Reader(), day, cutoff, (probe,), grades=True)
     assert result.universe["000001"]["roe"] == 20
     assert result.universe["000001"]["ev_ebitda"] == 7

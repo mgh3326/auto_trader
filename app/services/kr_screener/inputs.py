@@ -70,19 +70,43 @@ _VALUATION = text("""
       AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
     ORDER BY symbol, snapshot_date DESC
 """)
-_FNGUIDE = text("""
+_FNGUIDE_ROE = text("""
     WITH latest AS (
-        SELECT DISTINCT ON (symbol, page) id, symbol,
+        SELECT DISTINCT ON (symbol) id, symbol,
                GREATEST(fetched_at, created_at) AS known_at
+        FROM public.fnguide_snapshots
+        WHERE page = 'Invest' AND symbol = ANY(:symbols)
+          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
+        ORDER BY symbol, observed_date DESC
+    )
+    SELECT s.symbol, s.known_at, v.column_label, v.item_name, v.value_text
+    FROM latest AS s
+    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
+    WHERE v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
+      AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
+      AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
+      AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
+""")
+_FNGUIDE = text("""
+    WITH observed AS MATERIALIZED (
+        SELECT id, symbol, page, observed_date, fetched_at, created_at,
+               xmin AS page_xid,
+               CASE WHEN current_setting('track_commit_timestamp') = 'on'
+                    THEN pg_xact_commit_timestamp(xmin) END AS committed_at
         FROM public.fnguide_snapshots
         WHERE page IN ('Finance', 'Invest') AND symbol = ANY(:symbols)
           AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
+    ), latest AS (
+        SELECT DISTINCT ON (symbol, page) id, symbol, page_xid,
+               GREATEST(fetched_at, created_at, committed_at) AS known_at
+        FROM observed
+        WHERE committed_at < :cutoff
         ORDER BY symbol, page, observed_date DESC
     )
     SELECT s.symbol, s.known_at, v.section, v.column_key, v.column_label,
            v.item_name, v.item_qualifier, v.value_text
     FROM latest AS s
-    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
+    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id AND v.xmin = s.page_xid
     WHERE (v.section = 'finIncome' AND v.item_name IN (
                '매출액(수익)', '매출총이익', '영업이익', '(지배주주지분)당기순이익',
                '법인세비용차감전계속사업이익', '법인세비용'))
@@ -257,6 +281,7 @@ async def load_inputs(
         if all(METRICS[k].status != "unavailable" for k in preset.metrics)
         for key in preset.metrics
     }
+    load_raw_fnguide = bool(metric_keys & _FNGUIDE_METRICS)
     grades = grades or bool(metric_keys & GRADE_METRICS)
     if grades:
         metric_keys.update(
@@ -401,20 +426,18 @@ async def load_inputs(
                 financial_metrics(statements, cap if isinstance(cap, Decimal) else None)
             )
 
-    by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    if metric_keys & _FNGUIDE_METRICS:
-        for row in await read("fnguide_snapshots", _FNGUIDE):
-            by_symbol[row["symbol"]].append(row)
-        if "roe" in metric_keys:
-            for symbol, facts in by_symbol.items():
-                values = universe[symbol]
-                if "roe" not in values:
-                    annual = [
-                        row
-                        for row in facts
-                        if row["item_name"] in ("당기순이익(지배)", "자본총계(지배)")
-                    ]
-                    _put(values, "roe", fnguide_annual_roe(annual))
+    if "roe" in metric_keys:
+        missing_roe = [
+            symbol for symbol, values in universe.items() if "roe" not in values
+        ]
+        if missing_roe:
+            params["symbols"] = missing_roe
+            annual_roe: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for row in await read("fnguide_snapshots", _FNGUIDE_ROE):
+                annual_roe[row["symbol"]].append(row)
+            for symbol, facts in annual_roe.items():
+                _put(universe[symbol], "roe", fnguide_annual_roe(facts))
+            params["symbols"] = list(universe)
 
     # hk 8615 v1 uses its original observations before new raw metrics.
     grade_inputs = (
@@ -425,12 +448,16 @@ async def load_inputs(
         if isinstance(yield_ratio, Decimal):
             values["dividend_yield"] = yield_ratio / 100
 
-    for symbol, facts in by_symbol.items():
-        values = universe[symbol]
-        cap = values.get("market_cap")
-        values.update(
-            fnguide_metrics(facts, day, cap if isinstance(cap, Decimal) else None)
-        )
+    if load_raw_fnguide:
+        by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in await read("fnguide_committed", _FNGUIDE):
+            by_symbol[row["symbol"]].append(row)
+        for symbol, facts in by_symbol.items():
+            values = universe[symbol]
+            cap = values.get("market_cap")
+            values.update(
+                fnguide_metrics(facts, day, cap if isinstance(cap, Decimal) else None)
+            )
 
     for values in universe.values():
         for name in ("per", "psr", "pcr", "pgpr", "por"):
