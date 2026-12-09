@@ -319,6 +319,21 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     (`swing_resistance`·`recent_range_target`; 활성 감축 행은 reason 이 없다), 둘 다 없으면
     초안 없이 `reduce_basis_unknown` 을 보고한다. 시세 필드는 스키마가 요구하지 않으므로
     비운다(라이브 호가를 만들지 않는다).
+  - **보유 계좌 예외 (hk 8583)**: 레벨 플랜 생산자는 워치리스트에 없는 종목을 `account_type=mock`·
+    `mock_only=true` 로 표시하지만, 감축 행은 실계좌가 그 종목을 보유하기 때문에 존재한다(수량은
+    점수 회차의 보유 스냅샷이고 계좌별로 `held.quantity.accounts` 에 남는다). 그래서 live 배치
+    (`params.account != "kis_mock"`)의 `state=active`·`side=reduce`·만료 전 행은 live 가 아니어도
+    아래 조건에서 **보유한 live 계좌마다** 매도 초안을 낸다. ① `account_ref`(`<broker>:<16 hex>`,
+    점수 보유 읽기가 쓰는 형식)의 broker 가 `kis`·`toss`·`upbit` 이면 각각 `kis_live`·`toss_live`·
+    `upbit_live` 이고 그 시장이 허용하는 모드여야 한다. 그 밖의 ref 는 초안 없이 건너뛰고 보고서의
+    `held_account_unmapped`(개수)·`held_account_unmapped_accounts`(`<symbol>:<ref>`)로 센다
+    (매핑을 새로 만들지 않는다). ② 계좌의 보유 수량이 양수여야 한다. 수량 = min(계획 수량 × 그
+    계좌의 보유 비중, 그 계좌 보유 수량)을 시장 단위로 내림(주식 정수 주, Upbit 1e-8)하고 0 이면
+    초안이 없다. 계좌가 보유하지 않으면 그 계좌의 초안은 없다. `source_ref.held_account_override=true`
+    로 보드가 구분한다. live 행은 기존 경로 그대로이고, mock 매수 행·watch·만료 행·kis_mock 배치는
+    여전히 초안이 없다. 계좌가 더는 보유하지 않으면 그 열린 초안은 `held_account_absent` 로
+    withdraw 한다. 버전 규칙(같은 `plan_version`·같은 실행 필드면 쓰기 0)과 hk 8580–8582 의
+    withdraw·증명 규칙은 그대로다.
   - **키**: `draft_key` = `gen:<market>:<symbol>:<side>:<account_mode>`, `group_key` =
     `gen:<market>:<symbol>:<side>`, `source` = `generator`, `source_ref` = {`scoring_run_id`,
     `batch_id`, `plan_id`, `plan_version`, `rule_version`}.
@@ -351,8 +366,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     키를 써도 마찬가지다). 시장별 advisory lock 으로 실행을 직렬화하고, 쓰기 전에 대상
     `draft_key` 를 잠근 뒤 다시 읽는다. `save_draft`·`withdraw_draft` 거부(와
     `reduce_basis_unknown`)는 종목별로 보고하고 실행은 계속하며, 그 키의 이전 버전은 그대로 둔다.
-  - **한계**: 감축 초안의 수량은 계획의 총 보유 수량이며 계좌별 몫이 아니다 — 제출 단계
-    (hk 8544)가 계좌의 실제 매도 가능 수량을 확인해야 한다.
+  - **한계**: live 행의 감축 초안 수량은 계획의 총 보유 수량이며 계좌별 몫이 아니다(보유 계좌
+    예외 초안은 계좌별 몫) — 제출 단계(hk 8544)가 계좌의 실제 매도 가능 수량을 확인해야 한다.
 - **파생 상태·현금·선택 기록 (hk 8577)**: 목록 응답이 읽을 때 계산하고 저장하지 않는다.
   🔴 저장 데이터만 읽는다(research 1분봉, `public.crypto_candles_1m`, 일봉,
   `review.account_value_snapshots`). 브로커 호출·시세 조회·쓰기가 없고 같은 `READ ONLY`

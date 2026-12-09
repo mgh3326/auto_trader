@@ -10,7 +10,29 @@ Decision table (:func:`decide`), one plan row per symbol of the batch:
 |---|---|
 | ``state=active``, ``side=buy``, ``account_type=live`` | one per live account mode that allows the market (kr, kr_nxt, us: ``kis_live`` and ``toss_live``; upbit: ``upbit_live``). Kind ``add_on`` when the plan's ``inputs.scoring_row_kind`` is ``add_on`` or its ``scoring_board`` is ``sell`` (a held symbol), else ``buy``. ``limit_price`` = ``order_price.lower_bound``; trigger, quantity, session from the plan; target and stop = sell target and stop; ``valid_until`` = plan expiry |
 | ``state=active``, ``side=reduce``, live | the same fan-out, kind ``reduce``, side ``sell``; ``limit_price`` = ``sell_target_price``; trigger, stop, quantity from the plan; ``reduce_basis`` = ``held.reason``, else ``held.take_profit.price_basis`` (``swing_resistance`` or ``recent_range_target``; an active reduce row stores no reason); with neither, no draft and ``reduce_basis_unknown`` is reported |
+| ``state=active``, ``side=reduce``, **not** live (``account_type`` is not ``live`` or ``mock_only``), in a live batch | held-account override (hk 8583, below): a sell draft per held live account, never one per account that holds nothing |
 | ``state=watch``, not live (mock, demo, shadow), expired, or no row | no draft; an open generator draft of that key is withdrawn as ``plan_watch``, ``plan_mock_only``, ``plan_expired`` or ``plan_absent`` (subject to the proof rule below) |
+
+Held-account override (hk 8583): the level-plan producer marks a plan
+``account_type=mock`` unless its symbol is on the operator watchlist, yet a reduce
+row exists only because a live account holds the symbol (its quantity comes from
+the scoring run's holdings snapshot, recorded per account in
+``held.quantity.accounts``). So an active, unexpired reduce row of a live batch
+(not ``params.account == "kis_mock"``) that is not live itself still makes sell
+drafts, one per held account, when every condition holds:
+
+* the account's ``account_ref`` (``<broker>:<digest>``, the form the scoring
+  holdings write) names ``kis``, ``toss`` or ``upbit``, which map to ``kis_live``,
+  ``toss_live`` and ``upbit_live``, and that mode allows the market; any other ref
+  is skipped and reported as ``held_account_unmapped``;
+* the account's held quantity is positive.
+
+Quantity = min(plan quantity x the account's share of the held total, the
+account's held quantity), rounded down to the market step (whole shares for
+equities, 1e-8 for upbit); a zero result makes no draft. ``source_ref`` carries
+``"held_account_override": true``. A buy row that is not live still makes no draft,
+and a row that is live keeps the fan-out above. When a held account stops holding
+the symbol its open draft is withdrawn as ``held_account_absent``.
 
 Keys: ``draft_key`` = ``gen:<market>:<symbol>:<side>:<account_mode>`` and
 ``group_key`` = ``gen:<market>:<symbol>:<side>``, where side is the draft side.
@@ -58,10 +80,11 @@ symbol and leaves any earlier version of that key as it is.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, Final, Literal
 
 from sqlalchemy import text
@@ -72,6 +95,7 @@ from app.services.level_plans.service import (
     read_row_kinds,
     read_sell_board_symbols,
 )
+from app.services.level_plans.vocabulary import CRYPTO_QTY_STEP
 from app.services.order_drafts import service as draft_service
 from app.services.order_drafts.store import StoredVersion
 from app.services.order_drafts.vocabulary import (
@@ -91,7 +115,17 @@ WITHDRAW_REASONS: Final[tuple[str, ...]] = (
     "plan_mock_only",
     "plan_absent",
     "plan_expired",
+    "held_account_absent",
 )
+
+#: The broker part of a scoring-holdings ``account_ref`` and the live account it is.
+_BROKER_ACCOUNT_MODES: Final[Mapping[str, str]] = {
+    "kis": "kis_live",
+    "toss": "toss_live",
+    "upbit": "upbit_live",
+}
+_ACCOUNT_REF: Final = re.compile(r"^(kis|toss|upbit):[0-9a-f]{16}$")
+_ZERO: Final = Decimal(0)
 
 #: ``params.holdings_state`` values under which a scoring batch saw all holdings.
 _PROVEN_HOLDINGS_STATES: Final[tuple[str, ...]] = (
@@ -134,6 +168,17 @@ class Decision:
     kept_holdings_unread: tuple[str, ...]
     #: Open keys absent from a batch with no scoring run; left alone.
     kept_unproven_batch: tuple[str, ...]
+    #: ``<symbol>:<account_ref>`` of held accounts that map to no live account.
+    held_account_unmapped: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """One draft a plan row asks for; ``quantity`` is set only by the override."""
+
+    account_mode: str
+    quantity: str | None = None
+    override: bool = False
 
 
 def _group_key(market: str, symbol: str, side: str) -> str:
@@ -171,6 +216,83 @@ def _withdraw_reason(plan: Mapping[str, Any] | None, *, now: datetime) -> str:
     return _blocked_reason(plan, now=now) or "plan_absent"
 
 
+def _plain(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def _expired(plan: Mapping[str, Any], *, now: datetime) -> bool:
+    expiry = plan["expiry"]
+    return expiry is not None and datetime.fromisoformat(expiry) <= now
+
+
+def _override_eligible(
+    plan: Mapping[str, Any], *, live_batch: bool, now: datetime
+) -> bool:
+    """An active, unexpired, not-live reduce row of a live batch (hk 8583)."""
+    return (
+        live_batch
+        and plan["state"] == "active"
+        and plan["side"] == "reduce"
+        and (plan["account_type"] != "live" or bool(plan["mock_only"]))
+        and not _expired(plan, now=now)
+    )
+
+
+def _positive(value: Any) -> Decimal | None:
+    try:
+        parsed = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return parsed if parsed.is_finite() and parsed > 0 else None
+
+
+def _held_targets(
+    market: str, plan: Mapping[str, Any]
+) -> tuple[list[Target], list[str]]:
+    """One target per held live account mode, and the refs that map to none."""
+    block = ((plan.get("held") or {}).get("quantity")) or {}
+    plan_quantity = _positive(plan.get("quantity"))
+    held: list[tuple[str, Decimal]] = []
+    for entry in block.get("accounts") or ():
+        quantity = _positive((entry or {}).get("quantity"))
+        ref = (entry or {}).get("account_ref")
+        if quantity is not None and isinstance(ref, str):
+            held.append((ref, quantity))
+    if plan_quantity is None or not held:
+        return [], []
+    total = sum((quantity for _, quantity in held), _ZERO)
+    by_mode: dict[str, Decimal] = {}
+    unmapped: list[str] = []
+    for ref, held_quantity in held:
+        match = _ACCOUNT_REF.match(ref)
+        mode = _BROKER_ACCOUNT_MODES[match.group(1)] if match else None
+        if mode is None or mode not in _account_modes(market):
+            unmapped.append(ref)
+            continue
+        share = min(plan_quantity * held_quantity / total, held_quantity)
+        if market == "upbit":
+            share = share.quantize(CRYPTO_QTY_STEP, rounding=ROUND_FLOOR)
+        else:
+            share = share.to_integral_value(rounding=ROUND_FLOOR)
+        by_mode[mode] = by_mode.get(mode, _ZERO) + share
+    targets = [
+        Target(mode, _plain(quantity), override=True)
+        for mode, quantity in by_mode.items()
+        if quantity > 0
+    ]
+    return targets, unmapped
+
+
+def _targets(
+    market: str, plan: Mapping[str, Any], *, live_batch: bool, now: datetime
+) -> tuple[list[Target], list[str]]:
+    if _blocked_reason(plan, now=now) is None:
+        return [Target(mode) for mode in _account_modes(market)], []
+    if _override_eligible(plan, live_batch=live_batch, now=now):
+        return _held_targets(market, plan)
+    return [], []
+
+
 def _batch_proof(params: Mapping[str, Any]) -> BatchProof:
     if not params.get("scoring_run_id"):
         return "unproven_batch"
@@ -185,6 +307,8 @@ def _command(
     account_mode: str,
     *,
     row_kind: str | None,
+    quantity: str | None = None,
+    override: bool = False,
 ) -> DraftCommand:
     symbol = plan["symbol"]
     side = _draft_side(plan)
@@ -197,7 +321,7 @@ def _command(
         "session": plan["session"],
         "side": side,
         "trigger": plan["trigger"],
-        "quantity": plan["quantity"],
+        "quantity": quantity if quantity is not None else plan["quantity"],
         "stop_price": plan["stop_price"],
         "valid_until": plan["expiry"],
         "source": SOURCE,
@@ -207,6 +331,7 @@ def _command(
             "plan_id": plan["plan_id"],
             "plan_version": plan["plan_version"],
             "rule_version": plan["rule_version"],
+            **({"held_account_override": True} if override else {}),
         },
         "created_by": ACTOR,
     }
@@ -254,13 +379,16 @@ def _withdrawn_by_other(draft: StoredVersion) -> bool:
 
 
 def _candidate_keys(
-    market: str, plans: Sequence[Mapping[str, Any]], *, now: datetime
+    market: str,
+    plans: Sequence[Mapping[str, Any]],
+    *,
+    now: datetime,
+    live_batch: bool = True,
 ) -> set[str]:
     return {
-        _draft_key(market, plan["symbol"], _draft_side(plan), mode)
+        _draft_key(market, plan["symbol"], _draft_side(plan), target.account_mode)
         for plan in plans
-        if _blocked_reason(plan, now=now) is None
-        for mode in _account_modes(market)
+        for target in _targets(market, plan, live_batch=live_batch, now=now)[0]
     }
 
 
@@ -273,14 +401,16 @@ def decide(
     now: datetime,
     proof: BatchProof,
     skipped: frozenset[str] = frozenset(),
+    live_batch: bool = True,
 ) -> Decision:
     """Pure rule: what to save and withdraw for one market (table above).
 
     ``plans`` are the v2 rows of the market's latest batch, ``row_kinds`` maps a
     plan id to its ``inputs.scoring_row_kind``, ``drafts`` is the latest version
     of every stored draft of the market, ``proof`` says what the batch's missing
-    rows may prove and ``skipped`` names the symbols it left out because
-    holdings were unread.
+    rows may prove, ``skipped`` names the symbols it left out because
+    holdings were unread and ``live_batch`` is false for a mock-account batch
+    (which never makes held-account override drafts).
     """
     latest = {draft.draft_key: draft for draft in drafts}
     by_side = {(plan["symbol"], _draft_side(plan)): plan for plan in plans}
@@ -289,13 +419,19 @@ def decide(
     foreign: list[str] = []
     kept_withdrawn: list[str] = []
     refused: list[Refusal] = []
+    unmapped: list[str] = []
 
     for plan in sorted(plans, key=lambda row: row["symbol"]):
-        if _blocked_reason(plan, now=now) is not None:
-            continue
-        for mode in _account_modes(market):
+        targets, plan_unmapped = _targets(market, plan, live_batch=live_batch, now=now)
+        unmapped.extend(f"{plan['symbol']}:{ref}" for ref in plan_unmapped)
+        for target in targets:
             command = _command(
-                market, plan, mode, row_kind=row_kinds.get(plan["plan_id"])
+                market,
+                plan,
+                target.account_mode,
+                row_kind=row_kinds.get(plan["plan_id"]),
+                quantity=target.quantity,
+                override=target.override,
             )
             existing = latest.get(command.draft_key)
             if existing is not None and existing.source != SOURCE:
@@ -325,7 +461,7 @@ def decide(
                 continue
             saves.append(command)
 
-    wanted = _candidate_keys(market, plans, now=now)
+    wanted = _candidate_keys(market, plans, now=now, live_batch=live_batch)
     withdrawals: list[Withdrawal] = []
     kept_holdings_unread: list[str] = []
     kept_unproven_batch: list[str] = []
@@ -344,6 +480,10 @@ def decide(
             kept_holdings_unread.append(draft.draft_key)
             continue
         reason = _withdraw_reason(plan, now=now)
+        if plan is not None and _override_eligible(
+            plan, live_batch=live_batch, now=now
+        ):
+            reason = "held_account_absent"
         if reason == "plan_absent":
             if proof == "unproven_batch":
                 kept_unproven_batch.append(draft.draft_key)
@@ -361,6 +501,7 @@ def decide(
         refused=tuple(refused),
         kept_holdings_unread=tuple(kept_holdings_unread),
         kept_unproven_batch=tuple(kept_unproven_batch),
+        held_account_unmapped=tuple(unmapped),
     )
 
 
@@ -415,10 +556,11 @@ async def generate_market(
     row_kinds = await read_row_kinds(db, batch["batch_id"])
     skipped = await _skipped_symbols(db, batch["params"])
     drafts = await _read_drafts(db, market, now=now)
+    live_batch = (batch["params"] or {}).get("account") != "kis_mock"
     if commit:
         # Hold every key this run may write, then read again, so a withdrawal or
         # a save made by somebody else meanwhile is seen before we write.
-        keys = _candidate_keys(market, plans, now=now)
+        keys = _candidate_keys(market, plans, now=now, live_batch=live_batch)
         keys.update(draft.draft_key for draft in drafts if draft.source == SOURCE)
         for key in sorted(keys):
             await draft_service.lock_draft_key(db, key)
@@ -431,6 +573,7 @@ async def generate_market(
         now=now,
         proof=_batch_proof(batch["params"]),
         skipped=skipped,
+        live_batch=live_batch,
     )
 
     saves: list[DraftCommand] = list(decision.saves)
@@ -471,6 +614,8 @@ async def generate_market(
         "unchanged": len(decision.unchanged),
         "kept_holdings_unread": len(decision.kept_holdings_unread),
         "kept_unproven_batch": len(decision.kept_unproven_batch),
+        "held_account_unmapped": len(decision.held_account_unmapped),
+        "held_account_unmapped_accounts": list(decision.held_account_unmapped),
     }
 
 
