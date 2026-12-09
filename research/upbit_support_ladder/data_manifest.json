@@ -1,0 +1,68 @@
+{
+ "coverage_notes": [
+  "A minute without trades has no candle and no row; gaps are not filled.",
+  "Markets are fetched by name; none is chosen by its outcome."
+ ],
+ "dataset": "upbit-support-ladder-perf",
+ "failures": {},
+ "fetched_at_utc": "2026-12-09T05:48:52Z",
+ "manifest_format": "upbit-support-ladder-candles/v1",
+ "markets": {
+  "KRW-BTC": {
+   "file": "candles1m/KRW-BTC.csv.gz",
+   "first_time_utc": "2025-06-24T00:00:00",
+   "last_time_utc": "2026-12-04T14:59:00",
+   "market": "KRW-BTC",
+   "page_digest_sha256": "9a99a8cf201071f97f0b349164c2e6eba3f86fc2e77facedc3e684d5d8543341",
+   "pages": 3795,
+   "rows": 758818,
+   "sha256": "538882ee08344a9e54f41fcb7bf34d3b1ad6992133fcae57d634c0fcff575c85"
+  },
+  "KRW-ETH": {
+   "file": "candles1m/KRW-ETH.csv.gz",
+   "first_time_utc": "2025-06-24T00:00:00",
+   "last_time_utc": "2026-12-04T14:59:00",
+   "market": "KRW-ETH",
+   "page_digest_sha256": "34064cdca8163df346b58dd7c09db0119003c967da2264323135098d329c83b3",
+   "pages": 3791,
+   "rows": 758178,
+   "sha256": "dc86cfc185655a2679865d07d5ee937d49bde0f67bdd7127ecf50464e24e9927"
+  },
+  "KRW-LINK": {
+   "file": "candles1m/KRW-LINK.csv.gz",
+   "first_time_utc": "2025-06-24T00:00:00",
+   "last_time_utc": "2026-12-04T14:59:00",
+   "market": "KRW-LINK",
+   "page_digest_sha256": "e406d28334b4c48b10fecff1bc9342cad003a70ad8e960ff5e714d008033fc5a",
+   "pages": 3006,
+   "rows": 601090,
+   "sha256": "b4f8d12866cbaee78bc5b3b03b7550f5b6ba885c4ea554393a023ba4d4f8dfb6"
+  },
+  "KRW-SOL": {
+   "file": "candles1m/KRW-SOL.csv.gz",
+   "first_time_utc": "2025-06-24T00:00:00",
+   "last_time_utc": "2026-12-04T14:59:00",
+   "market": "KRW-SOL",
+   "page_digest_sha256": "2db38e9989e43fcde4379c0eb0991f69b1dba51124260d3a719361b8f9694b11",
+   "pages": 3762,
+   "rows": 752361,
+   "sha256": "fdb95c3b34faa7ee51afb676fb809de258b0535c408243a9c0903eb31001602f"
+  },
+  "KRW-XRP": {
+   "file": "candles1m/KRW-XRP.csv.gz",
+   "first_time_utc": "2025-06-24T00:00:00",
+   "last_time_utc": "2026-12-04T14:59:00",
+   "market": "KRW-XRP",
+   "page_digest_sha256": "f066369a6b2629ace20517427384ef657525a55260080cfc4e2991b718b63743",
+   "pages": 3795,
+   "rows": 758868,
+   "sha256": "5b413a1b580e48d3878d50da3b88d6259a80fe434ee59b160f794ee1712702c7"
+  }
+ },
+ "source": "https://api.upbit.com/v1/candles/minutes/1 (public GET, no keys)",
+ "unit_minutes": 1,
+ "window": {
+  "end_exclusive_utc": "2026-12-04T15:00:00Z",
+  "start_utc": "2025-06-24T00:00:00Z"
+ }
+}
