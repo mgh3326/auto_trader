@@ -18,7 +18,14 @@ from app.services.market_events.session_calendar import (
 )
 
 from .catalog import METRICS, Preset, Value
-from .financials import financial_metrics, fnguide_annual_roe, ratio
+from .financials import (
+    _FNGUIDE_GRADE_ACCOUNTS,
+    financial_metrics,
+    fnguide_annual_roe,
+    fnguide_grade_metrics,
+    ratio,
+)
+from .grades import COMPONENTS, GRADE_METRICS, GradeRow, compute_grades
 from .technicals import BAR_METRICS, add_rs_rank, technical_metrics
 
 _UNIVERSE = text("""
@@ -76,6 +83,23 @@ _FNGUIDE_ROE = text("""
     JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
     WHERE v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
       AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
+      AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
+      AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
+""")
+_FNGUIDE_FINANCE = text("""
+    WITH latest AS (
+        SELECT DISTINCT ON (symbol) id, symbol,
+               GREATEST(fetched_at, created_at) AS known_at
+        FROM public.fnguide_snapshots
+        WHERE page = 'Finance' AND symbol = ANY(:symbols)
+          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
+        ORDER BY symbol, observed_date DESC, fetched_at DESC, id DESC
+    )
+    SELECT s.symbol, s.known_at, v.section, v.column_label, v.item_name, v.value_text
+    FROM latest AS s
+    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
+    WHERE v.section IN ('finIncome', 'finBalance') AND v.item_name = ANY(:finance_names)
+      AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
       AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
       AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
 """)
@@ -146,6 +170,7 @@ class SessionInputs:
         Literal["universe_coverage_unavailable", "official_market_cap_unavailable"]
         | None
     ) = None
+    grades: tuple[GradeRow, ...] = ()
 
 
 def session_cutoff(
@@ -177,6 +202,8 @@ async def load_inputs(
     day: date,
     cutoff: datetime,
     presets: tuple[Preset, ...],
+    *,
+    grades: bool = False,
 ) -> SessionInputs:
     metric_keys = {
         key
@@ -184,6 +211,11 @@ async def load_inputs(
         if all(METRICS[k].status != "unavailable" for k in preset.metrics)
         for key in preset.metrics
     }
+    grades = grades or bool(metric_keys & GRADE_METRICS)
+    if grades:
+        metric_keys.update(
+            metric for components in COMPONENTS.values() for _, metric, _ in components
+        )
     params: dict[str, Any] = {"day": day, "cutoff": cutoff}
     basis: dict[str, str] = {}
 
@@ -240,6 +272,8 @@ async def load_inputs(
             )
 
     bar_keys = metric_keys & BAR_METRICS
+    if grades:
+        bar_keys.update({"rs_63", "rs_126", "rs_252", "sharpe_252"})
     if bar_keys:
         sessions = trading_sessions_in_range("kr", day - timedelta(days=450), day)[
             -253:
@@ -313,4 +347,30 @@ async def load_inputs(
             value = values.get(name)
             if isinstance(value, Decimal) and value > 0:
                 values[f"{name}_rev"] = 1 / value
-    return SessionInputs(day, cutoff, universe, basis)
+    grade_rows: tuple[GradeRow, ...] = ()
+    if grades:
+        params["finance_names"] = sorted({name for _, name in _FNGUIDE_GRADE_ACCOUNTS})
+        finance: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in await read("fnguide_finance", _FNGUIDE_FINANCE):
+            if (row["section"], row["item_name"]) in _FNGUIDE_GRADE_ACCOUNTS:
+                finance[row["symbol"]].append(row)
+        # Keep fallback observations local to grades. Presets with the same raw
+        # metric keys continue to see the hk 8614 sources and definitions.
+        grade_inputs = {symbol: values.copy() for symbol, values in universe.items()}
+        for symbol, facts in finance.items():
+            values = grade_inputs[symbol]
+            cap = values.get("market_cap")
+            for key, value in fnguide_grade_metrics(
+                facts, cap if isinstance(cap, Decimal) else None
+            ).items():
+                values.setdefault(key, value)
+        grade_rows = tuple(compute_grades(grade_inputs))
+        for row in grade_rows:
+            universe[row.symbol].update(
+                {
+                    key: value
+                    for key, value in row.points.items()
+                    if key in GRADE_METRICS
+                }
+            )
+    return SessionInputs(day, cutoff, universe, basis, grades=grade_rows)

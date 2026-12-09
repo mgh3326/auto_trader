@@ -114,6 +114,9 @@ def financial_metrics(
     prev = annual.get(year - 1, {})
     for name, column in (
         ("eps_growth", "eps"),
+        ("revenue_growth", "revenue"),
+        ("operating_income_growth", "op_income"),
+        ("net_income_growth", "net_income_abs"),
         ("gp_growth", "gross_profit_abs"),
         ("cash_growth_yoy", "cash"),
         ("equity_growth", "total_equity_abs"),
@@ -202,3 +205,63 @@ def fnguide_annual_roe(rows: Sequence[Mapping[str, Any]]) -> Decimal | None:
         next(iter(current_income)), (sum(opening_equity) + sum(closing_equity)) / 2
     )
     return returns * 100 if returns is not None else None
+
+
+_FNGUIDE_GRADE_ACCOUNTS = {
+    ("finIncome", "매출액(수익)"): "revenue",
+    ("finIncome", "매출액"): "revenue",
+    ("finIncome", "매출총이익"): "gross_profit_abs",
+    ("finIncome", "영업이익"): "op_income",
+    ("finIncome", "당기순이익"): "net_income_abs",
+    ("finBalance", "부채총계"): "total_liab",
+    ("finBalance", "자본총계"): "total_equity_abs",
+    ("finBalance", "유동자산"): "current_assets",
+    ("finBalance", "유동부채"): "current_liab",
+}
+
+
+def fnguide_grade_metrics(
+    rows: Sequence[Mapping[str, Any]], market_cap: Decimal | None
+) -> dict[str, Decimal]:
+    """Annual actuals from a single PIT Finance snapshot (amounts in KRW 100m)."""
+    periods: dict[str, dict[str, set[Decimal]]] = {}
+    for row in rows:
+        facts = periods.setdefault(row["column_label"], {})
+        key = _FNGUIDE_GRADE_ACCOUNTS[row["section"], row["item_name"]]
+        if (value := _decimal(row["value_text"])) is not None:
+            facts.setdefault(key, set()).add(value)
+    if not periods:
+        return {}
+    current = max(periods)
+    prior = f"{int(current[:4]) - 1:04d}{current[4:]}"
+
+    def resolved(period: str) -> dict[str, Decimal]:
+        return {
+            key: next(iter(values))
+            for key, values in periods.get(period, {}).items()
+            if len(values) == 1
+        }
+
+    facts = resolved(current)
+    before = resolved(prior)
+    output = {
+        key: _change(facts.get(account), before.get(account))
+        for key, account in (
+            ("revenue_growth", "revenue"),
+            ("operating_income_growth", "op_income"),
+            ("net_income_growth", "net_income_abs"),
+        )
+    }
+    for key, numerator, denominator in (
+        ("gross_margin", "gross_profit_abs", "revenue"),
+        ("operating_margin", "op_income", "revenue"),
+        ("debt_ratio", "total_liab", "total_equity_abs"),
+        ("current_ratio", "current_assets", "current_liab"),
+    ):
+        value = ratio(facts.get(numerator), facts.get(denominator))
+        if value is not None:
+            output[key] = value * 100
+    revenue = facts.get("revenue")
+    if market_cap is not None and revenue is not None:
+        output["psr"] = ratio(market_cap, revenue * _HUNDRED_MILLION)
+    return {key: value for key, value in output.items() if value is not None}
