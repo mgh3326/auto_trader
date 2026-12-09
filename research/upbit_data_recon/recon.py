@@ -98,19 +98,26 @@ class Restart:
     reason: str
 
 
-def restarts(events: Sequence[tuple[int, str, str]], cutoff: int) -> list[Restart]:
-    """``events`` = (epoch_second, kind, reason); kind is ``gap`` or ``connected``."""
-    ordered = sorted(events)
+def restarts(
+    events: Sequence[tuple[int, str, str]], cutoff: int, window_start: int = 0
+) -> list[Restart]:
+    """``events`` = (epoch_second, kind, reason); kind is ``gap`` or ``connected``.
+
+    Only the study window ``[window_start, cutoff)`` counts: a gap record outside it
+    is dropped, and a reconnect after the cutoff (or none) ends the restart at the
+    last in-window minute, so a later re-run of the scan cannot add dark minutes."""
+    ordered = sorted(e for e in events if window_start <= e[0] // 60 < cutoff)
+    later = sorted(events)
     out: list[Restart] = []
-    for i, (sec, kind, reason) in enumerate(ordered):
+    for sec, kind, reason in ordered:
         if kind != "gap":
             continue
-        end = cutoff
-        for later_sec, later_kind, _ in ordered[i + 1 :]:
-            if later_kind == "connected":
-                end = later_sec // 60
+        end = cutoff - 1
+        for later_sec, later_kind, _ in later:
+            if later_sec > sec and later_kind == "connected":
+                end = min(later_sec // 60, cutoff - 1)
                 break
-        out.append(Restart(sec // 60, end, reason))
+        out.append(Restart(sec // 60, max(end, sec // 60), reason))
     return out
 
 
@@ -149,16 +156,35 @@ def explain_recording_span(
         )
     if after is None:
         return parts
-    covered = [
-        r
-        for r in stops
-        if after.first <= r.end + slack and after.last >= r.start - slack
-    ]
-    if covered:
-        parts.append((after, FEED_GAP, "; ".join(sorted({r.reason for r in covered}))))
-    else:
-        parts.append((after, UNEXPLAINED, "inside recording window, no gap record"))
+    parts.extend(_split_by_restarts(after, stops, slack))
     return parts
+
+
+def _split_by_restarts(
+    span: Span, stops: Sequence[Restart], slack: int
+) -> list[tuple[Span, str, str]]:
+    """Cut ``span`` at every restart-window edge; each piece gets the reasons of the
+    restarts that cover it, and a piece no restart covers stays unexplained."""
+    windows = [(r.start - slack, r.end + slack, r.reason) for r in stops]
+    edges = {span.first, span.last + 1}
+    for lo, hi, _ in windows:
+        for edge in (lo, hi + 1):
+            if span.first < edge <= span.last:
+                edges.add(edge)
+    cuts = sorted(edges)
+    pieces: list[tuple[Span, str, str]] = []
+    for a, b in zip(cuts, cuts[1:], strict=False):
+        reasons = sorted({r for lo, hi, r in windows if lo <= a and b - 1 <= hi})
+        reason, detail = (
+            (FEED_GAP, "; ".join(reasons))
+            if reasons
+            else (UNEXPLAINED, "inside recording window, no gap record")
+        )
+        if pieces and pieces[-1][1:] == (reason, detail):
+            pieces[-1] = (Span(pieces[-1][0].first, b - 1), reason, detail)
+        else:
+            pieces.append((Span(a, b - 1), reason, detail))
+    return pieces
 
 
 def explain_store_span(span: Span, started: int | None) -> list[tuple[Span, str, str]]:

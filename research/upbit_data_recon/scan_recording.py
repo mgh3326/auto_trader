@@ -1,5 +1,6 @@
 """Read-only scan of one fillwire upbit recording file -> per-minute aggregates (JSON on stdout).
 
+Days inside the hk 6024 sealed window are counted only: no price or size is read.
 Run on the host that holds the files, one (day, market) per call:
 ``sudo nice -n 19 python3 -I - 2026-11-16 KRW-BTC < scan_recording.py > raw/2026-11-16.KRW-BTC.json``.
 It only reads; the output keeps counts and per-minute aggregates, not raw records.
@@ -15,6 +16,10 @@ day, market = sys.argv[1], sys.argv[2]
 base = f"/var/lib/fillwire-rec/recordings/upbit/{day}/{market}.jsonl"
 path = base + ".gz" if os.path.exists(base + ".gz") else base
 op = gzip.open if path.endswith(".gz") else open
+# hk 6024 sealed replay window (11-30..12-13): record counts only, no prices or sizes read.
+SEALED = "2026-11-30" <= day <= "2026-12-13"
+sid_rx = re.compile(r'"sequential_id":(\d+)')
+ts_rx = re.compile(r'"trade_timestamp":(\d+)')
 rx = re.compile(r'"received_at":"(\d{4}-\d\d-\d\d)T(\d\d):(\d\d):(\d\d)(\.\d+)?Z')
 
 
@@ -58,6 +63,18 @@ with op(path, "rt", errors="replace") as f:
                 if d == last_ob[0] and s - last_ob[1] >= 30:
                     ob_gaps.append([d, last_ob[1], s])
             last_ob = (d, s)
+        elif k == "trade" and SEALED:
+            ms, ts_m = sid_rx.search(line), ts_rx.search(line)
+            if not ms or not ts_m:
+                bad += 1
+                continue
+            if ms.group(1) in seen:
+                dups += 1
+                continue
+            seen.add(ms.group(1))
+            mk = int(ts_m.group(1)) // 1000 // 60
+            e = tr.setdefault(mk, [0, None, None, None, None, None, None, None])
+            e[0] += 1
         elif k == "trade":
             try:
                 j = json.loads(line)

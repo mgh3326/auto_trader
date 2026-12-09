@@ -49,3 +49,16 @@ def test_count_before_window_is_half_open_on_the_left():
         2.0,
         1.0,
     ]  # (0,100] -> 50,100 ; (100,200] -> 150 (100 excluded on the left)
+
+
+def test_training_targets_never_reach_into_the_test_period():
+    times = np.arange(1000) * A.BAR + 1_790_000_000
+    usable = np.ones(1000, dtype=bool)
+    label = A.LABEL_BARS * A.BAR
+    train, test = A.split_masks(times, usable, 0.7, label)
+    cut = np.quantile(times, 0.7)
+    assert times[train].max() + label <= cut < times[test].min()
+    assert not (train & test).any()
+    # the old split (train on every row up to the cut) would have kept 4 more rows whose
+    # targets end after the cut
+    assert (usable & (times <= cut)).sum() - train.sum() == A.LABEL_BARS

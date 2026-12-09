@@ -4,7 +4,8 @@ Stated test (fixed before looking at results): pooled 15-minute panel over the
 five markets, target = the next hour's Upbit log return (``fwd_ret``) or its
 next-hour high-low range (``fwd_range``). Fit OLS on the first 70% of the
 timestamps for (a) price-only features and (b) price-only plus one auxiliary
-group. On the last 30% compare mean squared error; the statistic is the
+group, purging training rows whose target would run into the test period. On
+the last 30% compare mean squared error; the statistic is the
 out-of-sample R^2 gain ``1 - mse_b / mse_a``. A gain counts as an explanation
 only if the 95% interval of a day-block bootstrap (resampling test days) lies
 above zero. Features are known at the bar close; nothing looks ahead.
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 
 BAR = 900  # seconds
+LABEL_BARS = 4  # both targets look this many bars ahead
 
 
 @dataclass(frozen=True)
@@ -102,12 +104,27 @@ def _standardise(train: np.ndarray, test: np.ndarray) -> tuple[np.ndarray, np.nd
     return a, b
 
 
+def split_masks(
+    times: np.ndarray, usable: np.ndarray, train_frac: float, label_seconds: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Train/test row masks with no label overlap across the split.
+
+    A row at ``t`` has a target that runs until ``t + label_seconds``. A training
+    row is kept only if that target ends at or before the cut, so no price from
+    the test period reaches the fitted models; test rows are those after the cut."""
+    cut = np.quantile(times[usable], train_frac)
+    train = usable & (times + label_seconds <= cut)
+    test = usable & (times > cut)
+    return train, test
+
+
 def oos_squared_errors(
     panel: Panel,
     target: str,
     base: Sequence[str],
     extra: Sequence[str],
     train_frac: float = 0.7,
+    label_seconds: int = LABEL_BARS * BAR,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Per-test-row squared errors of (price-only, price+aux), bar times, and the
     errors of the train-mean forecast (to show the price-only model is not vacuous)."""
@@ -115,8 +132,7 @@ def oos_squared_errors(
     usable = ~np.isnan(panel.columns[target])
     for n in names:
         usable &= ~np.isnan(panel.columns[n])
-    cut = np.quantile(panel.times[usable], train_frac)
-    train, test = usable & (panel.times <= cut), usable & (panel.times > cut)
+    train, test = split_masks(panel.times, usable, train_frac, label_seconds)
     y_tr, y_te = panel.columns[target][train], panel.columns[target][test]
     errs = []
     for cols in (base, names):

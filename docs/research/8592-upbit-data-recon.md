@@ -7,15 +7,15 @@
 
 1. **가격 기준(Upbit 공개 REST)과 AT 저장소는 값이 같다.** AT `crypto_candles_1m`·`crypto_candles_1d`와 REST 1m·일봉은 겹치는 구간에서 OHLC·거래량이 한 건도 다르지 않다(4,5절 표). REST 15m도 REST 1m 집계와 같다.
 2. **공백은 값 불일치가 아니라 수집 공백이다.** (a) AT 1m은 2026-11-25T14:57Z부터만 있다(그 전 11-16~11-25는 수집 안 함). (b) 2026-11-27T00:52Z → 11-28T08:08Z 약 31시간은 pi 호스트의 DNS 조회 실패(`lookup api.upbit.com ... server misbehaving`)로 **녹화기와 AT 1m 수집기가 함께 멈췄다**. AT는 11-28 08시경 한 번에 되메웠고 녹화는 그대로 비어 있다. (c) 녹화(체결·호가)는 **매일 09:00 KST 일봉 경계마다 2~10분 끊긴다**(12-04 이후 5~10분). (d) **KRW-LINK는 녹화 파일이 아예 없다.**
-3. **녹화 체결은 REST의 부분집합이다.** 녹화에 있는 체결 분봉은 REST에 없는 분이 0이고, 겹치는 분의 약 0.3~0.4%(BTC 121/31,082분)는 REST보다 거래량이 적다(4마켓 모두 녹화 > REST인 분은 0건).
-4. **Quantus(BTC) 두 값은 Upbit 일봉으로 재현된다**: 12-05 저가 56,950,000 (12-05T13:10Z 1분봉, 녹화 체결 저가도 같음), 12-08 종가 63,791,000 (12-08T23:59Z 1분봉 종가 = 다음 봉 시가). 정의 차이는 6절에 정리했다. Quantus 값은 직전 마감 일봉이라 장중 시세(12-09 13:59 KST REST 64,003,000)와 다르다 — 시세 대용으로 쓰지 않는다.
-5. **보조 입력(공지·경보 상태, Binance 하락·OI·funding)은 가격만 쓴 모형보다 나은 설명력을 보이지 않았다.** 15분 격자·다음 1시간 수익률/변동폭 표적, 시간순 70/30 분할, 일 단위 블록 부트스트랩 95% 구간이 모든 그룹에서 0을 포함하거나 음수다. 유일한 양의 구간(공지 → 다음 1시간 수익률, +1.83%, [0.79, 2.79])은 공지 시각을 ±1~4일 옮긴 위약 검정에서도 같은 크기가 나와 시점 정보가 아니다. **음성 결과**이며 검정 힘이 작다(테스트 8일/4일, 8절).
+3. **녹화 체결은 REST의 부분집합이다.** 녹화에 있는 체결 분봉은 REST에 없는 분이 0이고, 봉인 구간을 뺀 겹치는 분의 약 0.2~0.3%(BTC 53/17,889분)는 REST보다 거래량이 적다(4마켓 모두 녹화 > REST인 분은 0건).
+4. **Quantus(BTC) 두 값은 Upbit 일봉으로 재현된다**: 12-05 저가 56,950,000 (12-05T13:10Z 1분봉; 봉인 구간이라 녹화 체결은 읽지 않음), 12-08 종가 63,791,000 (12-08T23:59Z 1분봉 종가 = 다음 봉 시가). 정의 차이는 6절에 정리했다. Quantus 값은 직전 마감 일봉이라 장중 시세(12-09 13:59 KST REST 64,003,000)와 다르다 — 시세 대용으로 쓰지 않는다.
+5. **보조 입력(공지·경보 상태, Binance 하락·OI·funding)은 가격만 쓴 모형보다 나은 설명력을 보이지 않았다.** 15분 격자·다음 1시간 수익률/변동폭 표적, 시간순 70/30 분할, 일 단위 블록 부트스트랩 95% 구간이 모든 그룹에서 0을 포함하거나 음수다. 유일한 양의 구간(공지 → 다음 1시간 수익률, +1.80%p, [0.77, 2.72])은 공지 시각을 ±1~4일 옮긴 위약 검정에서도 같은 크기가 나와 시점 정보가 아니다. **음성 결과**이며 검정 힘이 작다(테스트 8일/4일, 8절).
 
 ## 1. 범위와 입력
 
 - 종목: KRW-BTC, KRW-ETH, KRW-SOL, KRW-XRP, KRW-LINK. 창: **2026-11-16T00:00Z ≤ t < 2026-12-09T05:00Z** (33,420분; 일봉은 UTC 날짜 = KST 09:00 시작).
 - Upbit 공개 REST(`/v1/candles/{days,minutes/1,minutes/15}`)와 Binance USD-M 공개 REST(`klines`, `fundingRate`, `openInterestHist`)는 `public_http.ENDPOINTS` 허용 목록으로만 호출했다(키·계정·주문 경로는 소켓 전에 거부, 리다이렉트 없음).
-- 녹화: pi `/var/lib/fillwire-rec/recordings/upbit/<UTC일>/<마켓>.jsonl[.gz]` 96개 파일(4마켓 × 24일)을 `scan_recording.py`로 읽기 전용 집계(분 단위 호가/체결 건수·체결 OHLCV, gap/connected 기록). hk 6024 봉인 구간(11-30~12-13)은 건수와 공백만 셌고 체결 재생은 하지 않았다.
+- 녹화: pi `/var/lib/fillwire-rec/recordings/upbit/<UTC일>/<마켓>.jsonl[.gz]` 96개 파일(4마켓 × 24일)을 `scan_recording.py`로 읽기 전용 집계(분 단위 호가/체결 건수·체결 OHLCV, gap/connected 기록). hk 6024 봉인 구간(11-30~12-13)은 건수와 공백만 센다. **공개 사항**: 첫 스캔은 봉인 구간 날짜의 체결 가격·수량도 분 단위로 집계했고 그 값으로 12-05 BTC 저가를 한 번 대조했다(체결 재생·성과 평가는 아님). 스캐너를 건수 전용으로 고치고 봉인 구간(11-30~12-09) 파일을 다시 스캔해 가격 필드를 폐기했으며, 보고서·집계에는 그 값을 쓰지 않는다. 이 사전 열람은 hk 6024 기록에 남겨 달라는 의미에서 여기 적는다.
 - AT: pi PostgreSQL을 `READ ONLY` 트랜잭션 SELECT로만 읽었다(`crypto_candles_1m/1d`, `market_events`, `upbit_symbol_universe`).
 - `volume`은 Upbit `candle_acc_trade_volume`(기초자산 수량), 금액은 KRW. 분 단위 비교는 에포크 분 정수로 한다.
 - "거래 있는 분"(expected)은 REST 1m에 봉이 있는 분이다. Upbit은 체결 없는 분의 봉을 만들지 않으므로 REST에 없는 분은 `no_trades`이고 공백으로 세지 않는다 (BTC 6분, ETH 68, SOL 413, XRP 5, **LINK 10,430**).
@@ -30,7 +30,7 @@
 
 ## 2. 갭 표 (수락 기준 1)
 
-열: 분 = 구간 길이(분), REST 거래 분 = 그 구간 안에서 REST 봉이 있는 분(= 놓친 봉 수), 해당 소스 레코드 = 그 구간 안에서 그 소스가 가진 레코드 수(녹화는 호가+체결 레코드 건수; AT 1m 줄은 0). 사유는 닫힌 어휘: `not_collected` / `no_recording_for_symbol` / `feed_gap_reader_restart`(녹화기 gap 기록과 겹침) / `late_backfill_ingested_after_gap`(지금은 있으나 분 마감 5분 뒤 이후에 저장됨) / `unexplained_no_gap_record`. 구간 10분 미만은 묶어서 개수만 적었다. 전체 구간 목록은 `data/aggregates.json`(`gaps.<종목>.*.largest`).
+열: 분 = 구간 길이(경과 분; 체결 없는 분을 건너뛰고 이어 붙인 구간이라 봉 수보다 클 수 있다), REST 거래 분 = 그 구간 안에서 REST 봉이 있는 분(= 놓친 봉 수; 봉 개수 합계는 이 열을 쓴다), 해당 소스 레코드 = 그 구간 안에서 그 소스가 가진 레코드 수(녹화는 호가+체결 레코드 건수; AT 1m 줄은 0). 사유는 닫힌 어휘: `not_collected` / `no_recording_for_symbol` / `feed_gap_reader_restart`(녹화기 gap 기록과 겹침) / `late_backfill_ingested_after_gap`(지금은 있으나 분 마감 5분 뒤 이후에 저장됨) / `unexplained_no_gap_record`. 구간 10분 미만은 묶어서 개수만 적었다. 전체 구간 목록은 `data/aggregates.json`(`gaps.<종목>.*.largest`).
 
 **AT 1m의 "현재 존재" 줄은 지금은 값이 있으나 실시간으로는 비어 있던 구간이다.** 920분 구간은 수집기 시작 직후 한 번에 채운 것(11-26T07:22Z 적재), 1,876분 구간은 아래 DNS 장애 되메움(11-28T08시경 적재)이다. AT 1m 안에서 REST에 거래가 있는데 AT에 없는 분은 수집 시작 이후 **0건**(`unexplained` 0)이다.
 
@@ -44,12 +44,12 @@
 | KRW-BTC | AT 1m (현재 존재) | 13개 짧은 구간(<10분) | 19 | 19 | 0 | late_backfill_ingested_after_gap |
 | KRW-BTC | 녹화 trade | 2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53) | 1876 | 1875 | 211 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-BTC | 녹화 trade | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
-| KRW-BTC | 녹화 trade | 2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00) | 11 | 11 | 1 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-BTC | 녹화 trade | 23개 짧은 구간(<10분) | 79 | 79 | 11 | feed_gap_reader_restart×23 |
+| KRW-BTC | 녹화 trade | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
+| KRW-BTC | 녹화 trade | 30개 짧은 구간(<10분) | 80 | 80 | 12 | feed_gap_reader_restart×24, unexplained_no_gap_record×6 |
 | KRW-BTC | 녹화 orderbook | 2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53) | 1874 | 1873 | 0 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-BTC | 녹화 orderbook | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
 | KRW-BTC | 녹화 orderbook | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-BTC | 녹화 orderbook | 21개 짧은 구간(<10분) | 69 | 69 | 341 | feed_gap_reader_restart×20, unexplained_no_gap_record×1 |
+| KRW-BTC | 녹화 orderbook | 25개 짧은 구간(<10분) | 69 | 69 | 341 | feed_gap_reader_restart×21, unexplained_no_gap_record×4 |
 
 #### KRW-ETH
 
@@ -61,12 +61,12 @@
 | KRW-ETH | AT 1m (현재 존재) | 13개 짧은 구간(<10분) | 19 | 19 | 0 | late_backfill_ingested_after_gap |
 | KRW-ETH | 녹화 trade | 2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53) | 1876 | 1874 | 85 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-ETH | 녹화 trade | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
-| KRW-ETH | 녹화 trade | 2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00) | 11 | 11 | 0 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-ETH | 녹화 trade | 23개 짧은 구간(<10분) | 78 | 78 | 10 | feed_gap_reader_restart×23 |
+| KRW-ETH | 녹화 trade | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
+| KRW-ETH | 녹화 trade | 30개 짧은 구간(<10분) | 79 | 79 | 10 | feed_gap_reader_restart×24, unexplained_no_gap_record×6 |
 | KRW-ETH | 녹화 orderbook | 2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53) | 1874 | 1872 | 0 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-ETH | 녹화 orderbook | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
-| KRW-ETH | 녹화 orderbook | 2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00) | 11 | 11 | 0 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-ETH | 녹화 orderbook | 19개 짧은 구간(<10분) | 71 | 71 | 104 | feed_gap_reader_restart×18, unexplained_no_gap_record×1 |
+| KRW-ETH | 녹화 orderbook | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
+| KRW-ETH | 녹화 orderbook | 26개 짧은 구간(<10분) | 72 | 72 | 104 | feed_gap_reader_restart×19, unexplained_no_gap_record×7 |
 
 #### KRW-LINK
 
@@ -89,12 +89,12 @@
 | KRW-SOL | AT 1m (현재 존재) | 14개 짧은 구간(<10분) | 20 | 20 | 0 | late_backfill_ingested_after_gap |
 | KRW-SOL | 녹화 trade | 2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53) | 1876 | 1838 | 39 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-SOL | 녹화 trade | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
-| KRW-SOL | 녹화 trade | 2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00) | 11 | 11 | 0 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-SOL | 녹화 trade | 23개 짧은 구간(<10분) | 77 | 77 | 6 | feed_gap_reader_restart×23 |
+| KRW-SOL | 녹화 trade | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
+| KRW-SOL | 녹화 trade | 30개 짧은 구간(<10분) | 78 | 78 | 6 | feed_gap_reader_restart×24, unexplained_no_gap_record×6 |
 | KRW-SOL | 녹화 orderbook | 2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53) | 1874 | 1836 | 0 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-SOL | 녹화 orderbook | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
-| KRW-SOL | 녹화 orderbook | 2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00) | 11 | 11 | 0 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-SOL | 녹화 orderbook | 20개 짧은 구간(<10분) | 74 | 74 | 34 | feed_gap_reader_restart×19, unexplained_no_gap_record×1 |
+| KRW-SOL | 녹화 orderbook | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
+| KRW-SOL | 녹화 orderbook | 26개 짧은 구간(<10분) | 75 | 75 | 34 | feed_gap_reader_restart×19, unexplained_no_gap_record×7 |
 
 #### KRW-XRP
 
@@ -106,12 +106,12 @@
 | KRW-XRP | AT 1m (현재 존재) | 15개 짧은 구간(<10분) | 21 | 21 | 0 | late_backfill_ingested_after_gap |
 | KRW-XRP | 녹화 trade | 2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53) | 1876 | 1876 | 54 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-XRP | 녹화 trade | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
-| KRW-XRP | 녹화 trade | 2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00) | 11 | 11 | 0 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-XRP | 녹화 trade | 23개 짧은 구간(<10분) | 79 | 79 | 2 | feed_gap_reader_restart×23 |
+| KRW-XRP | 녹화 trade | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
+| KRW-XRP | 녹화 trade | 30개 짧은 구간(<10분) | 80 | 80 | 2 | feed_gap_reader_restart×24, unexplained_no_gap_record×6 |
 | KRW-XRP | 녹화 orderbook | 2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53) | 1874 | 1874 | 0 | feed_gap_reader_restart (DNS lookup failure; ping/pong timeout) |
 | KRW-XRP | 녹화 orderbook | 2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00) | 367 | 367 | 0 | not_collected |
-| KRW-XRP | 녹화 orderbook | 2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00) | 11 | 11 | 0 | feed_gap_reader_restart (ping/pong timeout) |
-| KRW-XRP | 녹화 orderbook | 23개 짧은 구간(<10분) | 79 | 79 | 75 | feed_gap_reader_restart×22, unexplained_no_gap_record×1 |
+| KRW-XRP | 녹화 orderbook | 2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01) | 10 | 10 | 0 | feed_gap_reader_restart (ping/pong timeout) |
+| KRW-XRP | 녹화 orderbook | 30개 짧은 구간(<10분) | 80 | 80 | 75 | feed_gap_reader_restart×23, unexplained_no_gap_record×7 |
 
 ### 2-1. 녹화 중단 사건(에피소드)
 
@@ -119,7 +119,7 @@
 
 | 사건 | 구간 | 내용 |
 |---|---|---|
-| 호스트 DNS 장애 | 2026-11-27T00:52Z → 11-28T08:08Z (KST 11-27 09:52 → 11-28 17:08) | 녹화 orderbook 0건 약 1,874분(BTC), AT 1m 수집기 동시 정지 |
+| 호스트 DNS 장애 | 에피소드 창 2026-11-27T00:52Z → 11-29T00:05Z (재시도 병합; 실제 정지는 11-28T08:08Z까지) | 녹화 orderbook 0건 1,879분(BTC), AT 1m 수집기 동시 정지 |
 | 일봉 경계 | 매일 00:00Z 직후(KST 09:00) | ping/pong 시간 초과 후 재연결. 아래 표 |
 | 그 밖 | 11-16 06:10·06:50·12:51Z, 11-30 17:50Z(7분, DNS), 11-23 06:17Z, 11-24 13:06Z, 12-03 01:49Z, 12-08 03:48·04:15·05:45Z, 12-09 04:10Z 등 | 2~7분짜리 재연결 |
 
@@ -134,8 +134,10 @@
 | 11-21 | 3 | 2 |
 | 11-22 | 3 | 1 |
 | 11-23 | 2 | 1 |
+| 11-24 | 1 | 0 |
 | 11-25 | 2 | 1 |
 | 11-26 | 3 | 1 |
+| 11-27 | 3 | 1 |
 | 11-30 | 2 | 1 |
 | 12-01 | 3 | 2 |
 | 12-02 | 4 | 3 |
@@ -147,19 +149,19 @@
 | 12-08 | 6 | 5 |
 | 12-09 | 7 | 6 |
 
-(11-24는 해당 시각 사건 없음, 11-27~11-29는 위 DNS 장애에 포함.) 즉 **09:00 KST 일봉 종가가 정해지는 순간 전후 녹화는 최근 5~10분 비어 있어** 종가 근처 체결 판정에 녹화를 쓰면 안 된다. 12-04부터 길어진 원인은 이 보고서 범위에서 확인하지 않았다.
+(11-24는 창 1분(gap과 reconnect가 같은 분), 11-28·11-29는 위 DNS 장애 에피소드에 포함. 날짜 수는 에피소드 기준 21일이다.) 즉 **09:00 KST 일봉 종가가 정해지는 순간 전후 녹화는 최근 5~10분 비어 있어** 종가 근처 체결 판정에 녹화를 쓰면 안 된다. 12-04부터 길어진 원인은 이 보고서 범위에서 확인하지 않았다.
 
 ### 2-2. 사유 합계 (분)
 
-| 종목 | 녹화 체결: not_collected(11-16 06:07Z 이전) | 녹화 체결: 중단 | 녹화 호가: 중단 | 녹화 체결이 가진 REST 거래량 중 누락 비율 |
-|---|---:|---:|---:|---:|
-| BTC | 367 | 1,966 | 1,952 | 2.44% |
-| ETH | 367 | 1,965 | 1,955 | 3.96% |
-| SOL | 367 | 1,964 | 1,958 | 3.65% |
-| XRP | 367 | 1,966 | 1,963 | 4.50% |
-| LINK | — (파일 없음) | — | — | 100% |
+| 종목 | 녹화 체결: not_collected(11-16 06:07Z 이전) | 녹화 체결: 중단 | 녹화 체결: 설명 없음 | 녹화 호가: 중단 | 녹화 호가: 설명 없음 | 녹화 체결에 빠진 분의 REST 거래량 비중 |
+|---|---:|---:|---:|---:|---:|---:|
+| BTC | 367 | 1,957 | 9 | 1,948 | 5 | 2.44% |
+| ETH | 367 | 1,956 | 9 | 1,947 | 9 | 3.96% |
+| SOL | 367 | 1,955 | 9 | 1,949 | 10 | 3.65% |
+| XRP | 367 | 1,957 | 9 | 1,954 | 10 | 4.50% |
+| LINK | — (파일 없음) | — | — | — | — | 100% |
 
-`unexplained_no_gap_record`는 호가에서 마켓당 1분뿐이다. 호가 없는 분 중 "원래 조용했다"고 볼 수 있는 분은 없었다(호가는 마켓당 초당 여러 건).
+`unexplained_no_gap_record`(녹화에 gap 기록이 없는데 비어 있는 분)는 마켓당 체결 9분·호가 5~10분이다. 구간 분할이 gap 창 경계(±1분 여유)에서 자르므로 창 가장자리 분이 여기 남는다. 호가 없는 분 중 "원래 조용했다"고 볼 수 있는 분은 없었다(호가는 마켓당 초당 여러 건).
 
 ## 3. 기준 간 일치 (가격 기준 vs 실행 판단 기준)
 
@@ -172,18 +174,18 @@
 | AT 1m vs REST 1m | BTC | 19,557 분 | 0 | 0 | 0 | 0 | 0 |
 | | ETH / SOL / XRP / LINK | 19,511 / 19,299 / 19,559 / 14,043 | 0 | 0 | 0 | 0 | 0 |
 | AT 1d vs REST 일봉 | 5종 모두 | 23 일 | 0 | 0 | 0 | 0 | 0 |
-| 녹화 체결 1분 vs REST 1m | BTC | 31,082 분 | 39 | 26 | 21 | 23 | 121 |
-| | ETH | 31,022 | 30 | 17 | 16 | 14 | 106 |
-| | SOL | 30,714 | 27 | 16 | 15 | 9 | 81 |
-| | XRP | 31,082 | 27 | 10 | 11 | 11 | 114 |
+| 녹화 체결 1분 vs REST 1m (봉인 구간 제외) | BTC | 17,889 분 | 18 | 15 | 8 | 9 | 53 |
+| | ETH | 17,850 | 16 | 8 | 10 | 5 | 47 |
+| | SOL | 17,616 | 16 | 12 | 5 | 6 | 40 |
+| | XRP | 17,888 | 12 | 2 | 2 | 3 | 54 |
 
-녹화-REST 거래량 불일치는 4마켓 모두 **REST 거래량 > 녹화 거래량**이다(녹화 > REST인 분 0건; 녹화에 체결이 빠짐). BTC는 121건 중 27건만 호가 0건 분과 이웃해 있고 나머지는 분 안의 소량 체결 누락이며 원인은 확인하지 못했다. 녹화 체결이 REST에 없는 분은 4마켓 모두 0.
+녹화-REST 거래량 불일치는 4마켓 모두 **REST 거래량 > 녹화 거래량**이다(녹화 > REST인 분 0건; 녹화에 체결이 빠짐). BTC는 53건 중 14건만 호가 0건 분과 이웃해 있고 나머지는 분 안의 소량 체결 누락이며 원인은 확인하지 못했다. 녹화 체결이 REST에 없는 분은 4마켓 모두 0. 가격·수량 비교는 hk 6024 봉인 구간(11-30~12-13)을 뺀 11-16~11-29 분만 쓴다(봉인 구간은 건수만 읽는다).
 
 AT 일봉 적재 지연: 일봉 마감(00:00Z) 후 10분이 넘어 적재된 날이 11-17(5.3h), 11-18(5.4h), 11-27(11.4h), 11-30(5.4h), 12-02(5.3h), 12-03(5.4h)로 5종 모두 같다(23일 중 6일). 값은 틀리지 않았고 적재 시각만 늦다.
 
 ## 4. 호출 시점 지연 (AT 1m 적재)
 
-수집기가 정상일 때 분 마감 후 적재까지 p50 12~16초. 마감 5분 뒤 이후에 적재된 분은 BTC 2,815분(AT 1m의 14.4%): 11-26T07:22Z 첫 적재 시 한 번에 채운 920분과 DNS 장애 되메움 1,876분이 대부분이고 나머지는 19분(13개 구간)이다. **분 봉의 `ingested_at`을 처음 받은 시각으로 쓰면 이 분들은 최대 31시간 일찍 알았던 것으로 보인다** — 시점 정확성이 필요한 분석은 `ingested_at`을 쓰고 `time`을 쓰지 않는다.
+수집기가 정상일 때 분 마감 후 적재까지 p50 12~16초. 마감 5분 뒤 이후에 적재된 봉은 BTC 2,814개(AT 1m의 14.4%; 이 봉들이 걸친 구간 길이는 2,815분): 11-26T07:22Z 첫 적재 시 한 번에 채운 920분과 DNS 장애 되메움 1,876분이 대부분이고 나머지는 19분(13개 구간)이다. **분 봉의 `ingested_at`을 처음 받은 시각으로 쓰면 이 분들은 최대 31시간 일찍 알았던 것으로 보인다** — 시점 정확성이 필요한 분석은 `ingested_at`을 쓰고 `time`을 쓰지 않는다.
 
 ## 5. 정의 표 (수락 기준 2 — Quantus 대조)
 
@@ -194,7 +196,7 @@ AT 일봉 적재 지연: 일봉 마감(00:00Z) 후 10분이 넘어 적재된 날
 | 일봉 경계 | "2026-12-08 종가", "12/9 09:00 기준" | Upbit 일봉 `candle_date_time_utc=2026-12-08T00:00` = KST 12-08 09:00 시작 → 12-09 09:00 종료. AT `crypto_candles_1d.time`도 같은 UTC 일자 | 일치 (날짜 라벨은 시작일) |
 | 종가 | ₩63,791,000, −0.65% | 일봉 trade_price 63,791,000, change_rate −0.0065099908 | **일치** |
 | 09:00 KST 종가 | (봉 종료 시각 09:00) | 12-08T23:59Z 1분봉 종가 63,791,000 = 12-09T00:00Z 1분봉 시가 = 일봉 종가. 즉 종가는 09:00:00 직전 마지막 체결 | 일치 |
-| 일 저가 (12-05) | 기록 범위 하한 ₩56,950,000 | 12-05 일봉 저가 56,950,000, 그 1분(12-05T13:10Z = KST 22:10) 저가도 같고 녹화 체결 저가 56,950,000 | **일치** |
+| 일 저가 (12-05) | 기록 범위 하한 ₩56,950,000 | 12-05 일봉 저가 56,950,000, 그 1분(12-05T13:10Z = KST 22:10) 저가도 같음 (녹화는 봉인 구간이라 미사용) | **일치** |
 | 기록 범위 상한 | ₩121,000,000 | 2026-04-03부터(250봉) 최고 고가 121,000,000 (05-15). 같은 데이터가 01-01부터 있었다면 143,050,000 (01-14) | 일치 — **Quantus 기록은 04-03에 시작** |
 | 고점 대비 | −47.3% / −47.0% / 최대 낙폭 −50.7% | 종가/범위 고가 −47.28%, 종가/최고 종가(120,433,000, 05-10) −47.03%, 종가 기준 최대 낙폭 −50.71% | 일치 |
 | 1개월 / 3개월 수익률 | −37.7% / −40.0% | 30봉 전(11-08) −37.74%, 91봉 전(09-08) −40.03% (달력 개월과 같은 날짜) | 일치 |
@@ -222,19 +224,19 @@ AT 일봉 적재 지연: 일봉 마감(00:00Z) 후 10분이 넘어 적재된 날
 
 **고정한 검정**(결과 보기 전): 5종목을 모은 15분 격자 패널. 표적 = 다음 1시간(4봉) Upbit 로그수익률 `fwd_ret`, 또는 다음 1시간 고저 범위 `fwd_range`. 가격만 쓴 모형 = Upbit 후행 15분·1h·4h 수익률, 2시간 실현 변동성, 거래량비(최근 96봉 대비). 보조 모형 = 가격 입력 + 한 보조 그룹. 시간순 앞 70%로 OLS를 맞추고 뒤 30%에서 평균제곱오차를 비교한다. 통계량 = 표본 밖 R² 증가 `1 − MSE(보조)/MSE(가격만)`; **95% 구간(테스트 일을 통째로 복원 추출하는 블록 부트스트랩 2,000회)이 0 위에 있을 때만** 설명한다고 본다.
 
-두 창: **A** = 11-18T10Z~12-09 (OI 이용 가능; 행 9,905, 테스트 8일), **B** = 11-30T02Z~12-09 (공지가 시점 정확한 구간; 행 4,365, 테스트 4일). 가격만 모형의 표본 밖 R²(훈련 평균 대비): A 수익률 −0.7%·범위 +33.8%, B 수익률 +0.7%·범위 +0.5%.
+두 창: **A** = 11-18T10Z~12-09 (OI 이용 가능; 행 9,905, 테스트 8일), **B** = 11-30T02Z~12-09 (공지가 시점 정확한 구간; 행 4,365, 테스트 4일). 가격만 모형의 표본 밖 R²(훈련 평균 대비): A 수익률 −0.7%·범위 +33.7%, B 수익률 +0.8%·범위 +0.6%. 훈련 행은 표적(후행 4봉)이 테스트 구간에 닿지 않도록 분할 시각 직전 1시간을 걷어낸다(purge; 리뷰 지적 반영 후 재계산).
 
 증가율(%p, [95% 구간]):
 
 | 그룹 | A: 수익률 | A: 범위 | B: 수익률 | B: 범위 |
 |---|---|---|---|---|
-| Binance 하락 | −0.62 [−1.60, +0.92] | −0.80 [−3.44, +0.96] | +0.05 [−0.50, +0.55] | +0.73 [−1.97, +3.88] |
-| Binance OI | +0.14 [−0.33, +0.61] | −0.13 [−1.51, +0.82] | −0.54 [−1.74, +0.22] | −0.23 [−0.77, +0.21] |
-| Binance funding | +0.12 [−0.24, +0.61] | −2.43 [−4.48, +3.27] | −0.67 [−1.02, +0.33] | −14.01 [−33.40, −4.91] |
-| Upbit 공지 | — | — | **+1.83 [+0.79, +2.79]** | −0.83 [−8.17, +2.96] |
-| 전부 | −0.26 [−1.86, +1.58] | −3.38 [−5.22, +2.07] | −0.54 [−2.54, +0.12] | −16.47 [−45.25, −5.21] |
+| Binance 하락 | −0.60 [−1.54, +0.87] | −0.81 [−3.46, +0.96] | +0.02 [−0.50, +0.51] | +0.72 [−2.05, +3.94] |
+| Binance OI | +0.13 [−0.35, +0.61] | −0.13 [−1.56, +0.85] | −0.53 [−1.73, +0.23] | −0.23 [−0.78, +0.21] |
+| Binance funding | +0.12 [−0.23, +0.58] | −2.47 [−4.52, +3.26] | −0.57 [−0.97, +0.52] | −13.84 [−33.25, −4.84] |
+| Upbit 공지 | — | — | **+1.80 [+0.77, +2.72]** | −0.84 [−8.07, +2.92] |
+| 전부 | −0.27 [−1.86, +1.58] | −3.43 [−5.26, +2.00] | −0.47 [−2.22, +0.11] | −16.31 [−44.98, −5.15] |
 
-**위약 검정(공지 그룹, B 창)**: 공지 수신 시각을 일 단위로 옮겨 같은 검정을 반복. 수익률 증가(%p, 구간): −4일 +1.37 [−0.17, 2.64] · −3일 +0.24 · −2일 −2.12 · −1일 −0.61 · **0일(실제) +1.83 [0.79, 2.79]** · **+1일 +1.78 [0.91, 3.26]** · +2일 +0.69 · **+3일 +1.78 [0.23, 2.65]** · +4일 −35.15. 잘못된 시각의 같은 공지들이 실제와 같은 크기의 증가를 낸다 → 공지 *시각*이 아니라 그 구간의 수준을 잡은 것이다. 설명력으로 인정하지 않는다.
+**위약 검정(공지 그룹, B 창)**: 공지 수신 시각을 일 단위로 옮겨 같은 검정을 반복. 수익률 증가(%p, 구간): **−4일 +1.43 [0.02, 2.58]** · −3일 +0.18 · −2일 −2.24 · −1일 −0.67 · **0일(실제) +1.80 [0.77, 2.72]** · **+1일 +1.83 [0.95, 3.25]** · +2일 +0.75 · **+3일 +1.30 [0.21, 1.87]** · +4일 −40.75. 잘못된 시각의 같은 공지들이 실제와 같은 크기의 증가를 낸다 → 공지 *시각*이 아니라 그 구간의 수준을 잡은 것이다. 설명력으로 인정하지 않는다.
 
 **하락 조건부**(A 창): Upbit 1시간 하락 ≤ −2%인 행 193개(12일). 그중 Binance도 같이 하락한 행 176개의 다음 1시간 평균 수익률 −0.146%, Upbit만 하락한 17개 −0.324%. 차이의 95% 구간 [−0.40%, +0.99%]는 0을 포함한다.
 
@@ -261,10 +263,12 @@ ssh pi 'sudo nice -n 19 python3 -I - 2026-11-16 KRW-BTC' < research/upbit_data_r
 uv run python -m research.upbit_data_recon.run --data "$DATA" --out research/upbit_data_recon/data/aggregates.json
 ```
 
-AT SELECT (모두 `BEGIN READ ONLY; SET LOCAL statement_timeout='60s'; …; ROLLBACK;`):
-`crypto_candles_1m`(instrument id 11,54,152,190,208 / `time ≥ 2026-11-16`, `< 2026-12-09 05:00Z`: 심볼, 에포크 분, OHLC, base_volume, ingested_at), `crypto_candles_1d`(같은 id, 11-16~12-08), `market_events`(`source in ('upbit_notice','bithumb_notice') and event_date ≥ 2026-11-16`: 심볼, provider_created_at, first_received_at, 제목), `upbit_symbol_universe`(5개 마켓의 market_event).
+AT 덤프는 `bash research/upbit_data_recon/export_at.sh "$DATA"`가 만든다(`ssh pi`, 각 SELECT는 `BEGIN READ ONLY; SET LOCAL statement_timeout='60s'; …; ROLLBACK;`). 파일과 열 순서는 로더가 읽는 그대로다:
+`db_1m.psv` = `venue_symbol|em|open|high|low|close|base_volume|trade_count|ing`, `db_1d.psv` = `venue_symbol|day|open|high|low|close|base_volume|quote_volume|is_closed|ing`, `notices.psv` = `source|source_event_id|symbol|symbols|provider_created|published|first_rx|bf|kind|title`. 시각은 오프셋 없는 UTC 문자열이고(로더는 오프셋이 있으면 UTC로 변환하고 없으면 UTC로 읽는다), `trade_count`는 비어 있다.
 
-입력 해시는 `aggregates.json`의 `inputs_sha256`. 테스트: `tests/research/upbit_data_recon/` (30개).
+hk 6024 봉인 구간(11-30~12-13)의 녹화 파일은 `scan_recording.py`가 **레코드 건수만** 센다(가격·수량을 읽지 않음). 그래서 Quantus 대조(5절)는 녹화가 아니라 공개 일봉·1분봉만 쓴다.
+
+입력 해시는 `aggregates.json`의 `inputs_sha256`. 테스트: `tests/research/upbit_data_recon/` (36개).
 
 ## noticed but not touched
 

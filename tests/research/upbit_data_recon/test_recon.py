@@ -26,24 +26,51 @@ def test_restarts_pair_gap_with_next_connect():
     ev = [(600, "gap", "reader stopped"), (900, "connected", ""), (60, "connected", "")]
     assert R.restarts(ev, cutoff=999) == [R.Restart(10, 15, "reader stopped")]
     # a gap with no later connect lasts until the cutoff
-    assert R.restarts([(600, "gap", "x")], cutoff=999) == [R.Restart(10, 999, "x")]
+    assert R.restarts([(600, "gap", "x")], cutoff=999) == [R.Restart(10, 998, "x")]
 
 
-def test_recording_span_reasons():
+def test_recording_span_reasons_cover_only_the_restart_window():
     stops = [R.Restart(100, 110, "reader stopped")]
     parts = R.explain_recording_span(
         R.Span(50, 120), started=80, cutoff=500, stops=stops
     )
     assert [(p.first, p.last, r) for p, r, _ in parts] == [
         (50, 79, R.NOT_COLLECTED),
-        (80, 120, R.FEED_GAP),
+        (80, 98, R.UNEXPLAINED),  # restart window 99..111 incl. one minute of slack
+        (99, 111, R.FEED_GAP),
+        (112, 120, R.UNEXPLAINED),
     ]
     far = R.explain_recording_span(
         R.Span(300, 305), started=80, cutoff=500, stops=stops
     )
-    assert far[0][1] == R.UNEXPLAINED
+    assert far[0][1] == R.UNEXPLAINED and len(far) == 1
     none = R.explain_recording_span(R.Span(1, 2), started=None, cutoff=500, stops=stops)
     assert none[0][1] == R.NO_RECORDING
+
+
+def test_overlapping_restarts_give_each_piece_only_the_reasons_that_cover_it():
+    stops = [R.Restart(100, 110, "dns"), R.Restart(105, 115, "eof")]
+    parts = R.explain_recording_span(
+        R.Span(100, 115), started=0, cutoff=500, stops=stops
+    )
+    assert [(p.first, p.last, d) for p, _, d in parts] == [
+        (100, 103, "dns"),
+        (104, 111, "dns; eof"),
+        (112, 115, "eof"),
+    ]
+
+
+def test_restarts_are_bounded_by_the_study_window():
+    ev = [
+        (60 * 600, "gap", "late"),  # after the cutoff (minute 600 >= 500): dropped
+        (60 * 450, "gap", "open"),  # reconnect only after the cutoff: clamped
+        (60 * 700, "connected", ""),
+        (60 * 100, "gap", "early"),  # before the window start
+        (60 * 120, "connected", ""),
+    ]
+    got = R.restarts(ev, cutoff=500, window_start=200)
+    assert got == [R.Restart(450, 499, "open")]
+    assert all(r.end >= r.start for r in got)
 
 
 def test_store_span_reasons():

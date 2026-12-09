@@ -18,17 +18,21 @@
     "volume_mismatch": 0
    },
    "recording_mismatch_minutes": {
-    "any_field": 121,
-    "elsewhere": 94,
-    "next_to_a_dark_orderbook_minute": 27
+    "any_field": 53,
+    "elsewhere": 39,
+    "next_to_a_dark_orderbook_minute": 14
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17889,
+    "sealed_window_counts_only_trade_minutes": 13236
    },
    "recording_trades_vs_rest1m": {
-    "close_mismatch": 23,
-    "common_minutes": 31082,
-    "high_mismatch": 26,
-    "low_mismatch": 21,
-    "open_mismatch": 39,
-    "volume_mismatch": 121
+    "close_mismatch": 9,
+    "common_minutes": 17889,
+    "high_mismatch": 15,
+    "low_mismatch": 8,
+    "open_mismatch": 18,
+    "volume_mismatch": 53
    },
    "rest15_vs_rest1m_aggregated": {
     "close_mismatch": 0,
@@ -65,17 +69,21 @@
     "volume_mismatch": 0
    },
    "recording_mismatch_minutes": {
-    "any_field": 106,
-    "elsewhere": 84,
-    "next_to_a_dark_orderbook_minute": 22
+    "any_field": 47,
+    "elsewhere": 37,
+    "next_to_a_dark_orderbook_minute": 10
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17850,
+    "sealed_window_counts_only_trade_minutes": 13215
    },
    "recording_trades_vs_rest1m": {
-    "close_mismatch": 14,
-    "common_minutes": 31022,
-    "high_mismatch": 17,
-    "low_mismatch": 16,
-    "open_mismatch": 30,
-    "volume_mismatch": 106
+    "close_mismatch": 5,
+    "common_minutes": 17850,
+    "high_mismatch": 8,
+    "low_mismatch": 10,
+    "open_mismatch": 16,
+    "volume_mismatch": 47
    },
    "rest15_vs_rest1m_aggregated": {
     "close_mismatch": 0,
@@ -146,17 +154,21 @@
     "volume_mismatch": 0
    },
    "recording_mismatch_minutes": {
-    "any_field": 81,
-    "elsewhere": 56,
-    "next_to_a_dark_orderbook_minute": 25
+    "any_field": 40,
+    "elsewhere": 28,
+    "next_to_a_dark_orderbook_minute": 12
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17616,
+    "sealed_window_counts_only_trade_minutes": 13141
    },
    "recording_trades_vs_rest1m": {
-    "close_mismatch": 9,
-    "common_minutes": 30714,
-    "high_mismatch": 16,
-    "low_mismatch": 15,
-    "open_mismatch": 27,
-    "volume_mismatch": 81
+    "close_mismatch": 6,
+    "common_minutes": 17616,
+    "high_mismatch": 12,
+    "low_mismatch": 5,
+    "open_mismatch": 16,
+    "volume_mismatch": 40
    },
    "rest15_vs_rest1m_aggregated": {
     "close_mismatch": 0,
@@ -193,17 +205,21 @@
     "volume_mismatch": 0
    },
    "recording_mismatch_minutes": {
-    "any_field": 114,
-    "elsewhere": 85,
-    "next_to_a_dark_orderbook_minute": 29
+    "any_field": 54,
+    "elsewhere": 37,
+    "next_to_a_dark_orderbook_minute": 17
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17888,
+    "sealed_window_counts_only_trade_minutes": 13237
    },
    "recording_trades_vs_rest1m": {
-    "close_mismatch": 11,
-    "common_minutes": 31082,
-    "high_mismatch": 10,
-    "low_mismatch": 11,
-    "open_mismatch": 27,
-    "volume_mismatch": 114
+    "close_mismatch": 3,
+    "common_minutes": 17888,
+    "high_mismatch": 2,
+    "low_mismatch": 2,
+    "open_mismatch": 12,
+    "volume_mismatch": 54
    },
    "rest15_vs_rest1m_aggregated": {
     "close_mismatch": 0,
@@ -247,180 +263,180 @@
   "notice_placebo_shift_days": {
    "-1": {
     "fwd_range": {
-     "ci_hi": 0.049015101140814865,
-     "ci_lo": -0.4709131219606564,
+     "ci_hi": 0.04820635407278029,
+     "ci_lo": -0.46666035299109554,
      "explains": false,
-     "gain": -0.097197063404318,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.09608916798028178,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.012709255560276578,
-     "ci_lo": -0.02355451651038587,
+     "ci_hi": 0.012025949174194861,
+     "ci_lo": -0.02461295517886075,
      "explains": false,
-     "gain": -0.0061341853286907,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": -0.00669817614467938,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "-2": {
     "fwd_range": {
-     "ci_hi": 0.02489031940402131,
-     "ci_lo": -0.31666890792794855,
+     "ci_hi": 0.024711807856386714,
+     "ci_lo": -0.30773867404746813,
      "explains": false,
-     "gain": -0.07997635422194316,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.07746690759321773,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.016559940538267925,
-     "ci_lo": -0.09988949317008378,
+     "ci_hi": 0.015987515781023753,
+     "ci_lo": -0.10531740049752836,
      "explains": false,
-     "gain": -0.021193444136755835,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": -0.022408527793002175,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "-3": {
     "fwd_range": {
-     "ci_hi": 0.0016172614917810968,
-     "ci_lo": -0.05170551182406169,
+     "ci_hi": 0.001808160323917729,
+     "ci_lo": -0.04891735033941269,
      "explains": false,
-     "gain": -0.014788123812790488,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.013667619888887428,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.004939155256413086,
-     "ci_lo": -0.0010178953515593836,
+     "ci_hi": 0.004281537618044617,
+     "ci_lo": -0.0018435866885642138,
      "explains": false,
-     "gain": 0.0024030809882161774,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": 0.0018054058946149754,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "-4": {
     "fwd_range": {
-     "ci_hi": 0.15866844869956553,
-     "ci_lo": -0.03545240676340167,
+     "ci_hi": 0.15938844167447086,
+     "ci_lo": -0.04189770642110324,
      "explains": false,
-     "gain": 0.01913749468738768,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": 0.014514350181145774,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.026429589628526373,
-     "ci_lo": -0.00174442066852043,
-     "explains": false,
-     "gain": 0.013710688953748607,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "ci_hi": 0.025821898448075475,
+     "ci_lo": 0.0001656177796968139,
+     "explains": true,
+     "gain": 0.014320293310199128,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "0": {
     "fwd_range": {
-     "ci_hi": 0.029572303633399466,
-     "ci_lo": -0.08165692102959721,
+     "ci_hi": 0.02922202376970917,
+     "ci_lo": -0.08071157195529399,
      "explains": false,
-     "gain": -0.0082692799104227,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.008448748680265128,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.027925966644046785,
-     "ci_lo": 0.007854984968712949,
+     "ci_hi": 0.027193533255475247,
+     "ci_lo": 0.007665459297012678,
      "explains": true,
-     "gain": 0.018314890937682904,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": 0.01796504048301284,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "1": {
     "fwd_range": {
-     "ci_hi": 0.008593493868421676,
-     "ci_lo": -0.045002615791507106,
+     "ci_hi": 0.008695526085635952,
+     "ci_lo": -0.04501927440468756,
      "explains": false,
-     "gain": -0.019198944295251152,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.019177810968447062,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.03258262324715988,
-     "ci_lo": 0.009147971600306004,
+     "ci_hi": 0.032540647501343,
+     "ci_lo": 0.009491165715903582,
      "explains": true,
-     "gain": 0.017799067985850736,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": 0.01827107495193725,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "2": {
     "fwd_range": {
-     "ci_hi": 0.11531877279355007,
-     "ci_lo": -0.05070813597545887,
+     "ci_hi": 0.1123127770462563,
+     "ci_lo": -0.05022218170400272,
      "explains": false,
-     "gain": 0.013542033214249849,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": 0.012323411028268394,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.025479495478366698,
-     "ci_lo": -0.009191676018408312,
+     "ci_hi": 0.026514205751202224,
+     "ci_lo": -0.008684619003462402,
      "explains": false,
-     "gain": 0.006924162914109133,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": 0.007495345263256792,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "3": {
     "fwd_range": {
-     "ci_hi": 0.12644892723635204,
-     "ci_lo": -0.005809085800600355,
+     "ci_hi": 0.12571956027479447,
+     "ci_lo": -0.016962732923886836,
      "explains": false,
-     "gain": 0.03535598243808258,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": 0.02985005430366916,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.02652818368262122,
-     "ci_lo": 0.0023491850418942972,
+     "ci_hi": 0.018747290965329677,
+     "ci_lo": 0.0020832891601550996,
      "explains": true,
-     "gain": 0.01778070198286008,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": 0.013002723686753592,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "4": {
     "fwd_range": {
-     "ci_hi": -0.3368539707595215,
-     "ci_lo": -2.1837923562999335,
+     "ci_hi": -0.3369297416232342,
+     "ci_lo": -2.1928823484239146,
      "explains": false,
-     "gain": -1.1784535132354845,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -1.1833166388834258,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": -0.15998632369603882,
-     "ci_lo": -0.5147183248114382,
+     "ci_hi": -0.18589331598033865,
+     "ci_lo": -0.5977823088701775,
      "explains": false,
-     "gain": -0.3515381416525125,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": -0.40751723143873253,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
@@ -430,76 +446,76 @@
   "window_A_from_2026-11-18T10:00Z": {
    "fwd_range": {
     "all_groups": {
-     "ci_hi": 0.020671995333677643,
-     "ci_lo": -0.05217403061704581,
+     "ci_hi": 0.01998072337551369,
+     "ci_lo": -0.052551181489666976,
      "explains": false,
-     "gain": -0.03380654557249585,
-     "price_only_r2_vs_train_mean": 0.33750214550572954,
+     "gain": -0.03433481865103882,
+     "price_only_r2_vs_train_mean": 0.3374330450882751,
      "test_days": 8,
      "test_rows": 2970
     },
     "binance_drop": {
-     "ci_hi": 0.009634166452659326,
-     "ci_lo": -0.03441689432896823,
+     "ci_hi": 0.009608622976812123,
+     "ci_lo": -0.034561546060582184,
      "explains": false,
-     "gain": -0.008025278939006952,
-     "price_only_r2_vs_train_mean": 0.33787245559127466,
+     "gain": -0.00811010770538978,
+     "price_only_r2_vs_train_mean": 0.3374206165653687,
      "test_days": 8,
      "test_rows": 2990
     },
     "binance_funding": {
-     "ci_hi": 0.03271831264170838,
-     "ci_lo": -0.04477828349647668,
+     "ci_hi": 0.03258899525493595,
+     "ci_lo": -0.04517974371918444,
      "explains": false,
-     "gain": -0.024347828557739648,
-     "price_only_r2_vs_train_mean": 0.33787245559127466,
+     "gain": -0.024693094969052476,
+     "price_only_r2_vs_train_mean": 0.3374206165653687,
      "test_days": 8,
      "test_rows": 2990
     },
     "binance_open_interest": {
-     "ci_hi": 0.00816148638343617,
-     "ci_lo": -0.015069303148709672,
+     "ci_hi": 0.008464025028266597,
+     "ci_lo": -0.015563639931969265,
      "explains": false,
-     "gain": -0.001262913656870479,
-     "price_only_r2_vs_train_mean": 0.33750214550572954,
+     "gain": -0.0012930728300808436,
+     "price_only_r2_vs_train_mean": 0.3374330450882751,
      "test_days": 8,
      "test_rows": 2970
     }
    },
    "fwd_ret": {
     "all_groups": {
-     "ci_hi": 0.015798117924423698,
-     "ci_lo": -0.01855688189712266,
+     "ci_hi": 0.01583743021536799,
+     "ci_lo": -0.018617800415259927,
      "explains": false,
-     "gain": -0.002623123805658212,
-     "price_only_r2_vs_train_mean": -0.00710792364171664,
+     "gain": -0.0027261988768654266,
+     "price_only_r2_vs_train_mean": -0.007063608074034944,
      "test_days": 8,
      "test_rows": 2970
     },
     "binance_drop": {
-     "ci_hi": 0.009241116411210412,
-     "ci_lo": -0.01600048972648655,
+     "ci_hi": 0.008702388656213625,
+     "ci_lo": -0.0153968991220011,
      "explains": false,
-     "gain": -0.006150361555961714,
-     "price_only_r2_vs_train_mean": -0.007340356951803129,
+     "gain": -0.005960268050672735,
+     "price_only_r2_vs_train_mean": -0.007253529728151964,
      "test_days": 8,
      "test_rows": 2990
     },
     "binance_funding": {
-     "ci_hi": 0.0061272588689426,
-     "ci_lo": -0.00240304739021126,
+     "ci_hi": 0.0058458944966043565,
+     "ci_lo": -0.0022923298600995455,
      "explains": false,
-     "gain": 0.0012483690506137624,
-     "price_only_r2_vs_train_mean": -0.007340356951803129,
+     "gain": 0.001189598225348254,
+     "price_only_r2_vs_train_mean": -0.007253529728151964,
      "test_days": 8,
      "test_rows": 2990
     },
     "binance_open_interest": {
-     "ci_hi": 0.006050332895301016,
-     "ci_lo": -0.0033363965814753147,
+     "ci_hi": 0.006145335648715555,
+     "ci_lo": -0.0035144351519205805,
      "explains": false,
-     "gain": 0.001370235598566416,
-     "price_only_r2_vs_train_mean": -0.00710792364171664,
+     "gain": 0.001339996234804075,
+     "price_only_r2_vs_train_mean": -0.007063608074034944,
      "test_days": 8,
      "test_rows": 2970
     }
@@ -509,94 +525,94 @@
   "window_B_from_2026-11-30T02:00Z": {
    "fwd_range": {
     "all_groups": {
-     "ci_hi": -0.05209877393907414,
-     "ci_lo": -0.45254127882920536,
+     "ci_hi": -0.051509106604065824,
+     "ci_lo": -0.4498035970749794,
      "explains": false,
-     "gain": -0.16470963600499866,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.16313433046269177,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "binance_drop": {
-     "ci_hi": 0.038816927965146686,
-     "ci_lo": -0.019691279894631597,
+     "ci_hi": 0.03943156565275563,
+     "ci_lo": -0.02046850828479352,
      "explains": false,
-     "gain": 0.007270559648009045,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": 0.007168191911296806,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "binance_funding": {
-     "ci_hi": -0.049060907221351924,
-     "ci_lo": -0.33404131656270275,
+     "ci_hi": -0.04841051536802454,
+     "ci_lo": -0.3325432123397385,
      "explains": false,
-     "gain": -0.14006935785322527,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.13843592189417353,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "binance_open_interest": {
-     "ci_hi": 0.002126955277488074,
-     "ci_lo": -0.007716820067847463,
+     "ci_hi": 0.0021066032013009606,
+     "ci_lo": -0.0077586032606167254,
      "explains": false,
-     "gain": -0.0023397895845931327,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.0023382571760051096,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "upbit_notices": {
-     "ci_hi": 0.029572303633399466,
-     "ci_lo": -0.08165692102959721,
+     "ci_hi": 0.02922202376970917,
+     "ci_lo": -0.08071157195529399,
      "explains": false,
-     "gain": -0.0082692799104227,
-     "price_only_r2_vs_train_mean": 0.005214700083777668,
+     "gain": -0.008448748680265128,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     }
    },
    "fwd_ret": {
     "all_groups": {
-     "ci_hi": 0.0012282169040594981,
-     "ci_lo": -0.025370519944742487,
+     "ci_hi": 0.0010602341589793784,
+     "ci_lo": -0.022153818272525605,
      "explains": false,
-     "gain": -0.005415172553241421,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": -0.004738046907562854,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     },
     "binance_drop": {
-     "ci_hi": 0.005520369062451569,
-     "ci_lo": -0.004984559737362559,
+     "ci_hi": 0.005129477525380621,
+     "ci_lo": -0.005027240122291721,
      "explains": false,
-     "gain": 0.0004914345418703947,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": 0.0001615799194419898,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     },
     "binance_funding": {
-     "ci_hi": 0.0032690358038127724,
-     "ci_lo": -0.010168300818956588,
+     "ci_hi": 0.005171597837853037,
+     "ci_lo": -0.009730485623934864,
      "explains": false,
-     "gain": -0.00670504497714175,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": -0.0057019269652458515,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     },
     "binance_open_interest": {
-     "ci_hi": 0.0022242435566286467,
-     "ci_lo": -0.017449932932962264,
+     "ci_hi": 0.0022809169498818616,
+     "ci_lo": -0.017276906828836314,
      "explains": false,
-     "gain": -0.005409926853856328,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": -0.0053013278614510995,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     },
     "upbit_notices": {
-     "ci_hi": 0.027925966644046785,
-     "ci_lo": 0.007854984968712949,
+     "ci_hi": 0.027193533255475247,
+     "ci_lo": 0.007665459297012678,
      "explains": true,
-     "gain": 0.018314890937682904,
-     "price_only_r2_vs_train_mean": 0.007379837341547013,
+     "gain": 0.01796504048301284,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
     }
@@ -630,9 +646,10 @@
      "span_count": 1
     },
     "late_ingested": {
+     "candles": 2814,
+     "elapsed_minutes": 2815,
      "lag_p50_s": 12.0,
      "lag_p95_s": 56559.40000000003,
-     "minutes": 2815,
      "spans": {
       "by_reason": {
        "late_backfill_ingested_after_gap": {
@@ -781,6 +798,7 @@
       "span_count": 15
      }
     },
+    "missing_elapsed_minutes": 13857,
     "missing_vs_rest": 13857,
     "present": 19557,
     "present_not_in_rest": 0
@@ -788,8 +806,32 @@
    "no_trade_minutes": 6,
    "recording": {
     "daily_boundary": {
-     "days_with_restart": 31,
-     "gap_to_reconnect_minutes_p50": 3.0
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
     },
     "dup_trades": 33,
     "episode_count": 118,
@@ -1001,16 +1043,16 @@
     "kinds": {
      "connected": 124,
      "gap": 3566,
-     "heartbeat": 62072,
-     "orderbook": 16280296,
-     "trade": 5343365
+     "heartbeat": 62109,
+     "orderbook": 16289436,
+     "trade": 5344804
     },
     "orderbook": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1952,
-       "rest_trade_minutes": 1951,
-       "spans": 22
+       "minutes": 1948,
+       "rest_trade_minutes": 1947,
+       "spans": 23
       },
       "not_collected": {
        "minutes": 367,
@@ -1018,9 +1060,9 @@
        "spans": 1
       },
       "unexplained_no_gap_record": {
-       "minutes": 1,
-       "rest_trade_minutes": 1,
-       "spans": 1
+       "minutes": 5,
+       "rest_trade_minutes": 5,
+       "spans": 4
       }
      },
      "largest": [
@@ -1053,21 +1095,12 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 9,
+       "minutes": 7,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "8.74146320",
-       "span": "2026-12-09T00:00Z..2026-12-09T00:08Z (KST 12-09 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "167.85600512",
-       "span": "2026-12-05T00:01Z..2026-12-05T00:08Z (KST 12-05 09:01)"
+       "rest_trade_minutes": 7,
+       "rest_volume": "146.70444625",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
       },
       {
        "detail": "ping/pong timeout",
@@ -1075,8 +1108,8 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "43.45592402",
-       "span": "2026-12-07T00:01Z..2026-12-07T00:07Z (KST 12-07 09:01)"
+       "rest_volume": "6.26390918",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -1093,17 +1126,17 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 6,
-       "rest_volume": "9.19934098",
-       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+       "rest_volume": "38.23537476",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
       },
       {
-       "detail": "DNS lookup failure; ping/pong timeout",
-       "minutes": 5,
+       "detail": "ping/pong timeout",
+       "minutes": 6,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 5,
-       "rest_volume": "0.84513910",
-       "span": "2026-11-29T00:00Z..2026-11-29T00:04Z (KST 11-29 09:00)"
+       "rest_trade_minutes": 6,
+       "rest_volume": "9.19934098",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
       },
       {
        "detail": "other",
@@ -1113,6 +1146,15 @@
        "rest_trade_minutes": 4,
        "rest_volume": "3.91876297",
        "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "0.69106614",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -1158,6 +1200,15 @@
        "rest_trade_minutes": 2,
        "rest_volume": "2.37987123",
        "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2.47755402",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
       },
       {
        "detail": "ping/pong timeout",
@@ -1232,6 +1283,15 @@
        "span": "2026-11-27T00:01Z..2026-11-27T00:01Z (KST 11-27 09:01)"
       },
       {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.15407296",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
        "detail": "ping/pong timeout",
        "minutes": 1,
        "reason": "feed_gap_reader_restart",
@@ -1239,9 +1299,27 @@
        "rest_trade_minutes": 1,
        "rest_volume": "1.46926973",
        "span": "2026-11-30T00:01Z..2026-11-30T00:01Z (KST 11-30 09:01)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "21.15155887",
+       "span": "2026-12-05T00:01Z..2026-12-05T00:01Z (KST 12-05 09:01)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "5.22054926",
+       "span": "2026-12-07T00:01Z..2026-12-07T00:01Z (KST 12-07 09:01)"
       }
      ],
-     "span_count": 24
+     "span_count": 28
     },
     "rest_volume_share_in_missing_trade_minutes": 0.02435065813994691,
     "started": "2026-11-16T06:07Z",
@@ -1251,14 +1329,19 @@
     "trades": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1966,
-       "rest_trade_minutes": 1965,
-       "spans": 25
+       "minutes": 1957,
+       "rest_trade_minutes": 1956,
+       "spans": 26
       },
       "not_collected": {
        "minutes": 367,
        "rest_trade_minutes": 367,
        "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
       }
      },
      "largest": [
@@ -1282,48 +1365,30 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 11,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 1,
-       "rest_trade_minutes": 11,
-       "rest_volume": "56.20343214",
-       "span": "2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 1,
-       "rest_trade_minutes": 9,
-       "rest_volume": "186.97392439",
-       "span": "2026-12-05T00:00Z..2026-12-05T00:08Z (KST 12-05 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
+       "minutes": 10,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "8.74146320",
-       "span": "2026-12-09T00:00Z..2026-12-09T00:08Z (KST 12-09 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 1,
-       "rest_trade_minutes": 8,
-       "rest_volume": "46.00953382",
-       "span": "2026-12-07T00:00Z..2026-12-07T00:07Z (KST 12-07 09:00)"
+       "rest_trade_minutes": 10,
+       "rest_volume": "51.36996804",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
       },
       {
        "detail": "ping/pong timeout",
        "minutes": 7,
        "reason": "feed_gap_reader_restart",
-       "records_present": 1,
+       "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "10.56852483",
-       "span": "2026-12-08T00:00Z..2026-12-08T00:06Z (KST 12-08 09:00)"
+       "rest_volume": "146.70444625",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "6.26390918",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -1335,13 +1400,22 @@
        "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
       },
       {
-       "detail": "DNS lookup failure; ping/pong timeout",
-       "minutes": 5,
+       "detail": "ping/pong timeout",
+       "minutes": 6,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 5,
-       "rest_volume": "0.84513910",
-       "span": "2026-11-29T00:00Z..2026-11-29T00:04Z (KST 11-29 09:00)"
+       "rest_trade_minutes": 6,
+       "rest_volume": "38.23537476",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "9.19934098",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
       },
       {
        "detail": "other",
@@ -1353,13 +1427,13 @@
        "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
       },
       {
-       "detail": "ping/pong timeout",
+       "detail": "DNS lookup failure; ping/pong timeout",
        "minutes": 4,
        "reason": "feed_gap_reader_restart",
-       "records_present": 1,
+       "records_present": 0,
        "rest_trade_minutes": 4,
-       "rest_volume": "4.58013884",
-       "span": "2026-12-01T00:00Z..2026-12-01T00:03Z (KST 12-01 09:00)"
+       "rest_volume": "0.69106614",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -1369,6 +1443,15 @@
        "rest_trade_minutes": 4,
        "rest_volume": "22.13544818",
        "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "2.54867467",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -1434,6 +1517,33 @@
        "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
       },
       {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "40.26947814",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "7.77415906",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2.47755402",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
        "detail": "ping/pong timeout",
        "minutes": 1,
        "reason": "feed_gap_reader_restart",
@@ -1495,9 +1605,45 @@
        "rest_trade_minutes": 1,
        "rest_volume": "1.01523098",
        "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.15407296",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "2.03146417",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "4.83346410",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.36918385",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
       }
      ],
-     "span_count": 26
+     "span_count": 33
     }
    },
    "rest_trade_minutes": 33414,
@@ -1528,9 +1674,10 @@
      "span_count": 1
     },
     "late_ingested": {
+     "candles": 2812,
+     "elapsed_minutes": 2815,
      "lag_p50_s": 13.0,
      "lag_p95_s": 56637.5,
-     "minutes": 2815,
      "spans": {
       "by_reason": {
        "late_backfill_ingested_after_gap": {
@@ -1679,15 +1826,40 @@
       "span_count": 15
      }
     },
-    "missing_vs_rest": 13857,
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 13841,
     "present": 19511,
     "present_not_in_rest": 0
    },
    "no_trade_minutes": 68,
    "recording": {
     "daily_boundary": {
-     "days_with_restart": 31,
-     "gap_to_reconnect_minutes_p50": 3.0
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
     },
     "dup_trades": 41,
     "episode_count": 118,
@@ -1899,16 +2071,16 @@
     "kinds": {
      "connected": 124,
      "gap": 3566,
-     "heartbeat": 62072,
-     "orderbook": 13704502,
-     "trade": 1893806
+     "heartbeat": 62109,
+     "orderbook": 13712073,
+     "trade": 1894214
     },
     "orderbook": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1955,
-       "rest_trade_minutes": 1953,
-       "spans": 20
+       "minutes": 1947,
+       "rest_trade_minutes": 1945,
+       "spans": 21
       },
       "not_collected": {
        "minutes": 367,
@@ -1916,9 +2088,9 @@
        "spans": 1
       },
       "unexplained_no_gap_record": {
-       "minutes": 1,
-       "rest_trade_minutes": 1,
-       "spans": 1
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 7
       }
      },
      "largest": [
@@ -1942,39 +2114,12 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 11,
+       "minutes": 10,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 11,
-       "rest_volume": "255.86432754",
-       "span": "2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "2334.38966368",
-       "span": "2026-12-05T00:00Z..2026-12-05T00:08Z (KST 12-05 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "356.83014766",
-       "span": "2026-12-07T00:00Z..2026-12-07T00:07Z (KST 12-07 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "99.59669218",
-       "span": "2026-12-09T00:01Z..2026-12-09T00:08Z (KST 12-09 09:01)"
+       "rest_trade_minutes": 10,
+       "rest_volume": "249.07734651",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -1982,8 +2127,17 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "141.74372413",
-       "span": "2026-12-08T00:00Z..2026-12-08T00:06Z (KST 12-08 09:00)"
+       "rest_volume": "1848.96142051",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "82.88959510",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -1995,13 +2149,22 @@
        "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
       },
       {
-       "detail": "DNS lookup failure; ping/pong timeout",
-       "minutes": 5,
+       "detail": "ping/pong timeout",
+       "minutes": 6,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 5,
-       "rest_volume": "34.38174498",
-       "span": "2026-11-29T00:00Z..2026-11-29T00:04Z (KST 11-29 09:00)"
+       "rest_trade_minutes": 6,
+       "rest_volume": "295.40933926",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "93.03400558",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
       },
       {
        "detail": "other",
@@ -2013,13 +2176,22 @@
        "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
       },
       {
-       "detail": "ping/pong timeout",
+       "detail": "DNS lookup failure; ping/pong timeout",
        "minutes": 4,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 4,
-       "rest_volume": "88.99851546",
-       "span": "2026-12-01T00:00Z..2026-12-01T00:03Z (KST 12-01 09:00)"
+       "rest_volume": "18.91639610",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "56.62128020",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -2085,6 +2257,24 @@
        "span": "2026-12-02T00:01Z..2026-12-02T00:02Z (KST 12-02 09:01)"
       },
       {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "485.42824317",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "61.42080840",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
        "detail": "ping/pong timeout",
        "minutes": 1,
        "reason": "feed_gap_reader_restart",
@@ -2119,9 +2309,54 @@
        "rest_trade_minutes": 1,
        "rest_volume": "32.19896709",
        "span": "2026-11-21T00:01Z..2026-11-21T00:01Z (KST 11-21 09:01)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "15.46534888",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "32.37723526",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "6.78698103",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "48.70971855",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "16.70709708",
+       "span": "2026-12-09T00:01Z..2026-12-09T00:01Z (KST 12-09 09:01)"
       }
      ],
-     "span_count": 22
+     "span_count": 29
     },
     "rest_volume_share_in_missing_trade_minutes": 0.039635845586454194,
     "started": "2026-11-16T06:07Z",
@@ -2131,14 +2366,19 @@
     "trades": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1965,
-       "rest_trade_minutes": 1963,
-       "spans": 25
+       "minutes": 1956,
+       "rest_trade_minutes": 1954,
+       "spans": 26
       },
       "not_collected": {
        "minutes": 367,
        "rest_trade_minutes": 367,
        "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
       }
      },
      "largest": [
@@ -2162,39 +2402,12 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 11,
+       "minutes": 10,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 11,
-       "rest_volume": "255.86432754",
-       "span": "2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "2334.38966368",
-       "span": "2026-12-05T00:00Z..2026-12-05T00:08Z (KST 12-05 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 1,
-       "rest_trade_minutes": 9,
-       "rest_volume": "107.57738603",
-       "span": "2026-12-09T00:00Z..2026-12-09T00:08Z (KST 12-09 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "356.83014766",
-       "span": "2026-12-07T00:00Z..2026-12-07T00:07Z (KST 12-07 09:00)"
+       "rest_trade_minutes": 10,
+       "rest_volume": "249.07734651",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -2202,8 +2415,17 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "141.74372413",
-       "span": "2026-12-08T00:00Z..2026-12-08T00:06Z (KST 12-08 09:00)"
+       "rest_volume": "1848.96142051",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "82.88959510",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -2215,22 +2437,31 @@
        "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
       },
       {
-       "detail": "DNS lookup failure; ping/pong timeout",
-       "minutes": 5,
+       "detail": "ping/pong timeout",
+       "minutes": 6,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 5,
-       "rest_volume": "34.38174498",
-       "span": "2026-11-29T00:00Z..2026-11-29T00:04Z (KST 11-29 09:00)"
+       "rest_trade_minutes": 6,
+       "rest_volume": "295.40933926",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
       },
       {
        "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "93.03400558",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
        "minutes": 4,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 4,
-       "rest_volume": "88.99851546",
-       "span": "2026-12-01T00:00Z..2026-12-01T00:03Z (KST 12-01 09:00)"
+       "rest_volume": "18.91639610",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -2249,6 +2480,15 @@
        "rest_trade_minutes": 3,
        "rest_volume": "28.30293946",
        "span": "2026-11-16T06:11Z..2026-11-16T06:13Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "56.62128020",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -2314,6 +2554,33 @@
        "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
       },
       {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "485.42824317",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "61.42080840",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "24.68779093",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
        "detail": "ping/pong timeout",
        "minutes": 1,
        "reason": "feed_gap_reader_restart",
@@ -2375,9 +2642,45 @@
        "rest_trade_minutes": 1,
        "rest_volume": "9.84750187",
        "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "15.46534888",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "32.37723526",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "6.78698103",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "48.70971855",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
       }
      ],
-     "span_count": 26
+     "span_count": 33
     }
    },
    "rest_trade_minutes": 33352,
@@ -2408,9 +2711,10 @@
      "span_count": 1
     },
     "late_ingested": {
+     "candles": 1916,
+     "elapsed_minutes": 2806,
      "lag_p50_s": 14.0,
      "lag_p95_s": 58774.7,
-     "minutes": 2806,
      "spans": {
       "by_reason": {
        "late_backfill_ingested_after_gap": {
@@ -2532,7 +2836,8 @@
       "span_count": 12
      }
     },
-    "missing_vs_rest": 13857,
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 8947,
     "present": 14043,
     "present_not_in_rest": 0
    },
@@ -2610,9 +2915,10 @@
      "span_count": 1
     },
     "late_ingested": {
+     "candles": 2774,
+     "elapsed_minutes": 2816,
      "lag_p50_s": 15.0,
      "lag_p95_s": 56819.19999999994,
-     "minutes": 2816,
      "spans": {
       "by_reason": {
        "late_backfill_ingested_after_gap": {
@@ -2770,15 +3076,40 @@
       "span_count": 16
      }
     },
-    "missing_vs_rest": 13857,
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 13708,
     "present": 19299,
     "present_not_in_rest": 0
    },
    "no_trade_minutes": 413,
    "recording": {
     "daily_boundary": {
-     "days_with_restart": 31,
-     "gap_to_reconnect_minutes_p50": 3.0
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
     },
     "dup_trades": 46,
     "episode_count": 118,
@@ -2990,15 +3321,15 @@
     "kinds": {
      "connected": 124,
      "gap": 3566,
-     "heartbeat": 62072,
-     "orderbook": 7680609,
-     "trade": 947316
+     "heartbeat": 62109,
+     "orderbook": 7683725,
+     "trade": 947590
     },
     "orderbook": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1958,
-       "rest_trade_minutes": 1920,
+       "minutes": 1949,
+       "rest_trade_minutes": 1911,
        "spans": 21
       },
       "not_collected": {
@@ -3007,9 +3338,9 @@
        "spans": 1
       },
       "unexplained_no_gap_record": {
-       "minutes": 1,
-       "rest_trade_minutes": 1,
-       "spans": 1
+       "minutes": 10,
+       "rest_trade_minutes": 10,
+       "spans": 7
       }
      },
      "largest": [
@@ -3033,39 +3364,12 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 11,
+       "minutes": 10,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 11,
-       "rest_volume": "3100.20276275",
-       "span": "2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "34856.31417163",
-       "span": "2026-12-05T00:00Z..2026-12-05T00:08Z (KST 12-05 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "1649.45439342",
-       "span": "2026-12-09T00:00Z..2026-12-09T00:08Z (KST 12-09 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "3043.60690662",
-       "span": "2026-12-07T00:00Z..2026-12-07T00:07Z (KST 12-07 09:00)"
+       "rest_trade_minutes": 10,
+       "rest_volume": "2803.16845937",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -3073,8 +3377,17 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "4294.90752145",
-       "span": "2026-12-08T00:00Z..2026-12-08T00:06Z (KST 12-08 09:00)"
+       "rest_volume": "29119.37321448",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "1495.25052060",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -3084,6 +3397,24 @@
        "rest_trade_minutes": 6,
        "rest_volume": "163.12071113",
        "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "1907.52982599",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "2199.10020916",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
       },
       {
        "detail": "other",
@@ -3109,17 +3440,17 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 4,
-       "rest_volume": "1670.99064013",
-       "span": "2026-12-01T00:00Z..2026-12-01T00:03Z (KST 12-01 09:00)"
+       "rest_volume": "3081.79681249",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 4,
+       "minutes": 3,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 4,
-       "rest_volume": "3081.79681249",
-       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+       "rest_trade_minutes": 3,
+       "rest_volume": "1152.71175152",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -3185,6 +3516,33 @@
        "span": "2026-12-03T00:01Z..2026-12-03T00:02Z (KST 12-03 09:01)"
       },
       {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "5736.94095715",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "1136.07708063",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "154.20387282",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
        "detail": "ping/pong timeout",
        "minutes": 1,
        "reason": "feed_gap_reader_restart",
@@ -3219,9 +3577,36 @@
        "rest_trade_minutes": 1,
        "rest_volume": "71.49302998",
        "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "518.27888861",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "297.03430338",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "2095.80731229",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
       }
      ],
-     "span_count": 23
+     "span_count": 29
     },
     "rest_volume_share_in_missing_trade_minutes": 0.03646108790412749,
     "started": "2026-11-16T06:07Z",
@@ -3231,14 +3616,19 @@
     "trades": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1964,
-       "rest_trade_minutes": 1926,
-       "spans": 25
+       "minutes": 1955,
+       "rest_trade_minutes": 1917,
+       "spans": 26
       },
       "not_collected": {
        "minutes": 367,
        "rest_trade_minutes": 367,
        "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
       }
      },
      "largest": [
@@ -3262,39 +3652,12 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 11,
+       "minutes": 10,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 11,
-       "rest_volume": "3100.20276275",
-       "span": "2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "34856.31417163",
-       "span": "2026-12-05T00:00Z..2026-12-05T00:08Z (KST 12-05 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "1649.45439342",
-       "span": "2026-12-09T00:00Z..2026-12-09T00:08Z (KST 12-09 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "3043.60690662",
-       "span": "2026-12-07T00:00Z..2026-12-07T00:07Z (KST 12-07 09:00)"
+       "rest_trade_minutes": 10,
+       "rest_volume": "2803.16845937",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -3302,17 +3665,35 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "4294.90752145",
-       "span": "2026-12-08T00:00Z..2026-12-08T00:06Z (KST 12-08 09:00)"
+       "rest_volume": "29119.37321448",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
       },
       {
-       "detail": "DNS lookup failure; ping/pong timeout",
-       "minutes": 5,
+       "detail": "ping/pong timeout",
+       "minutes": 7,
        "reason": "feed_gap_reader_restart",
-       "records_present": 1,
-       "rest_trade_minutes": 5,
-       "rest_volume": "286.63209383",
-       "span": "2026-11-29T00:00Z..2026-11-29T00:04Z (KST 11-29 09:00)"
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "1495.25052060",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "1907.52982599",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "2199.10020916",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -3324,13 +3705,13 @@
        "span": "2026-11-30T17:50Z..2026-11-30T17:54Z (KST 12-01 02:50)"
       },
       {
-       "detail": "ping/pong timeout",
+       "detail": "DNS lookup failure; ping/pong timeout",
        "minutes": 4,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 4,
-       "rest_volume": "1670.99064013",
-       "span": "2026-12-01T00:00Z..2026-12-01T00:03Z (KST 12-01 09:00)"
+       "rest_volume": "242.84013232",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -3349,6 +3730,15 @@
        "rest_trade_minutes": 3,
        "rest_volume": "823.65937535",
        "span": "2026-11-16T06:11Z..2026-11-16T06:13Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "1152.71175152",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -3414,6 +3804,33 @@
        "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
       },
       {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "5736.94095715",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "1136.07708063",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "154.20387282",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
        "detail": "ping/pong timeout",
        "minutes": 1,
        "reason": "feed_gap_reader_restart",
@@ -3475,9 +3892,45 @@
        "rest_trade_minutes": 1,
        "rest_volume": "71.49302998",
        "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "43.79196151",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "518.27888861",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "297.03430338",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "2095.80731229",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
       }
      ],
-     "span_count": 26
+     "span_count": 33
     }
    },
    "rest_trade_minutes": 33007,
@@ -3508,9 +3961,10 @@
      "span_count": 1
     },
     "late_ingested": {
+     "candles": 2817,
+     "elapsed_minutes": 2817,
      "lag_p50_s": 16.0,
      "lag_p95_s": 56585.09999999994,
-     "minutes": 2817,
      "spans": {
       "by_reason": {
        "late_backfill_ingested_after_gap": {
@@ -3677,15 +4131,40 @@
       "span_count": 17
      }
     },
-    "missing_vs_rest": 13857,
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 13856,
     "present": 19559,
     "present_not_in_rest": 0
    },
    "no_trade_minutes": 5,
    "recording": {
     "daily_boundary": {
-     "days_with_restart": 31,
-     "gap_to_reconnect_minutes_p50": 3.0
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
     },
     "dup_trades": 28,
     "episode_count": 118,
@@ -3897,16 +4376,16 @@
     "kinds": {
      "connected": 124,
      "gap": 3566,
-     "heartbeat": 62072,
-     "orderbook": 10343818,
-     "trade": 2688579
+     "heartbeat": 62109,
+     "orderbook": 10348190,
+     "trade": 2689130
     },
     "orderbook": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1963,
-       "rest_trade_minutes": 1963,
-       "spans": 24
+       "minutes": 1954,
+       "rest_trade_minutes": 1954,
+       "spans": 25
       },
       "not_collected": {
        "minutes": 367,
@@ -3914,9 +4393,9 @@
        "spans": 1
       },
       "unexplained_no_gap_record": {
-       "minutes": 1,
-       "rest_trade_minutes": 1,
-       "spans": 1
+       "minutes": 10,
+       "rest_trade_minutes": 10,
+       "spans": 7
       }
      },
      "largest": [
@@ -3940,39 +4419,12 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 11,
+       "minutes": 10,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 11,
-       "rest_volume": "1646067.74775079",
-       "span": "2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "8740416.84879158",
-       "span": "2026-12-05T00:00Z..2026-12-05T00:08Z (KST 12-05 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "507121.51817669",
-       "span": "2026-12-09T00:00Z..2026-12-09T00:08Z (KST 12-09 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "853462.74491177",
-       "span": "2026-12-07T00:00Z..2026-12-07T00:07Z (KST 12-07 09:00)"
+       "rest_trade_minutes": 10,
+       "rest_volume": "1357595.09152087",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -3980,8 +4432,17 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "399917.02282622",
-       "span": "2026-12-08T00:00Z..2026-12-08T00:06Z (KST 12-08 09:00)"
+       "rest_volume": "6594905.64259595",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "382733.04326009",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -3993,13 +4454,22 @@
        "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
       },
       {
-       "detail": "DNS lookup failure; ping/pong timeout",
-       "minutes": 5,
+       "detail": "ping/pong timeout",
+       "minutes": 6,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 5,
-       "rest_volume": "118139.68600278",
-       "span": "2026-11-29T00:00Z..2026-11-29T00:04Z (KST 11-29 09:00)"
+       "rest_trade_minutes": 6,
+       "rest_volume": "626367.32821501",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "287180.69049038",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
       },
       {
        "detail": "other",
@@ -4011,13 +4481,13 @@
        "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
       },
       {
-       "detail": "ping/pong timeout",
+       "detail": "DNS lookup failure; ping/pong timeout",
        "minutes": 4,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 4,
-       "rest_volume": "285637.20503792",
-       "span": "2026-12-01T00:00Z..2026-12-01T00:03Z (KST 12-01 09:00)"
+       "rest_volume": "110947.44706349",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -4027,6 +4497,15 @@
        "rest_trade_minutes": 4,
        "rest_volume": "1799831.47758832",
        "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "223962.38320570",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -4090,6 +4569,33 @@
        "rest_trade_minutes": 2,
        "rest_volume": "131512.72467019",
        "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2145511.20619563",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "227095.41669676",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "124388.47491660",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
       },
       {
        "detail": "ping/pong timeout",
@@ -4153,9 +4659,45 @@
        "rest_trade_minutes": 1,
        "rest_volume": "26415.23760536",
        "span": "2026-11-28T08:08Z..2026-11-28T08:08Z (KST 11-28 17:08)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "7192.23893929",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "61674.82183222",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "288472.65622992",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "112736.33233584",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
       }
      ],
-     "span_count": 26
+     "span_count": 33
     },
     "rest_volume_share_in_missing_trade_minutes": 0.04495765547988241,
     "started": "2026-11-16T06:07Z",
@@ -4165,14 +4707,19 @@
     "trades": {
      "by_reason": {
       "feed_gap_reader_restart": {
-       "minutes": 1966,
-       "rest_trade_minutes": 1966,
-       "spans": 25
+       "minutes": 1957,
+       "rest_trade_minutes": 1957,
+       "spans": 26
       },
       "not_collected": {
        "minutes": 367,
        "rest_trade_minutes": 367,
        "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
       }
      },
      "largest": [
@@ -4196,39 +4743,12 @@
       },
       {
        "detail": "ping/pong timeout",
-       "minutes": 11,
+       "minutes": 10,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 11,
-       "rest_volume": "1646067.74775079",
-       "span": "2026-12-04T00:00Z..2026-12-04T00:10Z (KST 12-04 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "8740416.84879158",
-       "span": "2026-12-05T00:00Z..2026-12-05T00:08Z (KST 12-05 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 9,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 9,
-       "rest_volume": "507121.51817669",
-       "span": "2026-12-09T00:00Z..2026-12-09T00:08Z (KST 12-09 09:00)"
-      },
-      {
-       "detail": "ping/pong timeout",
-       "minutes": 8,
-       "reason": "feed_gap_reader_restart",
-       "records_present": 0,
-       "rest_trade_minutes": 8,
-       "rest_volume": "853462.74491177",
-       "span": "2026-12-07T00:00Z..2026-12-07T00:07Z (KST 12-07 09:00)"
+       "rest_trade_minutes": 10,
+       "rest_volume": "1357595.09152087",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -4236,8 +4756,17 @@
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 7,
-       "rest_volume": "399917.02282622",
-       "span": "2026-12-08T00:00Z..2026-12-08T00:06Z (KST 12-08 09:00)"
+       "rest_volume": "6594905.64259595",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "382733.04326009",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
       },
       {
        "detail": "DNS lookup failure; ping/pong timeout",
@@ -4249,13 +4778,22 @@
        "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
       },
       {
-       "detail": "DNS lookup failure; ping/pong timeout",
-       "minutes": 5,
+       "detail": "ping/pong timeout",
+       "minutes": 6,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
-       "rest_trade_minutes": 5,
-       "rest_volume": "118139.68600278",
-       "span": "2026-11-29T00:00Z..2026-11-29T00:04Z (KST 11-29 09:00)"
+       "rest_trade_minutes": 6,
+       "rest_volume": "626367.32821501",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "287180.69049038",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
       },
       {
        "detail": "other",
@@ -4267,13 +4805,13 @@
        "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
       },
       {
-       "detail": "ping/pong timeout",
+       "detail": "DNS lookup failure; ping/pong timeout",
        "minutes": 4,
        "reason": "feed_gap_reader_restart",
        "records_present": 0,
        "rest_trade_minutes": 4,
-       "rest_volume": "285637.20503792",
-       "span": "2026-12-01T00:00Z..2026-12-01T00:03Z (KST 12-01 09:00)"
+       "rest_volume": "110947.44706349",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -4283,6 +4821,15 @@
        "rest_trade_minutes": 4,
        "rest_volume": "1799831.47758832",
        "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "223962.38320570",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
       },
       {
        "detail": "ping/pong timeout",
@@ -4348,6 +4895,33 @@
        "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
       },
       {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2145511.20619563",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "227095.41669676",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "124388.47491660",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
        "detail": "ping/pong timeout",
        "minutes": 1,
        "reason": "feed_gap_reader_restart",
@@ -4409,9 +4983,45 @@
        "rest_trade_minutes": 1,
        "rest_volume": "57590.55010140",
        "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "7192.23893929",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "61674.82183222",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "288472.65622992",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "112736.33233584",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
       }
      ],
-     "span_count": 26
+     "span_count": 33
     }
    },
    "rest_trade_minutes": 33415,
@@ -4458,7 +5068,7 @@
   "pub/XRPUSDT.oi15m.json": "9c0a5e2362c94323a8c400f16d539a75f6120719845ed3b349a686b9d83e1ab4",
   "pub/XRPUSDT.oi1h.json": "a9db2c618f5258175b2f2d931071eca778310f1740dd4c053c2e350f45deb36b",
   "pub/manifest.json": "da8116379076cd3b8cf958065d0a648f7bd38fe0e2eb2c03cf82841e18f0a834",
-  "raw/(96 files)": "c7f9af728831ede3beb48b7e1e7a4ad4d9915a92e952b301d7c07a492f53ada9"
+  "raw/(96 files)": "f9ce86cf59cfbec22501835897da5d37b086b31db8943ea6f76d593b84b49e69"
  },
  "quantus": {
   "asof_bar": "2026-12-08",
@@ -4492,12 +5102,10 @@
   },
   "low_minute_check": {
    "daily_low": "56950000.00000000",
-   "recording_trade_low_in_those_minutes": [
-    56950000.0
-   ],
    "rest_1m_minutes_with_that_low": [
     "2026-12-05T13:10Z"
-   ]
+   ],
+   "source": "public Upbit REST day and 1m bars only (the recorder is not read: 12-05 is inside the hk 6024 sealed window)"
   },
   "matching_bar_lookbacks": {
    "1m": [

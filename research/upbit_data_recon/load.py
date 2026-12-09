@@ -19,13 +19,17 @@ WINDOW_START = int(datetime(2026, 11, 16, tzinfo=UTC).timestamp()) // 60
 CUTOFF = int(datetime(2026, 12, 9, 5, 0, tzinfo=UTC).timestamp()) // 60  # exclusive
 
 
+def parse_utc(text: str) -> datetime:
+    """Aware UTC datetime. A string with an offset is converted; a string without one
+    is read as UTC (the AT exports are written with ``at time zone 'UTC'``)."""
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def _epoch_minute(iso: str) -> int:
-    return (
-        int(
-            datetime.fromisoformat(iso[:26].rstrip("Z")).replace(tzinfo=UTC).timestamp()
-        )
-        // 60
-    )
+    return int(parse_utc(iso[:26].rstrip("Z")).timestamp()) // 60
 
 
 def load_rest(pub: Path, market: str, unit: str) -> dict[int, Candle]:
@@ -62,9 +66,7 @@ def load_at_1m(path: Path) -> dict[str, At1m]:
                 Decimal(c),
                 Decimal(vol),
             )
-            slot.ingest_lag[m] = datetime.fromisoformat(ing).replace(
-                tzinfo=UTC
-            ).timestamp() - (m * 60 + 60)
+            slot.ingest_lag[m] = parse_utc(ing).timestamp() - (m * 60 + 60)
     return out
 
 
@@ -142,6 +144,8 @@ def load_recording(raw_dir: Path, market: str) -> Recording:
             cur = rec.trades.get(m)
             if cur is None:
                 rec.trades[m] = [n, vol, o, h, lo, c]
+            elif cur[1] is None or vol is None:  # counts-only (sealed window) minute
+                rec.trades[m] = [cur[0] + n, None, None, None, None, None]
             else:  # a minute split over two day files: keep totals and extremes only
                 rec.trades[m] = [
                     cur[0] + n,

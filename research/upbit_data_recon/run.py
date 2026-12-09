@@ -33,6 +33,7 @@ from .load import (
     load_recording,
     load_rest,
     load_rest_days,
+    parse_utc,
     recording_candles,
 )
 
@@ -121,10 +122,12 @@ def gap_tables(data: Path) -> dict[str, Any]:
             "first_minute": R.minute_iso(started) if started else None,
             "present": len(a_min),
             "present_not_in_rest": len(a_min - rest.keys()),
-            "missing_vs_rest": sum(s.minutes for s in miss),
+            "missing_vs_rest": len(rest.keys() - a_min),  # REST candles AT lacks
+            "missing_elapsed_minutes": sum(s.minutes for s in miss),
             "gap_spans": _summarise(_spans_out(parts, rest)),
             "late_ingested": {
-                "minutes": sum(s.minutes for s in late),
+                "candles": len(late_set & rest.keys()),  # REST candles ingested late
+                "elapsed_minutes": sum(s.minutes for s in late),
                 "spans": _summarise(_spans_out(late_parts, rest), top=200),
                 "lag_p50_s": float(np.percentile([a.ingest_lag[m] for m in a_min], 50))
                 if a
@@ -166,7 +169,7 @@ def gap_tables(data: Path) -> dict[str, Any]:
                 ),
             }
         else:
-            stops = R.restarts(rec.events, CUTOFF)
+            stops = R.restarts(rec.events, CUTOFF, WINDOW_START)
             t_present = {m for m in rec.trades if m < CUTOFF}
             t_parts = [
                 p
@@ -230,12 +233,21 @@ def gap_tables(data: Path) -> dict[str, Any]:
 
 
 def _boundary_outage(stops: list[R.Restart]) -> dict[str, Any]:
-    """Restarts whose gap record falls in 00:00-00:05 UTC (= 09:00-09:05 KST, the daily bar roll)."""
-    hits = [r for r in stops if (r.start % 1440) < 5]
-    seconds = sorted(int(r.end - r.start) for r in hits)
+    """Short restart episodes starting 00:00-00:11 UTC (09:00-09:11 KST, the daily bar roll).
+
+    Retry records are merged into episodes first, so each UTC date counts once."""
+    hits = [
+        e
+        for e in R.episodes(stops)
+        if e.start % 1440 < 12 and e.end - e.start + 1 <= 30
+    ]
+    dates = sorted({R.minute_iso(e.start)[:10] for e in hits})
+    windows = sorted(e.end - e.start + 1 for e in hits)
     return {
-        "days_with_restart": len(hits),
-        "gap_to_reconnect_minutes_p50": float(np.median(seconds)) if seconds else None,
+        "dates_with_boundary_episode": len(dates),
+        "dates": dates,
+        "window_minutes_p50": float(np.median(windows)) if windows else None,
+        "window_minutes_max": max(windows) if windows else None,
     }
 
 
@@ -270,6 +282,12 @@ def agreement(data: Path) -> dict[str, Any]:
                 m for m, n in rec.ob_count.items() if n > 0
             }
             near = {m for m in any_bad if {m - 1, m, m + 1} & dark}
+            e["recording_price_compare_excludes"] = {
+                "sealed_window_counts_only_trade_minutes": sum(
+                    1 for v in rec.trades.values() if v[1] is None
+                ),
+                "compared_minutes": len(rec.trades.keys() & r1.keys() & rc.keys()),
+            }
             e["recording_mismatch_minutes"] = {
                 "any_field": len(any_bad),
                 "next_to_a_dark_orderbook_minute": len(near),
@@ -326,7 +344,6 @@ def quantus_alignment(data: Path) -> dict[str, Any]:
         if m // 1440 == int(datetime(2026, 12, 5, tzinfo=UTC).timestamp()) // 86400
         and c[2] == Decimal(str(low_day["low_price"]))
     ]
-    rec = load_recording(data / "raw", "KRW-BTC")
     pos_pct = [(-37.7, "1m"), (-40.0, "3m"), (-31.1, "6m")]
     return {
         "asof_bar": ASOF.isoformat(),
@@ -375,9 +392,7 @@ def quantus_alignment(data: Path) -> dict[str, Any]:
         "low_minute_check": {
             "daily_low": low_day["low_price"],
             "rest_1m_minutes_with_that_low": [R.minute_iso(m) for m in low_minute],
-            "recording_trade_low_in_those_minutes": [
-                rec.trades[m][4] if m in rec.trades else None for m in low_minute
-            ],
+            "source": "public Upbit REST day and 1m bars only (the recorder is not read: 12-05 is inside the hk 6024 sealed window)",
         },
         "close_at_0900_kst": {
             "daily_close_1208": bars["2026-12-08"]["trade_price"],
@@ -427,17 +442,12 @@ def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
         if n["source"] == "upbit_notice"
         and n["first_rx"]
         and (
-            datetime.fromisoformat(n["first_rx"])
-            - datetime.fromisoformat(n["provider_created"])
+            parse_utc(n["first_rx"]) - parse_utc(n["provider_created"])
         ).total_seconds()
         <= 3600
     ]
     shift = notice_shift_days * 86400
-    rx = [
-        int(datetime.fromisoformat(n["first_rx"]).replace(tzinfo=UTC).timestamp())
-        + shift
-        for n in up_notices
-    ]
+    rx = [int(parse_utc(n["first_rx"]).timestamp()) + shift for n in up_notices]
     pair_to_bin = {m: m.replace("KRW-", "") + "USDT" for m in MARKETS}
     cols: dict[str, list[np.ndarray]] = {}
     times, syms = [], []
@@ -483,8 +493,7 @@ def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
         at_close = slots + A.BAR  # features at the bar close
         base = market.replace("KRW-", "")
         sym_rx = [
-            int(datetime.fromisoformat(n["first_rx"]).replace(tzinfo=UTC).timestamp())
-            + shift
+            int(parse_utc(n["first_rx"]).timestamp()) + shift
             for n in up_notices
             if n["symbol"] == base
         ]
