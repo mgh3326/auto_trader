@@ -418,6 +418,8 @@ class AuthMiddleware:
             "/trading/api/kr-swing/signals",
             "/trading/api/kr-screener/presets",
             "/trading/api/kr-screener/runs",
+            # hk 8600: the KR confirmed-signal read shares the same gate.
+            "/trading/api/kr-signals",
         )
         if scoring_path == scoring_base or is_scoring_detail:
             if not settings.candidate_scoring_enabled or request.method != "GET":
