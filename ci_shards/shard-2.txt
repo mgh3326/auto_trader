@@ -88,6 +88,7 @@ tests/research/rob1391_us_resubmit_shadow/test_r1_regressions.py
 tests/research/strategy_evidence/test_report_public.py
 tests/research/test_experiment_heartbeat.py
 tests/research/test_kr_backfill_cursor_overlap.py
+tests/research/test_quantus_kr_event_study.py
 tests/research/test_screener_bakeoff_parity.py
 tests/research/trade_retro/test_audit_sensitivity.py
 tests/research/trade_retro/test_markouts.py
