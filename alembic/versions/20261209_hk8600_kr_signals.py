@@ -183,7 +183,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     connection = op.get_bind()
-    for table in reversed(_TABLES):
+    for table in _TABLES:
         connection.execute(sa.text(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
         count = connection.execute(
             sa.text(f"SELECT count(*) FROM {table}")

@@ -8,7 +8,8 @@ accepted when the KRX official daily row for that session, received after the
 session, carries the same close and volume (hk 8568 reconciliation); otherwise it
 stays unsettled and the symbol is undeterminable (``unsettled_bar``). For
 the settled signal-session bar, the KRX official close takes precedence when
-available. Historical bars retain the stored price basis.
+its open matches the stored open, as in hk 8568 reconciliation. Historical bars
+retain the stored price basis.
 
 The run is refused as ``collection_incomplete`` when too few symbols have a
 settled bar for the session, so a partial collection never fixes first-capture
@@ -92,7 +93,7 @@ _BARS_SQL = text(
 
 _OFFICIAL_SQL = text(
     """
-    SELECT symbol, session_date, close_price, volume, first_received_at
+    SELECT symbol, session_date, open_price, close_price, volume, first_received_at
     FROM public.krx_official_daily
     WHERE session_date >= :start AND session_date <= :end
       AND close_price IS NOT NULL AND first_received_at IS NOT NULL
@@ -149,7 +150,9 @@ def assemble_universe(
 
     Returns the inputs and input statistics for the run counts.
     """
-    official: dict[tuple[str, date], tuple[Decimal, Decimal | None, datetime]] = {}
+    official: dict[
+        tuple[str, date], tuple[Decimal | None, Decimal, Decimal | None, datetime]
+    ] = {}
     for row in official_rows:
         session = row.session_date
         received = row.first_received_at
@@ -157,6 +160,7 @@ def assemble_universe(
             continue  # not received after the session: not confirmed evidence
         volume = None if row.volume is None else _to_decimal(row.volume)
         official[(row.symbol, session)] = (
+            None if row.open_price is None else _to_decimal(row.open_price),
             _to_decimal(row.close_price),
             volume,
             received,
@@ -169,6 +173,7 @@ def assemble_universe(
     series: dict[str, dict[date, rules.Bar]] = defaultdict(dict)
     for row in bar_rows:
         session = _kst_date(row.time)
+        opening = _to_decimal(row.open)
         close = _to_decimal(row.close)
         high = _to_decimal(row.high)
         low = _to_decimal(row.low)
@@ -179,13 +184,20 @@ def assemble_universe(
         source = "kr_candles_1d"
         evidence = official.get((row.symbol, session))
         if evidence is not None:
-            official_close, official_volume, received = evidence
+            official_open, official_close, official_volume, received = evidence
             if not settled and official_close == close and official_volume == volume:
                 settled = True
                 stats["settled_via_official"] += 1
                 ingested = received if ingested is None else max(ingested, received)
                 receipt = received if receipt is None else max(receipt, received)
-            if session == day and settled and official_close != close:
+            if (
+                session == day
+                and settled
+                and official_open == opening
+                and opening > 0
+                and official_close > 0
+                and official_close != close
+            ):
                 close = official_close
                 high = max(high, close)
                 low = min(low, close)
@@ -195,7 +207,7 @@ def assemble_universe(
                 receipt = received if receipt is None else max(receipt, received)
         series[row.symbol][session] = rules.Bar(
             session=session,
-            open=_to_decimal(row.open),
+            open=opening,
             high=high,
             low=low,
             close=close,

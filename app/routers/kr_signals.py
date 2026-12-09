@@ -11,6 +11,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -35,6 +36,7 @@ async def get_kr_signals(
 ) -> dict[str, object]:
     if stage is not None and stage not in _ALL_STAGES:
         raise HTTPException(status_code=422, detail="unknown stage")
+    await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     body = await read_signals(
         db,
         session_date,

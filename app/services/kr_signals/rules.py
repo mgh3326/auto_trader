@@ -139,7 +139,7 @@ def window_problem(
 
 
 def _halted(bars: Mapping[date, Bar], sessions: Sequence[date]) -> bool:
-    recent = [bars[d] for d in sessions[-HALT_LOOKBACK:] if d in bars]
+    recent = [bars[d] for d in sessions[-HALT_LOOKBACK:]]
     halt_bars = [
         HaltBar(
             close=bar.close,
@@ -290,7 +290,7 @@ def evaluate_rs_blend(
     if min(anchor_indexes) < 0:
         return Outcome(RS, reason="insufficient_history")
     anchors = [sessions[index] for index in anchor_indexes]
-    needed = [*anchors, day]
+    needed = [*anchors, *sessions[-HALT_LOOKBACK:]]
     first_bar = min(inp.bars) if inp.bars else None
     problem = window_problem(inp.bars, needed, first_bar)
     if problem is not None:

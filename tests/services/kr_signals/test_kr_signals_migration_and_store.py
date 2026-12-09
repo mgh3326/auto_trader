@@ -101,10 +101,11 @@ class _Result:
 class _FakeConnection:
     def __init__(self, counts: dict[str, int]) -> None:
         self._counts = counts
-        self._pending: str | None = None
+        self.statements: list[str] = []
 
     def execute(self, statement: object) -> _Result:
         sql = str(statement)
+        self.statements.append(sql)
         if "count(*)" in sql:
             table = sql.rsplit("FROM ", 1)[1].strip()
             return _Result(self._counts.get(table, 0))
@@ -120,6 +121,18 @@ def test_downgrade_refuses_when_any_table_has_rows(
     monkeypatch.setattr(module.op, "get_bind", lambda: connection)
     with pytest.raises(RuntimeError, match="contains records"):
         module.downgrade()
+
+
+def test_downgrade_acquires_locks_in_writer_order(monkeypatch) -> None:
+    module = _load_migration()
+    connection = _FakeConnection({f"research.{_TABLES[-1]}": 1})
+    monkeypatch.setattr(module.op, "get_bind", lambda: connection)
+    with pytest.raises(RuntimeError, match="contains records"):
+        module.downgrade()
+    locks = [sql for sql in connection.statements if sql.startswith("LOCK TABLE")]
+    assert locks == [
+        f"LOCK TABLE research.{table} IN ACCESS EXCLUSIVE MODE" for table in _TABLES
+    ]
 
 
 def test_store_inserts_never_update_or_delete() -> None:

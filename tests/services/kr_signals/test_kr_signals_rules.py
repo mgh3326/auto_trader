@@ -343,6 +343,23 @@ def test_rs_needs_the_deepest_anchor() -> None:
     assert outcome.reason == "insufficient_history"
 
 
+@pytest.mark.parametrize(
+    ("unsettled", "reason"),
+    [(False, "missing_session_bar"), (True, "unsettled_bar")],
+)
+def test_rs_halt_evidence_requires_contiguous_settled_sessions(unsettled, reason):
+    days = _sessions()
+    bars = _series(
+        overrides={-4: {"volume": "0"}, -3: {"volume": "0"}, -1: {"volume": "0"}}
+    )
+    if unsettled:
+        bars[days[-2]] = replace(bars[days[-2]], volume=D(0), settled=False)
+    else:
+        del bars[days[-2]]
+    outcome = rules.evaluate_rs_blend(_input("000001", bars), days, V1[RS])
+    assert outcome.reason == reason
+
+
 def test_percentiles_are_mid_ranks_clamped_to_one_through_ninety_nine() -> None:
     four = rules.assign_percentiles({"a": D(1), "b": D(2), "c": D(3), "d": D(4)})
     assert four == {"a": 13, "b": 38, "c": 63, "d": 88}

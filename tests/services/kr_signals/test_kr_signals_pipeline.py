@@ -54,11 +54,13 @@ def _official(
     symbol: str = "005930",
     close: str = "100",
     volume: str | None = "1000",
+    opening: str = "100",
 ) -> NS:
     return NS(
         symbol=symbol,
         session_date=session,
         close_price=close,
+        open_price=opening,
         volume=volume,
         first_received_at=received,
     )
@@ -130,6 +132,19 @@ def test_the_official_close_replaces_the_stored_close_of_the_signal_session() ->
     assert bar.settled
     assert bar.ingested_at == received
     assert stats["official_close_replaced"] == 1
+
+
+def test_a_split_adjusted_backfill_keeps_its_settled_price_basis() -> None:
+    received = _kst(DAY + timedelta(days=1), 8, 40)
+    stored = _bar(DAY, _kst(DAY + timedelta(days=1), 7, 10), close="50")
+    bars, stats = _assemble(
+        [stored], [_official(DAY, received, close="100", opening="100")]
+    )
+    assert bars[DAY].settled
+    assert bars[DAY].close == Decimal("50")
+    assert bars[DAY].high == Decimal("50")
+    assert bars[DAY].close_source == "kr_candles_1d"
+    assert stats["official_close_replaced"] == 0
 
 
 def test_historical_bars_retain_the_stored_price_basis() -> None:

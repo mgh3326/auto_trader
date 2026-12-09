@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -79,12 +79,42 @@ class _FakeDB:
         self.run = run
         self.scoring = scoring
         self.statements: list[str] = []
+        self.concurrent_rerun = False
+        self.pinned = False
+        self.old_version = False
 
     async def execute(self, statement, params=None):
         sql = str(statement)
         self.statements.append(sql)
+        if sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY":
+            self.pinned = len(self.statements) == 1
+            return _Rows()
         if "FROM research.kr_signal_runs" in sql:
-            return _Rows([_run_row()] if self.run else [])
+            if not self.run:
+                return _Rows()
+            if self.old_version:
+                if (
+                    params.get("version") == "v1"
+                    and params.get("signal") == "high52"
+                    and "jsonb_each_text(definition_versions)" in sql
+                ):
+                    return _Rows([_run_row()])
+                return _Rows(
+                    [
+                        _run_row(
+                            id=12,
+                            computed_at=COMPUTED + timedelta(hours=1),
+                            input_basis_at=BASIS + timedelta(hours=1),
+                            last_good_receipt_at=RECEIPT + timedelta(hours=1),
+                            definition_versions={
+                                "high52": "v2",
+                                "vol": "v1",
+                                "rs": "v1",
+                            },
+                        )
+                    ]
+                )
+            return _Rows([_run_row()])
         if "GROUP BY e.signal, e.stage" in sql:
             return _Rows(
                 [
@@ -93,13 +123,18 @@ class _FakeDB:
                 ]
             )
         if "SELECT count(*) FROM research.kr_signal_events" in sql:
-            return _Rows(scalar=3)
+            return _Rows(scalar=4 if self.concurrent_rerun and not self.pinned else 3)
         if "FROM research.kr_signal_events e" in sql:
             return _Rows(
                 [
                     _event_row("000100", "high52", "near"),
                     _event_row("000200", "high52", "near"),
                     _event_row("000300", "vol", "surge"),
+                    *(
+                        [_event_row("000400", "vol", "surge")]
+                        if self.concurrent_rerun and not self.pinned
+                        else []
+                    ),
                 ]
             )
         if "candidate_scoring_runs" in sql:
@@ -219,6 +254,36 @@ async def test_the_response_carries_counts_run_times_and_candidate_presence(
     assert row["values"] == {"pct": "-0.01"}
     assert row["definition_version"] == "v1"
     assert body["candidate_scoring_run"]["run_id"] == "scoring-run-1"
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_between_count_and_page_stays_outside_the_request_snapshot(
+    signals_http,
+):
+    app, db = signals_http
+    db.concurrent_rerun = True
+    async with _client(app) as client:
+        response = await client.get(PATH, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["counts"]["vol"]["surge"] == 1
+    assert body["total"] == 3
+    assert len(body["signals"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_older_version_selects_matching_run_times(signals_http):
+    app, db = signals_http
+    db.old_version = True
+    async with _client(app) as client:
+        response = await client.get(f"{PATH}&signal=high52&version=v1", headers=TOKEN)
+    assert response.status_code == 200
+    run = response.json()["run"]
+    assert run["run_id"] == 11
+    assert run["definition_versions"]["high52"] == "v1"
+    assert run["computed_at"] == COMPUTED.isoformat()
+    assert run["input_basis_at"] == BASIS.isoformat()
+    assert run["last_good_receipt_at"] == RECEIPT.isoformat()
 
 
 @pytest.mark.asyncio

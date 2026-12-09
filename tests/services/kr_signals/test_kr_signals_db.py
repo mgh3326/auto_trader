@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -254,13 +254,15 @@ async def test_old_events_stay_readable_after_a_definition_change(
     await store.ensure_definitions(db_session, _definitions(old))
     await store.ensure_definitions(db_session, _definitions(new, near_pct="0.04"))
     day = date(2090, 2, 5)
+    previous_basis = datetime(2090, 2, 5, 22, tzinfo=UTC)
+    previous_receipt = datetime(2090, 2, 5, 21, tzinfo=UTC)
     for version, symbol in ((old, "000001"), (new, "000002")):
         versions = dict.fromkeys(("high52", "vol", "rs"), version)
         run_id, at = await store.insert_run(
             db_session,
             session_date=day,
-            input_basis_at=None,
-            last_good_receipt_at=None,
+            input_basis_at=previous_basis if version == old else None,
+            last_good_receipt_at=previous_receipt if version == old else None,
             definition_versions=versions,
             backfilled=False,
             universe_basis="test",
@@ -283,3 +285,9 @@ async def test_old_events_stay_readable_after_a_definition_change(
     earlier = await reader.read_signals(db_session, day, version=old)
     assert [row["symbol"] for row in earlier["signals"]] == ["000001"]
     assert earlier["counts"]["high52"]["near"] == 1
+    assert earlier["run"]["run_id"] == earlier["signals"][0]["run_id"]
+    assert earlier["run"]["computed_at"] == earlier["signals"][0]["first_captured_at"]
+    assert earlier["run"]["input_basis_at"] == previous_basis.isoformat()
+    assert earlier["run"]["last_good_receipt_at"] == previous_receipt.isoformat()
+    assert earlier["run"]["definition_versions"]["high52"] == old
+    assert latest["run"]["run_id"] != earlier["run"]["run_id"]

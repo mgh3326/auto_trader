@@ -1,7 +1,7 @@
 """Read model for ``GET /trading/api/kr-signals`` (hk 8600). SELECT only.
 
 Rows come from the events table under the definition versions the date's latest
-run used (or an explicitly requested version), so a later definition change
+run used (or the latest run matching the requested version). A definition change
 never rewrites or hides an older run's events. Each row says whether the symbol
 is in the latest KR candidate-scoring run and with which rank.
 """
@@ -24,6 +24,14 @@ _RUN_SQL = text(
            count(*) OVER () AS run_count
     FROM research.kr_signal_runs
     WHERE session_date = :session_date
+      AND (
+          CAST(:version AS text) IS NULL OR EXISTS (
+              SELECT 1
+              FROM jsonb_each_text(definition_versions) AS definition(signal, version)
+              WHERE definition.version = :version
+                AND (CAST(:signal AS text) IS NULL OR definition.signal = :signal)
+          )
+      )
     ORDER BY computed_at DESC, id DESC
     LIMIT 1
     """
@@ -159,7 +167,11 @@ async def read_signals(
     offset: int = 0,
     version: str | None = None,
 ) -> dict[str, Any]:
-    run_row = (await session.execute(_RUN_SQL, {"session_date": day})).first()
+    run_row = (
+        await session.execute(
+            _RUN_SQL, {"session_date": day, "version": version, "signal": signal}
+        )
+    ).first()
     run = shape_run(run_row) if run_row is not None else None
     versions: Mapping[str, str] = (
         run_row.definition_versions if run_row is not None else {}
