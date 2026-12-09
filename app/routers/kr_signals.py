@@ -30,6 +30,7 @@ async def get_kr_signals(
     session_date: Annotated[date, Query(alias="date")],
     signal: Literal["high52", "vol", "rs"] | None = None,
     stage: str | None = None,
+    basis: Literal["confirmed", "provisional"] = "confirmed",
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
     version: Annotated[str | None, Query(pattern=r"^v[0-9]+$")] = None,
@@ -45,6 +46,7 @@ async def get_kr_signals(
         limit=limit,
         offset=offset,
         version=version,
+        basis=basis,
     )
     return {
         "schema_version": "kr-signals/v1",

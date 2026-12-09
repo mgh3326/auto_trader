@@ -3804,3 +3804,10 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
 - `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
+
+### KR 장중 잠정 거래량 신호 (hk 8601)
+
+- `python -m scripts.kr_signals --provisional [--as-of ISO8601_WITH_OFFSET] [--commit]`으로 실행한다. 기본은 dry-run이고 `--as-of`를 생략하면 현재 KST 분 경계를 쓴다.
+- `research.kr_candles_1m`의 종료된 분봉 중 평가 경계까지 처음 수신한 행을 사용한다. KRX 정규장과 NTX 프리·중첩·포스트를 거래소별로 합산한다. 직전 20개 KRX 거래일의 동일 KST 시각까지 누적한 거래량 평균을 분모로 쓴다. 가격 판정은 같은 거래소·시각 범위의 장중 고가와 마지막 분봉 종가에 일봉 v1 임계값을 적용한다.
+- 분봉이 없거나 20개 세션 기준선을 만들 수 없으면 `not_evaluable`과 사유를 기록한다. `research.kr_signal_provisional`은 세션·평가 분 경계·종목·거래소·신호·정의 버전별 최초 평가만 추가한다. 각 행에 `basis=provisional`, 원본 분봉 시각과 최초 수신 시각을 포함한다. 분봉이 없는 행의 두 원본 시각은 null이다.
+- 기존 게이트 뒤의 `GET /trading/api/kr-signals?date=YYYY-MM-DD&basis=provisional`은 해당 날짜의 최신 분 평가를 페이지로 반환한다. `basis=confirmed`가 기본값이며 일봉 실행과 확정 이벤트를 조회한다.

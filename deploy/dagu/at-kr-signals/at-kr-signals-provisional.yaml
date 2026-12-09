@@ -1,0 +1,13 @@
+# 미등록 수동 실행 사본. 실행 시점의 KST 분 경계에서 잠정 신호를 기록한다.
+description: "KR provisional intraday signals (manual collection)"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: record
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.kr_signals --provisional --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 900

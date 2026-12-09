@@ -171,3 +171,22 @@ async def insert_events(
         )
         inserted += int(result.rowcount or 0)
     return inserted
+
+
+async def insert_provisional(
+    session: AsyncSession, rows: Sequence[Mapping[str, Any]]
+) -> None:
+    if not rows:
+        return
+    await session.execute(
+        text("""
+            INSERT INTO research.kr_signal_provisional (
+                session_date, evaluated_minute, symbol, venue, basis, signal,
+                definition_version, bar_minute, first_received_at, status, stage, reason
+            ) VALUES (
+                :session_date, :evaluated_minute, :symbol, :venue, :basis, :signal,
+                :definition_version, :bar_minute, :first_received_at, :status, :stage, :reason
+            ) ON CONFLICT DO NOTHING
+        """),
+        list(rows),
+    )

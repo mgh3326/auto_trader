@@ -292,3 +292,78 @@ async def test_old_events_stay_readable_after_a_definition_change(
     assert earlier["run"]["definition_versions"]["high52"] == old
     assert latest["run"]["run_id"] != earlier["run"]["run_id"]
     assert latest["run"]["run_count"] == earlier["run"]["run_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_minute_baseline_matches_clock_and_venue(db_session):
+    from datetime import timedelta
+
+    from app.core.timezone import KST
+    from app.services.kr_signals.intraday import _MINUTES, volume_outcome
+
+    await db_session.execute(
+        text("""
+        CREATE TEMP TABLE signal_minute_test (
+            symbol text, venue text, session_date_kst date, time_utc timestamptz,
+            retrieved_at timestamptz, volume numeric, high numeric, close numeric,
+            session_segment text
+        ) ON COMMIT DROP
+    """)
+    )
+    await db_session.execute(
+        text("""
+        CREATE TEMP TABLE signal_universe_test (
+            symbol text, is_active boolean, security_type text, exchange text
+        ) ON COMMIT DROP
+    """)
+    )
+    await db_session.execute(
+        text("""
+        INSERT INTO signal_universe_test VALUES
+            ('000001', true, 'STOCK', 'KOSPI'), ('000002', true, 'STOCK', 'KOSPI')
+    """)
+    )
+    cutoff = datetime(2090, 1, 5, 10, tzinfo=KST)
+    days = [cutoff.date() - timedelta(days=n) for n in range(20, -1, -1)]
+    # Each venue has its own baseline. The historic 10:00 bars would suppress
+    # the KRX hit if the same-clock filter admitted the next minute.
+    await db_session.execute(
+        text("""
+        INSERT INTO signal_minute_test
+        SELECT '000001', venue, day,
+               (day + bar_time) AT TIME ZONE 'Asia/Seoul',
+               (day + bar_time + interval '1 minute') AT TIME ZONE 'Asia/Seoul',
+               CASE WHEN bar_time = time '10:00' THEN 10000
+                    WHEN day = :target THEN 180 ELSE baseline END,
+               CASE WHEN day = :target THEN 101 ELSE 100 END, 100, segment
+        FROM unnest(CAST(:days AS date[])) AS dates(day)
+        CROSS JOIN (VALUES ('KRX', 'KRX_REGULAR', 100),
+                           ('NTX', 'NXT_OVERLAP', 200)) AS venues(venue, segment, baseline)
+        CROSS JOIN (VALUES (time '09:59'), (time '10:00')) AS times(bar_time)
+    """),
+        {"days": days, "target": cutoff.date()},
+    )
+    statement = text(
+        _MINUTES.text.replace("research.kr_candles_1m", "signal_minute_test").replace(
+            "public.kr_symbol_universe", "signal_universe_test"
+        )
+    )
+    rows = (
+        await db_session.execute(
+            statement,
+            {
+                "days": days,
+                "day": cutoff.date(),
+                "start": cutoff - timedelta(days=21),
+                "cutoff": cutoff,
+                "clock": cutoff.time(),
+            },
+        )
+    ).all()
+    outcomes = {(row.symbol, row.venue): volume_outcome(row) for row in rows}
+    assert outcomes == {
+        ("000001", "KRX"): ("hit", "breakout", None),
+        ("000001", "NTX"): ("no_signal", None, None),
+        ("000002", "KRX"): ("not_evaluable", None, "missing_session_bar"),
+        ("000002", "NTX"): ("not_evaluable", None, "missing_session_bar"),
+    }
