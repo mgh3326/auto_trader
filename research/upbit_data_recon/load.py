@@ -101,6 +101,10 @@ _REASON = re.compile(r'"reason":"(.*)')
 
 def _reason_class(raw: str) -> str:
     low = raw.lower()
+    if "lookup" in low or "no such host" in low or "misbehaving" in low:
+        return "DNS lookup failure"
+    if "dial" in low:
+        return "dial/handshake failure"
     if "pong" in low or "ping" in low:
         return "ping/pong timeout"
     if "eof" in low:

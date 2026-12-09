@@ -52,8 +52,28 @@ def runs(minutes: Iterable[int]) -> list[Span]:
     return out
 
 
-def missing_spans(expected: Iterable[int], present: Iterable[int]) -> list[Span]:
-    return runs(set(expected) - set(present))
+def missing_spans(
+    expected: Iterable[int], present: Iterable[int], *, bridge_unexpected: bool = False
+) -> list[Span]:
+    """Runs of expected-but-absent minutes.
+
+    With ``bridge_unexpected`` minutes that are not expected (no trades at all)
+    do not split a run: a quiet market would otherwise shred one outage into
+    many fragments."""
+    order = sorted(set(expected))
+    gone = set(order) - set(present)
+    if not bridge_unexpected:
+        return runs(gone)
+    out: list[Span] = []
+    previous_was_gone = False
+    for m in order:
+        if m in gone:
+            if previous_was_gone:
+                out[-1] = Span(out[-1].first, m)
+            else:
+                out.append(Span(m, m))
+        previous_was_gone = m in gone
+    return out
 
 
 def split_at(span: Span, boundary: int) -> tuple[Span | None, Span | None]:
@@ -92,6 +112,23 @@ def restarts(events: Sequence[tuple[int, str, str]], cutoff: int) -> list[Restar
                 break
         out.append(Restart(sec // 60, end, reason))
     return out
+
+
+def episodes(stops: Sequence[Restart], slack: int = 1) -> list[Restart]:
+    """Merge retry loops: stops whose windows touch (within ``slack`` minutes) are one episode."""
+    merged: list[Restart] = []
+    for r in sorted(stops, key=lambda r: (r.start, r.end)):
+        if merged and r.start <= merged[-1].end + slack:
+            last = merged[-1]
+            reasons = (
+                last.reason
+                if r.reason in last.reason.split("; ")
+                else f"{last.reason}; {r.reason}"
+            )
+            merged[-1] = Restart(last.start, max(last.end, r.end), reasons)
+        else:
+            merged.append(r)
+    return merged
 
 
 def explain_recording_span(
@@ -159,6 +196,26 @@ def rest_minute(row: Mapping[str, Any]) -> int:
     return int(ts.timestamp()) // 60
 
 
+def mismatch_minutes(
+    reference: Mapping[int, Candle],
+    other: Mapping[int, Candle],
+    *,
+    volume_tolerance: Decimal = Decimal("0.00000001"),
+) -> dict[str, set[int]]:
+    """Keys (minutes) on which the two sources disagree, per field."""
+    bad: dict[str, set[int]] = {
+        k: set() for k in ("open", "high", "low", "close", "volume")
+    }
+    for m in reference.keys() & other.keys():
+        a, b = reference[m], other[m]
+        for i, name in enumerate(("open", "high", "low", "close")):
+            if a[i] != b[i]:
+                bad[name].add(m)
+        if abs(a[4] - b[4]) > volume_tolerance:
+            bad["volume"].add(m)
+    return bad
+
+
 def compare_candles(
     reference: Mapping[int, Candle],
     other: Mapping[int, Candle],
@@ -166,16 +223,11 @@ def compare_candles(
     volume_tolerance: Decimal = Decimal("0.00000001"),
 ) -> dict[str, int]:
     """Field-level agreement on minutes both sources have."""
-    both = reference.keys() & other.keys()
-    bad = {"open": 0, "high": 0, "low": 0, "close": 0, "volume": 0}
-    for m in both:
-        a, b = reference[m], other[m]
-        for i, name in enumerate(("open", "high", "low", "close")):
-            if a[i] != b[i]:
-                bad[name] += 1
-        if abs(a[4] - b[4]) > volume_tolerance:
-            bad["volume"] += 1
-    return {"common_minutes": len(both), **{f"{k}_mismatch": v for k, v in bad.items()}}
+    bad = mismatch_minutes(reference, other, volume_tolerance=volume_tolerance)
+    return {
+        "common_minutes": len(reference.keys() & other.keys()),
+        **{f"{k}_mismatch": len(v) for k, v in bad.items()},
+    }
 
 
 def aggregate(candles: Mapping[int, Candle], bucket_minutes: int) -> dict[int, Candle]:

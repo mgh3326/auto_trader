@@ -66,7 +66,7 @@ def _spans_out(
     return out
 
 
-def _summarise(spans: list[dict[str, Any]], top: int = 12) -> dict[str, Any]:
+def _summarise(spans: list[dict[str, Any]], top: int = 200) -> dict[str, Any]:
     by_reason: dict[str, dict[str, int]] = {}
     for s in spans:
         slot = by_reason.setdefault(
@@ -99,12 +99,15 @@ def gap_tables(data: Path) -> dict[str, Any]:
         a = at.get(market)
         a_min = {m for m in (a.candles if a else {}) if m < CUTOFF}
         started = min(a_min) if a_min else None
-        miss = R.missing_spans(rest.keys(), a_min)
+        miss = R.missing_spans(rest.keys(), a_min, bridge_unexpected=True)
         parts = [p for s in miss for p in R.explain_store_span(s, started)]
-        late = R.runs(
+        late_set = {
             m
             for m in a_min
-            if a and a.ingest_lag[m] > LATE_SECONDS and m >= started + 60
+            if a and a.ingest_lag[m] > LATE_SECONDS and m >= (started or 0) + 60
+        }
+        late = R.missing_spans(
+            rest.keys(), rest.keys() - late_set, bridge_unexpected=True
         )
         late_parts = [
             (
@@ -122,7 +125,7 @@ def gap_tables(data: Path) -> dict[str, Any]:
             "gap_spans": _summarise(_spans_out(parts, rest)),
             "late_ingested": {
                 "minutes": sum(s.minutes for s in late),
-                "spans": _summarise(_spans_out(late_parts, rest), top=6),
+                "spans": _summarise(_spans_out(late_parts, rest), top=200),
                 "lag_p50_s": float(np.percentile([a.ingest_lag[m] for m in a_min], 50))
                 if a
                 else None,
@@ -167,7 +170,7 @@ def gap_tables(data: Path) -> dict[str, Any]:
             t_present = {m for m in rec.trades if m < CUTOFF}
             t_parts = [
                 p
-                for s in R.missing_spans(rest.keys(), t_present)
+                for s in R.missing_spans(rest.keys(), t_present, bridge_unexpected=True)
                 for p in R.explain_recording_span(s, rec.started, CUTOFF, stops)
             ]
             ob_present = {m for m, n in rec.ob_count.items() if n > 0 and m < CUTOFF}
@@ -187,8 +190,29 @@ def gap_tables(data: Path) -> dict[str, Any]:
                 "started": R.minute_iso(rec.started),
                 "kinds": rec.kinds,
                 "dup_trades": rec.dup_trades,
-                "restarts": len(stops),
-                "restart_reasons": dict(Counter(r.reason for r in stops)),
+                "gap_records": len(stops),
+                "gap_record_reasons": dict(Counter(r.reason for r in stops)),
+                "episodes": [
+                    {
+                        "span": R.span_label(R.Span(e.start, e.end)),
+                        "window_minutes": e.end - e.start + 1,
+                        "dark_orderbook_minutes": sum(
+                            1
+                            for m in range(e.start, e.end + 1)
+                            if rec.ob_count.get(m, 0) == 0
+                        ),
+                        "reasons": e.reason,
+                    }
+                    for e in R.episodes(stops)
+                    if e.end - e.start >= 1
+                ],
+                "episode_count": len(R.episodes(stops)),
+                "episode_dark_orderbook_minutes": sum(
+                    1
+                    for e in R.episodes(stops)
+                    for m in range(e.start, e.end + 1)
+                    if rec.ob_count.get(m, 0) == 0
+                ),
                 "trade_minutes_present": len(t_present),
                 "trade_minutes_in_rest_only": len(rest.keys() - t_present),
                 "trade_minutes_not_in_rest": len(t_present - rest.keys()),
@@ -235,9 +259,22 @@ def agreement(data: Path) -> dict[str, Any]:
             )
         if market in RECORDED:
             rec = load_recording(raw, market)
+            rc = recording_candles(rec)
+            tol = Decimal("0.00000005")
             e["recording_trades_vs_rest1m"] = R.compare_candles(
-                r1, recording_candles(rec), volume_tolerance=Decimal("0.00000005")
+                r1, rc, volume_tolerance=tol
             )
+            bad = R.mismatch_minutes(r1, rc, volume_tolerance=tol)
+            any_bad = set().union(*bad.values())
+            dark = set(range(WINDOW_START, CUTOFF)) - {
+                m for m, n in rec.ob_count.items() if n > 0
+            }
+            near = {m for m in any_bad if {m - 1, m, m + 1} & dark}
+            e["recording_mismatch_minutes"] = {
+                "any_field": len(any_bad),
+                "next_to_a_dark_orderbook_minute": len(near),
+                "elsewhere": len(any_bad - near),
+            }
         # daily: REST day vs REST 1m sum on UTC days fully covered, and AT 1d vs REST 1d
         days = {r["candle_date_time_utc"][:10]: r for r in load_rest_days(pub, market)}
         agg_day = R.aggregate(r1, 1440)
@@ -376,15 +413,29 @@ def _surge_table(hist: dict[str, Any]) -> dict[str, int]:
     return out
 
 
-def aux_inputs(data: Path) -> dict[str, Any]:
+def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
     pub = data / "pub"
     t0 = int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
     t1 = CUTOFF * 60
     slots = np.arange(t0, t1, A.BAR)
     notices = load_notices(data / "notices.psv")
-    up_notices = [n for n in notices if n["source"] == "upbit_notice" and n["first_rx"]]
+    # Only notices first received within an hour of their provider time count as
+    # point-in-time; the rest were back-filled by a later collection run.
+    up_notices = [
+        n
+        for n in notices
+        if n["source"] == "upbit_notice"
+        and n["first_rx"]
+        and (
+            datetime.fromisoformat(n["first_rx"])
+            - datetime.fromisoformat(n["provider_created"])
+        ).total_seconds()
+        <= 3600
+    ]
+    shift = notice_shift_days * 86400
     rx = [
         int(datetime.fromisoformat(n["first_rx"]).replace(tzinfo=UTC).timestamp())
+        + shift
         for n in up_notices
     ]
     pair_to_bin = {m: m.replace("KRW-", "") + "USDT" for m in MARKETS}
@@ -433,6 +484,7 @@ def aux_inputs(data: Path) -> dict[str, Any]:
         base = market.replace("KRW-", "")
         sym_rx = [
             int(datetime.fromisoformat(n["first_rx"]).replace(tzinfo=UTC).timestamp())
+            + shift
             for n in up_notices
             if n["symbol"] == base
         ]
@@ -505,8 +557,8 @@ def aux_results(panel: A.Panel) -> dict[str, Any]:
             "2026-11-18T10:00:00",
             ["binance_drop", "binance_open_interest", "binance_funding"],
         ),
-        "window_B_from_2026-11-28T22:00Z": (
-            "2026-11-28T22:00:00",
+        "window_B_from_2026-11-30T02:00Z": (
+            "2026-11-30T02:00:00",
             [
                 "binance_drop",
                 "binance_open_interest",
@@ -584,6 +636,27 @@ def _drop_conditional(wp: A.Panel, thresh: float = -0.02) -> dict[str, Any]:
     }
 
 
+def notice_placebo(data: Path) -> dict[str, Any]:
+    """Window-B notice group with the notice clock moved by whole days.
+
+    A real notice effect needs the true timing to beat the same notices at the
+    wrong time, so a gain that placebo shifts match is not evidence."""
+    out: dict[str, Any] = {}
+    for k in (-4, -3, -2, -1, 0, 1, 2, 3, 4):
+        panel = aux_inputs(data, k)["panel"]
+        keep = panel.times >= int(datetime(2026, 11, 30, 2, tzinfo=UTC).timestamp())
+        wp = A.Panel(
+            panel.times[keep],
+            panel.symbols[keep],
+            {c: v[keep] for c, v in panel.columns.items()},
+        )
+        out[str(k)] = {
+            t: A.evaluate_group(wp, t, PRICE_ONLY, GROUPS["upbit_notices"])
+            for t in ("fwd_ret", "fwd_range")
+        }
+    return out
+
+
 def input_manifest(data: Path) -> dict[str, str]:
     out = {}
     for p in sorted((data / "pub").glob("*.json")):
@@ -617,9 +690,11 @@ def main() -> int:
         res["quantus"] = quantus_alignment(args.data)
     if "aux" not in args.skip:
         built = aux_inputs(args.data)
+        placebo = notice_placebo(args.data)
         res["aux"] = {
+            "notice_placebo_shift_days": placebo,
             "filled_slots": built["filled_slots"],
-            "upbit_notices_with_first_rx": built["n_notices_rx"],
+            "upbit_notices_received_within_1h": built["n_notices_rx"],
             **aux_results(built["panel"]),
         }
     args.out.write_text(json.dumps(res, indent=1, sort_keys=True, default=str))

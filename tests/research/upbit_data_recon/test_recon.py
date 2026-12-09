@@ -81,3 +81,21 @@ def test_rest_minute_and_candle():
     }
     assert R.rest_minute(row) * 60 == 1796688000
     assert R.candle_from_rest(row)[3] == D("63791000.0")
+
+
+def test_episodes_merge_retry_loops():
+    stops = [
+        R.Restart(10, 12, "dns"),
+        R.Restart(12, 20, "dns"),
+        R.Restart(21, 25, "eof"),
+        R.Restart(100, 101, "eof"),
+    ]
+    got = R.episodes(stops)
+    assert got == [R.Restart(10, 25, "dns; eof"), R.Restart(100, 101, "eof")]
+
+
+def test_bridge_unexpected_minutes_keeps_one_outage_in_one_span():
+    expected = [1, 2, 4, 5, 9]  # minutes 3, 6-8 had no trades anywhere
+    present = [1, 9]
+    assert R.missing_spans(expected, present) == [R.Span(2, 2), R.Span(4, 5)]
+    assert R.missing_spans(expected, present, bridge_unexpected=True) == [R.Span(2, 5)]
