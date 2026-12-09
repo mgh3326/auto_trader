@@ -39,7 +39,7 @@ def _load_migration():
 def test_migration_chains_on_the_current_head() -> None:
     module = _load_migration()
     assert module.revision == "20261209_hk8600_kr_signals"
-    assert module.down_revision == "20261209_hk8611_market_temp"
+    assert module.down_revision == "20261209_hk8614_kr_screener"
 
 
 def test_every_table_refuses_update_delete_and_truncate_for_every_role() -> None:

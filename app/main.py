@@ -62,6 +62,7 @@ from app.routers import (
     kospi200,
     kr_market_temperature,
     kr_screener,
+    kr_signals,
     kr_swing,
     level_plans,
     market_calendar,
@@ -281,6 +282,7 @@ def create_app() -> FastAPI:
     app.include_router(candidate_scoring.router)
     app.include_router(kr_market_temperature.router)
     app.include_router(kr_screener.router)
+    app.include_router(kr_signals.router)
     app.include_router(kr_swing.router)
     app.include_router(research_minutes_ingest.router)
     app.include_router(research_minutes_latest.router)
