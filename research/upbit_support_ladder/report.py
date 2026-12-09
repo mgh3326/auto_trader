@@ -85,14 +85,20 @@ def render(
     manifest_sha256: str,
     conclusion: str,
     commands: str,
+    registered_copy: str | None = None,
 ) -> str:
     test = results["test"]
     out: list[str] = []
     add = out.append
     add("# 8590 Upbit 급락 지지 사다리 비교: 사전등록과 시험 결과")
     add("")
-    add(f"Experiment-Manifest-Sha256: {manifest_sha256}")
-    add("Experiment-Test-Look: yes")
+    if registered_copy is None:
+        add(f"Experiment-Manifest-Sha256: {manifest_sha256}")
+        add("Experiment-Test-Look: yes")
+    else:
+        add(
+            f"레지스트리에 등록된 사본(manifest 해시 인용·시험 열람 계수): `{registered_copy}`. 이 문서는 같은 내용이다."
+        )
     add("")
     add(
         "가설 `HK-8590-upbit-support-ladder`, 시험 열람(look) 1회. 연구 전용이다(주문·websocket·DB 쓰기·스케줄러·정책 변경 없음). "
@@ -186,16 +192,52 @@ def render(
     if case is None:
         add("재현 결과 없음.")
     else:
+        strict, ext = case["strict"], case["extended"]
         add(
-            f"동결 규칙을 이벤트 당일(트리거 결정 시각 {case['window'][0]} ~ {case['window'][1]})에 그대로 적용했다. "
-            f"이 날의 봉은 성과 표본에 없고, 규칙은 이 날을 보기 전에 고정했다. 이벤트 {case['n_events']}건."
+            "동결 규칙을 코드 변경 없이 이벤트 당일에 적용했다. 이 날의 봉은 성과 표본에 없고, 규칙·임계값은 이 날을 보기 전에 고정했다. "
+            f"결정 시각이 KST 12-05(UTC {strict['window'][0]} ~ {strict['window'][1]}) 안인 이벤트는 **{strict['n_events']}건**이다."
+        )
+        if strict["skipped"]:
+            add(f"그 안의 제외 트리거: {strict['skipped']}.")
+        add("")
+        add(
+            f"### 9.1 왜 그날 이벤트가 없는가 (트리거 깊이 {case['d_trigger']:g}, 재무장 {case['d_rearm']:g} ATR_BASE)"
         )
         add("")
-        for ev in case["events"]:
+        add(
+            "| 마켓 | 12-05 최대 깊이 | 시각(UTC) | 24h 고가 대비 | 당일 이전 마지막 트리거 | 그 뒤 최소 깊이 |"
+        )
+        add("|---|---|---|---|---|---|")
+        for market, prof in case["depth_profile"].items():
+            last = prof["last_trigger_before_day"]
+            last_txt = (
+                "없음" if last is None else f"{last['at_utc'][5:16]} {last['kind']}"
+            )
+            add(
+                f"| {market} | {prof['max_depth_atr']} | {prof['at_utc'][5:16]} | -{prof['drop_from_24h_high_pct']}% | {last_txt} | "
+                f"{num(prof['min_depth_since_that_trigger'])} |"
+            )
+        add("")
+        add(
+            f"깊이는 재무장 기준 {case['d_rearm']:g} 아래로 내려온 적이 없으면 같은 하락 안에서 새 트리거를 내지 않는다(한 하락 = 이벤트 하나). "
+            "표의 '그 뒤 최소 깊이'가 그 값보다 크면 코인은 12-05 의 더 깊은 구간에서도 해제된 채였다."
+        )
+        add("")
+        add(
+            f"### 9.2 같은 하락의 앞 구간에서 동결 규칙이 낸 이벤트 (결정 UTC {ext['window'][0]} ~ {ext['window'][1]}, 24시간 마크가 12-05 에 걸림)"
+        )
+        add("")
+        add(
+            "시험 구간(결정 12-03T15:00Z 이전)과 이벤트 당일 사이의 하루는 어느 성과 표에도 없다. 그 안의 이벤트는 마크가 12-05 에 걸리므로 여기에서만 서술한다."
+        )
+        add("")
+        if not ext["events"]:
+            add("이벤트 없음.")
+        for ev in ext["events"]:
             add(
                 f"- **{ev['market']}** 결정 {ev['decision_utc']} 체제 {ev['regime']}, P0 {ev['p0']:,.0f}, 깊이 {ev['depth_atr']}ATR, "
                 f"지지 {[round(s[1]) for s in ev['supports']]}, 지정가 {[round(x) for x in ev['limits']]}, 정지 {ev['stop_level']:,.0f}, "
-                f"이후 24h 최저 {ev['fwd_min_low_24h']}, 1h 종가 {ev['fwd_close_1h']}, 24h 종가 {ev['fwd_close_24h']}."
+                f"이후 24h 최저 {ev['fwd_min_low_24h']:,.0f}, 1h 종가 {ev['fwd_close_1h']:,.0f}, 24h 종가 {ev['fwd_close_24h']:,.0f}."
             )
             for arm in ARMS:
                 a = ev[arm]
@@ -204,15 +246,15 @@ def render(
                         f"T{f['tranche']} {f['kind']} {f['price']:,.0f} @{f['utc'][5:16]}"
                         for f in a["fills"]
                     )
-                    or "체결 없음"
+                    or "없음"
                 )
                 add(
                     f"  - ({arm}) 1h {pct(a['net_1h'])} / 24h {pct(a['net_24h'])}, 낙폭 {pct(a['worst_dd'])}, 체결 {fills}, "
                     f"정지 {a['stopped']}, 중단 {a['halted']}, 릴리스 {a['releases']}"
                 )
-        if case["skipped"]:
+        if ext["skipped"]:
             add("")
-            add(f"- 제외된 트리거: {case['skipped']}")
+            add(f"- 같은 구간의 제외 트리거: {ext['skipped']}")
         add("")
         add(
             f"- 재현 데이터 manifest sha256 `{case['dataset_repro_sha256']}` (성과 데이터 `{case['dataset_perf_sha256']}`)."
@@ -222,7 +264,7 @@ def render(
     add("")
     add("- 지정가 체결에 호가 큐가 없다(낙관). 호가 단위 체결은 hk 8591.")
     add(
-        "- 2026년은 BTC 가 길게 내린 해다. 지지가 아래에 없는 새 저점 이벤트는 `no_support` 로 모든 팔에서 빠진다(개수는 §2)."
+        "- 2026년은 BTC 가 길게 내린 해다. 가격이 직전 저점 근처이면 지정가 자격을 가진 지지가 없어 이벤트가 `no_support` 로 모든 팔에서 빠진다(시험 구간 트리거의 약 37%, 개수는 §2). 그래서 결과는 ‘아래에 지지가 있던 하락’에 한정된다."
     )
     add("- 군집 수가 적으면 구간이 넓다. 체제별 표는 서술이며 판정에 쓰지 않았다.")
     add("- 1시간·24시간 결과는 같은 경로의 두 시점이며 독립 표본이 아니다.")

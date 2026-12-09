@@ -96,13 +96,19 @@ def _cmd_test(args: argparse.Namespace) -> int:
 
 
 def _cmd_case(args: argparse.Namespace) -> int:
-    from . import run
+    from . import caseday, run
 
-    out = run.case_day(Path(args.root), Path(args.repro_root))
-    clean = run.strip(out)
-    Path(args.out).write_bytes(run.canonical(clean))
+    out = caseday.reproduction(Path(args.root), Path(args.repro_root))
+    Path(args.out).write_bytes(run.canonical(out))
     print(
-        json.dumps({k: clean[k] for k in ("window", "n_events", "skipped")}, indent=1)
+        json.dumps(
+            {
+                "strict_events": out["strict"]["n_events"],
+                "extended_events": out["extended"]["n_events"],
+                "extended_skipped": out["extended"]["skipped"],
+            },
+            indent=1,
+        )
     )
     return 0
 
@@ -113,14 +119,17 @@ def _cmd_report(args: argparse.Namespace) -> int:
 
     results = json.loads(Path(args.results).read_text())
     case = json.loads(Path(args.case).read_text()) if args.case else None
-    text = R.render(
-        results,
-        case,
-        manifest_sha256=run.canonical_manifest_sha(Path(args.manifest or MANIFEST)),
-        conclusion=Path(args.conclusion).read_text(),
-        commands=Path(args.commands).read_text(),
+    kwargs = {
+        "manifest_sha256": run.canonical_manifest_sha(Path(args.manifest or MANIFEST)),
+        "conclusion": Path(args.conclusion).read_text(),
+        "commands": Path(args.commands).read_text(),
+    }
+    registered = args.registered_out
+    Path(registered).write_text(R.render(results, case, **kwargs), encoding="utf-8")
+    Path(args.out).write_text(
+        R.render(results, case, registered_copy=Path(registered).as_posix(), **kwargs),
+        encoding="utf-8",
     )
-    Path(args.out).write_text(text, encoding="utf-8")
     return 0
 
 
@@ -160,7 +169,12 @@ def main(argv: list[str] | None = None) -> int:
     p_rep.add_argument("--conclusion", required=True)
     p_rep.add_argument("--commands", required=True)
     p_rep.add_argument("--manifest")
-    p_rep.add_argument("--out", required=True)
+    p_rep.add_argument(
+        "--out", required=True, help="docs copy, without registry markers"
+    )
+    p_rep.add_argument(
+        "--registered-out", required=True, help="registered copy, with the markers"
+    )
     p_rep.set_defaults(func=_cmd_report)
     args = parser.parse_args(argv)
     return args.func(args)
