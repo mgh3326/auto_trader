@@ -1,0 +1,107 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "hk-8634-strategy-replica",
+  "version": 1,
+  "title": "퀀터스 공개 일간 교차·월간 자산배분 수익률 재현",
+  "status": "draft",
+  "question": "공개된 규칙을 고정하고 과거 퀀터스 보고 수익률과 비교하면 얼마나 일치하는가?",
+  "markets": [
+    "crypto",
+    "kr",
+    "us"
+  ],
+  "hashes": {
+    "item-1-strategy-details.md": "e6cc66516e233581514b34548a5d0de13e893c99ea53afefa6a7d30ed99643b2",
+    "public_backtest_results.json": "d63b9753315374c32175e34409419640aad7ddefe99e1fc0efc5a14cd0d75c70",
+    "strategy_report_tables.json": "e71dbf507f206ce4bcef8d3491919dfb9cbbda06a9e25906fe44d22d11f8bfab",
+    "strategy_reports_summary.csv": "9a896d53b830e524015efd6de805bbddbe76aed3e372ef655ecca1ed40283f53",
+    "external_price_checksums_sha256": "ce14dcf7d040f6192a9aa478c37992e0df2b1bf00c0f0e1338baccf7ff0fc811"
+  },
+  "features": [
+    {
+      "name": "일간 이동평균 교차",
+      "available_at": "신호일 종가",
+      "source": "Binance 공개 현물 일봉 및 TradingView 공개 일봉"
+    },
+    {
+      "name": "월말 모멘텀과 실업률",
+      "available_at": "월말 종가 및 그날 공개된 실업률 빈티지",
+      "source": "TradingView 배당조정 ETF 일봉 및 ALFRED UNRATE"
+    }
+  ],
+  "labels": [
+    {
+      "name": "일간 전략 NAV",
+      "definition": "다음 시가 체결 후 비용 차감, 해당 거래일 종가 평가",
+      "horizon_sessions": 1
+    },
+    {
+      "name": "월간 전략 NAV 수익률",
+      "definition": "연속 월말 NAV 비율, 실제 매매 명목의 30bp 차감",
+      "horizon_sessions": 23
+    }
+  ],
+  "calendar": {
+    "crypto": "24/7",
+    "kr": "XKRX",
+    "us": "XNYS"
+  },
+  "splits": {
+    "scheme": "기발표 결과를 대조하는 기술적 복제. 학습·검증·시험 창을 열지 않음.",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 23,
+    "gap_sessions": 23,
+    "folds": [],
+    "test": {
+      "kind": "prospective_seal",
+      "period": {
+        "pending": "복제 작업에 시험 구간 없음."
+      },
+      "exposure_audit": "기발표 공개 표를 대조했다. 전략 후보 검색이나 시험 열람 0회.",
+      "seal_rule": "향후 시험을 열 경우 별도 사전등록."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "published-daily",
+      "description": "공개 일간 11건의 50/200 또는 1/20 교차."
+    },
+    {
+      "id": "published-monthly",
+      "description": "공개 월간 자산배분 13건. 레버리지 스위칭은 매개변수 비공개로 제외."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "일간 편도 10bp 또는 15bp. 월간 거래 명목 30bp.",
+    "fill_models": [
+      "일간 종가 신호 후 다음 거래일 시가. 체결 시점 대조는 다음 종가.",
+      "월말 종가 신호 후 다음 거래일 종가. 익월부터 실제 보유가중치와 드리프트 반영."
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 0,
+    "search": "없음"
+  },
+  "seeds": [
+    8634
+  ],
+  "metrics": {
+    "primary": "누적수익률, CAGR, MDD 및 월 수익률 피어슨 상관과 월 추적오차.",
+    "secondary": [
+      "차이가 큰 월의 자산 배분과 환율 기여, 일간 체결 시점·가격 원천 대조."
+    ],
+    "family": [
+      "공개 백테스트 기술적 복제"
+    ],
+    "alpha": "0.05",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "공개 규칙과 가격이 있는 고정 기간을 한 번 대조한 뒤 차이만 기술한다.",
+    "비공개 설정과 누락된 상장 전 가격은 추정하지 않는다."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}
