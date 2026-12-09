@@ -723,20 +723,12 @@ def test_retro_index_migration_replaces_only_invalid_indexes(monkeypatch):
     )
 
 
-def test_metadata_bootstrap_leaves_decision_tables_for_actual_migrations(monkeypatch):
-    from unittest.mock import Mock, sentinel
-
+def test_metadata_bootstrap_leaves_decision_tables_for_actual_migrations():
     from app.models.base import Base
-    from tests._schema_bootstrap import create_metadata_without_decision_evidence
+    from tests._schema_bootstrap import metadata_tables_without_decision_evidence
 
     decision_tables = {"review.decision_evidence", "review.decision_reference_prices"}
     assert decision_tables <= Base.metadata.tables.keys()
-    create_all = Mock()
-    monkeypatch.setattr(Base.metadata, "create_all", create_all)
-
-    create_metadata_without_decision_evidence(sentinel.connection)
-
-    assert create_all.call_args.args == (sentinel.connection,)
-    created = {table.key for table in create_all.call_args.kwargs["tables"]}
+    created = {table.key for table in metadata_tables_without_decision_evidence()}
     assert created == Base.metadata.tables.keys() - decision_tables
     assert "review.strategy_sleeves" in created

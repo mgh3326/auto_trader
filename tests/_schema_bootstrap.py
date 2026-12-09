@@ -3450,19 +3450,16 @@ def schema_content_hash() -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def create_metadata_without_decision_evidence(connection) -> None:
+def metadata_tables_without_decision_evidence():
     """Leave decision tables and their append-only triggers to Alembic."""
     from app.models.base import Base
 
     decision_tables = {"review.decision_evidence", "review.decision_reference_prices"}
-    Base.metadata.create_all(
-        connection,
-        tables=[
-            table
-            for table in Base.metadata.tables.values()
-            if table.key not in decision_tables
-        ],
-    )
+    return [
+        table
+        for table in Base.metadata.tables.values()
+        if table.key not in decision_tables
+    ]
 
 
 async def apply_test_schema(conn) -> None:
@@ -3474,6 +3471,7 @@ async def apply_test_schema(conn) -> None:
     """
     import app.models  # noqa: F401  (register all ORM tables)
     import app.models.market_events  # noqa: F401
+    from app.models.base import Base
 
     for schema in ("paper", "research", "review"):
         await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
@@ -3499,7 +3497,9 @@ async def apply_test_schema(conn) -> None:
     await _rebuild_legacy_paper_cohort_schema(conn)
     await _rebuild_legacy_paper_evaluation_schema(conn)
     await _ensure_evaluation_assignment_identity_index(conn)
-    await conn.run_sync(create_metadata_without_decision_evidence)
+    await conn.run_sync(
+        Base.metadata.create_all, tables=metadata_tables_without_decision_evidence()
+    )
 
     # Install the actual decision migrations so proposal tests also exercise
     # the trigger, grant, and related table DDL.
