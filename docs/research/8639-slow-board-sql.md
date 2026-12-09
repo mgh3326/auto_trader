@@ -89,6 +89,171 @@ Execution Time: 25.991 ms
 
 noticed but not touched · 후보 점수 목록, momentum snapshot, valuation freshness, FnGuide 탐색 및 기타 클라이언트 취소.
 
+
+### 최대 코호트 적용 전 기준과 재실행
+
+사고일을 끝으로 허용되는 가장 긴 366일 KST 창(UTC `[2025-12-08 15:00, 2026-12-09 15:00)`)을 사용했다. 거래 저널의 최대 단일 live 계좌 코호트는 KR 15건, 판단의 최대 단일 시장·종목·계좌 모드 코호트는 KR `041510` 12건(모드 NULL)이었다. 실제 SELECT에는 해당 루트에 없는 계좌 필터를 추가하지 않았다.
+
+| 적용 전 계획 노드 | 실행 ms | 실행 shared hit/read | 결과 행 |
+| --- | ---: | ---: | ---: |
+| 거래 저널 · Limit → Sort → Seq Scan | 0.231 | 18 / 0 | 30 |
+| 판단 · Limit → Sort → Seq Scan | 0.242 | 31 / 0 | 31 |
+| 참조 가격 · Limit → Sort → Seq Scan | 0.076 | 1 / 0 | 21 |
+
+위 숫자는 같은 스크립트의 마지막 1회 결과다. 앞선 실행은 각각 0.308 / 0.561 / 0.684 ms였고 참조 가격은 shared read 1을 기록했다. 적용 후 결과와 함께 페이지 캐시·디스크 부하의 차이를 기록한다.
+
+다음 SQL을 `8639-representative.sql`로 저장한다. `pin_cohorts`가 없으면 현재 데이터에서 코호트를 다시 고르고, 지정하면 적용 전과 같은 입력 시장·종목을 사용한다. 적용 뒤 같은 날짜에 소급 데이터가 들어왔으면 결과 건수 차이를 함께 기록한다.
+
+```bash
+ssh pi 'sudo -n docker exec -i -u postgres at-pg psql -X -p 25432 -d auto_trader -v pin_cohorts=1 -At' < 8639-representative.sql | tee 8639-after-plans.txt
+```
+
+```sql
+\set ON_ERROR_STOP on
+\set lo '2025-12-08 15:00:00+00'
+\set hi '2026-12-09 15:00:00+00'
+
+-- Widest permitted KST window ending on the incident date. Rank within the
+-- route's live/closed scope, and never print the stored account identifier.
+SELECT instrument_type AS journal_market, count(*) AS journal_cohort_rows
+FROM review.trade_journals
+WHERE account_type = 'live' AND status = 'closed'
+  AND exit_date >= :'lo'::timestamptz AND exit_date < :'hi'::timestamptz
+GROUP BY instrument_type, account
+ORDER BY count(*) DESC, instrument_type, account NULLS LAST
+LIMIT 1 \gset
+\echo journal_market :journal_market journal_cohort_rows :journal_cohort_rows
+
+-- Match the symbol-scoped request. The actual reader includes all account
+-- modes for that market and symbol.
+SELECT market AS decision_market, symbol AS decision_symbol,
+       COALESCE(account_mode, '<NULL>') AS largest_decision_mode, count(*) AS decision_cohort_rows
+FROM review.decision_evidence
+WHERE market IN ('equity_kr', 'equity_us', 'crypto')
+  AND decided_at >= :'lo'::timestamptz AND decided_at < :'hi'::timestamptz
+GROUP BY market, symbol, account_mode
+ORDER BY count(*) DESC, market, symbol, account_mode NULLS LAST
+LIMIT 1 \gset
+\echo decision_market :decision_market decision_symbol :decision_symbol account_mode :largest_decision_mode decision_cohort_rows :decision_cohort_rows
+\if :{?pin_cohorts}
+  \set journal_market equity_kr
+  \set decision_market equity_kr
+  \set decision_symbol 041510
+\endif
+
+EXPLAIN (ANALYZE, BUFFERS) SELECT review.trade_journals.id, review.trade_journals.symbol, review.trade_journals.instrument_type, review.trade_journals.side, review.trade_journals.entry_price, review.trade_journals.quantity, review.trade_journals.amount, review.trade_journals.thesis, review.trade_journals.strategy, review.trade_journals.target_price, review.trade_journals.stop_loss, review.trade_journals.min_hold_days, review.trade_journals.hold_until, review.trade_journals.indicators_snapshot, review.trade_journals.metadata, review.trade_journals.status, review.trade_journals.trade_id, review.trade_journals.exit_price, review.trade_journals.exit_date, review.trade_journals.exit_reason, review.trade_journals.pnl_pct, review.trade_journals.buy_fx_rate, review.trade_journals.sell_fx_rate, review.trade_journals.fx_pnl_krw, review.trade_journals.security_pnl_usd, review.trade_journals.security_pnl_krw, review.trade_journals.total_pnl_krw, review.trade_journals.fx_rate_source, review.trade_journals.fx_pnl_accuracy, review.trade_journals.account, review.trade_journals.account_type, review.trade_journals.paper_trade_id, review.trade_journals.paperclip_issue_id, review.trade_journals.correlation_id, review.trade_journals.notes, review.trade_journals.created_at, review.trade_journals.updated_at
+	FROM review.trade_journals
+	WHERE review.trade_journals.status = 'closed'::VARCHAR AND review.trade_journals.account_type = 'live'::VARCHAR AND review.trade_journals.exit_date >= :'lo'::TIMESTAMP WITH TIME ZONE AND review.trade_journals.exit_date < :'hi'::TIMESTAMP WITH TIME ZONE AND review.trade_journals.instrument_type = :'journal_market'::instrument_type ORDER BY review.trade_journals.exit_date, review.trade_journals.id
+	 LIMIT 5000::INTEGER;
+
+EXPLAIN (ANALYZE, BUFFERS) SELECT review.decision_evidence.id, review.decision_evidence.decision_id, review.decision_evidence.decision_kind, review.decision_evidence.decided_at, review.decision_evidence.decided_by, review.decision_evidence.market, review.decision_evidence.account_mode, review.decision_evidence.symbol, review.decision_evidence.side, review.decision_evidence.strategy, review.decision_evidence.sleeve_id, review.decision_evidence.candidate_call_id, review.decision_evidence.candidate_symbol, review.decision_evidence.candidate_link_basis, review.decision_evidence.currency, review.decision_evidence.stop_price, review.decision_evidence.stop_basis, review.decision_evidence.stop_source, review.decision_evidence.target_price, review.decision_evidence.horizon_sessions, review.decision_evidence.forecast_ids, review.decision_evidence.report_item_uuid, review.decision_evidence.policy_version, review.decision_evidence.policy_content_hash
+	FROM review.decision_evidence
+	WHERE review.decision_evidence.market IN (:'decision_market'::VARCHAR) AND review.decision_evidence.decided_at >= :'lo'::TIMESTAMP WITH TIME ZONE AND review.decision_evidence.decided_at < :'hi'::TIMESTAMP WITH TIME ZONE AND review.decision_evidence.symbol = :'decision_symbol'::VARCHAR ORDER BY review.decision_evidence.decided_at, review.decision_evidence.id
+	 LIMIT 5000::INTEGER;
+
+-- Use the same decision population and ORDER BY / limit as the reader.
+-- Generate the IN-list so EXPLAIN measures the price read alone.
+WITH selected AS (
+    SELECT decision_id
+    FROM review.decision_evidence
+    WHERE market = :'decision_market' AND symbol = :'decision_symbol'
+      AND decided_at >= :'lo'::timestamptz AND decided_at < :'hi'::timestamptz
+    ORDER BY decided_at, id
+    LIMIT 5000
+)
+SELECT format(
+    'EXPLAIN (ANALYZE, BUFFERS) SELECT id, decision_id, rung_index, kind, price, asof
+     FROM review.decision_reference_prices WHERE decision_id IN (%s)
+     ORDER BY decision_id, id LIMIT 20000',
+    string_agg(format('%L::uuid', decision_id), ', ' ORDER BY decision_id)
+)
+FROM selected
+HAVING count(*) > 0
+\gexec
+```
+
+### 배포 전후 장 구간 집계
+
+`pg_stat_statements`가 있으면 각 거래일 14:00 KST와 16:40 KST에 아래 SQL을 같은 인스턴스에서 실행한다. `stats_reset`이 같고 카운터가 감소하지 않은 경우에만 구간 종료값에서 시작값을 뺀다. `queryid`별 `Δtotal_exec_time / Δcalls`로 평균을 구한다. 서버 측 누적 카운터이므로 요청별 지연이나 실패 건수를 대신하지 않는다.
+
+```sql
+SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements') AS has_stats \gset
+\if :has_stats
+SELECT now() AS captured_at, info.stats_reset, s.queryid, s.calls,
+       s.total_exec_time, s.rows, s.shared_blks_hit, s.shared_blks_read
+FROM pg_stat_statements AS s
+CROSS JOIN pg_stat_statements_info AS info
+WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND s.query ~* '^select'
+  AND s.query ~ 'FROM review\.(decision_evidence|decision_reference_prices|trade_journals)([^a-z_]|$)'
+ORDER BY s.queryid;
+\endif
+```
+
+요청 비교는 날짜별 동일 창의 API 로그 파일을 준비한 뒤 실행한다. 첫 창은 `2026-12-09T05:00:00Z`–`2026-12-09T07:40:00Z`이고 다음 창도 KST 14:00–16:40이다. `BEFORE`와 `AFTER`에는 준비한 파일 경로를 넘긴다. `log_line_prefix`에 `%a`를 반영한 후에는 `at-pg` 로그의 `db_tag`별 statement timeout도 합산한다.
+
+```bash
+# FROM과 TO는 해당 거래일의 UTC 경계다.
+ssh pi "for c in shiftgate-at-api-blue shiftgate-at-api-green; do
+  sudo -n docker logs --timestamps --since '$FROM' --until '$TO' "\$c" 2>&1
+done" > "$WINDOW_LOG"
+ssh pi "sudo -n docker logs --since '$FROM' --until '$TO' at-pg 2>&1" > "$WINDOW_PG_LOG"
+
+python3 - "$BEFORE" "$BEFORE_PG" "$AFTER" "$AFTER_PG" <<'PY_COMPARE'
+from collections import Counter, defaultdict
+from math import ceil
+import re
+import sys
+
+trace = re.compile(
+    r"request route=(\S+) status=(\d+) total_ms=(\S+) db_wait_ms=(\S+) "
+    r"sql_ms=(\S+) db_tag=(at-[0-9a-f]{32})"
+)
+access = re.compile(r'"GET (/trading/api/[^? ]+)(?:\?[^ ]*)? HTTP/[^"]+" (\d+)')
+operations = {"retro_decisions", "retro_trades", "retro_day", "latest_decision",
+              "strategies", "activity", "manual_paper_orders"}
+for label, api, pg in (("before", *sys.argv[1:3]), ("after", *sys.argv[3:5])):
+    counts = defaultdict(Counter)
+    durations = defaultdict(list)
+    routes_by_tag = defaultdict(set)
+    with open(api) as lines:
+        for line in lines:
+            if match := trace.search(line):
+                route, status, *values, tag = match.groups()
+                if route.rsplit("/", 1)[-1] in operations:
+                    routes_by_tag[tag].add(route)
+                    counts[route][int(status)] += 1
+                    durations[route].append(tuple(map(float, values)))
+            elif label == "before" and (match := access.search(line)):
+                route, status = match.groups()
+                if route.rsplit("/", 1)[-1] in operations:
+                    route = re.sub(r"/strategies/[^/]+/activity$", "/strategies/{strategy_id}/activity", route)
+                    counts[route][int(status)] += 1
+    timeouts = Counter()
+    tagged = False
+    with open(pg) as lines:
+        for line in lines:
+            if tag_match := re.search(r"\bat-[0-9a-f]{32}\b", line):
+                tagged = True
+                if "canceling statement due to statement timeout" in line:
+                    routes = routes_by_tag.get(tag_match[0], set())
+                    route = next(iter(routes)) if len(routes) == 1 else "<unmatched>"
+                    timeouts[route] += 1
+    for route, statuses in sorted(counts.items()):
+        quantiles = []
+        for column in zip(*durations[route]):
+            ordered = sorted(column)
+            quantiles.append(tuple(ordered[ceil(p * len(ordered)) - 1] for p in (0.5, 0.95)))
+        print(label, route, dict(statuses), "failures",
+              sum(n for status, n in statuses.items() if status >= 400),
+              "p50/p95 total,wait,sql", quantiles or "unobserved",
+              "tagged_timeouts", timeouts[route] if tagged else "unobserved")
+    print(label, "unmatched_tagged_timeouts", timeouts["<unmatched>"])
+PY_COMPARE
+```
+
+설계 세션이 배포 뒤 실제 인덱스 사용 계획과 동일 장 구간 비교를 실행해 hk 8639에 남긴다.
+
 ## PostgreSQL 로그의 SELECT 원문
 
 **trade_journals**
