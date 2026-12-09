@@ -1,0 +1,51 @@
+import numpy as np
+
+from research.upbit_data_recon import auxtest as A
+
+
+def _panel(n=2000, signal=0.0, seed=1):
+    rng = np.random.default_rng(seed)
+    times = np.arange(n) * 900 + 1_790_000_000
+    price_feat = rng.normal(size=n)
+    aux = rng.normal(size=n)
+    target = 0.5 * price_feat + signal * aux + rng.normal(size=n)
+    return A.Panel(
+        times=times,
+        symbols=np.array(["KRW-BTC"] * n),
+        columns={"p": price_feat, "a": aux, "y": target},
+    )
+
+
+def test_pure_noise_aux_does_not_explain():
+    out = A.evaluate_group(_panel(signal=0.0), "y", ["p"], ["a"])
+    assert out["explains"] is False and out["ci_lo"] <= 0.0
+
+
+def test_real_signal_is_detected():
+    out = A.evaluate_group(_panel(signal=0.8), "y", ["p"], ["a"])
+    assert out["explains"] is True and out["gain"] > 0.1
+
+
+def test_features_do_not_look_ahead():
+    close = np.array([100.0, 110.0, 121.0, 133.1, 146.41])
+    back, fwd = A.trailing_return(close, 1), A.forward_return(close, 1)
+    assert np.isnan(back[0]) and np.isnan(fwd[-1])
+    assert abs(back[1] - np.log(1.1)) < 1e-12 and abs(fwd[0] - back[1]) < 1e-12
+    hi = np.array([1.0, 2.0, 3.0, 4.0])
+    lo = np.array([0.5, 1.0, 2.0, 3.0])
+    assert abs(A.forward_range(hi, lo, hi, 2)[0] - np.log(3.0 / 1.0)) < 1e-12
+
+
+def test_asof_values_respect_age_and_order():
+    at = np.array([10, 25, 100])
+    got = A.asof_values([5, 20], [1.0, 2.0], at, max_age=20)
+    assert got[0] == 1.0 and got[1] == 2.0 and np.isnan(got[2])
+
+
+def test_count_before_window_is_half_open_on_the_left():
+    at = np.array([100, 200])
+    got = A.count_before([50, 100, 150, 250], at, window=100)
+    assert list(got) == [
+        2.0,
+        1.0,
+    ]  # (0,100] -> 50,100 ; (100,200] -> 150 (100 excluded on the left)
