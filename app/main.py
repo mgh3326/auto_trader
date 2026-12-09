@@ -93,6 +93,7 @@ from app.routers import (
     strategy_events,
     strategy_registry,
     symbol_settings,
+    technical_rating,
     telegram_callback,
     test,
     trade_journals,
@@ -290,6 +291,7 @@ def create_app() -> FastAPI:
     app.include_router(candidate_scoring.router)
     app.include_router(kr_market_temperature.router)
     app.include_router(kr_screener.router)
+    app.include_router(technical_rating.router)
     app.include_router(kr_signals.router)
     app.include_router(kr_swing.router)
     app.include_router(research_minutes_ingest.router)

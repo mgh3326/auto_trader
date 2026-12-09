@@ -4,7 +4,7 @@
 from alembic import op
 
 revision = "20261209_hk8628_tech_rating"
-down_revision = "20261209_hk8614_kr_screener"
+down_revision = "20261209_hk8639_retro_indexes"
 
 TABLE = "research.technical_rating"
 

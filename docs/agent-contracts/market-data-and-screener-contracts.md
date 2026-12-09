@@ -3823,3 +3823,10 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `research.kr_candles_1m`의 종료된 분봉 중 관측 시각까지 처음 수신한 행을 사용하고 승격·백필 배치는 제외한다. 거래소 일정에서 예상한 분봉 키가 모두 있어야 누적을 평가한다. 무거래는 저장된 0 거래량 봉으로만 인정한다. KRX 연속매매와 NTX 프리·중첩·포스트를 거래소별로 합산한다. 날짜별 개장 시간을 적용하며 KRX 종가 단일가 체결은 확정 일봉에서 처리한다. 같은 개장 시각의 직전 20개 거래일을 거래소별로 골라 동일 KST 시각까지 누적한 거래량의 평균을 분모로 쓴다. 개장 시각이 다른 날은 이전 거래일로 보충하고 제외 날짜와 사유를 `baseline_exclusions`에 남긴다. 선택한 날짜에서 분봉이 비면 해당 기준선은 미평가다. 원본은 거래소·KST 날짜·분봉 시각으로 고른다. 가격 판정은 같은 거래소·시각 범위의 장중 고가와 마지막 분봉 종가에 일봉 v1 임계값을 적용한다.
 - 분봉이 없거나 20개 세션 기준선을 만들 수 없으면 `not_evaluable`과 사유를 기록한다. `research.kr_signal_provisional`은 세션·평가 분 경계·종목·거래소·신호·정의 버전별 최초 평가만 추가한다. 각 행에 `basis=provisional`, 원본 분봉 시각과 최초 수신 시각을 포함한다. 분봉이 없는 행의 두 원본 시각은 null이다.
 - 기존 게이트 뒤의 `GET /trading/api/kr-signals?date=YYYY-MM-DD&basis=provisional`은 해당 날짜의 최신 분 평가를 페이지로 반환한다. `basis=confirmed`가 기본값이며 일봉 실행과 확정 이벤트를 조회한다.
+
+## 확정 일봉 기술 등급 (hk 8628)
+
+- `technical-rating/v1`은 최대 400개의 연속 확정 거래일의 저장 OHLCV에서 MA 15개와 오실레이터 11개를 평가한다. 성분별 투표와 결측 사유를 보존한다. 그룹에 결측이 있으면 그룹 점수와 All을 비워 둔다. All은 두 그룹 점수의 평균이다. 산식, 기준 및 검증은 [기술 등급 검증](../research/8628-technical-rating.md)에 있다.
+- `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KRX 일봉 중 KST 세션일이 지난 뒤 적재된 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이다. 배치 기록은 별도 예약 없이 실행한다.
+- `research.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
+- `GET /trading/api/technical-rating?market=kr|us&date=YYYY-MM-DD[&symbol=CODE]`는 현재 정의 버전의 저장 보고서를 반환한다. 기존 `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token`을 DB 의존성보다 먼저 확인한다. KR 스크리너의 `technical_rating` 지표는 해당 세션의 KRX All 값이며, 입력과 계산이 모두 스크리너 컷오프보다 앞선 기록만 읽는다.
