@@ -69,7 +69,8 @@ def test_the_registry_keeps_the_historical_look_and_blocks_the_draft(tmp_path):
         manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     assert entry["manifest_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
-    assert manifest["status"] == entry["status"] == "draft"
+    assert manifest["status"] == "draft"
+    assert entry["status"] == "retired"
     assert manifest["cumulative_k"]["prior_k"] == entry["k"] == 1
     (look,) = entry["test_looks"]
     assert look["manifest_sha256"] in entry["previous_manifest_sha256"]

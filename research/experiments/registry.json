@@ -8,7 +8,7 @@
       "markets": [
         "crypto"
       ],
-      "status": "draft",
+      "status": "retired",
       "registered_at": "2026-12-09",
       "manifest": "research/experiments/manifests/hk-8590-upbit-support-ladder.json",
       "manifest_sha256": "dfdf038110756636f5c082265db07d099750a7a95241f90e99828443687b3df5",
