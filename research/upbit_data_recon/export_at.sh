@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Read-only AT exports for hk 8592: bash export_at.sh OUT_DIR  (needs `ssh pi`).
 #
-# Writes the three pipe-separated files run.py reads, each with the header row the
-# loaders skip (db_1m, db_1d) or key on (notices):
+# Writes one snapshot generation OUT_DIR/at/<UTC stamp>/ (pointer OUT_DIR/at/current) with the three pipe-separated files run.py reads,
+# each with the header row the loaders skip (db_1m, db_1d) or key on (notices):
 #   db_1m.psv    venue_symbol|em|open|high|low|close|base_volume|trade_count|ing
 #   db_1d.psv    venue_symbol|day|open|high|low|close|base_volume|quote_volume|is_closed|ing
 #   notices.psv  source|source_event_id|symbol|symbols|provider_created|published|first_rx|bf|kind|title
 # `em` is epoch minutes; every timestamp is UTC written without an offset (the loaders
-# read an offset-less string as UTC). `trade_count` is empty (the collector stores none).
+# read an offset-less string as UTC); `first_rx` keeps microseconds. `trade_count` is empty (the collector stores none).
 set -euo pipefail
 out=${1:?usage: export_at.sh OUT_DIR}
 mkdir -p "$out"
 
-stage=$(mktemp -d "$out/.stage.XXXXXX")
+mkdir -p "$out/at"
+stage=$(mktemp -d "$out/at/.stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
 run_sql() { # stdin: one SELECT; runs in a READ ONLY transaction and rolls back
@@ -43,7 +44,7 @@ run_sql > "$stage/notices.psv" <<'SQL'
 select source, source_event_id, coalesce(symbol,'') as symbol, coalesce(array_to_string(symbols,','),'') as symbols,
   to_char(provider_created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS') as provider_created,
   to_char(published_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS') as published,
-  to_char(first_received_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS') as first_rx,
+  to_char(first_received_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US') as first_rx,
   coalesce(backfilled::text,'') as bf, coalesce(raw_payload_json->>'notice_kind','') as kind,
   replace(replace(left(coalesce(title,''),90),'|','/'),E'\n',' ') as title
 from public.market_events
@@ -51,9 +52,14 @@ where source in ('upbit_notice','bithumb_notice') and event_date >= '2026-11-16'
 order by source, provider_created_at
 SQL
 
-# publish only after every query succeeded (set -e stops earlier); an existing snapshot is
-# never truncated by a failed run
+# publish only after every query succeeded: one immutable generation directory, then one
+# atomic switch of the `current` pointer (readers resolve it once and read that generation)
 for f in db_1m db_1d notices; do
   [ -s "$stage/$f.psv" ] || { echo "empty export: $f" >&2; exit 1; }
 done
-mv "$stage"/db_1m.psv "$stage"/db_1d.psv "$stage"/notices.psv "$out"/
+gen="$out/at/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$out/at"
+mv "$stage" "$gen"
+trap - EXIT
+python3 -c 'import os,sys; t=sys.argv[1]+".tmp"; os.path.lexists(t) and os.remove(t); os.symlink(sys.argv[2], t); os.replace(t, sys.argv[1])' "$out/at/current" "$gen"
+echo "$gen"

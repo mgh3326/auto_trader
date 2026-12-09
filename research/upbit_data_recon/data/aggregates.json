@@ -283,16 +283,16 @@
    },
    "-2": {
     "fwd_range": {
-     "ci_hi": 0.024711807856386714,
+     "ci_hi": 0.024711807856387047,
      "ci_lo": -0.335896812515702,
      "explains": false,
-     "gain": -0.08874742659918633,
+     "gain": -0.08874742659918589,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.0014577081350929388,
+     "ci_hi": 0.0014577081350927168,
      "ci_lo": -0.1167236949583399,
      "explains": false,
      "gain": -0.031775511429079195,
@@ -303,8 +303,8 @@
    },
    "-3": {
     "fwd_range": {
-     "ci_hi": 0.003354094249384598,
-     "ci_lo": -0.04810607139395784,
+     "ci_hi": 0.0033540942493847092,
+     "ci_lo": -0.04810607139395873,
      "explains": false,
      "gain": -0.01252012678598402,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
@@ -343,8 +343,8 @@
    },
    "0": {
     "fwd_range": {
-     "ci_hi": 0.02922202376970917,
-     "ci_lo": -0.08071157195529399,
+     "ci_hi": 0.029222023769708727,
+     "ci_lo": -0.08071157195529444,
      "explains": false,
      "gain": -0.008448748680265128,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
@@ -352,7 +352,7 @@
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.027193533255475247,
+     "ci_hi": 0.027193533255475244,
      "ci_lo": 0.007665459297012678,
      "explains": true,
      "gain": 0.01796504048301284,
@@ -363,10 +363,10 @@
    },
    "1": {
     "fwd_range": {
-     "ci_hi": 0.008695526085635952,
-     "ci_lo": -0.04501927440468756,
+     "ci_hi": 0.008695526085636174,
+     "ci_lo": -0.045019274404687115,
      "explains": false,
-     "gain": -0.019177810968447062,
+     "gain": -0.019177810968446618,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
@@ -383,8 +383,8 @@
    },
    "2": {
     "fwd_range": {
-     "ci_hi": 0.1123127770462563,
-     "ci_lo": -0.05022218170400272,
+     "ci_hi": 0.11231277704625642,
+     "ci_lo": -0.0502221817040025,
      "explains": false,
      "gain": 0.012323411028268394,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
@@ -403,10 +403,10 @@
    },
    "3": {
     "fwd_range": {
-     "ci_hi": 0.12571956027479447,
+     "ci_hi": 0.12571956027479436,
      "ci_lo": -0.016962732923886836,
      "explains": false,
-     "gain": 0.02985005430366916,
+     "gain": 0.02985005430366905,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
@@ -423,8 +423,8 @@
    },
    "4": {
     "fwd_range": {
-     "ci_hi": -0.3369297416232342,
-     "ci_lo": -2.1928823484239146,
+     "ci_hi": -0.33692974162323486,
+     "ci_lo": -2.1928823484239155,
      "explains": false,
      "gain": -1.1833166388834258,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
@@ -432,7 +432,7 @@
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": -0.18589331598033865,
+     "ci_hi": -0.18589331598033887,
      "ci_lo": -0.5977823088701775,
      "explains": false,
      "gain": -0.40751723143873253,
@@ -525,7 +525,7 @@
   "window_B_from_2026-11-30T02:00Z": {
    "fwd_range": {
     "all_groups": {
-     "ci_hi": -0.051509106604065824,
+     "ci_hi": -0.051509106604066046,
      "ci_lo": -0.4498035970749794,
      "explains": false,
      "gain": -0.16313433046269177,
@@ -561,8 +561,8 @@
      "test_rows": 1310
     },
     "upbit_notices": {
-     "ci_hi": 0.02922202376970917,
-     "ci_lo": -0.08071157195529399,
+     "ci_hi": 0.029222023769708727,
+     "ci_lo": -0.08071157195529444,
      "explains": false,
      "gain": -0.008448748680265128,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
@@ -608,7 +608,7 @@
      "test_rows": 1310
     },
     "upbit_notices": {
-     "ci_hi": 0.027193533255475247,
+     "ci_hi": 0.027193533255475244,
      "ci_lo": 0.007665459297012678,
      "explains": true,
      "gain": 0.01796504048301284,
@@ -1321,7 +1321,8 @@
      ],
      "span_count": 28
     },
-    "rest_volume_share_in_missing_trade_minutes": 0.02435065813994691,
+    "rest_volume_share_in_missing_trade_minutes": 0.02980623062133598,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.024484233651282748,
     "started": "2026-11-16T06:07Z",
     "trade_minutes_in_rest_only": 2332,
     "trade_minutes_not_in_rest": 0,
@@ -2358,7 +2359,8 @@
      ],
      "span_count": 29
     },
-    "rest_volume_share_in_missing_trade_minutes": 0.039635845586454194,
+    "rest_volume_share_in_missing_trade_minutes": 0.04607456601846565,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.039892703551902,
     "started": "2026-11-16T06:07Z",
     "trade_minutes_in_rest_only": 2330,
     "trade_minutes_not_in_rest": 0,
@@ -3608,7 +3610,8 @@
      ],
      "span_count": 29
     },
-    "rest_volume_share_in_missing_trade_minutes": 0.03646108790412749,
+    "rest_volume_share_in_missing_trade_minutes": 0.04558701405863275,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.036796893638184745,
     "started": "2026-11-16T06:07Z",
     "trade_minutes_in_rest_only": 2293,
     "trade_minutes_not_in_rest": 0,
@@ -4699,7 +4702,8 @@
      ],
      "span_count": 33
     },
-    "rest_volume_share_in_missing_trade_minutes": 0.04495765547988241,
+    "rest_volume_share_in_missing_trade_minutes": 0.05511573072860525,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.04541902535718434,
     "started": "2026-11-16T06:07Z",
     "trade_minutes_in_rest_only": 2333,
     "trade_minutes_not_in_rest": 0,
@@ -5031,7 +5035,7 @@
  "inputs_sha256": {
   "db_1d.psv": "6967ff2267bcc4c57875865702fea2b90ed344c2beeb5e3800e5303de84c5ce4",
   "db_1m.psv": "f6b58622694ae93ed78385cf957547d1480687103d2b8d754f7ced6d01246f48",
-  "notices.psv": "fab6ee5dd93b5c3ed068aedc248e77cdd66201654ca520faba8a61e810c8ab17",
+  "notices.psv": "71468d75e28336abb5a2df918bc52fbbdd764101cad9e19a1c6b4c1b930cdd59",
   "pub/BTCUSDT.bk15m.json": "ab3d31f954872311da0c74a8693e05a612771c01716fa158a9f2d3bb099b11f5",
   "pub/BTCUSDT.funding.json": "074892deb86c2a4bc76d51359b82d2c82a3f9e9960a4201de3c0bf0b8276be3f",
   "pub/BTCUSDT.oi15m.json": "65705ee5b9fbf59d9202e80de19866bd5c00e1593c9b668b653f1eec443fe958",

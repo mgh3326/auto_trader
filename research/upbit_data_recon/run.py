@@ -80,9 +80,9 @@ def _summarise(spans: list[dict[str, Any]], top: int = 200) -> dict[str, Any]:
     return {"by_reason": by_reason, "largest": big, "span_count": len(spans)}
 
 
-def gap_tables(data: Path) -> dict[str, Any]:
+def gap_tables(data: Path, at_dir: Path | None = None) -> dict[str, Any]:
     pub, raw = data / "pub", data / "raw"
-    at = load_at_1m(data / "db_1m.psv")
+    at = load_at_1m((at_dir or data) / "db_1m.psv")
     out: dict[str, Any] = {}
     for market in MARKETS:
         rest = {
@@ -184,7 +184,11 @@ def gap_tables(data: Path) -> dict[str, Any]:
                 for p in R.explain_recording_span(s, rec.started, CUTOFF, stops)
             ]
             vol_total = sum((c[4] for c in rest.values()), Decimal(0))
-            vol_lost = sum(
+            vol_lost = sum((rest[m][4] for m in rest if m not in t_present), Decimal(0))
+            vol_total_post = sum(
+                (c[4] for m, c in rest.items() if m >= rec.started), Decimal(0)
+            )
+            vol_lost_post = sum(
                 (rest[m][4] for m in rest if m not in t_present and m >= rec.started),
                 Decimal(0),
             )
@@ -219,6 +223,11 @@ def gap_tables(data: Path) -> dict[str, Any]:
                 "trade_minutes_present": len(t_present),
                 "trade_minutes_in_rest_only": len(rest.keys() - t_present),
                 "trade_minutes_not_in_rest": len(t_present - rest.keys()),
+                "rest_volume_share_in_missing_trade_minutes_post_start": float(
+                    vol_lost_post / vol_total_post
+                )
+                if vol_total_post
+                else None,
                 "rest_volume_share_in_missing_trade_minutes": float(
                     vol_lost / vol_total
                 )
@@ -251,10 +260,10 @@ def _boundary_outage(stops: list[R.Restart]) -> dict[str, Any]:
     }
 
 
-def agreement(data: Path) -> dict[str, Any]:
+def agreement(data: Path, at_dir: Path | None = None) -> dict[str, Any]:
     pub, raw = data / "pub", data / "raw"
-    at = load_at_1m(data / "db_1m.psv")
-    at1d = load_at_1d(data / "db_1d.psv")
+    at = load_at_1m((at_dir or data) / "db_1m.psv")
+    at1d = load_at_1d((at_dir or data) / "db_1d.psv")
     out: dict[str, Any] = {}
     for market in MARKETS:
         r1 = {m: c for m, c in load_rest(pub, market, "1m").items() if m < CUTOFF}
@@ -448,17 +457,19 @@ def point_in_time_notices(notices: list[dict], cutoff_ts: int) -> list[dict]:
     ]
 
 
-def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
+def aux_inputs(
+    data: Path, notice_shift_days: int = 0, at_dir: Path | None = None
+) -> dict[str, Any]:
     pub = data / "pub"
     t0 = int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
     t1 = CUTOFF * 60
     slots = np.arange(t0, t1, A.BAR)
-    notices = load_notices(data / "notices.psv")
+    notices = load_notices((at_dir or data) / "notices.psv")
     # Only notices first received within an hour of their provider time count as
     # point-in-time; the rest were back-filled by a later collection run.
     up_notices = point_in_time_notices(notices, CUTOFF * 60)
     shift = notice_shift_days * 86400
-    rx = [int(parse_utc(n["first_rx"]).timestamp()) + shift for n in up_notices]
+    rx = [parse_utc(n["first_rx"]).timestamp() + shift for n in up_notices]
     pair_to_bin = {m: m.replace("KRW-", "") + "USDT" for m in MARKETS}
     cols: dict[str, list[np.ndarray]] = {}
     times, syms = [], []
@@ -502,12 +513,6 @@ def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
         f_t = [int(r["fundingTime"]) // 1000 for r in fund]
         f_v = [float(r["fundingRate"]) for r in fund]
         at_close = slots + A.BAR  # features at the bar close
-        base = market.replace("KRW-", "")
-        sym_rx = [
-            int(parse_utc(n["first_rx"]).timestamp()) + shift
-            for n in up_notices
-            if n["symbol"] == base
-        ]
         r15m = A.trailing_return(close, 1)
         volr = np.log1p(vol) - np.log1p(
             np.array(
@@ -535,7 +540,6 @@ def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
             "funding": f_last,
             "n_all_1h": A.count_before(rx, at_close, 3600),
             "n_all_24h": A.count_before(rx, at_close, 86400),
-            "n_sym_24h": A.count_before(sym_rx, at_close, 86400),
             "fwd_ret": A.forward_return(close, 4),
             "fwd_range": A.forward_range(high, low, close, 4),
         }
@@ -556,7 +560,7 @@ GROUPS = {
     "binance_drop": ["b_r15", "b_r1h", "b_r4h"],
     "binance_open_interest": ["oi_chg_1h", "oi_chg_4h"],
     "binance_funding": ["funding"],
-    "upbit_notices": ["n_all_1h", "n_all_24h", "n_sym_24h"],
+    "upbit_notices": ["n_all_1h", "n_all_24h"],
 }
 
 
@@ -656,14 +660,14 @@ def _drop_conditional(wp: A.Panel, thresh: float = -0.02) -> dict[str, Any]:
     }
 
 
-def notice_placebo(data: Path) -> dict[str, Any]:
+def notice_placebo(data: Path, at_dir: Path | None = None) -> dict[str, Any]:
     """Window-B notice group with the notice clock moved by whole days.
 
     A real notice effect needs the true timing to beat the same notices at the
     wrong time, so a gain that placebo shifts match is not evidence."""
     out: dict[str, Any] = {}
     for k in (-4, -3, -2, -1, 0, 1, 2, 3, 4):
-        panel = aux_inputs(data, k)["panel"]
+        panel = aux_inputs(data, k, at_dir)["panel"]
         keep = panel.times >= int(datetime(2026, 11, 30, 2, tzinfo=UTC).timestamp())
         wp = A.Panel(
             panel.times[keep],
@@ -677,12 +681,12 @@ def notice_placebo(data: Path) -> dict[str, Any]:
     return out
 
 
-def input_manifest(data: Path) -> dict[str, str]:
+def input_manifest(data: Path, at_dir: Path | None = None) -> dict[str, str]:
     out = {}
     for p in sorted((data / "pub").glob("*.json")):
         out[f"pub/{p.name}"] = hashlib.sha256(p.read_bytes()).hexdigest()
     for name in ("db_1m.psv", "db_1d.psv", "notices.psv"):
-        out[name] = hashlib.sha256((data / name).read_bytes()).hexdigest()
+        out[name] = hashlib.sha256(((at_dir or data) / name).read_bytes()).hexdigest()
     raw = sorted((data / "raw").glob("*.KRW-*.json"))
     out[f"raw/({len(raw)} files)"] = hashlib.sha256(
         b"".join(p.read_bytes() for p in raw)
@@ -698,19 +702,22 @@ def main() -> int:
         "--skip", nargs="*", default=[], choices=["gaps", "agree", "quantus", "aux"]
     )
     args = ap.parse_args()
+    # resolve the AT snapshot generation once; everything below reads (and hashes) it
+    pointer = args.data / "at" / "current"
+    at_dir = pointer.resolve() if pointer.exists() else args.data
     res: dict[str, Any] = {
         "window": "2026-11-16T00:00Z..2026-12-09T05:00Z",
-        "inputs_sha256": input_manifest(args.data),
+        "inputs_sha256": input_manifest(args.data, at_dir),
     }
     if "gaps" not in args.skip:
-        res["gaps"] = gap_tables(args.data)
+        res["gaps"] = gap_tables(args.data, at_dir)
     if "agree" not in args.skip:
-        res["agreement"] = agreement(args.data)
+        res["agreement"] = agreement(args.data, at_dir)
     if "quantus" not in args.skip:
         res["quantus"] = quantus_alignment(args.data)
     if "aux" not in args.skip:
-        built = aux_inputs(args.data)
-        placebo = notice_placebo(args.data)
+        built = aux_inputs(args.data, 0, at_dir)
+        placebo = notice_placebo(args.data, at_dir)
         res["aux"] = {
             "notice_placebo_shift_days": placebo,
             "filled_slots": built["filled_slots"],

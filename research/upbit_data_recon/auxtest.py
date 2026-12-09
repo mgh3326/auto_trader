@@ -80,11 +80,12 @@ def asof_values(
     return out
 
 
-def count_before(stamps: Sequence[int], at: np.ndarray, window: int) -> np.ndarray:
+def count_before(stamps: Sequence[float], at: np.ndarray, window: int) -> np.ndarray:
     s = np.sort(np.asarray(stamps))
+    # events in [at - window, at): one received exactly at the bar close is not yet known
     return (
-        np.searchsorted(s, at, side="right")
-        - np.searchsorted(s, at - window, side="right")
+        np.searchsorted(s, at, side="left")
+        - np.searchsorted(s, at - window, side="left")
     ).astype(float)
 
 

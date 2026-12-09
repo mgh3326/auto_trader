@@ -42,13 +42,18 @@ def test_asof_values_respect_age_and_order():
     assert got[0] == 1.0 and got[1] == 2.0 and np.isnan(got[2])
 
 
-def test_count_before_window_is_half_open_on_the_left():
+def test_count_before_counts_events_known_strictly_before_the_bar_close():
     at = np.array([100, 200])
     got = A.count_before([50, 100, 150, 250], at, window=100)
     assert list(got) == [
-        2.0,
         1.0,
-    ]  # (0,100] -> 50,100 ; (100,200] -> 150 (100 excluded on the left)
+        2.0,
+    ]  # [0,100) -> 50 ; [100,200) -> 100,150 (event at 100 not yet known at 100)
+    # a receipt a fraction of a second after the bar close is not known at the close
+    assert list(A.count_before([100.5], np.array([100.0, 101.0]), window=60)) == [
+        0.0,
+        1.0,
+    ]
 
 
 def test_training_targets_never_reach_into_the_test_period():
