@@ -120,3 +120,14 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
     assert inputs.universe["000001"]["roe"] == 20
     assert inputs.universe["000001"]["dividend_yield"] == Decimal("3.19")
     assert inputs.basis["fnguide_snapshots"] == known.isoformat()
+
+
+def test_margins_require_period_alignment(actuals):
+    rows = [
+        *actuals,
+        fact("finIncome", "매출액(수익)", "VAL3", "2025/12", "15"),
+        fact("finIncome", "매출총이익", "VAL3", "2025/12", "10"),
+        fact("finIncome", "매출총이익", "VAL4", "2026/09 (최근분기)", "25"),
+        fact("finIncome", "매출총이익", "VAL5", "2025/09 (전년동기)", "10"),
+    ]
+    assert "gross_margin_ttm" not in fnguide_metrics(rows, date(2026, 12, 8), None)

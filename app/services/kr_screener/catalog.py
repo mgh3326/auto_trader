@@ -47,24 +47,6 @@ METRICS: dict[str, Metric] = {
     "shares": Metric(
         "available", f"{_OFFICIAL}.listed_shares", "해당 세션 공식 상장주식수."
     ),
-    "per": Metric(
-        "partial",
-        f"{_VALUATION}.per",
-        "최신 관측 네이버 PER. 퀀터스 이익 기간과 적자 처리 방식은 미확인.",
-    ),
-    "pbr": Metric(
-        "partial", f"{_VALUATION}.pbr", "최신 관측 네이버 PBR. 장부가 기준 차이 가능."
-    ),
-    "dividend_yield": Metric(
-        "partial",
-        f"{_VALUATION}.dividend_yield",
-        "네이버 배당수익률 %, 배당 기준 기간 차이 가능.",
-    ),
-    "roe": Metric(
-        "partial",
-        f"{_VALUATION}.roe / fnguide_snapshots + fnguide_values",
-        "네이버 ROE 우선. 없으면 FnGuide 최근 회계연도 지배순이익 ÷ 기초·기말 평균 지배자본 × 100. 퀀터스 기간 차이 가능.",
-    ),
     "turnover": Metric(
         "partial",
         f"{_BARS}.close, volume / {_OFFICIAL}.market_cap",
@@ -140,97 +122,19 @@ METRICS: dict[str, Metric] = {
         f"{_BARS}.high",
         "당일 고가가 직전 252세션 최고가를 넘는다. Quantus 창과 비교 기준 추정.",
     ),
-    "div_streak_years": Metric(
-        "partial",
-        f"{_DART}.dividend_per_share",
-        "연속 양수 연간 DPS. 지급일 연도가 아닌 회계연도 기준이며 저장 창 한계가 있다. 10년 충족을 증명할 수 없는 잘린 창은 결측.",
-    ),
-    "dps": Metric(
-        "partial",
-        f"{_DART}.dividend_per_share",
-        "최근 공시 회계연도 주당 현금배당. 수정주식수 미반영.",
-    ),
     "dividend_ttm": Metric(
         "unavailable",
         "지급일이 있는 주당 배당 내역",
         "연간 DPS만으로 지급일 기준 후행 12개월을 복원할 수 없다.",
-    ),
-    "div_growth_yoy": Metric(
-        "partial",
-        f"{_DART}.dividend_per_share",
-        "인접 회계연도 DPS 증감률 %. 지급일 기준 차이 가능.",
-    ),
-    "gp_growth": Metric(
-        "partial",
-        f"{_DART}.gross_profit",
-        "인접 회계연도 매출총이익 증감률 %. Quantus 기간 추정.",
-    ),
-    "gross_margin": Metric(
-        "partial",
-        f"{_DART}.gross_profit / revenue",
-        "최근 공시 회계연도 매출총이익률 %. TTM과 다를 수 있다.",
-    ),
-    "net_margin": Metric(
-        "partial",
-        f"{_DART}.net_income / revenue",
-        "최근 공시 회계연도 순이익률 %. TTM과 다를 수 있다.",
-    ),
-    "revenue": Metric(
-        "partial",
-        f"{_DART}.revenue",
-        "최근 공시 회계연도 매출 ÷ 1억. Quantus 기간 추정.",
-    ),
-    "gross_profit_abs": Metric(
-        "partial",
-        f"{_DART}.gross_profit",
-        "최근 공시 회계연도 매출총이익 ÷ 1억. Quantus 기간 추정.",
-    ),
-    "net_income_abs": Metric(
-        "partial",
-        f"{_DART}.net_income",
-        "최근 공시 회계연도 순이익 ÷ 1억. 지배주주 기준은 미확인.",
-    ),
-    "eps_growth": Metric(
-        "partial",
-        _XBRL,
-        "인접 회계연도의 기본 EPS 증감률 %. 양수 기저만 사용하며 Quantus 기간 추정.",
-    ),
-    "eps_growth_qoq": Metric(
-        "partial",
-        _XBRL,
-        "최신 지원 분기(Q1–Q3)의 기본 EPS 당기(thstrm_amount) 전분기 증감률 %. 연간 EPS가 복제된 Q4는 제외하고 양수 기저만 사용.",
     ),
     "eps_growth_4q": Metric(
         "partial",
         _XBRL,
         "최신 지원 분기(Q1–Q3)의 기본 EPS 전년 동분기 증감률 %. Quantus 비교 정의 추정.",
     ),
-    "operating_margin": Metric(
-        "partial", _XBRL, "최근 공시 회계연도 영업이익 ÷ 매출 × 100."
-    ),
-    "op_income": Metric("partial", _XBRL, "최근 공시 회계연도 영업이익 ÷ 1억."),
-    "debt_ratio": Metric(
-        "partial", _XBRL, "최근 공시 회계연도 부채총계 ÷ 양수 자본총계 × 100."
-    ),
-    "current_ratio": Metric(
-        "partial", _XBRL, "최근 공시 회계연도 유동자산 ÷ 유동부채 × 100."
-    ),
     "total_asset": Metric("partial", _XBRL, "최근 공시 회계연도 자산총계 ÷ 1억."),
     "total_equity_abs": Metric("partial", _XBRL, "최근 공시 회계연도 자본총계 ÷ 1억."),
     "total_liab": Metric("partial", _XBRL, "최근 공시 회계연도 부채총계 ÷ 1억."),
-    "op_cashflow": Metric(
-        "partial", _XBRL, "최근 공시 회계연도 영업활동현금흐름 ÷ 1억."
-    ),
-    "roa": Metric(
-        "partial",
-        _XBRL,
-        "최근 공시 회계연도 순이익 ÷ 기말자산 × 100. 평균자산 사용 여부 미확인.",
-    ),
-    "gpa": Metric("partial", _XBRL, "최근 공시 회계연도 매출총이익 ÷ 기말자산 × 100."),
-    "asset_turnover": Metric("partial", _XBRL, "최근 공시 회계연도 매출 ÷ 기말자산."),
-    "accruals": Metric(
-        "partial", _XBRL, "최근 공시 회계연도 (순이익−영업현금흐름) ÷ 기말자산."
-    ),
     "equity_growth": Metric("partial", _XBRL, "인접 회계연도 자본총계 증감률 %."),
     "asset_growth": Metric("partial", _XBRL, "인접 회계연도 자산총계 증감률 %."),
     "cash_growth_yoy": Metric(
@@ -285,9 +189,6 @@ for _key in (
     )
 
 for _key, _required in {
-    "ev_ebitda": "총차입금·현금·우선주 등 기업가치 및 일관된 EBITDA",
-    "fcf_yield": "현금흐름표의 비교 가능한 유형·무형자산 취득액과 FCF 정의",
-    "roic": "세후 영업이익과 투하자본 구성 계정 및 기간",
     "reserve_ratio": "자본잉여금·이익잉여금·자본금의 표준화",
     "earnings_vol": "이익 분모, 표본 기간과 일관된 분기 자료",
     "gpa_growth": "GPA 산식과 비교 기간",
@@ -302,12 +203,8 @@ for _key, _required in {
     "sig_disp_revert": "이격도 산식, 회귀 기준과 방향",
     "sig_boll_breakout": "볼린저 돌파 방향·창과 신호 지속 기준",
     "sig_vcp": "변동성 수축 횟수·형태·거래량 조건",
-    "evebitda_rev": "EV/EBITDA 계산에 필요한 기업가치·EBITDA",
-    "roic_rev": "ROIC 계산에 필요한 순영업이익·투하자본 및 변환 정의",
     "gpic_rev": "GPIC 분모 및 변환 정의",
-    "ic": "투하자본의 구성 계정과 정의",
     "abs_beta": "PIT 벤치마크와 기간 기반 beta",
-    "asset_turnover_ttm": "연속 4분기 이산 매출과 TTM 자산 분모 정의",
     "abs_beta_60": "PIT 벤치마크와 세션 정렬 기반 beta_60",
     "gp_growth_qoq": "누적치에서 분리한 동일 연결 범위의 분기 매출총이익",
     "gpa_growth_qoq": "이산 분기 매출총이익과 분기 GPA 산식",
@@ -318,9 +215,6 @@ for _key, _required in {
     "accruals_growth_4q": "동일 범위 분기 현금흐름·발생액과 비교 정의",
     "accruals_accel_qoq": "연속 이산 분기 발생액과 가속도 정의",
     "asset_turnover_diff": "회전율의 비교 기간과 시점 자산 분모 정의",
-    "ebitda_abs": "영업이익과 표준화한 감가·무형자산상각비",
-    "fcf_abs": "영업현금흐름과 표준화한 자본적지출",
-    "capex": "유형·무형자산 취득 범위와 현금흐름표 계정 표준화",
     "rnd": "연구개발비 주석 및 비용·자산화 구분",
     "ad_exp": "광고선전비 주석 또는 표준 계정",
     "labor": "인건비 주석 및 포함 범위",
@@ -390,7 +284,10 @@ for _key, (_source, _definition) in {
     "current_ratio": (f"{_FNGUIDE} / {_DART}", "최신 유동자산 ÷ 유동부채 × 100 우선."),
     "roa": (f"{_FNGUIDE} / {_DART}", "TTM 지배순이익 ÷ 기말자산 × 100 우선."),
     "gpa": (f"{_FNGUIDE} / {_DART}", "TTM 매출총이익 ÷ 기말자산 × 100 우선."),
-    "asset_turnover": (f"{_FNGUIDE} / {_DART}", "TTM 매출 ÷ 기말자산 × 100 우선."),
+    "asset_turnover": (
+        f"{_FNGUIDE} / {_DART}",
+        "FnGuide 최신 이산 분기 매출 × 4 ÷ 같은 분기 자산 × 100. DART 회계연도 원배수 대체.",
+    ),
     "asset_turnover_ttm": (_FNGUIDE, "TTM 매출 ÷ 최신 자산총계 × 100."),
     "accruals": (
         f"{_FNGUIDE} / {_DART}",
@@ -447,7 +344,7 @@ class Preset:
     filters: tuple[Filter, ...]
     sort_metric: str = "market_cap"
     descending: bool = True
-    version: int = 2
+    version: int = 1
     sort_basis: Literal["quantus_capture", "inferred", "toss_capture"] = (
         "quantus_capture"
     )
@@ -461,7 +358,7 @@ class Preset:
 
 
 PRESETS = {
-    preset.id: preset
+    preset.id: replace(preset, version=2)
     for preset in (
         Preset(
             "low_per_high_roe",

@@ -64,3 +64,20 @@ def test_five_session_return_and_streak_require_the_full_window():
     metrics = technical_metrics(bars, dates, {"ret_5d", "up_streak_days"})
     assert "ret_5d" not in metrics
     assert "up_streak_days" not in metrics
+
+
+def test_52_week_position_uses_closes_but_new_high_age_uses_highs():
+    dates = [date(2025, 1, 1) + timedelta(days=offset) for offset in range(252)]
+    bars = [
+        {
+            "session_date": day,
+            "close": Decimal(100 + index),
+            "high": 500 if index == 230 else 400,
+            "low": 1,
+            "volume": 10,
+        }
+        for index, day in enumerate(dates)
+    ]
+    result = technical_metrics(bars, dates, {"w52_pos", "week_high_age"})
+    assert result["w52_pos"] == 100
+    assert result["week_high_age"] == 21

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.timezone import KST
 from app.services.market_events.session_calendar import (
     next_trading_session,
+    previous_trading_session,
     regular_session_bounds,
     trading_sessions_in_range,
 )
@@ -84,7 +85,7 @@ _FNGUIDE = text("""
                '단기차입금', '장기차입금', '사채', '유동성장기부채'))
        OR (v.section = 'finCashFlow' AND v.item_name = '영업활동으로인한현금흐름')
        OR (v.section = 'invValueIndex' AND v.item_name IN (
-               'EPS', 'EBITDA', 'EV/EBITDA', 'CAPEX', 'FCF'))
+               'EPS', 'EBITDA', 'EV/EBITDA', 'CAPEX', 'FCF', '매출액'))
        OR (v.section = 'invDividend' AND v.item_name IN ('DPS', '배당성향'))
        OR (v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
            AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
@@ -270,7 +271,10 @@ async def load_inputs(
         # DISTINCT ON) and before it can reach the evaluator.
         rows = list(result.mappings())
         if rows:
-            basis[source] = max(row["known_at"] for row in rows).isoformat()
+            latest = max(row["known_at"] for row in rows)
+            if source in basis:
+                latest = max(latest, datetime.fromisoformat(basis[source]))
+            basis[source] = latest.isoformat()
         return rows
 
     # An overwritten row can also have switched classification or deactivated.
@@ -325,24 +329,25 @@ async def load_inputs(
             day + timedelta(days=1), time.min, tzinfo=KST
         )
         params["lookback_start"] = sessions[0]
-        bars: dict[str, dict[date, Mapping[str, Any]]] = defaultdict(dict)
-        for row in await read("krx_official_daily", _OFFICIAL_BARS):
-            bars[row["symbol"]][row["session_date"]] = row
-        for row in await read("kr_candles_1d", _BARS):
-            if row["close"] is not None and row["close"] > 0:
-                bars[row["symbol"]][row["session_date"]] = row
-        for symbol, history in bars.items():
-            observed = universe[symbol]
-            cap = observed.get("market_cap")
-            values = technical_metrics(
-                tuple(history.values()),
-                sessions,
-                bar_keys,
-                market_cap=cap if isinstance(cap, Decimal) else None,
-            )
-            if "price" in observed:
-                values.pop("price", None)
-            observed.update(values)
+        for source, statement in (
+            ("kr_candles_1d", _BARS),
+            ("krx_official_daily", _OFFICIAL_BARS),
+        ):
+            bars: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for row in await read(source, statement):
+                bars[row["symbol"]].append(row)
+            for symbol, history in bars.items():
+                observed = universe[symbol]
+                cap = observed.get("market_cap")
+                # Each window uses one source so raw official prices cannot
+                # introduce a synthetic return into split-adjusted history.
+                for key, value in technical_metrics(
+                    history,
+                    sessions,
+                    bar_keys,
+                    market_cap=cap if isinstance(cap, Decimal) else None,
+                ).items():
+                    observed.setdefault(key, value)
         if "rs_rank" in bar_keys:
             add_rs_rank(universe)
 
@@ -358,8 +363,11 @@ async def load_inputs(
                 values["toss_dividend_yield"] = values["dividend_yield"]
 
     if metric_keys & _FLOW_METRICS:
-        previous = trading_sessions_in_range("kr", day - timedelta(days=10), day)[-2]
-        params.update(flow_start=day - timedelta(days=7), previous_day=previous)
+        previous = previous_trading_session("kr", day)
+        params.update(
+            flow_start=min(day - timedelta(days=7), previous or day),
+            previous_day=previous,
+        )
         flow_by_symbol: dict[str, dict[date, Mapping[str, Any]]] = defaultdict(dict)
         for row in await read("investor_flow_snapshots", _FLOW):
             flow_by_symbol[row["symbol"]][row["snapshot_date"]] = row
@@ -430,8 +438,8 @@ async def load_inputs(
                 if value is not None:
                     if key == "payout_ratio":
                         values[key] = value
-                    else:
-                        values.setdefault(key, value)
+                        continue
+                    values.setdefault(key, value)
 
     for values in universe.values():
         for name in ("per", "psr", "pcr", "pgpr", "por"):
