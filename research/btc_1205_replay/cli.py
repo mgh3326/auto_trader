@@ -21,7 +21,7 @@ from pathlib import Path
 from research.btc_1205_replay import fetch as F
 from research.btc_1205_replay import level_fill as L
 from research.btc_1205_replay import options as O
-from research.btc_1205_replay import sealed
+from research.btc_1205_replay import sealed, table
 
 
 def _load_bars(path: Path) -> list[F.Bar]:
@@ -60,6 +60,37 @@ def cmd_fills(out: Path, rec_root: Path, life_s: int, step_s: int) -> None:
     name = f"fills_life{life_s}_step{step_s}.json"
     (out / name).write_text(json.dumps(payload, indent=1, default=str))
     print(name, json.dumps({"episodes": len(results)}))
+
+
+def cmd_table(out: Path) -> None:
+    b1 = _load_bars(out / "KRW-BTC.upbit_1m.json")
+    b15 = _load_bars(out / "KRW-BTC.upbit_15m.json")
+    stored = json.loads((out / "stored_at_rows.json").read_text())
+    rows = table.build_table(b1, b15, stored)
+    rest15 = {b.open_utc: b for b in b15}
+    rebuilt = table.aggregate_15m(b1)
+    ohlc = lambda b: (b.open, b.high, b.low, b.close)  # noqa: E731
+    mismatch_15m = [
+        b.open_utc.isoformat()
+        for b in rebuilt
+        if b.open_utc not in rest15 or ohlc(b) != ohlc(rest15[b.open_utc])
+    ]
+    order = stored["live_orders"][0] if stored["live_orders"] else None
+    payload = {
+        "rows": rows,
+        "stored_vs_rest_1m": table.compare_stored_and_rest(stored["candles_1m"], b1),
+        "rest_15m_vs_rebuilt_from_1m": {
+            "rebuilt": len(rebuilt),
+            "mismatch": mismatch_15m,
+        },
+        "at_order_reach": table.order_reach(
+            b1, Decimal(str(order["price"])), table.parse_ts(order["created_at"])
+        )
+        if order
+        else None,
+    }
+    (out / "table.json").write_text(json.dumps(payload, indent=1, default=str))
+    print("table.json", len(rows))
 
 
 def conversions(fills_json: Path) -> tuple[dict[str, Decimal], Decimal]:
@@ -111,6 +142,19 @@ def cmd_options(out: Path, fills_json: Path) -> None:
                 O.cost_of_unfilled(ev, imm[reading]) if imm else None
             )
             report["results"].append(ev)
+    # sensitivity: taker slippage 5 bp per leg instead of the measured half-spread
+    wide = Decimal("0.0005")
+    report["sensitivity_slip_5bp"] = []
+    for opt in ("immediate", "ladder", "recover_retest", "combo"):
+        tr = O.tranches_for(opt, b1, b15, wide)
+        ev = O.evaluate(opt, tr, b1, "reach_full", conv, wide)
+        report["sensitivity_slip_5bp"].append(
+            {
+                "option": opt,
+                "h1": ev["h1"].get("pnl_krw"),
+                "h24": ev["h24"].get("pnl_krw"),
+            }
+        )
     (out / "options.json").write_text(json.dumps(report, indent=1, default=str))
     print("options.json", len(report["results"]))
 
@@ -125,6 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--rec-root", type=Path, required=True)
     b.add_argument("--life-s", type=int, default=3600)
     b.add_argument("--step-s", type=int, default=900)
+    t = sub.add_parser("table")
+    t.add_argument("--out", type=Path, required=True)
     c = sub.add_parser("options")
     c.add_argument("--out", type=Path, required=True)
     c.add_argument("--fills-json", type=Path, required=True)
@@ -137,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "fetch-unsealed-bars":
             cmd_fetch_unsealed_bars(args.out)
+        elif args.cmd == "table":
+            cmd_table(args.out)
         elif args.cmd == "options":
             cmd_options(args.out, args.fills_json)
         elif args.cmd == "fills":
