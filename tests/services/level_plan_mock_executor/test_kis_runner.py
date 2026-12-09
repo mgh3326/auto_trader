@@ -14,6 +14,7 @@ import pytest
 
 from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV, VENUE_KIS_MOCK
+from app.services.level_plan_mock_executor.core import order_style
 from app.services.level_plan_mock_executor.journal import strategy_for
 from app.services.level_plan_mock_executor.runner import Executor, run_paired
 from app.services.level_plans import trigger_rules
@@ -109,6 +110,34 @@ async def test_an_entry_fires_in_the_regular_session_and_the_journal_carries_att
     # the target follows the proven fill but does not fill at a 75,000 target
     assert journal["target"].status == "accepted"
     assert report["entries_started"] == 1
+
+
+async def test_marketable_hash_enters_at_best_ask_only_when_within_cap():
+    assert order_style("kr", SYMBOL, 5) == "marketable"
+    venue, recorder = KisVenue(ask="70400"), FakeRecorder()
+    report = await executor(venue, recorder, kr_batch(kr_plan(version=5))).run()
+
+    (sent,) = [order for order in venue.sent if order["side"] == "buy"]
+    assert sent["price"] == D("70400")
+    assert recorder.rows[sent["client_order_id"]].meta["order_style"] == "marketable"
+    assert report["entries_started"] == 1
+
+    venue, recorder = KisVenue(ask="70550"), FakeRecorder()
+    report = await executor(venue, recorder, kr_batch(kr_plan(version=5))).run()
+
+    assert venue.sent == []
+    assert recorder.rows == {}
+    assert report["decisions"][0]["reason"] == "ask_above_cap"
+
+
+async def test_even_hash_keeps_the_passive_kr_entry_gate():
+    assert order_style("kr", SYMBOL, 4) == "passive"
+    venue, recorder = KisVenue(ask="70400"), FakeRecorder()
+    report = await executor(venue, recorder, kr_batch(kr_plan(version=4))).run()
+
+    assert venue.sent == []
+    assert recorder.rows == {}
+    assert report["decisions"][0]["reason"] == "ask_above_buy_limit"
 
 
 async def test_no_entry_outside_the_krx_session():
