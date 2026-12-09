@@ -207,16 +207,22 @@ async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session)
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_grade_preset_uses_only_valuations_known_before_cutoff(db_session):
+async def test_grade_preset_uses_only_valuations_known_before_cutoff(
+    db_session, monkeypatch
+):
     day = date(2090, 1, 5)
     cutoff = datetime(2090, 1, 6, tzinfo=UTC)
     before = cutoff - timedelta(hours=1)
+    monkeypatch.setattr(
+        "app.services.kr_screener.inputs.trading_sessions_in_range",
+        lambda market, start, end: [day],
+    )
     sector = (
         await db_session.execute(
             text("""
                 INSERT INTO public.symbol_sectors
                     (market, source, source_key, name_kr, created_at, updated_at)
-                VALUES ('kr', 'naver', 'fixture-8615', '등급 테스트', :before, :before)
+                VALUES ('kr', 'naver_upjong', 'fixture-8615', '등급 테스트', :before, :before)
                 RETURNING id
             """),
             {"before": before},
@@ -261,3 +267,63 @@ async def test_grade_preset_uses_only_valuations_known_before_cutoff(db_session)
     assert rows["998801"].letters["value_grade"] == "A+"
     assert rows["998801"].reasons["growth_grade"] == "missing_inputs"
     assert result.basis["market_valuation_snapshots"] == before.isoformat()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
+    from pathlib import Path
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import DBAPIError
+
+    from app.services.kr_screener.grades import compute_grades
+    from app.services.kr_screener.inputs import SessionInputs
+    from app.services.kr_screener.store import persist_grades, read_grade_run
+
+    revisions = Path(__file__).resolve().parents[3] / "alembic/versions"
+
+    def install(connection):
+        connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS research")
+        with Operations.context(MigrationContext.configure(connection)):
+            for table, revision in (
+                ("kr_screener_runs", "20261209_hk8614_kr_screener.py"),
+                ("kr_grade_runs", "20261209_hk8615_kr_grades.py"),
+            ):
+                if connection.exec_driver_sql(
+                    f"SELECT to_regclass('research.{table}') IS NULL"
+                ).scalar_one():
+                    run_path(str(revisions / revision))["upgrade"]()
+
+    await (await db_session.connection()).run_sync(install)
+    day = date(2090, 5, 2)
+    cutoff = datetime(2090, 5, 3, tzinfo=UTC)
+    values = {"000001": {"sector": "작은 업종"}}
+    inputs = SessionInputs(
+        day, cutoff, values, {}, grades=tuple(compute_grades(values))
+    )
+    run_id = await persist_grades(db_session, inputs, computed_at=cutoff)
+    await db_session.commit()
+    for statement, message in (
+        (
+            """
+            INSERT INTO research.kr_grade_rows
+                (run_id, symbol, points, letters, missing_inputs, reasons)
+            VALUES (:id, '000002', '{}', '{}', '{}', '{}')
+            """,
+            "publication transaction",
+        ),
+        (
+            "UPDATE research.kr_grade_runs SET row_count = 2 WHERE id = :id",
+            "append-only",
+        ),
+        ("DELETE FROM research.kr_grade_rows WHERE run_id = :id", "append-only"),
+    ):
+        with pytest.raises(DBAPIError, match=message):
+            async with db_session.begin_nested():
+                await db_session.execute(text(statement), {"id": run_id})
+    run = await read_grade_run(db_session, day)
+    assert run is not None and run["id"] == run_id and run["row_count"] == 1
+    assert run["rows"][0]["reasons"]["value_grade"] == "small_sector"
