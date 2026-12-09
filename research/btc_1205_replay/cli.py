@@ -14,13 +14,14 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 from research.btc_1205_replay import fetch as F
 from research.btc_1205_replay import level_fill as L
-from research.btc_1205_replay import sealed, table
+from research.btc_1205_replay import options as O
+from research.btc_1205_replay import sealed
 
 
 def _load_bars(path: Path) -> list[F.Bar]:
@@ -61,6 +62,59 @@ def cmd_fills(out: Path, rec_root: Path, life_s: int, step_s: int) -> None:
     print(name, json.dumps({"episodes": len(results)}))
 
 
+def conversions(fills_json: Path) -> tuple[dict[str, Decimal], Decimal]:
+    """Fill fractions of a reach, from an UNSEALED fills run: ``through`` pooled over
+    distances >= 25 bp (where the order is not at the touch); ``touch`` is 0 because
+    hk 6024's queue rule gives a limit below the displayed depth no queue fill."""
+    d = json.loads(fills_json.read_text())
+    rows = [r for r in d["rows"] if r["dist_bp"] >= 25 and r["n_reach_through"]]
+    n = sum(r["n_reach_through"] for r in rows)
+    frac = (
+        sum(r["n_reach_through"] * r["mean_fraction_given_through"] for r in rows) / n
+    )
+    return (
+        {"through": Decimal(str(round(frac, 6))), "touch": Decimal(0)},
+        Decimal(d["taker_half_spread_bp_median"]) / 10000,
+    )
+
+
+def cmd_options(out: Path, fills_json: Path) -> None:
+    b1 = _load_bars(out / "KRW-BTC.upbit_1m.json")
+    b15 = _load_bars(out / "KRW-BTC.upbit_15m.json")
+    conv, slip = conversions(fills_json)
+    rr = O.recovery_and_retest(b15)
+    levels = O.ladder_levels(b15)
+    report = {
+        "setup": O.SETUP,
+        "ladder_levels": [str(x) for x in levels],
+        "atr15_at_t0": str(O.atr(O.confirmed_before(b15, 15, O.T0))),
+        "recovery_retest": {
+            k: (
+                v.astimezone(O.KST).strftime("%m-%d %H:%M")
+                if hasattr(v, "astimezone")
+                else str(v)
+            )
+            for k, v in rr.items()
+        },
+        "conversions_from_unsealed": {k: str(v) for k, v in conv.items()},
+        "slippage_each_taker_leg_bp": str(slip * 10000),
+        "results": [],
+    }
+    imm: dict[str, dict] = {}
+    for opt in ("immediate", "ladder", "recover_retest", "combo", "cash"):
+        tr = O.tranches_for(opt, b1, b15, slip)
+        for reading in O.READINGS:
+            ev = O.evaluate(opt, tr, b1, reading, conv, slip)
+            if opt == "immediate":
+                imm[reading] = ev
+            ev["cost_of_unfilled_at_immediate_return"] = (
+                O.cost_of_unfilled(ev, imm[reading]) if imm else None
+            )
+            report["results"].append(ev)
+    (out / "options.json").write_text(json.dumps(report, indent=1, default=str))
+    print("options.json", len(report["results"]))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -71,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--rec-root", type=Path, required=True)
     b.add_argument("--life-s", type=int, default=3600)
     b.add_argument("--step-s", type=int, default=900)
+    c = sub.add_parser("options")
+    c.add_argument("--out", type=Path, required=True)
+    c.add_argument("--fills-json", type=Path, required=True)
     args = ap.parse_args(argv)
     repo = Path(__file__).resolve().parents[2]
     if args.out.resolve().is_relative_to(repo):
@@ -80,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "fetch-unsealed-bars":
             cmd_fetch_unsealed_bars(args.out)
+        elif args.cmd == "options":
+            cmd_options(args.out, args.fills_json)
         elif args.cmd == "fills":
             cmd_fills(args.out, args.rec_root, args.life_s, args.step_s)
     except sealed.SealedWindowError as exc:

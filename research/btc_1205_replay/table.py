@@ -35,7 +35,9 @@ def parse_ts(value: str) -> datetime:
 
 def kst_text(dt: datetime, *, ms: bool = False) -> str:
     out = dt.astimezone(KST)
-    return out.strftime("%m-%d %H:%M:%S.%f")[:-3] if ms else out.strftime("%m-%d %H:%M:%S")
+    return (
+        out.strftime("%m-%d %H:%M:%S.%f")[:-3] if ms else out.strftime("%m-%d %H:%M:%S")
+    )
 
 
 def kst_at(day: int, hour: int, minute: int) -> datetime:
@@ -180,7 +182,9 @@ def run_view(run: dict | None, at: datetime) -> dict:
         return {
             "rank": item.get("rank"),
             "exclusion_reason": item.get("exclusion_reason"),
-            "exclusion_detail": [d.get("detail") for d in item.get("exclusion_details") or []],
+            "exclusion_detail": [
+                d.get("detail") for d in item.get("exclusion_details") or []
+            ],
             "score_unavailable_reason": item.get("score_unavailable_reason"),
             "data_readiness": item.get("data_readiness"),
         }
@@ -201,11 +205,17 @@ def book_view(snapshot: dict | None, at: datetime) -> dict:
     if snapshot is None:
         return unknown("이 시각 이전에 저장된 호가 스냅샷 없음")
     book = snapshot.get("book") or {}
-    received = parse_ts(snapshot["book_received_at"]) if snapshot.get("book_received_at") else None
+    received = (
+        parse_ts(snapshot["book_received_at"])
+        if snapshot.get("book_received_at")
+        else None
+    )
     return {
         "snapshot_id": snapshot["id"],
         "observed_at_kst": kst_text(parse_ts(snapshot["observed_at"])),
-        "book_received_kst": kst_text(received, ms=True) if received else unknown("수신 시각 없음"),
+        "book_received_kst": kst_text(received, ms=True)
+        if received
+        else unknown("수신 시각 없음"),
         "book_exchange_time_kst": kst_text(parse_ts(book["exchange_time"]), ms=True)
         if book.get("exchange_time")
         else unknown("거래소 시각 없음"),
@@ -281,7 +291,10 @@ def invalidation_check(plans: list[dict], bar: dict, at: datetime) -> list[dict]
         if parse_ts(plan["created_at"]) <= at and plan["side"] == "buy":
             last_buy = plan
     out = []
-    for name, plan in (("저장된 현행 plan", in_force), ("직전 저장 매수 plan", last_buy)):
+    for name, plan in (
+        ("저장된 현행 plan", in_force),
+        ("직전 저장 매수 plan", last_buy),
+    ):
         if plan is None or plan.get("invalidation_price") is None:
             out.append({"which": name, "result": unknown("plan 또는 무효화 가격 없음")})
             continue
@@ -331,11 +344,16 @@ def build_table(
                 if received
                 else unknown("AT에 이 1분봉이 저장돼 있지 않음"),
                 "lag_s_after_bar_close": round(
-                    (received - (knowledge_open + timedelta(minutes=1))).total_seconds(), 1
+                    (
+                        received - (knowledge_open + timedelta(minutes=1))
+                    ).total_seconds(),
+                    1,
                 )
                 if received
                 else None,
-                "stored_source": knowledge_stored["source"] if knowledge_stored else None,
+                "stored_source": knowledge_stored["source"]
+                if knowledge_stored
+                else None,
                 "rest_reread": "공개 REST 재조회(2026-12-09) — 최초 수신이 아님",
             },
         }
@@ -348,10 +366,14 @@ def build_table(
             row["at_stored"] = unknown("최초 수신 시각을 몰라 기준 시각을 정할 수 없음")
         else:
             plans = stored["level_plans"]
-            snap_book = _latest_before(stored["exec_candidate_snapshots"], "created_at", at)
+            snap_book = _latest_before(
+                stored["exec_candidate_snapshots"], "created_at", at
+            )
             row["at_stored"] = {
                 "as_of_kst": kst_text(at, ms=True),
-                "scoring_run": run_view(_latest_before(stored["scoring_runs"], "stored_at", at), at),
+                "scoring_run": run_view(
+                    _latest_before(stored["scoring_runs"], "stored_at", at), at
+                ),
                 "level_plan": plan_view(_latest_before(plans, "created_at", at), at),
                 "next_level_plan": plan_view(_first_after(plans, "created_at", at), at),
                 "invalidation": invalidation_check(
@@ -380,7 +402,12 @@ def compare_stored_and_rest(stored_candles: list[dict], bars_1m: list[Bar]) -> d
         if b is None:
             missing.append(kst_text(t))
             continue
-        want = (Decimal(str(c["open"])), Decimal(str(c["high"])), Decimal(str(c["low"])), Decimal(str(c["close"])))
+        want = (
+            Decimal(str(c["open"])),
+            Decimal(str(c["high"])),
+            Decimal(str(c["low"])),
+            Decimal(str(c["close"])),
+        )
         if want != (b.open, b.high, b.low, b.close):
             diff.append(kst_text(t))
     return {
@@ -418,3 +445,31 @@ def aggregate_15m(bars_1m: list[Bar]) -> list[Bar]:
             )
         )
     return out
+
+
+def order_reach(bars_1m: list[Bar], limit: Decimal, placed_at: datetime) -> dict:
+    """Did a 1m bar low reach a resting buy limit placed at ``placed_at``?
+
+    The bar that contains ``placed_at`` is ambiguous (the low may precede the order)
+    and is reported separately; a reach is never a fill.
+    """
+    placed = placed_at.astimezone(UTC)
+    minute = placed.replace(second=0, microsecond=0)
+    ambiguous = next((b for b in bars_1m if b.open_utc == minute), None)
+    first = next((b for b in bars_1m if b.open_utc > minute and b.low <= limit), None)
+    return {
+        "limit": str(limit),
+        "placed_kst": kst_text(placed, ms=True),
+        "same_minute_bar_low": str(ambiguous.low)
+        if ambiguous
+        else unknown("해당 1분봉 없음"),
+        "same_minute_bar_reached": bool(ambiguous and ambiguous.low <= limit),
+        "first_reach_bar_kst": kst_text(first.open_utc) if first else None,
+        "first_reach_bar_low": str(first.low) if first else None,
+        "reach_kind": None
+        if first is None
+        else ("through" if first.low < limit else "touch"),
+        "fill": unknown(
+            "가격 도달, 체결 검증 불가 — 봉인 창 녹화 미열람, AT 원장 체결 미기록"
+        ),
+    }

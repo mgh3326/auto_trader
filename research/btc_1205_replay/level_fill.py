@@ -30,7 +30,7 @@ from statistics import median
 from research.btc_1205_replay.fetch import Bar
 from research.btc_1205_replay.sealed import guarded_iter_market, unsealed_days
 from research.upbit_book_replay import replay as frozen
-from research.upbit_book_replay.records import NS, Book, Event, Trade
+from research.upbit_book_replay.records import NS, Book, Trade
 from research.upbit_book_replay.replay import Episode, MarketReplay, Order
 from research.upbit_book_replay.ticks import tick_at
 
@@ -127,7 +127,9 @@ class EpisodeResult:
     queue_ahead: Decimal | None
     reach_s: float | None
     min_trade_px: Decimal | None
-    fills: tuple[tuple[float, Decimal, Decimal, str], ...]  # (s after tau, qty, price, source)
+    fills: tuple[
+        tuple[float, Decimal, Decimal, str], ...
+    ]  # (s after tau, qty, price, source)
     flags: frozenset[str]
 
     @property
@@ -173,18 +175,28 @@ def results_of(replay: LevelReplay) -> list[EpisodeResult]:
                 bid_at_tau=d.bid,  # type: ignore[arg-type]
                 ask_at_tau=d.ask,  # type: ignore[arg-type]
                 queue_ahead=o.queue_ahead,
-                reach_s=(replay.reach[id(o)] - ep.tau) / NS if id(o) in replay.reach else None,
+                reach_s=(replay.reach[id(o)] - ep.tau) / NS
+                if id(o) in replay.reach
+                else None,
                 min_trade_px=replay.low.get(id(o)),
-                fills=tuple(((f.at - ep.tau) / NS, f.qty, f.price, f.source) for f in o.fills),
-                flags=frozenset(ep.flags) | ({"unsent"} if o.state in ("unsent", "void_gap") else set()),
+                fills=tuple(
+                    ((f.at - ep.tau) / NS, f.qty, f.price, f.source) for f in o.fills
+                ),
+                flags=frozenset(ep.flags)
+                | ({"unsent"} if o.state in ("unsent", "void_gap") else set()),
             )
         )
     return out
 
 
 def decision_grid(first: date, last: date, step_s: int) -> list[int]:
-    start = int(datetime(first.year, first.month, first.day, tzinfo=UTC).timestamp()) * NS
-    end = int(datetime(last.year, last.month, last.day, tzinfo=UTC).timestamp()) * NS + 86400 * NS
+    start = (
+        int(datetime(first.year, first.month, first.day, tzinfo=UTC).timestamp()) * NS
+    )
+    end = (
+        int(datetime(last.year, last.month, last.day, tzinfo=UTC).timestamp()) * NS
+        + 86400 * NS
+    )
     return list(range(start, end, step_s * NS))
 
 
@@ -280,7 +292,11 @@ def aggregate(
     rows = []
     for bp in DIST_BP:
         mine = [r for r in results if r.bp == bp]
-        used = [r for r in mine if not (r.flags & EXCLUDING_FLAGS) and "unsent" not in r.flags]
+        used = [
+            r
+            for r in mine
+            if not (r.flags & EXCLUDING_FLAGS) and "unsent" not in r.flags
+        ]
         n = len(used)
         reached = [r for r in used if r.reach_s is not None and r.reach_s <= life_s]
         filled = [r for r in used if r.filled > 0]
@@ -292,11 +308,29 @@ def aggregate(
         row: dict = {
             "n_reach_through": len(thr),
             "n_reach_touch_only": len(tch),
-            "p_fill_given_through": (len([r for r in thr if r.filled > 0]) / len(thr)) if thr else None,
-            "p_full_given_through": (len([r for r in thr if r.filled >= r.qty]) / len(thr)) if thr else None,
-            "mean_fraction_given_through": float(sum(r.filled / r.qty for r in thr) / len(thr)) if thr else None,
-            "p_fill_given_touch_only": (len([r for r in tch if r.filled > 0]) / len(tch)) if tch else None,
-            "mean_fraction_given_touch_only": float(sum(r.filled / r.qty for r in tch) / len(tch)) if tch else None,
+            "p_fill_given_through": (len([r for r in thr if r.filled > 0]) / len(thr))
+            if thr
+            else None,
+            "p_full_given_through": (
+                len([r for r in thr if r.filled >= r.qty]) / len(thr)
+            )
+            if thr
+            else None,
+            "mean_fraction_given_through": float(
+                sum(r.filled / r.qty for r in thr) / len(thr)
+            )
+            if thr
+            else None,
+            "p_fill_given_touch_only": (
+                len([r for r in tch if r.filled > 0]) / len(tch)
+            )
+            if tch
+            else None,
+            "mean_fraction_given_touch_only": float(
+                sum(r.filled / r.qty for r in tch) / len(tch)
+            )
+            if tch
+            else None,
             "dist_bp": bp,
             "episodes_total": len(mine),
             "episodes_used": n,
@@ -304,15 +338,23 @@ def aggregate(
             "p_reach": len(reached) / n if n else None,
             "p_fill_any": len(filled) / n if n else None,
             "p_fill_full": len(full) / n if n else None,
-            "mean_filled_fraction": float(sum(r.filled / r.qty for r in used) / n) if n else None,
-            "p_fill_given_reach": (len([r for r in reached if r.filled > 0]) / len(reached)) if reached else None,
+            "mean_filled_fraction": float(sum(r.filled / r.qty for r in used) / n)
+            if n
+            else None,
+            "p_fill_given_reach": (
+                len([r for r in reached if r.filled > 0]) / len(reached)
+            )
+            if reached
+            else None,
             "p_partial_given_fill": len(partial) / len(filled) if filled else None,
             "mean_filled_fraction_given_reach": float(
                 sum(r.filled / r.qty for r in reached) / len(reached)
             )
             if reached
             else None,
-            "median_first_fill_s": median(r.first_fill_s for r in filled) if filled else None,
+            "median_first_fill_s": median(r.first_fill_s for r in filled)
+            if filled
+            else None,
             "n_reach": len(reached),
             "n_fill": len(filled),
             "n_reach_no_fill": len(reach_no_fill),
@@ -323,35 +365,73 @@ def aggregate(
         }
         # after-fill, per first fill, priced at the quantity-weighted average fill price
         after1, after24, drop1, drop24, n1, n24 = [], [], [], [], 0, 0
-        taker_after1: list[Decimal] = []
         for r in filled:
             tau_dt = datetime.fromtimestamp(r.tau / NS, tz=UTC)
             fill_dt = tau_dt + timedelta(seconds=r.first_fill_s or 0)
             res = after_fill(idx, fill_dt, r.avg_price)  # type: ignore[arg-type]
-            for key, gross_l, drop_l in (("h1", after1, drop1), ("h24", after24, drop24)):
+            for key, gross_l, drop_l in (
+                ("h1", after1, drop1),
+                ("h24", after24, drop24),
+            ):
                 v = res.get(key)
                 if v is None:
                     continue
-                net = v["gross"] - 2 * FEE - slip  # maker entry: no entry slippage; taker exit
+                net = (
+                    v["gross"] - 2 * FEE - slip
+                )  # maker entry: no entry slippage; taker exit
                 gross_l.append(net)
                 drop_l.append(v["worst_drop"])
             n1 += res.get("h1") is not None
             n24 += res.get("h24") is not None
+        # what an immediate taker buy at the same decision would have netted over the same
+        # horizon: for filled episodes (selection), and for the unfilled ones (the cost of
+        # not being filled; positive = missed gain)
+        row["taker_same_tau"] = {
+            "filled": _taker_stats(used, idx, slip, filled=True),
+            "unfilled": _taker_stats(used, idx, slip, filled=False),
+        }
         row.update(
             {
                 "after_fill_n_1h": len(after1),
                 "after_fill_net_1h_median": float(median(after1)) if after1 else None,
-                "after_fill_net_1h_mean": float(sum(after1) / len(after1)) if after1 else None,
+                "after_fill_net_1h_mean": float(sum(after1) / len(after1))
+                if after1
+                else None,
                 "worst_drop_1h_median": float(median(drop1)) if drop1 else None,
                 "worst_drop_1h_min": float(min(drop1)) if drop1 else None,
                 "after_fill_n_24h": len(after24),
-                "after_fill_net_24h_median": float(median(after24)) if after24 else None,
+                "after_fill_net_24h_median": float(median(after24))
+                if after24
+                else None,
                 "worst_drop_24h_median": float(median(drop24)) if drop24 else None,
                 "worst_drop_24h_min": float(min(drop24)) if drop24 else None,
             }
         )
         rows.append(row)
     return rows
+
+
+def _taker_stats(
+    used: list[EpisodeResult], idx: dict[datetime, Bar], slip: Decimal, *, filled: bool
+) -> dict:
+    h1, h24 = [], []
+    for r in used:
+        if (r.filled > 0) != filled:
+            continue
+        at = datetime.fromtimestamp(r.tau / NS, tz=UTC) + timedelta(
+            seconds=frozen.ARRIVAL_S
+        )
+        res = after_fill(idx, at, r.ask_at_tau)
+        for key, lst in (("h1", h1), ("h24", h24)):
+            v = res.get(key)
+            if v is not None:
+                lst.append(v["gross"] - 2 * FEE - 2 * slip)
+    return {
+        "n_1h": len(h1),
+        "mean_net_1h": float(sum(h1) / len(h1)) if h1 else None,
+        "n_24h": len(h24),
+        "mean_net_24h": float(sum(h24) / len(h24)) if h24 else None,
+    }
 
 
 def _by_source(used: list[EpisodeResult]) -> dict[str, str]:
@@ -373,7 +453,9 @@ def taker_benchmark(
         if r.bp != 0 or r.tau in seen or (r.flags & EXCLUDING_FLAGS):
             continue
         seen.add(r.tau)
-        tau_dt = datetime.fromtimestamp(r.tau / NS, tz=UTC) + timedelta(seconds=frozen.ARRIVAL_S)
+        tau_dt = datetime.fromtimestamp(r.tau / NS, tz=UTC) + timedelta(
+            seconds=frozen.ARRIVAL_S
+        )
         res = after_fill(idx, tau_dt, r.ask_at_tau)
         for key, lst in (("h1", a1), ("h24", a24)):
             v = res.get(key)

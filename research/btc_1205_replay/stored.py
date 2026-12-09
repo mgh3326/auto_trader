@@ -150,9 +150,13 @@ def ssh_runner(host: str = "pi") -> Runner:
 
     def run(sql: str) -> str:
         script = (
-            "BEGIN READ ONLY;\nSET statement_timeout='60s';\n" + _wrap(sql) + ";\nCOMMIT;\n"
+            "BEGIN READ ONLY;\nSET statement_timeout='60s';\n"
+            + _wrap(sql)
+            + ";\nCOMMIT;\n"
         )
-        remote = "docker exec -i -u postgres at-pg psql -p 25432 -d auto_trader -X -A -t -q"
+        remote = (
+            "docker exec -i -u postgres at-pg psql -p 25432 -d auto_trader -X -A -t -q"
+        )
         proc = subprocess.run(  # noqa: S603
             ["ssh", "-o", "BatchMode=yes", host, remote],  # noqa: S607
             input=script,
@@ -162,7 +166,9 @@ def ssh_runner(host: str = "pi") -> Runner:
             check=False,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"ssh/psql failed rc={proc.returncode}: {shlex.quote(proc.stderr[-300:])}")
+            raise RuntimeError(
+                f"ssh/psql failed rc={proc.returncode}: {shlex.quote(proc.stderr[-300:])}"
+            )
         return proc.stdout
 
     return run

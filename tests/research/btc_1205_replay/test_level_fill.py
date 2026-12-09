@@ -51,7 +51,11 @@ def test_limit_price_rounds_down_on_the_price_grid() -> None:
 
 def test_a_trade_strictly_through_the_limit_fills_and_is_a_through_reach() -> None:
     # limit at 100 bp below 2,999 = 2,969 (below the 3 displayed levels: queue unknown)
-    recs = [book(-1, BIDS, ASKS), book(1.5, BIDS, ASKS), trade(500, 2960, 5, "ASK")] + tail()
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(500, 2960, 5, "ASK"),
+    ] + tail()
     _, res = run(recs)
     deep = res[100]
     assert deep.limit == Decimal("2969")
@@ -65,7 +69,11 @@ def test_a_trade_strictly_through_the_limit_fills_and_is_a_through_reach() -> No
 
 
 def test_a_touch_at_an_unknown_queue_limit_is_reach_but_not_a_fill() -> None:
-    recs = [book(-1, BIDS, ASKS), book(1.5, BIDS, ASKS), trade(500, 2969, 500, "ASK")] + tail()
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(500, 2969, 500, "ASK"),
+    ] + tail()
     _, res = run(recs)
     deep = res[100]
     assert deep.reach_kind == "touch"
@@ -73,14 +81,22 @@ def test_a_touch_at_an_unknown_queue_limit_is_reach_but_not_a_fill() -> None:
 
 
 def test_a_buyer_initiated_print_below_the_limit_is_reach_but_never_a_fill() -> None:
-    recs = [book(-1, BIDS, ASKS), book(1.5, BIDS, ASKS), trade(500, 2960, 50, "BID")] + tail()
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(500, 2960, 50, "BID"),
+    ] + tail()
     _, res = run(recs)
     assert res[100].reach_kind == "through"
     assert res[100].fills == ()
 
 
 def test_the_order_lives_for_life_s_not_fifteen_minutes() -> None:
-    recs = [book(-1, BIDS, ASKS), book(1.5, BIDS, ASKS), trade(2000, 2960, 500, "ASK")] + tail()
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(2000, 2960, 500, "ASK"),
+    ] + tail()
     _, long = run(recs, life=3600)
     _, short = run(recs, life=900)
     assert long[100].filled == long[100].qty  # filled at 2,000 s
@@ -88,7 +104,11 @@ def test_the_order_lives_for_life_s_not_fifteen_minutes() -> None:
 
 
 def test_a_trade_after_expiry_neither_reaches_nor_fills() -> None:
-    recs = [book(-1, BIDS, ASKS), book(1.5, BIDS, ASKS), trade(3700, 2960, 500, "ASK")] + tail()
+    recs = [
+        book(-1, BIDS, ASKS),
+        book(1.5, BIDS, ASKS),
+        trade(3700, 2960, 500, "ASK"),
+    ] + tail()
     _, res = run(recs, life=3600)
     assert res[100].reach_s is None and res[100].fills == ()
 
@@ -111,7 +131,11 @@ def test_a_gap_inside_the_life_flags_the_episode_and_aggregate_drops_it() -> Non
     assert "gap" in res[0].flags
     rows = L.aggregate(list(res.values()), [], life_s=3600, slip_bp=Decimal(0))
     zero = next(r for r in rows if r["dist_bp"] == 0)
-    assert zero["episodes_total"] == 1 and zero["episodes_used"] == 0 and zero["excluded"] == 1
+    assert (
+        zero["episodes_total"] == 1
+        and zero["episodes_used"] == 0
+        and zero["excluded"] == 1
+    )
 
 
 def test_order_life_restores_the_frozen_constant_even_on_error() -> None:
@@ -146,7 +170,9 @@ def test_after_fill_return_and_worst_drop_are_computed_from_the_next_minute() ->
     # bars start at 00:11; the exit bar is the last one closed by fill + 1h = 01:10:30,
     # i.e. the 01:09 bar (closes 01:10:00): 59 bars
     series = [("100", "100")] * 58 + [("95", "90")]
-    bars = {b.open_utc: b for b in _bars(datetime(2026, 11, 17, 0, 11, tzinfo=UTC), series)}
+    bars = {
+        b.open_utc: b for b in _bars(datetime(2026, 11, 17, 0, 11, tzinfo=UTC), series)
+    }
     res = L.after_fill(bars, fill, Decimal("100"), horizons_h=(1,))
     assert res["h1"]["gross"] == Decimal("95") / 100 - 1
     assert res["h1"]["worst_drop"] == Decimal("90") / 100 - 1
@@ -155,7 +181,9 @@ def test_after_fill_return_and_worst_drop_are_computed_from_the_next_minute() ->
 def test_after_fill_is_none_when_a_bar_is_missing() -> None:
     fill = datetime(2026, 11, 17, 0, 10, 30, tzinfo=UTC)
     series = [("100", "100")] * 58 + [("95", "90")]
-    bars = {b.open_utc: b for b in _bars(datetime(2026, 11, 17, 0, 11, tzinfo=UTC), series)}
+    bars = {
+        b.open_utc: b for b in _bars(datetime(2026, 11, 17, 0, 11, tzinfo=UTC), series)
+    }
     del bars[datetime(2026, 11, 17, 0, 40, tzinfo=UTC)]
     assert L.after_fill(bars, fill, Decimal("100"), horizons_h=(1,))["h1"] is None
 
@@ -187,7 +215,9 @@ def test_aggregate_counts_reach_fill_and_partial() -> None:
         r(50, None, None, []),  # never reached
     ]
     row = next(
-        x for x in L.aggregate(results, [], life_s=3600, slip_bp=Decimal(0)) if x["dist_bp"] == 50
+        x
+        for x in L.aggregate(results, [], life_s=3600, slip_bp=Decimal(0))
+        if x["dist_bp"] == 50
     )
     assert row["episodes_used"] == 4
     assert row["p_reach"] == 0.75

@@ -41,7 +41,8 @@ def test_no_module_of_this_package_writes_the_registry() -> None:
 
 
 @pytest.mark.parametrize(
-    "day", [date(2026, 11, 30), date(2026, 12, 5), date(2026, 12, 13), date(2026, 12, 14)]
+    "day",
+    [date(2026, 11, 30), date(2026, 12, 5), date(2026, 12, 13), date(2026, 12, 14)],
 )
 def test_sealed_days_are_refused(day: date) -> None:
     assert sealed.is_sealed(day)
@@ -55,7 +56,8 @@ def test_unsealed_exploration_days_pass() -> None:
 
 def _record(market: str, received: str) -> bytes:
     return (
-        json.dumps({"kind": "heartbeat", "market": market, "received_at": received}) + "\n"
+        json.dumps({"kind": "heartbeat", "market": market, "received_at": received})
+        + "\n"
     ).encode()
 
 

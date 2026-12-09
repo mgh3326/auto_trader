@@ -67,7 +67,9 @@ def _iso_z(dt: datetime) -> str:
 
 def upbit_url(market: str, unit: int, to: datetime) -> str:
     q = {"market": market, "count": str(UPBIT_PAGE), "to": _iso_z(to)}
-    url = f"https://api.upbit.com/v1/candles/minutes/{unit}?" + urllib.parse.urlencode(q)
+    url = f"https://api.upbit.com/v1/candles/minutes/{unit}?" + urllib.parse.urlencode(
+        q
+    )
     check_url(url, ENDPOINTS)
     return url
 

@@ -95,7 +95,11 @@ def frozen_hashes_hold() -> list[str]:
         if not (key.startswith("frozen_") and key.endswith("_sha256")):
             continue
         name = key[len("frozen_") : -len("_sha256")]
-        name = name[: -len("_py")] + ".py" if name.endswith("_py") else name[: -len("_md")] + ".md"
+        name = (
+            name[: -len("_py")] + ".py"
+            if name.endswith("_py")
+            else name[: -len("_md")] + ".md"
+        )
         if hashlib.sha256((base / name).read_bytes()).hexdigest() != want:
             changed.append(name)
     return changed
