@@ -2122,6 +2122,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   1틱 0.01 USD × 수량을 센트 단위 올림으로 예약하고 브로커가 보고한 수수료(체결 전체 합계)와 큰 값을 쓴다.
   매수 admission의 손실 투영도 새 매수의 두 다리와 열린 포지션 청산 다리의 수량을 반영한다.
 - **세션 창**: Toss US 달력의 `dayMarket` 창과 같은 KST 날짜의 10:00–17:30의 교집합이다.
+  [KIS 공지 10943](https://securities.koreainvestment.com/main/customer/notice/Notice.jsp?cmd=TF04ga060002&num=10943)에
+  따르면 2026-12-07 개편 후 겨울 주간 주문과 블루오션 시세는 KST 10:00–18:00,
+  Nasdaq TotalView는 11:00–18:00이다. P6의 10:00–17:30은 공지된 겨울 주문 창 안의 파일럿 상한이다.
   달력을 읽지 못하거나 교집합이 없으면 주문하지 않는다. 진입 매수는 창 종료 30분 전까지만
   보내고 미체결 진입은 종료 20분 전에 취소해, 체결된 진입이 청산을 보낼 시간을 남긴다.
   청산 매도는 종료 15분 전까지 보내고 미체결 청산은 종료 5분 전부터 취소한다. 창이 닫힌
@@ -2136,6 +2139,10 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   요청 전에 거부한다. 호스트 allowlist는 바뀌지 않았다. 송신은 재시도 없이 한 번이다.
   `rt_cd="0"`과 주문번호가 있어야 accepted, 송신 경계가 미생성을 증명할 때만 rejected, 그 밖은
   unknown이다.
+  KIS 공지는 주간 주문의 실제 집행처를 현지 브로커의 SOR가 결정한다고 안내한다.
+  [개편 전 공개 API 샘플 `f098dc73`](https://github.com/koreainvestment/open-trading-api/tree/f098dc73cd418042d74f3c09c8dc6b80ee50f6a0/examples_llm/overseas_stock)에는
+  별도 SOR 지정 필드가 없다. 이 샘플과 공지만으로 P6 주문 TR의 SOR 적용 여부나
+  `BAQ` 호가가 Nasdaq 야간장 시세인지 확인할 수 없다(hk 8609).
 - **심볼 정규화와 거래소**: DB 기준 점 구분 심볼을 유지하고 표기 변환은
   `app/core/symbol.py`만 쓴다. 거래소는 기존 `get_us_exchange_by_symbol` 조회를 그대로 쓰며,
   지원 거래소를 확인할 수 없는 종목은 거부한다.
