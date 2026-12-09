@@ -1436,6 +1436,7 @@ components:
             enum:
             - no_plan_for_run
             - no_reduce_plan
+            - no_plan_for_row
             - not_applicable_board
             - row_kind_mismatch
             - plan_product_unsupported
@@ -1443,7 +1444,9 @@ components:
           - type: 'null'
           description: 'Why no derived plan is attached. Null when one is. A sell
             row never takes the buy plan: it takes a reduce plan or
-            no_reduce_plan.'
+            no_reduce_plan. no_plan_for_row (hk 8594): the run has plans for the
+            symbol on this side, but none was built from this board row (board or
+            buy row kind differs). row_kind_mismatch is no longer emitted.'
       additionalProperties: false
       type: object
       required:
@@ -2522,6 +2525,41 @@ components:
           description: 'hk 8541/8079: the buy row kind the plan took
             (inputs.scoring_row_kind). Null for a plan stored before that key
             existed and for a reduce plan.'
+        account_type:
+          anyOf:
+          - type: string
+            enum:
+            - live
+            - mock
+            - demo
+            - shadow
+          - type: 'null'
+          title: Account Type
+          description: 'hk 8594: the stored v2 account_type of the plan. Null for a
+            plan stored before v2.'
+        scoring_board:
+          anyOf:
+          - type: string
+            enum:
+            - buy
+            - sell
+          - type: 'null'
+          title: Scoring Board
+          description: 'hk 8594: the board of the run the plan was built from
+            (inputs.scoring_board). Null when the build did not record it. A plan
+            is attached only to a row of this board.'
+        scoring_row_kind:
+          anyOf:
+          - type: string
+            enum:
+            - new_entry
+            - add_on
+          - type: 'null'
+          title: Scoring Row Kind
+          description: 'hk 8594: the buy row kind the plan was built from
+            (inputs.scoring_row_kind), the same value as row_kind. Null when the
+            build did not record it; such a plan serves only the new_entry row
+            (or a row without a kind on a run stored before row kinds).'
         trigger:
           anyOf:
           - $ref: '#/components/schemas/Trigger'

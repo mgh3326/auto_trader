@@ -148,7 +148,12 @@ HELD = {
 
 
 def _derived_row(
-    symbol: str = "123456", *, side: str = "buy", row_kind: str | None = None, **extra
+    symbol: str = "123456",
+    *,
+    side: str = "buy",
+    row_kind: str | None = None,
+    board: str | None = "default",
+    **extra,
 ) -> dict:
     """One ``level_plans`` row as the run-derived read selects it (hk 8541)."""
     return {
@@ -177,6 +182,10 @@ def _derived_row(
         "thesis_state": None,
         "next_review_date": None,
         "scoring_row_kind": row_kind,
+        # A plan records the board it came from; "default" is that board's side.
+        "scoring_board": ("sell" if side == "reduce" else "buy")
+        if board == "default"
+        else board,
         "held": None,
         **extra,
     }
@@ -1132,7 +1141,7 @@ async def test_a_plan_from_another_row_kind_is_not_attached(scoring_http):
     validate(ROUTES[1][1], 200, body)
     row = body["boards"]["buy"][0]
     assert row["derived_level_plan"] is None
-    assert row["derived_level_plan_reason"] == "row_kind_mismatch"
+    assert row["derived_level_plan_reason"] == "no_plan_for_row"
 
     db.derived_plans = [_derived_row("123456", row_kind="new_entry")]
     response = await client.get("/mount" + RUN, headers=TOKEN)
@@ -1146,6 +1155,76 @@ async def test_a_plan_from_another_row_kind_is_not_attached(scoring_http):
     response = await client.get("/mount" + RUN, headers=TOKEN)
     row = response.json()["boards"]["buy"][0]
     assert row["derived_level_plan"]["row_kind"] == "add_on"
+
+
+@pytest.mark.asyncio
+async def test_new_entry_row_takes_the_plan_and_add_on_row_takes_none(scoring_http):
+    """hk 8594: the f4d79a48 shape. One symbol is on the buy board twice, once as
+    a new entry and once as an add-on, and the only plan was built for the
+    new entry. The add-on row must not show it."""
+    client, db = scoring_http
+    new_entry = {**ROW, "row_kind": "new_entry"}
+    add_on = {**ROW, "row_kind": "add_on"}
+    db.payload = {**_example_payload(), "buy": [new_entry, add_on]}
+    db.derived_plans = [
+        _derived_row("123456", row_kind="new_entry", account_type="live")
+    ]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    rows = {row["row_kind"]: row for row in body["boards"]["buy"]}
+    plan = rows["new_entry"]["derived_level_plan"]
+    assert plan["plan_id"] == 90001
+    assert plan["account_type"] == "live"
+    assert plan["scoring_board"] == "buy"
+    assert plan["scoring_row_kind"] == "new_entry"
+    assert rows["new_entry"]["derived_level_plan_reason"] is None
+    assert rows["add_on"]["derived_level_plan"] is None
+    assert rows["add_on"]["derived_level_plan_reason"] == "no_plan_for_row"
+
+
+@pytest.mark.asyncio
+async def test_a_plan_without_a_row_kind_serves_only_the_new_entry_row(scoring_http):
+    """hk 8594: an old plan has no scoring_row_kind; it is a new-entry plan, and
+    its new fields are null rather than guessed."""
+    client, db = scoring_http
+    db.payload = {
+        **_example_payload(),
+        "buy": [{**ROW, "row_kind": "add_on"}, {**ROW, "row_kind": "new_entry"}],
+    }
+    db.derived_plans = [_derived_row("123456", account_type=None, board=None)]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    body = response.json()
+    validate(ROUTES[1][1], 200, body)
+    rows = {row["row_kind"]: row for row in body["boards"]["buy"]}
+    plan = rows["new_entry"]["derived_level_plan"]
+    assert plan["account_type"] is None
+    assert plan["scoring_board"] is None
+    assert plan["scoring_row_kind"] is None
+    assert rows["add_on"]["derived_level_plan"] is None
+    assert rows["add_on"]["derived_level_plan_reason"] == "no_plan_for_row"
+
+    # A run stored before row kinds existed: the kindless row takes the plan.
+    db.payload = {**_example_payload(), "buy": [ROW]}
+    body = (await client.get("/mount" + RUN, headers=TOKEN)).json()
+    assert body["boards"]["buy"][0]["derived_level_plan"]["plan_id"] == 90001
+
+
+@pytest.mark.asyncio
+async def test_a_plan_built_from_another_board_is_not_attached(scoring_http):
+    """hk 8594: a buy-side plan whose recorded board is sell is not the buy
+    row's plan."""
+    client, db = scoring_http
+    db.payload = {**_example_payload(), "buy": [{**ROW, "row_kind": "new_entry"}]}
+    db.derived_plans = [_derived_row("123456", board="sell")]
+
+    response = await client.get("/mount" + RUN, headers=TOKEN)
+    row = response.json()["boards"]["buy"][0]
+    assert row["derived_level_plan"] is None
+    assert row["derived_level_plan_reason"] == "no_plan_for_row"
 
 
 @pytest.mark.asyncio

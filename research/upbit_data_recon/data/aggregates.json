@@ -1,0 +1,5159 @@
+{
+ "agreement": {
+  "KRW-BTC": {
+   "at1d_vs_rest_day": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "at1m_vs_rest1m": {
+    "close_mismatch": 0,
+    "common_minutes": 19557,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "recording_mismatch_minutes": {
+    "any_field": 53,
+    "elsewhere": 39,
+    "next_to_a_dark_orderbook_minute": 14
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17889,
+    "sealed_window_counts_only_trade_minutes": 13193
+   },
+   "recording_trades_vs_rest1m": {
+    "close_mismatch": 9,
+    "common_minutes": 17889,
+    "high_mismatch": 15,
+    "low_mismatch": 8,
+    "open_mismatch": 18,
+    "volume_mismatch": 53
+   },
+   "rest15_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 2228,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "rest_day_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   }
+  },
+  "KRW-ETH": {
+   "at1d_vs_rest_day": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "at1m_vs_rest1m": {
+    "close_mismatch": 0,
+    "common_minutes": 19511,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "recording_mismatch_minutes": {
+    "any_field": 47,
+    "elsewhere": 37,
+    "next_to_a_dark_orderbook_minute": 10
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17850,
+    "sealed_window_counts_only_trade_minutes": 13172
+   },
+   "recording_trades_vs_rest1m": {
+    "close_mismatch": 5,
+    "common_minutes": 17850,
+    "high_mismatch": 8,
+    "low_mismatch": 10,
+    "open_mismatch": 16,
+    "volume_mismatch": 47
+   },
+   "rest15_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 2228,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "rest_day_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   }
+  },
+  "KRW-LINK": {
+   "at1d_vs_rest_day": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "at1m_vs_rest1m": {
+    "close_mismatch": 0,
+    "common_minutes": 14043,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "rest15_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 2226,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "rest_day_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   }
+  },
+  "KRW-SOL": {
+   "at1d_vs_rest_day": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "at1m_vs_rest1m": {
+    "close_mismatch": 0,
+    "common_minutes": 19299,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "recording_mismatch_minutes": {
+    "any_field": 40,
+    "elsewhere": 28,
+    "next_to_a_dark_orderbook_minute": 12
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17616,
+    "sealed_window_counts_only_trade_minutes": 13098
+   },
+   "recording_trades_vs_rest1m": {
+    "close_mismatch": 6,
+    "common_minutes": 17616,
+    "high_mismatch": 12,
+    "low_mismatch": 5,
+    "open_mismatch": 16,
+    "volume_mismatch": 40
+   },
+   "rest15_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 2228,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "rest_day_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   }
+  },
+  "KRW-XRP": {
+   "at1d_vs_rest_day": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "at1m_vs_rest1m": {
+    "close_mismatch": 0,
+    "common_minutes": 19559,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "recording_mismatch_minutes": {
+    "any_field": 54,
+    "elsewhere": 37,
+    "next_to_a_dark_orderbook_minute": 17
+   },
+   "recording_price_compare_excludes": {
+    "compared_minutes": 17888,
+    "sealed_window_counts_only_trade_minutes": 13194
+   },
+   "recording_trades_vs_rest1m": {
+    "close_mismatch": 3,
+    "common_minutes": 17888,
+    "high_mismatch": 2,
+    "low_mismatch": 2,
+    "open_mismatch": 12,
+    "volume_mismatch": 54
+   },
+   "rest15_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 2228,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   },
+   "rest_day_vs_rest1m_aggregated": {
+    "close_mismatch": 0,
+    "common_minutes": 23,
+    "high_mismatch": 0,
+    "low_mismatch": 0,
+    "open_mismatch": 0,
+    "volume_mismatch": 0
+   }
+  }
+ },
+ "aux": {
+  "drop_conditional": {
+   "binance_also_dropped_rows": 176,
+   "diff_ci95": [
+    -0.004037399521062999,
+    0.009874337519515197
+   ],
+   "drop_days": 12,
+   "mean_fwd_ret_binance_also_dropped": -0.0014601632607717282,
+   "mean_fwd_ret_upbit_only": -0.0032370765791151076,
+   "threshold_log_return_1h": -0.02,
+   "upbit_drop_rows": 193,
+   "upbit_only_rows": 17
+  },
+  "filled_slots": {
+   "KRW-BTC": 0,
+   "KRW-ETH": 0,
+   "KRW-LINK": 2,
+   "KRW-SOL": 0,
+   "KRW-XRP": 0
+  },
+  "notice_placebo_shift_days": {
+   "-1": {
+    "fwd_range": {
+     "ci_hi": 0.04820635407278029,
+     "ci_lo": -0.7989337868528166,
+     "explains": false,
+     "gain": -0.18921146147029821,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.01103442555925449,
+     "ci_lo": -0.046064506127142524,
+     "explains": false,
+     "gain": -0.012056229077418656,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "-2": {
+    "fwd_range": {
+     "ci_hi": 0.024711807856387047,
+     "ci_lo": -0.335896812515702,
+     "explains": false,
+     "gain": -0.08874742659918589,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.0014577081350927168,
+     "ci_lo": -0.1167236949583399,
+     "explains": false,
+     "gain": -0.031775511429079195,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "-3": {
+    "fwd_range": {
+     "ci_hi": 0.0033540942493847092,
+     "ci_lo": -0.04810607139395873,
+     "explains": false,
+     "gain": -0.01252012678598402,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.002661616410172485,
+     "ci_lo": -0.0007305138518471921,
+     "explains": false,
+     "gain": 0.0011299385781650129,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "-4": {
+    "fwd_range": {
+     "ci_hi": 0.07707806903107806,
+     "ci_lo": -0.0020294312650450674,
+     "explains": false,
+     "gain": 0.020141079853526422,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.02427981835028603,
+     "ci_lo": 0.0005278536366211117,
+     "explains": true,
+     "gain": 0.013914271063526606,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "0": {
+    "fwd_range": {
+     "ci_hi": 0.029222023769708727,
+     "ci_lo": -0.08071157195529444,
+     "explains": false,
+     "gain": -0.008448748680265128,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.027193533255475244,
+     "ci_lo": 0.007665459297012678,
+     "explains": true,
+     "gain": 0.01796504048301284,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "1": {
+    "fwd_range": {
+     "ci_hi": 0.008695526085636174,
+     "ci_lo": -0.045019274404687115,
+     "explains": false,
+     "gain": -0.019177810968446618,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.032540647501343,
+     "ci_lo": 0.009491165715903582,
+     "explains": true,
+     "gain": 0.01827107495193725,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "2": {
+    "fwd_range": {
+     "ci_hi": 0.11231277704625642,
+     "ci_lo": -0.0502221817040025,
+     "explains": false,
+     "gain": 0.012323411028268394,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.026514205751202224,
+     "ci_lo": -0.008684619003462402,
+     "explains": false,
+     "gain": 0.007495345263256792,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "3": {
+    "fwd_range": {
+     "ci_hi": 0.12571956027479436,
+     "ci_lo": -0.016962732923886836,
+     "explains": false,
+     "gain": 0.02985005430366905,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": 0.018747290965329677,
+     "ci_lo": 0.0020832891601550996,
+     "explains": true,
+     "gain": 0.013002723686753592,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "4": {
+    "fwd_range": {
+     "ci_hi": -0.33692974162323486,
+     "ci_lo": -2.1928823484239155,
+     "explains": false,
+     "gain": -1.1833166388834258,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "fwd_ret": {
+     "ci_hi": -0.18589331598033887,
+     "ci_lo": -0.5977823088701775,
+     "explains": false,
+     "gain": -0.40751723143873253,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   }
+  },
+  "upbit_notices_received_within_1h": 31,
+  "window_A_from_2026-11-18T10:00Z": {
+   "fwd_range": {
+    "all_groups": {
+     "ci_hi": 0.01998072337551369,
+     "ci_lo": -0.052551181489666976,
+     "explains": false,
+     "gain": -0.03433481865103882,
+     "price_only_r2_vs_train_mean": 0.3374330450882751,
+     "test_days": 8,
+     "test_rows": 2970
+    },
+    "binance_drop": {
+     "ci_hi": 0.009608622976812123,
+     "ci_lo": -0.034561546060582184,
+     "explains": false,
+     "gain": -0.00811010770538978,
+     "price_only_r2_vs_train_mean": 0.3374206165653687,
+     "test_days": 8,
+     "test_rows": 2990
+    },
+    "binance_funding": {
+     "ci_hi": 0.03258899525493595,
+     "ci_lo": -0.04517974371918444,
+     "explains": false,
+     "gain": -0.024693094969052476,
+     "price_only_r2_vs_train_mean": 0.3374206165653687,
+     "test_days": 8,
+     "test_rows": 2990
+    },
+    "binance_open_interest": {
+     "ci_hi": 0.008464025028266597,
+     "ci_lo": -0.015563639931969265,
+     "explains": false,
+     "gain": -0.0012930728300808436,
+     "price_only_r2_vs_train_mean": 0.3374330450882751,
+     "test_days": 8,
+     "test_rows": 2970
+    }
+   },
+   "fwd_ret": {
+    "all_groups": {
+     "ci_hi": 0.01583743021536799,
+     "ci_lo": -0.018617800415259927,
+     "explains": false,
+     "gain": -0.0027261988768654266,
+     "price_only_r2_vs_train_mean": -0.007063608074034944,
+     "test_days": 8,
+     "test_rows": 2970
+    },
+    "binance_drop": {
+     "ci_hi": 0.008702388656213625,
+     "ci_lo": -0.0153968991220011,
+     "explains": false,
+     "gain": -0.005960268050672735,
+     "price_only_r2_vs_train_mean": -0.007253529728151964,
+     "test_days": 8,
+     "test_rows": 2990
+    },
+    "binance_funding": {
+     "ci_hi": 0.0058458944966043565,
+     "ci_lo": -0.0022923298600995455,
+     "explains": false,
+     "gain": 0.001189598225348254,
+     "price_only_r2_vs_train_mean": -0.007253529728151964,
+     "test_days": 8,
+     "test_rows": 2990
+    },
+    "binance_open_interest": {
+     "ci_hi": 0.006145335648715555,
+     "ci_lo": -0.0035144351519205805,
+     "explains": false,
+     "gain": 0.001339996234804075,
+     "price_only_r2_vs_train_mean": -0.007063608074034944,
+     "test_days": 8,
+     "test_rows": 2970
+    }
+   },
+   "rows_usable": 9905
+  },
+  "window_B_from_2026-11-30T02:00Z": {
+   "fwd_range": {
+    "all_groups": {
+     "ci_hi": -0.051509106604066046,
+     "ci_lo": -0.4498035970749794,
+     "explains": false,
+     "gain": -0.16313433046269177,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "binance_drop": {
+     "ci_hi": 0.03943156565275563,
+     "ci_lo": -0.02046850828479352,
+     "explains": false,
+     "gain": 0.007168191911296806,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "binance_funding": {
+     "ci_hi": -0.04841051536802454,
+     "ci_lo": -0.3325432123397385,
+     "explains": false,
+     "gain": -0.13843592189417353,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "binance_open_interest": {
+     "ci_hi": 0.0021066032013009606,
+     "ci_lo": -0.0077586032606167254,
+     "explains": false,
+     "gain": -0.0023382571760051096,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "upbit_notices": {
+     "ci_hi": 0.029222023769708727,
+     "ci_lo": -0.08071157195529444,
+     "explains": false,
+     "gain": -0.008448748680265128,
+     "price_only_r2_vs_train_mean": 0.005925316188394203,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "fwd_ret": {
+    "all_groups": {
+     "ci_hi": 0.0010602341589793784,
+     "ci_lo": -0.022153818272525605,
+     "explains": false,
+     "gain": -0.004738046907562854,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "binance_drop": {
+     "ci_hi": 0.005129477525380621,
+     "ci_lo": -0.005027240122291721,
+     "explains": false,
+     "gain": 0.0001615799194419898,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "binance_funding": {
+     "ci_hi": 0.005171597837853037,
+     "ci_lo": -0.009730485623934864,
+     "explains": false,
+     "gain": -0.0057019269652458515,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "binance_open_interest": {
+     "ci_hi": 0.0022809169498818616,
+     "ci_lo": -0.017276906828836314,
+     "explains": false,
+     "gain": -0.0053013278614510995,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    },
+    "upbit_notices": {
+     "ci_hi": 0.027193533255475244,
+     "ci_lo": 0.007665459297012678,
+     "explains": true,
+     "gain": 0.01796504048301284,
+     "price_only_r2_vs_train_mean": 0.008027715053929296,
+     "test_days": 4,
+     "test_rows": 1310
+    }
+   },
+   "rows_usable": 4365
+  }
+ },
+ "gaps": {
+  "KRW-BTC": {
+   "at_1m": {
+    "first_minute": "2026-11-25T14:57Z",
+    "gap_spans": {
+     "by_reason": {
+      "not_collected": {
+       "minutes": 13857,
+       "rest_trade_minutes": 13857,
+       "spans": 1
+      }
+     },
+     "largest": [
+      {
+       "detail": "before collector start 2026-11-25T14:57Z",
+       "minutes": 13857,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 13857,
+       "rest_volume": "16898.16301006",
+       "span": "2026-11-16T00:00Z..2026-11-25T14:56Z (KST 11-16 09:00)"
+      }
+     ],
+     "span_count": 1
+    },
+    "late_ingested": {
+     "candles": 2814,
+     "elapsed_minutes": 2815,
+     "lag_p50_s": 12.0,
+     "lag_p95_s": 56559.40000000003,
+     "spans": {
+      "by_reason": {
+       "late_backfill_ingested_after_gap": {
+        "minutes": 2815,
+        "rest_trade_minutes": 2814,
+        "spans": 15
+       }
+      },
+      "largest": [
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1876,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1875,
+        "rest_volume": "1345.75113510",
+        "span": "2026-11-27T00:52Z..2026-11-28T08:07Z (KST 11-27 09:52)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 920,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 920,
+        "rest_volume": "684.37102679",
+        "span": "2026-11-25T15:57Z..2026-11-26T07:16Z (KST 11-26 00:57)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "1.52726415",
+        "span": "2026-11-26T08:47Z..2026-11-26T08:48Z (KST 11-26 17:47)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "0.23082890",
+        "span": "2026-11-26T09:28Z..2026-11-26T09:29Z (KST 11-26 18:28)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "0.12858162",
+        "span": "2026-11-26T09:39Z..2026-11-26T09:40Z (KST 11-26 18:39)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "0.65322907",
+        "span": "2026-11-30T17:49Z..2026-11-30T17:50Z (KST 12-01 02:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "3.22845757",
+        "span": "2026-12-02T09:49Z..2026-12-02T09:50Z (KST 12-02 18:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "2.33869376",
+        "span": "2026-12-09T00:03Z..2026-12-09T00:04Z (KST 12-09 09:03)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "0.07747510",
+        "span": "2026-11-28T23:56Z..2026-11-28T23:56Z (KST 11-29 08:56)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "0.56508447",
+        "span": "2026-12-02T09:13Z..2026-12-02T09:13Z (KST 12-02 18:13)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "0.60695567",
+        "span": "2026-12-02T09:44Z..2026-12-02T09:44Z (KST 12-02 18:44)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "6.38409758",
+        "span": "2026-12-03T18:16Z..2026-12-03T18:16Z (KST 12-04 03:16)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "3.99038517",
+        "span": "2026-12-03T22:24Z..2026-12-03T22:24Z (KST 12-04 07:24)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "2.55572288",
+        "span": "2026-12-04T05:22Z..2026-12-04T05:22Z (KST 12-04 14:22)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "0.04157316",
+        "span": "2026-12-08T19:32Z..2026-12-08T19:32Z (KST 12-09 04:32)"
+       }
+      ],
+      "span_count": 15
+     }
+    },
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 13857,
+    "present": 19557,
+    "present_not_in_rest": 0
+   },
+   "no_trade_minutes": 6,
+   "recording": {
+    "daily_boundary": {
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
+    },
+    "dup_trades": 33,
+    "episode_count": 118,
+    "episode_dark_orderbook_minutes": 1941,
+    "episodes": [
+     {
+      "dark_orderbook_minutes": 4,
+      "reasons": "other",
+      "span": "2026-11-16T06:10Z..2026-11-16T06:15Z (KST 11-16 15:10)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T06:50Z..2026-11-16T06:51Z (KST 11-16 15:50)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T12:51Z..2026-11-16T12:52Z (KST 11-16 21:51)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-17T00:00Z..2026-11-17T00:01Z (KST 11-17 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-18T00:00Z..2026-11-18T00:01Z (KST 11-18 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-19T00:00Z..2026-11-19T00:01Z (KST 11-19 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-20T00:00Z..2026-11-20T00:01Z (KST 11-20 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-21T00:00Z..2026-11-21T00:02Z (KST 11-21 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-22T00:00Z..2026-11-22T00:02Z (KST 11-22 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-23T00:00Z..2026-11-23T00:01Z (KST 11-23 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-23T06:17Z..2026-11-23T06:18Z (KST 11-23 15:17)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-24T13:06Z..2026-11-24T13:07Z (KST 11-24 22:06)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-25T00:00Z..2026-11-25T00:01Z (KST 11-25 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-26T00:00Z..2026-11-26T00:02Z (KST 11-26 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-27T00:00Z..2026-11-27T00:02Z (KST 11-27 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1879,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-27T00:52Z..2026-11-29T00:05Z (KST 11-27 09:52)",
+      "window_minutes": 2834
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-30T00:01Z..2026-11-30T00:02Z (KST 11-30 09:01)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-30T17:50Z..2026-11-30T17:56Z (KST 12-01 02:50)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-01T00:02Z..2026-12-01T00:04Z (KST 12-01 09:02)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 3,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-02T00:00Z..2026-12-02T00:03Z (KST 12-02 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 3,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-03T00:00Z..2026-12-03T00:03Z (KST 12-03 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-12-03T01:49Z..2026-12-03T01:50Z (KST 12-03 10:49)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 9,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-04T00:02Z..2026-12-04T00:11Z (KST 12-04 09:02)",
+      "window_minutes": 10
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-05T00:03Z..2026-12-05T00:09Z (KST 12-05 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 4,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-06T00:00Z..2026-12-06T00:04Z (KST 12-06 09:00)",
+      "window_minutes": 5
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-07T00:03Z..2026-12-07T00:08Z (KST 12-07 09:03)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T00:02Z..2026-12-08T00:07Z (KST 12-08 09:02)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T03:48Z..2026-12-08T03:49Z (KST 12-08 12:48)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; close frame from server",
+      "span": "2026-12-08T04:15Z..2026-12-08T04:17Z (KST 12-08 13:15)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other; dial/handshake failure",
+      "span": "2026-12-08T05:45Z..2026-12-08T05:46Z (KST 12-08 14:45)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-09T00:03Z..2026-12-09T00:09Z (KST 12-09 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; dial/handshake failure",
+      "span": "2026-12-09T04:10Z..2026-12-09T04:11Z (KST 12-09 13:10)",
+      "window_minutes": 2
+     }
+    ],
+    "files": 24,
+    "gap_record_reasons": {
+     "DNS lookup failure": 3441,
+     "close frame from server": 29,
+     "connection EOF": 19,
+     "dial/handshake failure": 2,
+     "other": 20,
+     "ping/pong timeout": 55
+    },
+    "gap_records": 3566,
+    "kinds": {
+     "connected": 124,
+     "gap": 3566,
+     "heartbeat": 62109,
+     "orderbook": 16289436,
+     "trade": 5344804
+    },
+    "orderbook": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1948,
+       "rest_trade_minutes": 1947,
+       "spans": 23
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 5,
+       "rest_trade_minutes": 5,
+       "spans": 4
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1874,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1873,
+       "rest_volume": "1344.51504484",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "383.79004893",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "51.36996804",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "146.70444625",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "6.26390918",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "1.22478840",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "38.23537476",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "9.19934098",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "other",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "3.91876297",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "0.69106614",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "22.13544818",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "2.54867467",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "1.70510226",
+       "span": "2026-12-02T00:00Z..2026-12-02T00:02Z (KST 12-02 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "4.70589035",
+       "span": "2026-12-03T00:00Z..2026-12-03T00:02Z (KST 12-03 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2.37987123",
+       "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2.47755402",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.81320402",
+       "span": "2026-11-19T00:00Z..2026-11-19T00:00Z (KST 11-19 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 341,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.73153535",
+       "span": "2026-11-20T01:06Z..2026-11-20T01:06Z (KST 11-20 10:06)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.55810287",
+       "span": "2026-11-22T00:01Z..2026-11-22T00:01Z (KST 11-22 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.20721472",
+       "span": "2026-11-23T00:00Z..2026-11-23T00:00Z (KST 11-23 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.85598706",
+       "span": "2026-11-24T00:00Z..2026-11-24T00:00Z (KST 11-24 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.01523098",
+       "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.23861672",
+       "span": "2026-11-26T00:01Z..2026-11-26T00:01Z (KST 11-26 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.06580208",
+       "span": "2026-11-27T00:01Z..2026-11-27T00:01Z (KST 11-27 09:01)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.15407296",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.46926973",
+       "span": "2026-11-30T00:01Z..2026-11-30T00:01Z (KST 11-30 09:01)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "21.15155887",
+       "span": "2026-12-05T00:01Z..2026-12-05T00:01Z (KST 12-05 09:01)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "5.22054926",
+       "span": "2026-12-07T00:01Z..2026-12-07T00:01Z (KST 12-07 09:01)"
+      }
+     ],
+     "span_count": 28
+    },
+    "rest_volume_share_in_missing_trade_minutes": 0.02980623062133598,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.024484233651282748,
+    "started": "2026-11-16T06:07Z",
+    "trade_minutes_in_rest_only": 2332,
+    "trade_minutes_not_in_rest": 0,
+    "trade_minutes_present": 31082,
+    "trades": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1957,
+       "rest_trade_minutes": 1956,
+       "spans": 26
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1876,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 211,
+       "rest_trade_minutes": 1875,
+       "rest_volume": "1344.96509108",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "383.79004893",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "51.36996804",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "146.70444625",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "6.26390918",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "1.22478840",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "38.23537476",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "9.19934098",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "other",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "3.91876297",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "0.69106614",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "22.13544818",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "2.54867467",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "1.70510226",
+       "span": "2026-12-02T00:00Z..2026-12-02T00:02Z (KST 12-02 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "4.70589035",
+       "span": "2026-12-03T00:00Z..2026-12-03T00:02Z (KST 12-03 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2.37987123",
+       "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2.21694375",
+       "span": "2026-11-22T00:00Z..2026-11-22T00:01Z (KST 11-22 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "3.87554191",
+       "span": "2026-11-26T00:00Z..2026-11-26T00:01Z (KST 11-26 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "1.22848477",
+       "span": "2026-11-27T00:00Z..2026-11-27T00:01Z (KST 11-27 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "4.00651166",
+       "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "40.26947814",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "7.77415906",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2.47755402",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.19893876",
+       "span": "2026-11-17T00:00Z..2026-11-17T00:00Z (KST 11-17 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.47388907",
+       "span": "2026-11-18T00:00Z..2026-11-18T00:00Z (KST 11-18 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.81320402",
+       "span": "2026-11-19T00:00Z..2026-11-19T00:00Z (KST 11-19 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.17745089",
+       "span": "2026-11-20T00:00Z..2026-11-20T00:00Z (KST 11-20 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.20721472",
+       "span": "2026-11-23T00:00Z..2026-11-23T00:00Z (KST 11-23 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.85598706",
+       "span": "2026-11-24T00:00Z..2026-11-24T00:00Z (KST 11-24 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.01523098",
+       "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "0.15407296",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "2.03146417",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "4.83346410",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "1.36918385",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      }
+     ],
+     "span_count": 33
+    }
+   },
+   "rest_trade_minutes": 33414,
+   "window_minutes": 33420
+  },
+  "KRW-ETH": {
+   "at_1m": {
+    "first_minute": "2026-11-25T14:57Z",
+    "gap_spans": {
+     "by_reason": {
+      "not_collected": {
+       "minutes": 13857,
+       "rest_trade_minutes": 13841,
+       "spans": 1
+      }
+     },
+     "largest": [
+      {
+       "detail": "before collector start 2026-11-25T14:57Z",
+       "minutes": 13857,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 13841,
+       "rest_volume": "313297.52881346",
+       "span": "2026-11-16T00:00Z..2026-11-25T14:56Z (KST 11-16 09:00)"
+      }
+     ],
+     "span_count": 1
+    },
+    "late_ingested": {
+     "candles": 2812,
+     "elapsed_minutes": 2815,
+     "lag_p50_s": 13.0,
+     "lag_p95_s": 56637.5,
+     "spans": {
+      "by_reason": {
+       "late_backfill_ingested_after_gap": {
+        "minutes": 2815,
+        "rest_trade_minutes": 2812,
+        "spans": 15
+       }
+      },
+      "largest": [
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1876,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1874,
+        "rest_volume": "31857.40944034",
+        "span": "2026-11-27T00:52Z..2026-11-28T08:07Z (KST 11-27 09:52)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 920,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 919,
+        "rest_volume": "12798.20618178",
+        "span": "2026-11-25T15:57Z..2026-11-26T07:16Z (KST 11-26 00:57)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "59.41011623",
+        "span": "2026-11-26T08:47Z..2026-11-26T08:48Z (KST 11-26 17:47)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "4.37967241",
+        "span": "2026-11-26T09:28Z..2026-11-26T09:29Z (KST 11-26 18:28)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "14.36216676",
+        "span": "2026-11-26T09:39Z..2026-11-26T09:40Z (KST 11-26 18:39)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "2.80831847",
+        "span": "2026-11-30T17:49Z..2026-11-30T17:50Z (KST 12-01 02:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "10.08540498",
+        "span": "2026-12-02T09:49Z..2026-12-02T09:50Z (KST 12-02 18:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "32.49443116",
+        "span": "2026-12-09T00:03Z..2026-12-09T00:04Z (KST 12-09 09:03)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "3.08334110",
+        "span": "2026-11-28T23:56Z..2026-11-28T23:56Z (KST 11-29 08:56)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "13.36325711",
+        "span": "2026-12-02T09:13Z..2026-12-02T09:13Z (KST 12-02 18:13)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "52.03787812",
+        "span": "2026-12-02T09:44Z..2026-12-02T09:44Z (KST 12-02 18:44)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "7.76181702",
+        "span": "2026-12-03T18:16Z..2026-12-03T18:16Z (KST 12-04 03:16)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "18.87075398",
+        "span": "2026-12-03T22:24Z..2026-12-03T22:24Z (KST 12-04 07:24)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "5.83481735",
+        "span": "2026-12-04T05:22Z..2026-12-04T05:22Z (KST 12-04 14:22)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "2.38857957",
+        "span": "2026-12-08T19:32Z..2026-12-08T19:32Z (KST 12-09 04:32)"
+       }
+      ],
+      "span_count": 15
+     }
+    },
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 13841,
+    "present": 19511,
+    "present_not_in_rest": 0
+   },
+   "no_trade_minutes": 68,
+   "recording": {
+    "daily_boundary": {
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
+    },
+    "dup_trades": 41,
+    "episode_count": 118,
+    "episode_dark_orderbook_minutes": 1940,
+    "episodes": [
+     {
+      "dark_orderbook_minutes": 4,
+      "reasons": "other",
+      "span": "2026-11-16T06:10Z..2026-11-16T06:15Z (KST 11-16 15:10)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T06:50Z..2026-11-16T06:51Z (KST 11-16 15:50)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T12:51Z..2026-11-16T12:52Z (KST 11-16 21:51)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-17T00:00Z..2026-11-17T00:01Z (KST 11-17 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-18T00:00Z..2026-11-18T00:01Z (KST 11-18 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-19T00:00Z..2026-11-19T00:01Z (KST 11-19 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-20T00:00Z..2026-11-20T00:01Z (KST 11-20 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-21T00:00Z..2026-11-21T00:02Z (KST 11-21 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-22T00:00Z..2026-11-22T00:02Z (KST 11-22 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-23T00:00Z..2026-11-23T00:01Z (KST 11-23 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-23T06:17Z..2026-11-23T06:18Z (KST 11-23 15:17)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-24T13:06Z..2026-11-24T13:07Z (KST 11-24 22:06)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-25T00:00Z..2026-11-25T00:01Z (KST 11-25 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-26T00:00Z..2026-11-26T00:02Z (KST 11-26 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-27T00:00Z..2026-11-27T00:02Z (KST 11-27 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1879,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-27T00:52Z..2026-11-29T00:05Z (KST 11-27 09:52)",
+      "window_minutes": 2834
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-30T00:01Z..2026-11-30T00:02Z (KST 11-30 09:01)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-30T17:50Z..2026-11-30T17:56Z (KST 12-01 02:50)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-01T00:02Z..2026-12-01T00:04Z (KST 12-01 09:02)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-02T00:00Z..2026-12-02T00:03Z (KST 12-02 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 3,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-03T00:00Z..2026-12-03T00:03Z (KST 12-03 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-12-03T01:49Z..2026-12-03T01:50Z (KST 12-03 10:49)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 9,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-04T00:02Z..2026-12-04T00:11Z (KST 12-04 09:02)",
+      "window_minutes": 10
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-05T00:03Z..2026-12-05T00:09Z (KST 12-05 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 3,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-06T00:00Z..2026-12-06T00:04Z (KST 12-06 09:00)",
+      "window_minutes": 5
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-07T00:03Z..2026-12-07T00:08Z (KST 12-07 09:03)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T00:02Z..2026-12-08T00:07Z (KST 12-08 09:02)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T03:48Z..2026-12-08T03:49Z (KST 12-08 12:48)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; close frame from server",
+      "span": "2026-12-08T04:15Z..2026-12-08T04:17Z (KST 12-08 13:15)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other; dial/handshake failure",
+      "span": "2026-12-08T05:45Z..2026-12-08T05:46Z (KST 12-08 14:45)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-09T00:03Z..2026-12-09T00:09Z (KST 12-09 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; dial/handshake failure",
+      "span": "2026-12-09T04:10Z..2026-12-09T04:11Z (KST 12-09 13:10)",
+      "window_minutes": 2
+     }
+    ],
+    "files": 24,
+    "gap_record_reasons": {
+     "DNS lookup failure": 3441,
+     "close frame from server": 29,
+     "connection EOF": 19,
+     "dial/handshake failure": 2,
+     "other": 20,
+     "ping/pong timeout": 55
+    },
+    "gap_records": 3566,
+    "kinds": {
+     "connected": 124,
+     "gap": 3566,
+     "heartbeat": 62109,
+     "orderbook": 13712073,
+     "trade": 1894214
+    },
+    "orderbook": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1947,
+       "rest_trade_minutes": 1945,
+       "spans": 21
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 7
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1874,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1872,
+       "rest_volume": "31855.08893396",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "5841.31075452",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "249.07734651",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "1848.96142051",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "82.88959510",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "86.86706585",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "295.40933926",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "93.03400558",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "other",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 4,
+       "rest_volume": "33.88662829",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "18.91639610",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "56.62128020",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "22.26716082",
+       "span": "2026-12-03T00:00Z..2026-12-03T00:02Z (KST 12-03 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "280.02923530",
+       "span": "2026-12-06T00:01Z..2026-12-06T00:03Z (KST 12-06 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "27.43959417",
+       "span": "2026-11-22T00:00Z..2026-11-22T00:01Z (KST 11-22 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "33.85170750",
+       "span": "2026-11-26T00:00Z..2026-11-26T00:01Z (KST 11-26 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "40.30780292",
+       "span": "2026-11-27T00:00Z..2026-11-27T00:01Z (KST 11-27 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "33.37566887",
+       "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "5.52898632",
+       "span": "2026-12-02T00:01Z..2026-12-02T00:02Z (KST 12-02 09:01)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "485.42824317",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "61.42080840",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "7.32559033",
+       "span": "2026-11-18T00:00Z..2026-11-18T00:00Z (KST 11-18 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "19.05068648",
+       "span": "2026-11-20T00:00Z..2026-11-20T00:00Z (KST 11-20 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 103,
+       "rest_trade_minutes": 1,
+       "rest_volume": "12.69481425",
+       "span": "2026-11-20T01:06Z..2026-11-20T01:06Z (KST 11-20 10:06)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "32.19896709",
+       "span": "2026-11-21T00:01Z..2026-11-21T00:01Z (KST 11-21 09:01)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "15.46534888",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "32.37723526",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "6.78698103",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "48.70971855",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "16.70709708",
+       "span": "2026-12-09T00:01Z..2026-12-09T00:01Z (KST 12-09 09:01)"
+      }
+     ],
+     "span_count": 29
+    },
+    "rest_volume_share_in_missing_trade_minutes": 0.04607456601846565,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.039892703551902,
+    "started": "2026-11-16T06:07Z",
+    "trade_minutes_in_rest_only": 2330,
+    "trade_minutes_not_in_rest": 0,
+    "trade_minutes_present": 31022,
+    "trades": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1956,
+       "rest_trade_minutes": 1954,
+       "spans": 26
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1876,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 85,
+       "rest_trade_minutes": 1874,
+       "rest_volume": "31862.20598195",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "5841.31075452",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "249.07734651",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "1848.96142051",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "82.88959510",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "86.86706585",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "295.40933926",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "93.03400558",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "18.91639610",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 4,
+       "rest_volume": "322.27873016",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "other",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "28.30293946",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:13Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "56.62128020",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 3,
+       "rest_volume": "12.80253958",
+       "span": "2026-12-02T00:00Z..2026-12-02T00:02Z (KST 12-02 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "22.26716082",
+       "span": "2026-12-03T00:00Z..2026-12-03T00:02Z (KST 12-03 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "70.50602347",
+       "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "27.43959417",
+       "span": "2026-11-22T00:00Z..2026-11-22T00:01Z (KST 11-22 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "33.85170750",
+       "span": "2026-11-26T00:00Z..2026-11-26T00:01Z (KST 11-26 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "40.30780292",
+       "span": "2026-11-27T00:00Z..2026-11-27T00:01Z (KST 11-27 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "33.37566887",
+       "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "485.42824317",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "61.42080840",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 1,
+       "rest_trade_minutes": 2,
+       "rest_volume": "24.68779093",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 2,
+       "rest_trade_minutes": 1,
+       "rest_volume": "6.69962496",
+       "span": "2026-11-17T00:00Z..2026-11-17T00:00Z (KST 11-17 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "7.32559033",
+       "span": "2026-11-18T00:00Z..2026-11-18T00:00Z (KST 11-18 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "12.58360180",
+       "span": "2026-11-19T00:00Z..2026-11-19T00:00Z (KST 11-19 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "19.05068648",
+       "span": "2026-11-20T00:00Z..2026-11-20T00:00Z (KST 11-20 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "18.58282841",
+       "span": "2026-11-23T00:00Z..2026-11-23T00:00Z (KST 11-23 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "24.19617305",
+       "span": "2026-11-24T00:00Z..2026-11-24T00:00Z (KST 11-24 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "9.84750187",
+       "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "15.46534888",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "32.37723526",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "6.78698103",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "48.70971855",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      }
+     ],
+     "span_count": 33
+    }
+   },
+   "rest_trade_minutes": 33352,
+   "window_minutes": 33420
+  },
+  "KRW-LINK": {
+   "at_1m": {
+    "first_minute": "2026-11-25T14:57Z",
+    "gap_spans": {
+     "by_reason": {
+      "not_collected": {
+       "minutes": 13857,
+       "rest_trade_minutes": 8947,
+       "spans": 1
+      }
+     },
+     "largest": [
+      {
+       "detail": "before collector start 2026-11-25T14:57Z",
+       "minutes": 13857,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 8947,
+       "rest_volume": "2637584.09572138",
+       "span": "2026-11-16T00:00Z..2026-11-25T14:56Z (KST 11-16 09:00)"
+      }
+     ],
+     "span_count": 1
+    },
+    "late_ingested": {
+     "candles": 1916,
+     "elapsed_minutes": 2806,
+     "lag_p50_s": 14.0,
+     "lag_p95_s": 58774.7,
+     "spans": {
+      "by_reason": {
+       "late_backfill_ingested_after_gap": {
+        "minutes": 2806,
+        "rest_trade_minutes": 1916,
+        "spans": 12
+       }
+      },
+      "largest": [
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1874,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1262,
+        "rest_volume": "373965.33301986",
+        "span": "2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 919,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 641,
+        "rest_volume": "156912.42026986",
+        "span": "2026-11-25T15:57Z..2026-11-26T07:15Z (KST 11-26 00:57)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "1191.15923510",
+        "span": "2026-11-26T08:47Z..2026-11-26T08:48Z (KST 11-26 17:47)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "214.25187939",
+        "span": "2026-11-26T09:28Z..2026-11-26T09:29Z (KST 11-26 18:28)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "114.66015700",
+        "span": "2026-12-09T00:03Z..2026-12-09T00:04Z (KST 12-09 09:03)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "926.22382559",
+        "span": "2026-11-28T23:56Z..2026-11-28T23:56Z (KST 11-29 08:56)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "691.05955454",
+        "span": "2026-12-02T09:13Z..2026-12-02T09:13Z (KST 12-02 18:13)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "39.65414525",
+        "span": "2026-12-02T09:44Z..2026-12-02T09:44Z (KST 12-02 18:44)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "25.79535683",
+        "span": "2026-12-03T18:16Z..2026-12-03T18:16Z (KST 12-04 03:16)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "252.73799494",
+        "span": "2026-12-03T22:24Z..2026-12-03T22:24Z (KST 12-04 07:24)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "33.26604252",
+        "span": "2026-12-04T05:22Z..2026-12-04T05:22Z (KST 12-04 14:22)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "27.61341223",
+        "span": "2026-12-08T19:32Z..2026-12-08T19:32Z (KST 12-09 04:32)"
+       }
+      ],
+      "span_count": 12
+     }
+    },
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 8947,
+    "present": 14043,
+    "present_not_in_rest": 0
+   },
+   "no_trade_minutes": 10430,
+   "recording": {
+    "files": 0,
+    "orderbook": {
+     "by_reason": {
+      "no_recording_for_symbol": {
+       "minutes": 33420,
+       "rest_trade_minutes": 22990,
+       "spans": 1
+      }
+     },
+     "largest": [
+      {
+       "detail": "no recording files exist for this symbol",
+       "minutes": 33420,
+       "reason": "no_recording_for_symbol",
+       "records_present": 0,
+       "rest_trade_minutes": 22990,
+       "rest_volume": "8416794.07775144",
+       "span": "2026-11-16T00:00Z..2026-12-09T04:59Z (KST 11-16 09:00)"
+      }
+     ],
+     "span_count": 1
+    },
+    "trades": {
+     "by_reason": {
+      "no_recording_for_symbol": {
+       "minutes": 33419,
+       "rest_trade_minutes": 22990,
+       "spans": 1
+      }
+     },
+     "largest": [
+      {
+       "detail": "no recording files exist for this symbol",
+       "minutes": 33419,
+       "reason": "no_recording_for_symbol",
+       "records_present": 0,
+       "rest_trade_minutes": 22990,
+       "rest_volume": "8416794.07775144",
+       "span": "2026-11-16T00:00Z..2026-12-09T04:58Z (KST 11-16 09:00)"
+      }
+     ],
+     "span_count": 1
+    }
+   },
+   "rest_trade_minutes": 22990,
+   "window_minutes": 33420
+  },
+  "KRW-SOL": {
+   "at_1m": {
+    "first_minute": "2026-11-25T14:57Z",
+    "gap_spans": {
+     "by_reason": {
+      "not_collected": {
+       "minutes": 13857,
+       "rest_trade_minutes": 13708,
+       "spans": 1
+      }
+     },
+     "largest": [
+      {
+       "detail": "before collector start 2026-11-25T14:57Z",
+       "minutes": 13857,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 13708,
+       "rest_volume": "3113556.30805266",
+       "span": "2026-11-16T00:00Z..2026-11-25T14:56Z (KST 11-16 09:00)"
+      }
+     ],
+     "span_count": 1
+    },
+    "late_ingested": {
+     "candles": 2774,
+     "elapsed_minutes": 2816,
+     "lag_p50_s": 15.0,
+     "lag_p95_s": 56819.19999999994,
+     "spans": {
+      "by_reason": {
+       "late_backfill_ingested_after_gap": {
+        "minutes": 2816,
+        "rest_trade_minutes": 2774,
+        "spans": 16
+       }
+      },
+      "largest": [
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1876,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1838,
+        "rest_volume": "301064.74698833",
+        "span": "2026-11-27T00:52Z..2026-11-28T08:07Z (KST 11-27 09:52)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 920,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 916,
+        "rest_volume": "173656.23721758",
+        "span": "2026-11-25T15:57Z..2026-11-26T07:16Z (KST 11-26 00:57)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "439.25103031",
+        "span": "2026-11-26T08:47Z..2026-11-26T08:48Z (KST 11-26 17:47)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "96.54556126",
+        "span": "2026-11-26T09:28Z..2026-11-26T09:29Z (KST 11-26 18:28)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "171.88335226",
+        "span": "2026-11-26T09:39Z..2026-11-26T09:40Z (KST 11-26 18:39)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "81.32911815",
+        "span": "2026-11-30T17:49Z..2026-11-30T17:50Z (KST 12-01 02:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "151.32865070",
+        "span": "2026-12-02T09:49Z..2026-12-02T09:50Z (KST 12-02 18:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "140.25565873",
+        "span": "2026-12-09T00:03Z..2026-12-09T00:04Z (KST 12-09 09:03)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "42.27024736",
+        "span": "2026-11-28T23:56Z..2026-11-28T23:56Z (KST 11-29 08:56)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "49.95002647",
+        "span": "2026-12-02T09:13Z..2026-12-02T09:13Z (KST 12-02 18:13)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "930.40833246",
+        "span": "2026-12-02T09:44Z..2026-12-02T09:44Z (KST 12-02 18:44)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "647.88341653",
+        "span": "2026-12-03T08:24Z..2026-12-03T08:24Z (KST 12-03 17:24)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "770.14152090",
+        "span": "2026-12-03T18:16Z..2026-12-03T18:16Z (KST 12-04 03:16)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "646.83323500",
+        "span": "2026-12-03T22:24Z..2026-12-03T22:24Z (KST 12-04 07:24)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "436.52328600",
+        "span": "2026-12-04T05:22Z..2026-12-04T05:22Z (KST 12-04 14:22)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "248.68292175",
+        "span": "2026-12-08T19:32Z..2026-12-08T19:32Z (KST 12-09 04:32)"
+       }
+      ],
+      "span_count": 16
+     }
+    },
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 13708,
+    "present": 19299,
+    "present_not_in_rest": 0
+   },
+   "no_trade_minutes": 413,
+   "recording": {
+    "daily_boundary": {
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
+    },
+    "dup_trades": 46,
+    "episode_count": 118,
+    "episode_dark_orderbook_minutes": 1942,
+    "episodes": [
+     {
+      "dark_orderbook_minutes": 4,
+      "reasons": "other",
+      "span": "2026-11-16T06:10Z..2026-11-16T06:15Z (KST 11-16 15:10)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T06:50Z..2026-11-16T06:51Z (KST 11-16 15:50)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T12:51Z..2026-11-16T12:52Z (KST 11-16 21:51)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-17T00:00Z..2026-11-17T00:01Z (KST 11-17 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-18T00:00Z..2026-11-18T00:01Z (KST 11-18 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-19T00:00Z..2026-11-19T00:01Z (KST 11-19 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-20T00:00Z..2026-11-20T00:01Z (KST 11-20 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-21T00:00Z..2026-11-21T00:02Z (KST 11-21 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-22T00:00Z..2026-11-22T00:02Z (KST 11-22 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-23T00:00Z..2026-11-23T00:01Z (KST 11-23 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-23T06:17Z..2026-11-23T06:18Z (KST 11-23 15:17)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-24T13:06Z..2026-11-24T13:07Z (KST 11-24 22:06)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-25T00:00Z..2026-11-25T00:01Z (KST 11-25 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-26T00:00Z..2026-11-26T00:02Z (KST 11-26 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-27T00:00Z..2026-11-27T00:02Z (KST 11-27 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1878,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-27T00:52Z..2026-11-29T00:05Z (KST 11-27 09:52)",
+      "window_minutes": 2834
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-30T00:01Z..2026-11-30T00:02Z (KST 11-30 09:01)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-30T17:50Z..2026-11-30T17:56Z (KST 12-01 02:50)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-01T00:02Z..2026-12-01T00:04Z (KST 12-01 09:02)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 3,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-02T00:00Z..2026-12-02T00:03Z (KST 12-02 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-03T00:00Z..2026-12-03T00:03Z (KST 12-03 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-12-03T01:49Z..2026-12-03T01:50Z (KST 12-03 10:49)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 9,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-04T00:02Z..2026-12-04T00:11Z (KST 12-04 09:02)",
+      "window_minutes": 10
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-05T00:03Z..2026-12-05T00:09Z (KST 12-05 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 4,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-06T00:00Z..2026-12-06T00:04Z (KST 12-06 09:00)",
+      "window_minutes": 5
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-07T00:03Z..2026-12-07T00:08Z (KST 12-07 09:03)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T00:02Z..2026-12-08T00:07Z (KST 12-08 09:02)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T03:48Z..2026-12-08T03:49Z (KST 12-08 12:48)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; close frame from server",
+      "span": "2026-12-08T04:15Z..2026-12-08T04:17Z (KST 12-08 13:15)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other; dial/handshake failure",
+      "span": "2026-12-08T05:45Z..2026-12-08T05:46Z (KST 12-08 14:45)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-09T00:03Z..2026-12-09T00:09Z (KST 12-09 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; dial/handshake failure",
+      "span": "2026-12-09T04:10Z..2026-12-09T04:11Z (KST 12-09 13:10)",
+      "window_minutes": 2
+     }
+    ],
+    "files": 24,
+    "gap_record_reasons": {
+     "DNS lookup failure": 3441,
+     "close frame from server": 29,
+     "connection EOF": 19,
+     "dial/handshake failure": 2,
+     "other": 20,
+     "ping/pong timeout": 55
+    },
+    "gap_records": 3566,
+    "kinds": {
+     "connected": 124,
+     "gap": 3566,
+     "heartbeat": 62109,
+     "orderbook": 7683725,
+     "trade": 947590
+    },
+    "orderbook": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1949,
+       "rest_trade_minutes": 1911,
+       "spans": 21
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 10,
+       "rest_trade_minutes": 10,
+       "spans": 7
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1874,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1836,
+       "rest_volume": "300907.28130037",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "90555.08136242",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "2803.16845937",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "29119.37321448",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "1495.25052060",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 6,
+       "rest_volume": "163.12071113",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "1907.52982599",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "2199.10020916",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "other",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 4,
+       "rest_volume": "1743.04576637",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "242.84013232",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "3081.79681249",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "1152.71175152",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "1252.54948409",
+       "span": "2026-12-02T00:00Z..2026-12-02T00:02Z (KST 12-02 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "609.43396892",
+       "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "778.79712699",
+       "span": "2026-11-22T00:00Z..2026-11-22T00:01Z (KST 11-22 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2037.87952899",
+       "span": "2026-11-26T00:00Z..2026-11-26T00:01Z (KST 11-26 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "289.18344282",
+       "span": "2026-11-27T00:00Z..2026-11-27T00:01Z (KST 11-27 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "1139.81013740",
+       "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "208.74031471",
+       "span": "2026-12-03T00:01Z..2026-12-03T00:02Z (KST 12-03 09:01)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "5736.94095715",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "1136.07708063",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "154.20387282",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "77.87222631",
+       "span": "2026-11-17T00:00Z..2026-11-17T00:00Z (KST 11-17 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "25.75019982",
+       "span": "2026-11-19T00:00Z..2026-11-19T00:00Z (KST 11-19 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 32,
+       "rest_trade_minutes": 1,
+       "rest_volume": "275.23896379",
+       "span": "2026-11-20T01:06Z..2026-11-20T01:06Z (KST 11-20 10:06)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "71.49302998",
+       "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "518.27888861",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "297.03430338",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "2095.80731229",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      }
+     ],
+     "span_count": 29
+    },
+    "rest_volume_share_in_missing_trade_minutes": 0.04558701405863275,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.036796893638184745,
+    "started": "2026-11-16T06:07Z",
+    "trade_minutes_in_rest_only": 2293,
+    "trade_minutes_not_in_rest": 0,
+    "trade_minutes_present": 30714,
+    "trades": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1955,
+       "rest_trade_minutes": 1917,
+       "spans": 26
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1876,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 39,
+       "rest_trade_minutes": 1838,
+       "rest_volume": "301047.00916682",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "90555.08136242",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "2803.16845937",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "29119.37321448",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "1495.25052060",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "1907.52982599",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "2199.10020916",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 5,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 5,
+       "rest_volume": "108.54176304",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:54Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "242.84013232",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "3081.79681249",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "other",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "823.65937535",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:13Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "1152.71175152",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "1252.54948409",
+       "span": "2026-12-02T00:00Z..2026-12-02T00:02Z (KST 12-02 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 3,
+       "rest_volume": "717.06419596",
+       "span": "2026-12-03T00:00Z..2026-12-03T00:02Z (KST 12-03 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "609.43396892",
+       "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "778.79712699",
+       "span": "2026-11-22T00:00Z..2026-11-22T00:01Z (KST 11-22 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2037.87952899",
+       "span": "2026-11-26T00:00Z..2026-11-26T00:01Z (KST 11-26 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "289.18344282",
+       "span": "2026-11-27T00:00Z..2026-11-27T00:01Z (KST 11-27 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "1139.81013740",
+       "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "5736.94095715",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "1136.07708063",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "154.20387282",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "77.87222631",
+       "span": "2026-11-17T00:00Z..2026-11-17T00:00Z (KST 11-17 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "260.73625909",
+       "span": "2026-11-18T00:00Z..2026-11-18T00:00Z (KST 11-18 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "25.75019982",
+       "span": "2026-11-19T00:00Z..2026-11-19T00:00Z (KST 11-19 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "68.67261119",
+       "span": "2026-11-20T00:00Z..2026-11-20T00:00Z (KST 11-20 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "241.33307114",
+       "span": "2026-11-23T00:00Z..2026-11-23T00:00Z (KST 11-23 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "263.75583693",
+       "span": "2026-11-24T00:00Z..2026-11-24T00:00Z (KST 11-24 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "71.49302998",
+       "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "43.79196151",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "518.27888861",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "297.03430338",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "2095.80731229",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      }
+     ],
+     "span_count": 33
+    }
+   },
+   "rest_trade_minutes": 33007,
+   "window_minutes": 33420
+  },
+  "KRW-XRP": {
+   "at_1m": {
+    "first_minute": "2026-11-25T14:57Z",
+    "gap_spans": {
+     "by_reason": {
+      "not_collected": {
+       "minutes": 13857,
+       "rest_trade_minutes": 13856,
+       "spans": 1
+      }
+     },
+     "largest": [
+      {
+       "detail": "before collector start 2026-11-25T14:57Z",
+       "minutes": 13857,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 13856,
+       "rest_volume": "952178667.27782980",
+       "span": "2026-11-16T00:00Z..2026-11-25T14:56Z (KST 11-16 09:00)"
+      }
+     ],
+     "span_count": 1
+    },
+    "late_ingested": {
+     "candles": 2817,
+     "elapsed_minutes": 2817,
+     "lag_p50_s": 16.0,
+     "lag_p95_s": 56585.09999999994,
+     "spans": {
+      "by_reason": {
+       "late_backfill_ingested_after_gap": {
+        "minutes": 2817,
+        "rest_trade_minutes": 2817,
+        "spans": 17
+       }
+      },
+      "largest": [
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1876,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1876,
+        "rest_volume": "104401114.47046389",
+        "span": "2026-11-27T00:52Z..2026-11-28T08:07Z (KST 11-27 09:52)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 920,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 920,
+        "rest_volume": "56498274.00446721",
+        "span": "2026-11-25T15:57Z..2026-11-26T07:16Z (KST 11-26 00:57)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "145351.67775749",
+        "span": "2026-11-26T08:47Z..2026-11-26T08:48Z (KST 11-26 17:47)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "44574.87091164",
+        "span": "2026-11-26T09:28Z..2026-11-26T09:29Z (KST 11-26 18:28)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "20338.69375001",
+        "span": "2026-11-26T09:39Z..2026-11-26T09:40Z (KST 11-26 18:39)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "3420.60016296",
+        "span": "2026-11-30T17:49Z..2026-11-30T17:50Z (KST 12-01 02:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "36208.99799461",
+        "span": "2026-12-02T09:49Z..2026-12-02T09:50Z (KST 12-02 18:49)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 2,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 2,
+        "rest_volume": "97923.09941997",
+        "span": "2026-12-09T00:03Z..2026-12-09T00:04Z (KST 12-09 09:03)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "61905.05147288",
+        "span": "2026-11-28T23:56Z..2026-11-28T23:56Z (KST 11-29 08:56)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "30057.32510531",
+        "span": "2026-12-02T09:13Z..2026-12-02T09:13Z (KST 12-02 18:13)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "40839.96387733",
+        "span": "2026-12-02T09:35Z..2026-12-02T09:35Z (KST 12-02 18:35)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "379537.01844672",
+        "span": "2026-12-02T09:44Z..2026-12-02T09:44Z (KST 12-02 18:44)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "105835.06360169",
+        "span": "2026-12-03T08:24Z..2026-12-03T08:24Z (KST 12-03 17:24)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "270301.96765009",
+        "span": "2026-12-03T18:16Z..2026-12-03T18:16Z (KST 12-04 03:16)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "172068.39487684",
+        "span": "2026-12-03T22:24Z..2026-12-03T22:24Z (KST 12-04 07:24)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "67389.03379951",
+        "span": "2026-12-04T05:22Z..2026-12-04T05:22Z (KST 12-04 14:22)"
+       },
+       {
+        "detail": "present now, ingested >5 min after the minute closed",
+        "minutes": 1,
+        "reason": "late_backfill_ingested_after_gap",
+        "records_present": 0,
+        "rest_trade_minutes": 1,
+        "rest_volume": "51633.05082706",
+        "span": "2026-12-08T19:32Z..2026-12-08T19:32Z (KST 12-09 04:32)"
+       }
+      ],
+      "span_count": 17
+     }
+    },
+    "missing_elapsed_minutes": 13857,
+    "missing_vs_rest": 13856,
+    "present": 19559,
+    "present_not_in_rest": 0
+   },
+   "no_trade_minutes": 5,
+   "recording": {
+    "daily_boundary": {
+     "dates": [
+      "2026-11-17",
+      "2026-11-18",
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22",
+      "2026-11-23",
+      "2026-11-24",
+      "2026-11-25",
+      "2026-11-26",
+      "2026-11-27",
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-06",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-09"
+     ],
+     "dates_with_boundary_episode": 21,
+     "window_minutes_max": 10,
+     "window_minutes_p50": 3.0
+    },
+    "dup_trades": 28,
+    "episode_count": 118,
+    "episode_dark_orderbook_minutes": 1946,
+    "episodes": [
+     {
+      "dark_orderbook_minutes": 4,
+      "reasons": "other",
+      "span": "2026-11-16T06:10Z..2026-11-16T06:15Z (KST 11-16 15:10)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T06:50Z..2026-11-16T06:51Z (KST 11-16 15:50)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other",
+      "span": "2026-11-16T12:51Z..2026-11-16T12:52Z (KST 11-16 21:51)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-17T00:00Z..2026-11-17T00:01Z (KST 11-17 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-18T00:00Z..2026-11-18T00:01Z (KST 11-18 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-19T00:00Z..2026-11-19T00:01Z (KST 11-19 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-20T00:00Z..2026-11-20T00:01Z (KST 11-20 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-21T00:00Z..2026-11-21T00:02Z (KST 11-21 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-22T00:00Z..2026-11-22T00:02Z (KST 11-22 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-23T00:00Z..2026-11-23T00:01Z (KST 11-23 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-23T06:17Z..2026-11-23T06:18Z (KST 11-23 15:17)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-11-24T13:06Z..2026-11-24T13:07Z (KST 11-24 22:06)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-25T00:00Z..2026-11-25T00:01Z (KST 11-25 09:00)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-26T00:00Z..2026-11-26T00:02Z (KST 11-26 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-27T00:00Z..2026-11-27T00:02Z (KST 11-27 09:00)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 1880,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-27T00:52Z..2026-11-29T00:05Z (KST 11-27 09:52)",
+      "window_minutes": 2834
+     },
+     {
+      "dark_orderbook_minutes": 1,
+      "reasons": "ping/pong timeout",
+      "span": "2026-11-30T00:01Z..2026-11-30T00:02Z (KST 11-30 09:01)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout; DNS lookup failure",
+      "span": "2026-11-30T17:50Z..2026-11-30T17:56Z (KST 12-01 02:50)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 2,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-01T00:02Z..2026-12-01T00:04Z (KST 12-01 09:02)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 3,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-02T00:00Z..2026-12-02T00:03Z (KST 12-02 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 3,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-03T00:00Z..2026-12-03T00:03Z (KST 12-03 09:00)",
+      "window_minutes": 4
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "close frame from server",
+      "span": "2026-12-03T01:49Z..2026-12-03T01:50Z (KST 12-03 10:49)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 9,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-04T00:02Z..2026-12-04T00:11Z (KST 12-04 09:02)",
+      "window_minutes": 10
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-05T00:03Z..2026-12-05T00:09Z (KST 12-05 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 4,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-06T00:00Z..2026-12-06T00:04Z (KST 12-06 09:00)",
+      "window_minutes": 5
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-07T00:03Z..2026-12-07T00:08Z (KST 12-07 09:03)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 5,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T00:02Z..2026-12-08T00:07Z (KST 12-08 09:02)",
+      "window_minutes": 6
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-08T03:48Z..2026-12-08T03:49Z (KST 12-08 12:48)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; close frame from server",
+      "span": "2026-12-08T04:15Z..2026-12-08T04:17Z (KST 12-08 13:15)",
+      "window_minutes": 3
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "other; dial/handshake failure",
+      "span": "2026-12-08T05:45Z..2026-12-08T05:46Z (KST 12-08 14:45)",
+      "window_minutes": 2
+     },
+     {
+      "dark_orderbook_minutes": 6,
+      "reasons": "ping/pong timeout",
+      "span": "2026-12-09T00:03Z..2026-12-09T00:09Z (KST 12-09 09:03)",
+      "window_minutes": 7
+     },
+     {
+      "dark_orderbook_minutes": 0,
+      "reasons": "ping/pong timeout; dial/handshake failure",
+      "span": "2026-12-09T04:10Z..2026-12-09T04:11Z (KST 12-09 13:10)",
+      "window_minutes": 2
+     }
+    ],
+    "files": 24,
+    "gap_record_reasons": {
+     "DNS lookup failure": 3441,
+     "close frame from server": 29,
+     "connection EOF": 19,
+     "dial/handshake failure": 2,
+     "other": 20,
+     "ping/pong timeout": 55
+    },
+    "gap_records": 3566,
+    "kinds": {
+     "connected": 124,
+     "gap": 3566,
+     "heartbeat": 62109,
+     "orderbook": 10348190,
+     "trade": 2689130
+    },
+    "orderbook": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1954,
+       "rest_trade_minutes": 1954,
+       "spans": 25
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 10,
+       "rest_trade_minutes": 10,
+       "spans": 7
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1874,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1874,
+       "rest_volume": "104358202.24704115",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:06Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "27258910.83717348",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "1357595.09152087",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "6594905.64259595",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "382733.04326009",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "60521.06115336",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "626367.32821501",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "287180.69049038",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "other",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "310491.76968684",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "110947.44706349",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "1799831.47758832",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "223962.38320570",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "247386.59792434",
+       "span": "2026-12-02T00:00Z..2026-12-02T00:02Z (KST 12-02 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "71171.73105021",
+       "span": "2026-12-03T00:00Z..2026-12-03T00:02Z (KST 12-03 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "99097.27141369",
+       "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "292290.43789835",
+       "span": "2026-11-22T00:00Z..2026-11-22T00:01Z (KST 11-22 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "97301.05468323",
+       "span": "2026-11-26T00:00Z..2026-11-26T00:01Z (KST 11-26 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "88591.82887299",
+       "span": "2026-11-27T00:00Z..2026-11-27T00:01Z (KST 11-27 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "131512.72467019",
+       "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2145511.20619563",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "227095.41669676",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "124388.47491660",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "137153.59388676",
+       "span": "2026-11-18T00:00Z..2026-11-18T00:00Z (KST 11-18 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "8797.07334146",
+       "span": "2026-11-20T00:00Z..2026-11-20T00:00Z (KST 11-20 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 75,
+       "rest_trade_minutes": 1,
+       "rest_volume": "31901.26197886",
+       "span": "2026-11-20T01:06Z..2026-11-20T01:06Z (KST 11-20 10:06)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "32045.81122339",
+       "span": "2026-11-23T00:00Z..2026-11-23T00:00Z (KST 11-23 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "114980.52164948",
+       "span": "2026-11-24T00:00Z..2026-11-24T00:00Z (KST 11-24 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "57590.55010140",
+       "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "26415.23760536",
+       "span": "2026-11-28T08:08Z..2026-11-28T08:08Z (KST 11-28 17:08)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "7192.23893929",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "61674.82183222",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "288472.65622992",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "112736.33233584",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      }
+     ],
+     "span_count": 33
+    },
+    "rest_volume_share_in_missing_trade_minutes": 0.05511573072860525,
+    "rest_volume_share_in_missing_trade_minutes_post_start": 0.04541902535718434,
+    "started": "2026-11-16T06:07Z",
+    "trade_minutes_in_rest_only": 2333,
+    "trade_minutes_not_in_rest": 0,
+    "trade_minutes_present": 31082,
+    "trades": {
+     "by_reason": {
+      "feed_gap_reader_restart": {
+       "minutes": 1957,
+       "rest_trade_minutes": 1957,
+       "spans": 26
+      },
+      "not_collected": {
+       "minutes": 367,
+       "rest_trade_minutes": 367,
+       "spans": 1
+      },
+      "unexplained_no_gap_record": {
+       "minutes": 9,
+       "rest_trade_minutes": 9,
+       "spans": 6
+      }
+     },
+     "largest": [
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 1876,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 54,
+       "rest_trade_minutes": 1876,
+       "rest_volume": "104409389.79837793",
+       "span": "2026-11-27T00:53Z..2026-11-28T08:08Z (KST 11-27 09:53)"
+      },
+      {
+       "detail": "before recorder start 2026-11-16T06:07Z",
+       "minutes": 367,
+       "reason": "not_collected",
+       "records_present": 0,
+       "rest_trade_minutes": 367,
+       "rest_volume": "27258910.83717348",
+       "span": "2026-11-16T00:00Z..2026-11-16T06:06Z (KST 11-16 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 10,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 10,
+       "rest_volume": "1357595.09152087",
+       "span": "2026-12-04T00:01Z..2026-12-04T00:10Z (KST 12-04 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "6594905.64259595",
+       "span": "2026-12-05T00:02Z..2026-12-05T00:08Z (KST 12-05 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 7,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 7,
+       "rest_volume": "382733.04326009",
+       "span": "2026-12-09T00:02Z..2026-12-09T00:08Z (KST 12-09 09:02)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "60521.06115336",
+       "span": "2026-11-30T17:50Z..2026-11-30T17:55Z (KST 12-01 02:50)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "626367.32821501",
+       "span": "2026-12-07T00:02Z..2026-12-07T00:07Z (KST 12-07 09:02)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 6,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 6,
+       "rest_volume": "287180.69049038",
+       "span": "2026-12-08T00:01Z..2026-12-08T00:06Z (KST 12-08 09:01)"
+      },
+      {
+       "detail": "other",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "310491.76968684",
+       "span": "2026-11-16T06:11Z..2026-11-16T06:14Z (KST 11-16 15:11)"
+      },
+      {
+       "detail": "DNS lookup failure; ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "110947.44706349",
+       "span": "2026-11-29T00:01Z..2026-11-29T00:04Z (KST 11-29 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 4,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 4,
+       "rest_volume": "1799831.47758832",
+       "span": "2026-12-06T00:00Z..2026-12-06T00:03Z (KST 12-06 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "223962.38320570",
+       "span": "2026-12-01T00:01Z..2026-12-01T00:03Z (KST 12-01 09:01)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "247386.59792434",
+       "span": "2026-12-02T00:00Z..2026-12-02T00:02Z (KST 12-02 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 3,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 3,
+       "rest_volume": "71171.73105021",
+       "span": "2026-12-03T00:00Z..2026-12-03T00:02Z (KST 12-03 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "99097.27141369",
+       "span": "2026-11-21T00:00Z..2026-11-21T00:01Z (KST 11-21 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "292290.43789835",
+       "span": "2026-11-22T00:00Z..2026-11-22T00:01Z (KST 11-22 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "97301.05468323",
+       "span": "2026-11-26T00:00Z..2026-11-26T00:01Z (KST 11-26 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "88591.82887299",
+       "span": "2026-11-27T00:00Z..2026-11-27T00:01Z (KST 11-27 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 2,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "131512.72467019",
+       "span": "2026-11-30T00:00Z..2026-11-30T00:01Z (KST 11-30 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "2145511.20619563",
+       "span": "2026-12-05T00:00Z..2026-12-05T00:01Z (KST 12-05 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "227095.41669676",
+       "span": "2026-12-07T00:00Z..2026-12-07T00:01Z (KST 12-07 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 2,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 2,
+       "rest_volume": "124388.47491660",
+       "span": "2026-12-09T00:00Z..2026-12-09T00:01Z (KST 12-09 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "37298.97093569",
+       "span": "2026-11-17T00:00Z..2026-11-17T00:00Z (KST 11-17 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "137153.59388676",
+       "span": "2026-11-18T00:00Z..2026-11-18T00:00Z (KST 11-18 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 1,
+       "rest_trade_minutes": 1,
+       "rest_volume": "96396.09322107",
+       "span": "2026-11-19T00:00Z..2026-11-19T00:00Z (KST 11-19 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "8797.07334146",
+       "span": "2026-11-20T00:00Z..2026-11-20T00:00Z (KST 11-20 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "32045.81122339",
+       "span": "2026-11-23T00:00Z..2026-11-23T00:00Z (KST 11-23 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "114980.52164948",
+       "span": "2026-11-24T00:00Z..2026-11-24T00:00Z (KST 11-24 09:00)"
+      },
+      {
+       "detail": "ping/pong timeout",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "57590.55010140",
+       "span": "2026-11-25T00:00Z..2026-11-25T00:00Z (KST 11-25 09:00)"
+      },
+      {
+       "detail": "DNS lookup failure",
+       "minutes": 1,
+       "reason": "feed_gap_reader_restart",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "7192.23893929",
+       "span": "2026-11-29T00:00Z..2026-11-29T00:00Z (KST 11-29 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "61674.82183222",
+       "span": "2026-12-01T00:00Z..2026-12-01T00:00Z (KST 12-01 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "288472.65622992",
+       "span": "2026-12-04T00:00Z..2026-12-04T00:00Z (KST 12-04 09:00)"
+      },
+      {
+       "detail": "inside recording window, no gap record",
+       "minutes": 1,
+       "reason": "unexplained_no_gap_record",
+       "records_present": 0,
+       "rest_trade_minutes": 1,
+       "rest_volume": "112736.33233584",
+       "span": "2026-12-08T00:00Z..2026-12-08T00:00Z (KST 12-08 09:00)"
+      }
+     ],
+     "span_count": 33
+    }
+   },
+   "rest_trade_minutes": 33415,
+   "window_minutes": 33420
+  }
+ },
+ "inputs_sha256": {
+  "db_1d.psv": "6967ff2267bcc4c57875865702fea2b90ed344c2beeb5e3800e5303de84c5ce4",
+  "db_1m.psv": "f6b58622694ae93ed78385cf957547d1480687103d2b8d754f7ced6d01246f48",
+  "notices.psv": "71468d75e28336abb5a2df918bc52fbbdd764101cad9e19a1c6b4c1b930cdd59",
+  "pub/BTCUSDT.bk15m.json": "ab3d31f954872311da0c74a8693e05a612771c01716fa158a9f2d3bb099b11f5",
+  "pub/BTCUSDT.funding.json": "074892deb86c2a4bc76d51359b82d2c82a3f9e9960a4201de3c0bf0b8276be3f",
+  "pub/BTCUSDT.oi15m.json": "65705ee5b9fbf59d9202e80de19866bd5c00e1593c9b668b653f1eec443fe958",
+  "pub/BTCUSDT.oi1h.json": "3d7e31a851ffc4f35076480bb2819a7d662324bcb76c61848196ff10f05859c3",
+  "pub/ETHUSDT.bk15m.json": "2a886650a3c9c98321b13a42ff33a37f45057b387a4d3022647c85669c1a2ff4",
+  "pub/ETHUSDT.funding.json": "9d597246f1eb9c887f320f4fe3b1359abfba09a2a613187e898bd7f15e0cf554",
+  "pub/ETHUSDT.oi15m.json": "09ce0ae17673034059bab5172de7eeec6d9f6e2545f3bf9197319922647c3ef1",
+  "pub/ETHUSDT.oi1h.json": "4694a97e2e53769f360fa495b906f9797ed701b67833bc6f9f4f231c08e10ce3",
+  "pub/KRW-BTC.15m.json": "7ae8aa0eb0a48125fa73475a42406ee6bb8f486f205a546cc4a7444d587f2e94",
+  "pub/KRW-BTC.1d.json": "41cfa2e22f6b475381be02c07078ac6f4f020fb189d077a4e79a2d802d39f923",
+  "pub/KRW-BTC.1m.json": "e1a3db47d63d6b3bae7666da1181d0ac0f8c4274ba619ee287e4316292630dd5",
+  "pub/KRW-ETH.15m.json": "933a88d7e881d2246c4b55655706a246c7eeebeb9eb80536eb9ba91a4cc13114",
+  "pub/KRW-ETH.1d.json": "80c1f3235f23cf81f580124c4d4a59b4585821e63dc7b939fdb10ae69c6becda",
+  "pub/KRW-ETH.1m.json": "a03b51cb45e76d516e67de23501515e78a6dd4e27a36a1f8b47c2634d28a421b",
+  "pub/KRW-LINK.15m.json": "9d9c944b56eb9ae860f180c9d10ca535246decc500ae35bf8b016303b93196b1",
+  "pub/KRW-LINK.1d.json": "db22b2cd5fce7a6312f586bfc757462ab7bf5a6e47e9b8082894fa41cc4deaf6",
+  "pub/KRW-LINK.1m.json": "3f855e34d938932afa826bfe1f13f5e3fa9582c16f174624783fac72c4e5e166",
+  "pub/KRW-SOL.15m.json": "2ac2ed287ed21081813394e03e05029a42464f1ac563d688567b5dc32c74c1c3",
+  "pub/KRW-SOL.1d.json": "44a60c3ab1c6a4e7c7baa1ff64891b30450a91220d93ab50caa58ea2ee2d5931",
+  "pub/KRW-SOL.1m.json": "d4f434f39e47bba8cc87a34068cf9d9cfef6a33c8851a4f4b73bee9a795e5795",
+  "pub/KRW-XRP.15m.json": "bb58f4e01b3e3a3179079c3afec01bd92e4c0cfb1c1523ffe78e4443701be556",
+  "pub/KRW-XRP.1d.json": "29b3959cba2c990f8c5e9375655df83e6333eefb1f3c3e9464b906345e7fa4dc",
+  "pub/KRW-XRP.1m.json": "689b0f0ed3070d567a42cb8841bebeb665353c834fd3317218cb3dfd87212147",
+  "pub/LINKUSDT.bk15m.json": "80b2fa4e7b6a1c3128c023c9d74dfb4dfddb50c0e39c37bc6ec3acc000a8fabb",
+  "pub/LINKUSDT.funding.json": "65ae810b209661e0eb5348a6893f33b8d253b574dffc6a031c8c508331df01f0",
+  "pub/LINKUSDT.oi15m.json": "958cea2427dcb8ed28f47d8d394c44f24576a7c5caea13c563b74d2e439d182a",
+  "pub/LINKUSDT.oi1h.json": "5b3091c6714abd5062697428959364ce45bf1b20c8b3569420904bb340f76871",
+  "pub/SOLUSDT.bk15m.json": "b4a02afbb627cde57c6db7334bc82340715e72361a59b2c42797974c3627fbdd",
+  "pub/SOLUSDT.funding.json": "4868e9fec9ff521e044396b5fd87298d5272840b2217f0417728c1334fe74c45",
+  "pub/SOLUSDT.oi15m.json": "1ec64dbba097e853cef7373a1cb74ebac06c64c2921ca2a7b35f6e3f04f20fef",
+  "pub/SOLUSDT.oi1h.json": "f04f8302def22676e864883a4f17f0eeb186645a1e8fef6f6e13c2f2f464808c",
+  "pub/XRPUSDT.bk15m.json": "95d47b73c06bd23d19eb4f142cfed92dd8d7d5a08e89ccdee922037e92956da5",
+  "pub/XRPUSDT.funding.json": "abf31d4ff3e5b72ba76d7247dec691592e0c2ed81610231e7951a1612907cffb",
+  "pub/XRPUSDT.oi15m.json": "9c0a5e2362c94323a8c400f16d539a75f6120719845ed3b349a686b9d83e1ab4",
+  "pub/XRPUSDT.oi1h.json": "a9db2c618f5258175b2f2d931071eca778310f1740dd4c053c2e350f45deb36b",
+  "pub/manifest.json": "da8116379076cd3b8cf958065d0a648f7bd38fe0e2eb2c03cf82841e18f0a834",
+  "raw/(96 files)": "f9ce86cf59cfbec22501835897da5d37b086b31db8943ea6f76d593b84b49e69"
+ },
+ "quantus": {
+  "asof_bar": "2026-12-08",
+  "bars_available_from_upbit": 342,
+  "bars_since_history_start": 250,
+  "calendar_month_returns_pct": {
+   "1m": -37.74,
+   "3m": -40.03,
+   "6m": -32.66
+  },
+  "change_rate_upbit": "-0.0065099908",
+  "close": 63791000.0,
+  "close_at_0900_kst": {
+   "daily_close_1208": "63791000.00000000",
+   "first_1m_of_next_bar_open": "63791000.00000000",
+   "last_1m_of_bar": {
+    "close": "63791000.00000000",
+    "minute": "2026-12-08T23:59Z"
+   },
+   "next_day_open": "63791000.00000000"
+  },
+  "deepest_close_drawdown": -0.5071367482334577,
+  "drop_vs_highest_close": -0.47031959678825574,
+  "drop_vs_range_high": -0.47280165289256193,
+  "history_start_quantus": "2026-04-03",
+  "live_vs_bar": {
+   "last_rest_1m_before_cutoff": {
+    "close": "64003000.00000000",
+    "minute": "2026-12-09T04:59Z"
+   }
+  },
+  "low_minute_check": {
+   "daily_low": "56950000.00000000",
+   "rest_1m_minutes_with_that_low": [
+    "2026-12-05T13:10Z"
+   ],
+   "source": "public Upbit REST day and 1m bars only (the recorder is not read: 12-05 is inside the hk 6024 sealed window)"
+  },
+  "matching_bar_lookbacks": {
+   "1m": [
+    30,
+    273
+   ],
+   "3m": [
+    90,
+    91,
+    97
+   ],
+   "6m": [
+    167,
+    181,
+    182,
+    185
+   ]
+  },
+  "range_high": [
+   121000000.0,
+   "2026-05-15"
+  ],
+  "range_high_if_full_upbit_history": [
+   143050000.0,
+   "2026-01-14"
+  ],
+  "range_low": [
+   56950000.0,
+   "2026-12-05"
+  ],
+  "rsi14": {
+   "at_ewm_full_history": 22.204532587256438,
+   "at_ewm_since_04_03": 22.204532431245937,
+   "wilder_sma_seed_full_history": 22.204532587647748,
+   "wilder_sma_seed_since_04_03": 22.2045327928423
+  },
+  "vol365_log_sample": 0.39779784536377055,
+  "vol365_simple_sample": 0.3928919518918114,
+  "volume_surge_last_60_days": {
+   "base_volume_today_in_mean": 11,
+   "base_volume_today_out_of_mean": 13,
+   "quote_volume_today_in_mean": 10,
+   "quote_volume_today_out_of_mean": 10
+  }
+ },
+ "window": "2026-11-16T00:00Z..2026-12-09T05:00Z"
+}

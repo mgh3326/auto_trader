@@ -189,3 +189,57 @@ def test_report_style_metrics_include_legacy_entries_as_passive():
         },
     }
     assert "market|symbol|plan_version" in result["order_style_assignment"]
+
+
+def test_kr_report_groups_entries_by_style_with_kr_costs():
+    start, end = NOW, NOW + timedelta(days=1)
+
+    def entry(episode, style, *, price, stamp=start):
+        return SimpleNamespace(
+            account_ref="mock",
+            episode_id=episode,
+            strategy_id="level_plan.level-plan-v2-rule-1",
+            status="filled",
+            opened_at=stamp,
+            entry_price=D(price),
+            exit_price=None,
+            meta={
+                "executor": "level_plan_mock",
+                "leg": "entry",
+                "order_style": style,
+                "entry_claimed_at": stamp.isoformat(),
+                "plan": {"symbol": "005930", "price_lower": "100"},
+                "plan_version": 5,
+                "filled_qty": "1",
+                "net_qty": "1",
+            },
+        )
+
+    marketable = entry("marketable", "marketable", price="101")
+    passive = entry("passive", "passive", price="100")
+    exit_leg = SimpleNamespace(
+        account_ref="mock",
+        episode_id="marketable",
+        strategy_id="level_plan.level-plan-v2-rule-1",
+        exit_price=D("110"),
+        meta={
+            "executor": "level_plan_mock",
+            "leg": "target",
+            "filled_qty": "1",
+            "fill_observed_at": start.isoformat(),
+        },
+    )
+
+    result = report.summarize(
+        [marketable, passive, exit_leg],
+        venue="kis_mock",
+        start=start,
+        end=end,
+    )
+
+    assert result["currency"] == "KRW"
+    assert result["order_styles"]["marketable"]["plans_with_entry_sent"] == 1
+    assert result["order_styles"]["marketable"]["broker_filled_entries"] == 1
+    assert result["order_styles"]["marketable"]["closed_round_trips"] == 1
+    assert result["order_styles"]["marketable"]["net_pnl"] == "8.73625"
+    assert result["order_styles"]["passive"]["plans_with_entry_sent"] == 1
