@@ -485,6 +485,21 @@
           "report_sha256": "24de89668fe38f671188730a837d63c3d85c2780ec43f96d61bf1e460985a7d0"
         }
       ]
+    },
+    {
+      "id": "HK-8590-upbit-support-ladder",
+      "title": "Upbit dip support-ladder: resting ladder vs recovery tranches vs cash vs small first + recovery rest",
+      "tracker": "hk-8590",
+      "markets": [
+        "crypto"
+      ],
+      "status": "sealed",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8590-upbit-support-ladder.json",
+      "manifest_sha256": "f06d67b438843573bbf742f517926e64bb2bf8fc132efec308abd83fc34c0e5e",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }

@@ -1,0 +1,151 @@
+{
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "candidate_policies": [
+    {
+      "description": "사전 관측한 지지 구간(밴드 윗단)에 지정가 사다리를 결정 시각에 걸고 24시간 마크까지 둔다. 정지 신호가 나면 취소한다.",
+      "id": "a_resting_ladder"
+    },
+    {
+      "description": "지정가 없음. 15분 회복 종가에서 1번 비중을, 눌림 확인마다 다음 비중을 시장가로 산다. 회복 직전 저점 아래로 15분 종가가 내려가면 남은 비중을 더 사지 않는다.",
+      "id": "b_recovery_tranches"
+    },
+    {
+      "description": "추가 매수 없음. 결과는 항상 0.",
+      "id": "c_cash"
+    },
+    {
+      "description": "1번 비중만 지지 구간에 지정가로 걸고, 나머지는 (b) 와 같은 회복·눌림·중단 규칙으로 산다.",
+      "id": "d_small_first_then_recovery"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "PREREG.md 8절: 수수료 0.05%/편도, 시장가형 체결(회복 매수, 정지·마크 청산)에만 슬리피지 0.10%/편도, 지정가 체결은 슬리피지 없음. 민감도: 슬리피지 0%, 0.20%.",
+    "fill_models": [
+      "지정가 매수는 결정 시각 이후에 시작하는 1분 봉의 저가가 지정가보다 엄격히 낮을 때만(trade-through) 지정가에 체결. 저가 == 지정가(터치)는 체결이 아니다. 호가 큐·부분 체결 모형 없음(낙관 쪽 가정).",
+      "시장가형 체결은 신호 슬롯 마감 뒤 첫 거래 1분 봉의 시가에 슬리피지를 더한 가격. 신호 슬롯 안의 분과 같은 분에서 체결과 청산이 겹치지 않는다. 각 지평의 마지막 분은 마크 봉으로 예약되어 체결이 없다.",
+      "1분 봉이 없는 분에는 체결이 없다고 본다."
+    ]
+  },
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  },
+  "features": [
+    {
+      "available_at": "슬롯 종료 시각(UTC 15분 경계) 이하. 결정 시각은 트리거 슬롯의 끝이며 그 뒤 값은 어떤 규칙에도 쓰이지 않는다(미래 값 변경 단위 시험).",
+      "name": "마감된 15분 봉 OHLC (1분 봉에서 집계)와 Wilder ATR(14), 7일 ATR 중앙값(ATR_BASE)",
+      "source": "Upbit GET /v1/candles/minutes/1 (공개, 키 없음)"
+    },
+    {
+      "available_at": "스윙 저점은 뒤 8슬롯이 마감된 뒤에만 후보. 모두 결정 시각 이하의 봉에서 계산.",
+      "name": "지지 후보: 확정된 스윙 저점(앞뒤 8슬롯)과 직전 672슬롯 최저가, 각각 ATR 밴드",
+      "source": "같은 1분 봉에서 만든 15분 봉"
+    },
+    {
+      "available_at": "각 1분 봉은 그 봉의 시작 시각 이후에만 체결에 쓰인다. 신호 슬롯 안의 분은 체결에 쓰이지 않는다.",
+      "name": "체결 판정용 1분 봉 (결정 시각 이후에 시작하는 봉만)",
+      "source": "Upbit GET /v1/candles/minutes/1"
+    }
+  ],
+  "hashes": {
+    "code_arms_sha256": "96c94e3c7a59e877a80c36153f9356cbb11e7ed1bd7c9e3ee3d5fa6531a9cc0e",
+    "code_bars_sha256": "ca4f45659795028d0c23ce7fdb912bd75495ae4c4b9e1d0749a630063abff9e9",
+    "code_commit": "ece185181587515884f145cd81e4e38c9b86c520",
+    "code_config_sha256": "5e5b482146d448fc062680817cd0abcef94c901def3e7b4d0804b5326be0a9c9",
+    "code_events_sha256": "3c99ccc5c60d5039ae6455b482d13c58c488010cc50a05d0182928917de02663",
+    "code_run_sha256": "a1c066796cfa4c5a9924c2c9e5acc41973df18764eb63b726862c7ba678d0dc2",
+    "code_stats_sha256": "3139c29e8fd344057917b13f21b0060e50f976e045f8f720abb2e61b7d027214",
+    "code_ticks_sha256": "dae066840789df885c919c3287144d51b9f1dceb4881c2d57dff637f1c51b607",
+    "cost_table": "PREREG.md section 8: fee 0.05%/side, taker slippage 0.10%/side (market-style executions only), sensitivity 0% and 0.20%",
+    "dataset_full_manifest_sha256": "52318b7f6aa10ce05c1f7ff6a5600e2b57637ef8086529d6b219049c52b07ee5",
+    "dataset_manifest": "research/upbit_support_ladder/data_manifest.json (byte copy of the artifact manifest.json)",
+    "dataset_manifest_file_sha256": "52318b7f6aa10ce05c1f7ff6a5600e2b57637ef8086529d6b219049c52b07ee5",
+    "evaluation_contract": "research/upbit_support_ladder/PREREG.md sections 6-11",
+    "policy": "none: no trading_policy.yaml key is read or written",
+    "preregistration_sha256": "45e736bbf101f1c846a12c4e4d3a3ed532eb3e09a055ef2e0c1b9d06ca244c4b",
+    "preregistration_text": "research/upbit_support_ladder/PREREG.md",
+    "rule_constants": "ATR_PERIOD=14 ATR_BASE_LOOKBACK=672 DROP_LOOKBACK=96 D_TRIGGER=15 D_REARM=8 RANGE_WINDOW=192 RANGE_MAX=30 LOCKOUT=96 REDROP_WINDOW=672 REDROP_BOUNCE=1/3 SWING_K=8 SUPPORT_LOOKBACK=2880 TOL=2 SEP=2 N_MAX=3 W1=1 W2=1/3,2/3 W3=0.2,0.4,0.4 REC_BOUNCE=3 PB_DEPTH=2 H1_MINUTES=60 H24_MINUTES=1440 FEE=0.0005 SLIP_TAKER=0.001",
+    "rule_constants_sha256": "efdfe315e09a03c7210389bbf2af82b374a852db69ded59454f1a4732a535514"
+  },
+  "hypothesis_id": "HK-8590-upbit-support-ladder",
+  "labels": [
+    {
+      "definition": "결정 시각부터 24시간 마크까지 같은 경로의 순손익을 최대 예산으로 나눈 값. 보유분은 마크 봉 직전 종가에서 슬리피지+수수료로 정리한다고 본다. 팔 (c) 는 0.",
+      "horizon_sessions": 1,
+      "name": "net_24h_on_budget"
+    },
+    {
+      "definition": "같은 경로의 결정 시각 + 1시간 시점의 순손익 / 최대 예산(서술용).",
+      "horizon_sessions": 1,
+      "name": "net_1h_on_budget"
+    }
+  ],
+  "manifest_format": "experiment-manifest/v1",
+  "markets": [
+    "crypto"
+  ],
+  "metrics": {
+    "alpha": "0.05",
+    "delta_min": "0",
+    "family": [
+      "HK-8590: (d)-(a), (d)-(b), (d)-(c) 세 비교(Bonferroni 3). 나머지는 판정에 쓰지 않는다."
+    ],
+    "primary": "시험 구간, 24시간 순결과(최대 예산 대비), 군집 단위 짝 차이 (d)-(a), (d)-(b), (d)-(c) 의 군집 부트스트랩 98.33% 양측 구간. SUPPORTED = 군집 30개 이상이고 세 차이의 하한이 모두 0 초과. NOT_SUPPORTED = 군집 30개 이상이고 어느 차이든 상한이 0 미만. 그 밖은 INCONCLUSIVE, 군집 30개 미만이면 INSUFFICIENT_SAMPLE.",
+    "secondary": [
+      "1시간 순결과",
+      "체제별(drop, range, re_drop) 표",
+      "BTC 단독",
+      "첫 체결 뒤 24시간 안의 최악 추가 낙폭",
+      "체결률, 투입 비중, 정지·중단 비율",
+      "미체결 주문의 비용(결정 가격 시장가 대비 놓친 손익)",
+      "슬리피지 0%, 0.20% 민감도",
+      "개발 구간 표"
+    ]
+  },
+  "question": "2026-12-05 이전 이력에서 마감된 15분 봉만으로 정한 지지 구간을 쓸 때, 첫 소량만 지지에 걸고 나머지를 회복 확인 뒤에 사는 방식(d)이 같은 최대 예산의 지정가 사다리(a), 회복 뒤 분할(b), 현금(c)보다 비용 차감 24시간 순결과가 나은가?",
+  "seeds": [
+    8590
+  ],
+  "splits": {
+    "folds": [
+      {
+        "train": [
+          "2025-06-24",
+          "2025-07-24"
+        ],
+        "validate": [
+          "2025-07-25",
+          "2025-12-31"
+        ]
+      }
+    ],
+    "gap_sessions": 5,
+    "purge_sessions": 1,
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "scheme": "고정 날짜 분할(트리거 결정 시각, UTC): 개발 2025-07-25~2026-01-01 은 코드 점검과 이벤트 수 확인에만 쓰고 규칙을 바꾸지 않는다. 간격 2026-01-01~2026-01-07. 시험 2026-01-07~2026-12-03T15:00Z 를 한 번만 연다. 학습할 모형이 없고 룩백은 선행 데이터(2025-06-24~2025-07-24)에서만 쓴다. 이벤트 당일 KST 2026-12-05 는 성과에 쓰지 않는다.",
+    "test": {
+      "exposure_audit": "이 규칙(지지 사다리 네 팔)의 수익률은 어떤 구간에서도 계산한 적이 없다. 임계값은 이벤트 수와 지지 존재 비율(수익률 없음)만 보고 정했다. 같은 Upbit 1분 봉 기간은 다른 연구가 읽었다: hk 6035(15분 봉 돌파·반등·하방 이탈 신호, 2026-09~11), hk 8359(2026-12-03~04 BTC 하락 사례의 관측·가상 체결). 이들은 다른 규칙의 시험이거나 사례 서술이며 이 규칙의 임계값·판정에 쓰이지 않았다. 설계 중 BTC 1시간(2026-12-03T23Z) 봉 한 번을 스모크로 읽었다.",
+      "kind": "sealed_period",
+      "period": {
+        "end": "2026-12-03T15:00:00Z",
+        "start": "2026-01-07T00:00:00Z"
+      },
+      "seal_rule": "시험 구간은 한 번만 연다(test_look.done 가드와 registry 검사). 실패 뒤 같은 가설로 다시 열지 않는다. 이벤트 당일(KST 2026-12-05) 재현은 시험 밖 서술이며 증거가 아니다."
+    }
+  },
+  "status": "sealed",
+  "stopping_rules": [
+    "시험 구간은 한 번만 연다. 임계값·경계·규칙은 열람 뒤 바꾸지 않는다.",
+    "시험 구간 군집이 30개 미만이면 INSUFFICIENT_SAMPLE 로 끝내고 시험 값을 판정에 쓰지 않는다.",
+    "판정이 SUPPORTED 가 아니면 이 규칙을 운영·계획 변경의 근거로 쓰지 않는다. 호가 단위 체결(hk 8591)과 데이터 대조(hk 8592)는 별도 작업이다."
+  ],
+  "title": "Upbit 급락 구간 지지 사다리: 사전 지정가 사다리 vs 회복 뒤 분할 vs 현금 vs 소량 지정가 + 회복 뒤 나머지",
+  "tuning_budget": {
+    "max_configurations": 1,
+    "notes": "개발 구간은 코드 점검과 수 확인에만 쓰고 그 결과로 규칙을 바꾸지 않는다. 구현 오류 수정은 파라미터를 건드리지 않는다. 파라미터를 바꾸면 새 manifest 버전이다.",
+    "search": "격자 탐색 없음. 규칙 하나를 동결한다. 임계값은 이벤트 수와 지지 존재 비율만 보고 결과 계산 전에 정했다."
+  },
+  "version": 1
+}
