@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from starlette.responses import Response
+from starlette.types import ASGIApp
 
 from app.auth.admin_router import router as admin_router
 from app.auth.router import router as auth_router
@@ -24,6 +25,7 @@ from app.core.taskiq_broker import broker
 from app.middleware.auth import AuthMiddleware
 from app.middleware.csrf import TemplateFormCSRFMiddleware
 from app.middleware.invest_timing import InvestTimingMiddleware
+from app.monitoring.request_trace import RequestTraceMiddleware
 from app.monitoring.sentry import capture_exception, init_sentry
 from app.monitoring.trade_notifier.runtime import (
     configure_trade_notifier_from_settings,
@@ -144,6 +146,12 @@ async def _read_toss_us_calendar(day: date) -> Any | None:
     return await get_toss_market_calendar("us", day)
 
 
+class RequestTracedFastAPI(FastAPI):
+    def build_middleware_stack(self) -> ASGIApp:
+        # Starlette's outer error handler can choose the final HTTP status.
+        return RequestTraceMiddleware(super().build_middleware_stack())
+
+
 def create_app() -> FastAPI:
     """Create and configure FastAPI application."""
     configure_logging()
@@ -176,7 +184,7 @@ def create_app() -> FastAPI:
                 await shutdown_callback_enqueue_tasks()
                 await broker.shutdown()
 
-    app = FastAPI(
+    app = RequestTracedFastAPI(
         title="KIS Auto Screener",
         version="0.2.0",
         lifespan=lifespan,

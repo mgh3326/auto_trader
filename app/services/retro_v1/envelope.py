@@ -214,6 +214,8 @@ def check_symbol(value: str) -> str:
 
 def kst_window(start: date, end: date) -> tuple[datetime, datetime]:
     """``[start 00:00 KST, end+1 00:00 KST)`` as aware datetimes."""
+    if end == date.max:
+        raise RetroReadError("validation_error")
     lo = datetime.combine(start, datetime.min.time(), tzinfo=KST)
     hi = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=KST)
     return lo, hi

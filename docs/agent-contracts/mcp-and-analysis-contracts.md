@@ -661,3 +661,12 @@ DEFAULT 프로필에만, 기본 off `UPBIT_EXEC_CANDIDATES_ENABLED` 뒤에 등�
 - `days`는 1..100의 정확한 정수이며 Toss endpoint의 `count`로 전달된다. KIS VI는 호출 당일 KST의 단일 날짜를 읽고, 회원사 매매동향은 현재 요약이다.
 - `get_kr_investor_rankings`는 `investor ∈ {foreign, institution, individual}`, `side ∈ {buy, sell}`, `limit` 1..100을 받으며 `reference.toss_investor_rankings` 블록으로 반환한다. `as_of`는 해당 투자자 섹션의 제공자 `rankedAt`이며 null일 수 있다. 금액은 KRW 정수 단위로 온다.
 - 공식 근거: [Toss Open API v1.2.28](https://openapi.tossinvest.com/openapi-docs/latest/openapi.json), [KIS 국내주식 공식 샘플](https://github.com/koreainvestment/open-trading-api/blob/main/examples_user/domestic_stock/domestic_stock_functions.py).
+
+### 보드 첫 화면의 저장 판단 요약 (hk 8639)
+
+`GET /trading/api/retro/v1/latest_decision`은 기존 retro 읽기 토큰을 요구한다.
+`market`, `symbol`, `from`, `to`가 필수다. KST 창에서 결정 시각과 저장 ID
+내림차순으로 최신 저장 판단을 최대 한 건 반환하며 페이지 입력을 받지 않는다.
+같은 읽기 전용 스냅샷에서 판단과 해당 판단의 rung 0 및 참조가만 읽는다.
+응답의 손절가는 판단에 저장된 값이다. 주문·체결·시세로 보강된 상세는
+`retro_decisions`와 `retro_trades`에서 조회한다.

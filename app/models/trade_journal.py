@@ -57,6 +57,13 @@ class TradeJournal(Base):
         Index("ix_trade_journals_symbol_status", "symbol", "status"),
         Index("ix_trade_journals_created", "created_at"),
         Index("ix_trade_journals_account_type", "account_type"),
+        Index(
+            "ix_trade_journals_account_status_exit_date_id",
+            "account_type",
+            "status",
+            "exit_date",
+            "id",
+        ),
         # External issue key (legacy Paperclip name; current Linear ROB key).
         Index("ix_trade_journals_paperclip_issue_id", "paperclip_issue_id"),
         Index("ix_trade_journals_correlation_id", "correlation_id"),

@@ -6,9 +6,8 @@ derivable is null with a closed reason — never zero and never invented.
 
 All reads are SELECT inside the reader's own snapshot (``read_snapshot``);
 each source group runs in a SAVEPOINT via ``guarded`` so a failed or capped
-read is an ``unknowns`` entry, not a wrong number. The decision tables have no
-ORM model (their only writer uses SQL text), so the reader describes the
-columns it reads as lightweight Core tables, the same rule as ``links``.
+read is an ``unknowns`` entry. The reader uses a lightweight Core projection,
+as does ``links``. The writer uses SQL text and Alembic owns the schema.
 """
 
 from __future__ import annotations
@@ -51,6 +50,7 @@ from app.services.retro_v1.chain import (
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
     MAX_SOURCE_ROWS,
+    RetroReadError,
     Unknowns,
     build_response,
     check_limit,
@@ -1375,6 +1375,101 @@ def _hints(row: dict[str, Any]) -> dict[str, str]:
     return hints
 
 
+async def read_latest_decision(
+    session: AsyncSession, *, market: str, symbol: str, to: Any, **extra: Any
+) -> dict[str, Any]:
+    """Project the latest stored decision without assembling a retrospective."""
+    start, end = resolve_from(None, extra), parse_date(to)
+    check_span(start, end)
+    if market not in MARKETS:
+        raise RetroReadError("validation_error")
+    info = MARKETS[market]
+    symbol_norm = normalize_symbol(check_symbol(symbol), info)
+    lo, hi = kst_window(start, end)
+
+    as_of = datetime.now(UTC)
+    rows = []
+    data_as_of = None
+    async with read_snapshot(session):
+        decision = (
+            await session.execute(
+                select(
+                    DECISIONS.c.decision_id,
+                    DECISIONS.c.symbol,
+                    DECISIONS.c.decided_at,
+                    DECISIONS.c.decision_kind,
+                    DECISIONS.c.side,
+                    DECISIONS.c.strategy,
+                    DECISIONS.c.stop_price,
+                )
+                .where(
+                    DECISIONS.c.market == info.instrument_type,
+                    DECISIONS.c.symbol == symbol_norm,
+                    DECISIONS.c.decided_at >= lo,
+                    DECISIONS.c.decided_at < hi,
+                )
+                .order_by(DECISIONS.c.decided_at.desc(), DECISIONS.c.id.desc())
+                .limit(1)
+            )
+        ).first()
+        if decision is not None:
+            rungs = (
+                await session.execute(
+                    select(DECISION_RUNGS).where(
+                        DECISION_RUNGS.c.decision_id == decision.decision_id,
+                        DECISION_RUNGS.c.rung_index == 0,
+                    )
+                )
+            ).all()
+            prices = (
+                await session.execute(
+                    select(REFERENCE_PRICES).where(
+                        REFERENCE_PRICES.c.decision_id == decision.decision_id,
+                        REFERENCE_PRICES.c.rung_index.is_(None)
+                        | (REFERENCE_PRICES.c.rung_index == 0),
+                    )
+                )
+            ).all()
+
+            _, reference_price, reference_kind = _risk_rungs(rungs, prices)
+            side = decision.side if decision.side in ("buy", "sell") else None
+            if (
+                decision.decision_kind == "declined"
+                and side == "buy"
+                and any(
+                    rung.planned_quantity is None
+                    and rung.planned_notional is None
+                    and rung.limit_price is None
+                    for rung in rungs
+                )
+            ):
+                side = None
+            row = {
+                "symbol": decision.symbol,
+                "decided_at": iso(decision.decided_at),
+                "decision_kind": safe_code(decision.decision_kind, fallback=None),
+                "side": side,
+                "strategy": safe_code(decision.strategy, fallback=None),
+                "stop_price": dec(decision.stop_price),
+                "reference_price": dec(reference_price),
+                "reference_kind": reference_kind,
+            }
+            rows.append((row, {}))
+            data_as_of = min(decision.decided_at, as_of)
+
+    return build_response(
+        as_of=as_of,
+        data_as_of=data_as_of,
+        rows=rows,
+        total=len(rows),
+        limit=1,
+        cursor=None,
+        digest="",
+        offset=0,
+        unknowns=Unknowns(),
+    )
+
+
 async def read_retro_decisions(
     session: AsyncSession,
     *,
@@ -1393,8 +1488,6 @@ async def read_retro_decisions(
     info = None
     if market is not None:
         if market not in MARKETS:
-            from app.services.retro_v1.envelope import RetroReadError
-
             raise RetroReadError("validation_error")
         info = MARKETS[market]
     symbol_norm = None
