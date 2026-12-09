@@ -4,11 +4,11 @@
 
 Toss의 12월 9일 15:55 KST 수집본은 고유 1,178종목의 전체 결과다. 12월 8일 공식 종가와 Toss 표시 가격은 57/1,178, 공식 시가총액은 172/1,178이 일치했다(1원 이내). Toss 표시 가격도 15종목에서 프리셋별로 달랐다. 비교값의 기초 시점과 거래장소는 필드마다 다를 수 있다. AT 결과는 확보된 동일 컷오프의 12월 8일 완결 세션이다.
 
-실행은 저장소의 `load_inputs → evaluate → compare_top10 / compare_full_set` 경로를 사용했다. 입력 SELECT는 pi에서 읽기 전용으로 수행했다. Quantus와 Toss 값은 비교 및 산식 검증에만 사용했다. `—`는 비교 불가다. 퀀터스 통과 수는 AT가 판정해 순위를 부여한 수이며, 결측에 따른 0건도 포함한다.
+실행은 저장소의 `load_inputs → evaluate → compare_top10 / compare_full_set` 경로를 사용했다. 입력 SELECT는 pi에서 읽기 전용으로 수행했다. 신규 공식 확정 버전 표는 이 캡처 시점에 배포 전이라 빈 입력으로 두고, 익일 수신 시각이 남아 있는 기존 공식 행만 사용했다. Quantus와 Toss 값은 비교 및 산식 검증에만 사용했다. `—`는 비교 불가다. 퀀터스 통과 수는 AT가 판정해 순위를 부여한 수이며, 결측에 따른 0건도 포함한다.
 
 ## 퀀터스 18개
 
-각 AT 열은 **overlap@10 개수 / AT 통과 수**다. 순서는 캡처와 같은 시가총액 내림차순이다. 중간 열은 FnGuide 재무, TradingView 보완, 네이버 배당 단위 변경을 반영한 첫 재실행이다. 수급·기술 열은 실제 수급 관측일 선택과 공식 일봉 보완, 52주 종가 범위 및 ROIC·발생액 산식을 적용했다. 최종 열은 리뷰에서 확인한 가용 시각, 회계 기간, 수급 모집단과 수정주가 경계를 적용한 재실행이다. 초기 단계의 TradingView 진단 수치에는 공급사 수신 이후 기록 시각이 확인되지 않는 저장 행이 포함된다.
+각 AT 열은 **overlap@10 개수 / AT 통과 수**다. 순서는 캡처와 같은 시가총액 내림차순이다. 중간 열은 FnGuide 재무, TradingView 보완, 네이버 배당 단위 변경을 반영한 첫 재실행이다. 수급·기술 열은 실제 수급 관측일 선택과 공식 일봉 보완, 52주 종가 범위 및 ROIC·발생액 산식을 적용했다. 최종 열은 리뷰에서 확인한 가용 시각, 회계 기간, 수급 모집단과 수정주가 경계를 적용하고 병합된 hk 8615 등급을 포함한 재실행이다. 초기 단계의 TradingView 진단 수치에는 공급사 수신 이후 기록 시각이 확인되지 않는 저장 행이 포함된다.
 
 | 프리셋 | 기준 | 재무 1차 | 수급·기술 | 최종 | 퀀터스 total | 기준 상위 누락 사유 | 최종 상위 누락 사유 |
 |---|---:|---:|---:|---:|---:|---|---|
@@ -24,10 +24,10 @@ Toss의 12월 9일 15:55 KST 수집본은 고유 1,178종목의 전체 결과다
 | turnaround | — / 0 | 0 / 151 | 0 / 151 | 0 / 108 | 26 | 결측 eps_growth, gp_growth (10) | 조건 gp_growth (5) / 조건 eps_growth, gp_growth (3) |
 | frgn_buying_momentum | — / 0 | — / 0 | 3 / 346 | 1 / 269 | 630 | 조건 rs_50 (5) / 결측 frgn_net, rs_20, rs_50 (4) | 조건 rs_50 (5) / 결측 rs_20, rs_50 (4) |
 | high_roic_low_accruals | — / 0 | — / 0 | 0 / 8 | 0 / 8 | 9 | 결측 roic (9) | 조건 accruals (7) / 결측 roic (2) |
-| grade_quality_value | — / 0 | — / 0 | — / 0 | — / 0 | 178 | 결측 value_grade, quality_grade (10) | 결측 value_grade, quality_grade (10) |
-| grade_garp | — / 0 | — / 0 | — / 0 | — / 0 | 610 | 결측 value_grade, growth_grade (10) | 결측 value_grade, growth_grade (10) |
-| grade_quality_growth | — / 0 | — / 0 | — / 0 | — / 0 | 305 | 결측 profit_grade, growth_grade (10) | 결측 profit_grade, growth_grade (10) |
-| grade_momentum_leader | — / 0 | — / 0 | — / 0 | — / 0 | 451 | 결측 momentum_grade, quality_grade (10) | 결측 momentum_grade, quality_grade (10) |
+| grade_quality_value | — / 0 | — / 0 | — / 0 | 3 / 219 | 178 | 결측 value_grade, quality_grade (10) | 조건 quality_grade (2) / 조건 value_grade (2) |
+| grade_garp | — / 0 | — / 0 | — / 0 | 6 / 523 | 610 | 결측 value_grade, growth_grade (10) | 조건 value_grade (2) / 조건 growth_grade (1) |
+| grade_quality_growth | — / 0 | — / 0 | — / 0 | 4 / 295 | 305 | 결측 profit_grade, growth_grade (10) | 조건 growth_grade (4) / 조건 profit_grade, growth_grade (1) |
+| grade_momentum_leader | — / 0 | — / 0 | — / 0 | 3 / 338 | 451 | 결측 momentum_grade, quality_grade (10) | 결측 quality_grade (2) / 결측 momentum_grade (2) |
 | oneil_canslim | — / 0 | — / 0 | 0 / 4 | — / 0 | 26 | 결측 eps_growth_qoq, eps_growth, w52_pos, rs_rank (4) / 결측 eps_growth_qoq, eps_growth (3) | 조건 eps_growth (7) / 결측 eps_growth_qoq, w52_pos, rs_rank (1) |
 | minervini_trend | 5 / 42 | 5 / 42 | 10 / 64 | 6 / 47 | 69 | 결측 sig_ma_aligned, w52_pos, rs_rank (4) / 조건 w52_pos (1) | 결측 sig_ma_aligned, w52_pos, rs_rank (4) |
 
@@ -312,11 +312,16 @@ Toss의 12월 9일 15:55 KST 수집본은 고유 1,178종목의 전체 결과다
 
 최종 퀀터스 단독
 
-- 결측 value_grade, quality_grade (10) — `000370 001940 005930 006650 007700 029460 029530 101160 108320 377740`
+- ranked_below_10 (1) — `108320`
+- 결측 quality_grade (1) — `000370`
+- 결측 value_grade, quality_grade (1) — `029530`
+- 조건 quality_grade (2) — `005930 006650`
+- 조건 value_grade (2) — `001940 101160`
 
 최종 AT 단독
 
-- 없음
+- 퀀터스 조건 quality_grade (1) — `284740`
+- 퀀터스 조건 value_grade (6) — `004000 005880 100840 137310 317450 402340`
 
 #### grade_garp
 
@@ -331,11 +336,15 @@ Toss의 12월 9일 15:55 KST 수집본은 고유 1,178종목의 전체 결과다
 
 최종 퀀터스 단독
 
-- 결측 value_grade, growth_grade (10) — `000660 005830 005930 011070 047050 066570 078930 267250 316140 402340`
+- 조건 growth_grade (1) — `316140`
+- 조건 value_grade (2) — `047050 066570`
+- 조건 value_grade, growth_grade (1) — `005830`
 
 최종 AT 단독
 
-- 없음
+- 퀀터스 조건 growth_grade (1) — `009540`
+- 퀀터스 조건 value_grade (1) — `055550`
+- 퀀터스 조건 value_grade, growth_grade (2) — `012450 064350`
 
 #### grade_quality_growth
 
@@ -350,11 +359,14 @@ Toss의 12월 9일 15:55 KST 수집본은 고유 1,178종목의 전체 결과다
 
 최종 퀀터스 단독
 
-- 결측 profit_grade, growth_grade (10) — `000660 005930 006400 011200 028050 034730 042660 066570 096770 402340`
+- 조건 growth_grade (4) — `005930 011200 028050 096770`
+- 조건 profit_grade (1) — `042660`
+- 조건 profit_grade, growth_grade (1) — `006400`
 
 최종 AT 단독
 
-- 없음
+- 퀀터스 조건 growth_grade (5) — `009150 009540 068270 207940 298040`
+- 퀀터스 조건 profit_grade, growth_grade (1) — `010130`
 
 #### grade_momentum_leader
 
@@ -369,11 +381,18 @@ Toss의 12월 9일 15:55 KST 수집본은 고유 1,178종목의 전체 결과다
 
 최종 퀀터스 단독
 
-- 결측 momentum_grade, quality_grade (10) — `000660 006400 011200 018260 055550 066570 105560 207940 316140 402340`
+- 결측 momentum_grade (2) — `011200 018260`
+- 결측 quality_grade (2) — `105560 316140`
+- 조건 momentum_grade (1) — `055550`
+- 조건 momentum_grade, quality_grade (1) — `066570`
+- 조건 quality_grade (1) — `006400`
 
 최종 AT 단독
 
-- 없음
+- 퀀터스 10위 밖, 순위·조건 원인 미확정 (2) — `180640 277810`
+- 퀀터스 상위 10위 밖 (1) — `028050`
+- 퀀터스 조건 momentum_grade (2) — `000270 443060`
+- 퀀터스 조건 quality_grade (2) — `047050 068270`
 
 #### oneil_canslim
 
@@ -477,6 +496,11 @@ Toss의 12월 9일 15:55 KST 수집본은 고유 1,178종목의 전체 결과다
 | pcr_rev | 0 | — | — | — | 양수 배수의 역수. 원 지표의 기간·출처 한계가 이어진다. |
 | pgpr_rev | 0 | — | — | 78/90 (86.7%) | 양수 배수의 역수. 원 지표의 기간·출처 한계가 이어진다. |
 | por_rev | 0 | — | — | 55/68 (80.9%) | 양수 배수의 역수. 원 지표의 기간·출처 한계가 이어진다. |
+| value_grade | 2381 | — | 249/2316 (10.8%) | 13/97 (13.4%) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. |
+| growth_grade | 2324 | — | 82/1674 (4.9%) | 6/87 (6.9%) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. |
+| profit_grade | 2324 | — | 356/2204 (16.2%) | 26/86 (30.2%) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. |
+| quality_grade | 2381 | — | 367/2249 (16.3%) | 10/86 (11.6%) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. |
+| momentum_grade | 2381 | — | 644/1949 (33.0%) | 32/79 (40.5%) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. |
 | per | 2325 | 808/1430 (56.5%) | 1277/2274 (56.2%) | 84/102 (82.4%) | 시가총액 ÷ TTM 지배순이익 우선, 네이버 PER 대체. |
 | pbr | 2324 | 1989/2289 (86.9%) | 2108/2289 (92.1%) | 99/102 (97.1%) | 시가총액 ÷ 최근 지배자본 우선, 네이버 PBR 대체. |
 | dividend_yield | 2381 | 217/1220 (17.8%) | 1172/1220 (96.1%) | 78/80 (97.5%) | 최신 네이버 배당수익률 소수를 백분율로 변환. 배당 기준 기간 차이 가능. |
@@ -682,4 +706,4 @@ AT 단독
 
 리뷰 전 진단에서 TradingView TTM ROE는 005930과 000660의 Toss 수치와 일치했다. 이 저장 행에는 공급사 응답 이후의 작성 시각을 증명하는 표지가 없어 최종 PIT 판정에서는 제외했다. 퀀터스 ROE는 같은 표본에서 기말 지배자본 분모를 쓴다. 005930 FnGuide TTM 매출총이익률은 Toss 64.045768%를 재현했다. 083650에서 Toss 이산 분기 성장률 292.83%와 FnGuide 누적 성장률 109.49%가 달라 누적 성장률을 대체 입력으로 쓰지 않았다. 12월 8일 DART 스냅샷 테이블에서 사용할 KR 재무 행은 없었다. FnGuide는 최신 YTD와 전년 동기 YTD를 제공했으나, 3년 전 같은 분기 종료 TTM과 Toss 연속 증가에 필요한 이력은 확보되지 않았다. 쌍끌이 매수는 양 투자자 집단의 비교 세션 두 건을 요구하며 종목별 수급이 12월 7일까지만 관측되어 12월 8일 증분을 계산하지 못했다.
 
-퀀터스 등급 4개는 hk 8615 범위다. 주문, 점수 가중치, 미국 프리셋과 백테스트는 이번 데이터에서 다루지 않았다.
+퀀터스 등급 4개는 main에 병합된 hk 8615 정의로 재실행했다. 상세 등급의 소수 백분위는 100을 곱해 비교했다. 주문, 점수 가중치, 미국 프리셋과 백테스트는 이번 데이터에서 다루지 않았다.

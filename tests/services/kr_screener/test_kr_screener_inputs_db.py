@@ -333,3 +333,51 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
     run = await read_grade_run(db_session, day)
     assert run is not None and run["id"] == run_id and run["row_count"] == 1
     assert run["rows"][0]["reasons"]["value_grade"] == "small_sector"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_early_official_row_uses_clean_settled_version_without_rewriting_first_receipt(
+    db_session,
+):
+    from app.services.kr_screener.inputs import _OFFICIAL
+    from app.services.krx_official_daily.store import (
+        insert_official_daily,
+        insert_settled_official_daily,
+    )
+
+    day = date(2090, 1, 5)
+    early = datetime(2090, 1, 5, 7, tzinfo=UTC)
+    late = datetime(2090, 1, 6, 1, tzinfo=UTC)
+    row = {
+        "symbol": "999995",
+        "session_date": day,
+        "market": "kospi",
+        "source": "krx_open_api",
+        "close_price": Decimal(100),
+        "market_cap": Decimal(1000),
+    }
+    await insert_official_daily(db_session, rows=[row], first_received_at=early)
+    official = {**row, "close_price": Decimal(110), "market_cap": Decimal(1100)}
+    await insert_official_daily(db_session, rows=[official], first_received_at=late)
+    await insert_settled_official_daily(
+        db_session, rows=[official], first_received_at=late
+    )
+
+    params = {"day": day, "symbols": ["999995"], "cutoff": late}
+    at_boundary = (await db_session.execute(_OFFICIAL, params)).mappings().one()
+    assert not at_boundary["settled"]
+    assert at_boundary["known_at"] == early
+    params["cutoff"] += timedelta(seconds=1)
+    after = (await db_session.execute(_OFFICIAL, params)).mappings().one()
+    assert after["settled"] and after["known_at"] == late
+    assert after["market_cap"] == Decimal(1100)
+    original = (
+        await db_session.execute(
+            text(
+                "SELECT market_cap, first_received_at FROM public.krx_official_daily WHERE symbol='999995'"
+            )
+        )
+    ).one()
+    assert original == (Decimal(1000), early)
+    await db_session.rollback()

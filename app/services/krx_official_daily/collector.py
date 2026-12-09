@@ -23,6 +23,7 @@ from app.services.krx_official_daily.parse import ParsedDaily, parse_daily_paylo
 from app.services.krx_official_daily.store import (
     insert_market_completions,
     insert_official_daily,
+    insert_settled_official_daily,
 )
 
 MARKETS = ("kospi", "kosdaq")
@@ -130,6 +131,16 @@ async def collect_official_daily(
             markets=market_evidence,
             first_received_at=received_at,
         )
+        settled_rows = [
+            row
+            for market, _, rejected in market_evidence
+            if rejected == 0
+            for row in parsed[market].rows
+        ]
+        if settled_rows:
+            await insert_settled_official_daily(
+                session, rows=settled_rows, first_received_at=received_at
+            )
         await session.commit()
     return {
         "session_date": session_date.isoformat(),

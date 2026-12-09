@@ -6,7 +6,16 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import TIMESTAMP, Boolean, CheckConstraint, Date, Numeric, String, text
+from sqlalchemy import (
+    TIMESTAMP,
+    Boolean,
+    CheckConstraint,
+    Date,
+    ForeignKeyConstraint,
+    Numeric,
+    String,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -74,3 +83,29 @@ class KRXOfficialDailyMarketCompletion(Base):
     )
     row_count: Mapped[int] = mapped_column(nullable=False)
     rejected_count: Mapped[int] = mapped_column(nullable=False)
+
+
+class KRXOfficialDailySettled(Base):
+    """First received clean, next-date official values for screener ranking."""
+
+    __tablename__ = "krx_official_daily_settled"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["symbol", "session_date"],
+            ["krx_official_daily.symbol", "krx_official_daily.session_date"],
+        ),
+        CheckConstraint(
+            "(first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date",
+            name="received_after_session",
+        ),
+    )
+
+    session_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(6), primary_key=True)
+    close_price: Mapped[Decimal | None] = mapped_column(Numeric())
+    market_cap: Mapped[Decimal | None] = mapped_column(Numeric())
+    listed_shares: Mapped[Decimal | None] = mapped_column(Numeric())
+    trade_value: Mapped[Decimal | None] = mapped_column(Numeric())
+    first_received_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False
+    )

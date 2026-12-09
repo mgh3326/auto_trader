@@ -1,6 +1,6 @@
 # KR 스크리너 지표 매핑 (hk 8614)
 
-2026-12-07 추출본의 지표 118개와 KR 프리셋 18개를 대상으로 한다. 단위는 추출본 표기이며, 빈 칸의 계산 정의는 AT 가정을 적었다. 자료 가용성은 최신 관측을 기준으로 종목별로 다르다. 기계 판독용 정의와 임계값은 `app/services/kr_screener/catalog.py`에 있다.
+2026-12-07 추출본의 지표 118개와 KR 프리셋 18개를 대상으로 한다. 단위는 퀀터스 추출본 표기다. AT 상태·원천·정의 열은 현재 카탈로그를 따른다. 자료 가용성은 최신 관측을 기준으로 종목별로 다르다. 기계 판독용 정의와 임계값은 `app/services/kr_screener/catalog.py`에 있다.
 
 토스 대응 열은 2026-12-09 국내 화면 캡처의 필터 이름을 사용한다. 추출본 `filter_catalog.json`에서 이름을, `filter_chunk_0.js`에서 정의·기간을, `screener_ui.json`과 `presets_kr.json`에서 실제 화면·요청 예시를 확인했다. `관련`은 기간 외에 산식·단위·판정 방식의 차이가 있는 필터를, `변환`은 같은 입력 기준에서 역수로 비교할 수 있는 필터를 표시한다. `—`는 해당 지표에 대응하는 필터가 카탈로그에 없음을 뜻한다. 토스 요청의 비율은 소수로 표현한다(예를 들어 15%는 `0.15`).
 
@@ -18,44 +18,44 @@
 
 ## grade
 
-| 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 |
-|---|---|---|---|---|
-| `value_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
-| `growth_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
-| `profit_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
-| `quality_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
-| `momentum_grade` | 점 | partial | [KR 업종 내 등급 v1](8615-kr-grades.md) | 0–100점 백분위. 입력 출처·모집단 차이 가능. |
+| 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 | 토스 대응 필터 |
+|---|---|---|---|---|---|
+| `value_grade` | 점 | partial | KR 업종 내 등급 (hk 8615) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. | — |
+| `growth_grade` | 점 | partial | KR 업종 내 등급 (hk 8615) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. | — |
+| `profit_grade` | 점 | partial | KR 업종 내 등급 (hk 8615) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. | — |
+| `quality_grade` | 점 | partial | KR 업종 내 등급 (hk 8615) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. | — |
+| `momentum_grade` | 점 | partial | KR 업종 내 등급 (hk 8615) | 0–100점 업종 내 백분위. 입력 출처·모집단은 퀀터스와 다를 수 있다. | — |
 
 ## valuation
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 | 토스 대응 필터 |
 |---|---|---|---|---|---|
-| `per` | 배 | partial | market_valuation_snapshots (naver_finance).per | 최신 관측 네이버 PER. 퀀터스 이익 기간과 적자 처리 방식은 미확인. | PER (토스의 이익 집계 기간 미확인) |
-| `pbr` | 배 | partial | market_valuation_snapshots (naver_finance).pbr | 최신 관측 네이버 PBR. 장부가 기준 차이 가능. | PBR (토스의 순자산 기준 시점 미확인) |
-| `psr` | 배 | partial | krx_official_daily.market_cap / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 최근 공시 회계연도 revenue(원). 양수 분모만 사용. | PSR (토스의 매출 집계 기간 미확인) |
-| `pcr` | 배 | partial | krx_official_daily.market_cap / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 최근 공시 회계연도 op_cashflow(원). 양수 분모만 사용. | 관련 · PFCR (토스 분모는 주당 잉여현금흐름) |
-| `pgpr` | 배 | partial | krx_official_daily.market_cap / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 최근 공시 회계연도 gross_profit_abs(원). 양수 분모만 사용. | — |
-| `por` | 배 | partial | krx_official_daily.market_cap / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 최근 공시 회계연도 op_income(원). 양수 분모만 사용. | — |
-| `ev_ebitda` | 배 | unavailable | 총차입금·현금·우선주 등 기업가치 및 일관된 EBITDA | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | EV/EBITDA (토스 표기 최근 4개 분기) |
-| `dividend_yield` | % | partial | market_valuation_snapshots (naver_finance).dividend_yield | 네이버 배당수익률 %, 배당 기준 기간 차이 가능. | 배당수익률 (최근 4개 분기 DPS ÷ 주가) |
-| `div_streak_years` | 년 | partial | financial_fundamentals_snapshots (dart).dividend_per_share | 연속 양수 연간 DPS. 지급일 연도가 아닌 회계연도 기준이며 저장 창 한계가 있다. 10년 충족을 증명할 수 없는 잘린 창은 결측. | 배당 연속지급 (연속 지급 연수. 회계연도와 지급 기준 차이 가능) |
-| `fcf_yield` | % | unavailable | 현금흐름표의 비교 가능한 유형·무형자산 취득액과 FCF 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | 변환 · PFCR (같은 가격·잉여현금흐름 기준에서 양수 PFCR의 역수 × 100) |
+| `per` | 배 | partial | krx_official_daily / fnguide_snapshots + fnguide_values / market_valuation_snapshots (naver_finance) | 시가총액 ÷ TTM 지배순이익 우선, 네이버 PER 대체. | PER (토스의 이익 집계 기간 미확인) |
+| `pbr` | 배 | partial | krx_official_daily / fnguide_snapshots + fnguide_values / market_valuation_snapshots (naver_finance) | 시가총액 ÷ 최근 지배자본 우선, 네이버 PBR 대체. | PBR (토스의 순자산 기준 시점 미확인) |
+| `psr` | 배 | partial | krx_official_daily / fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 양수 TTM 재무 항목 우선, DART 연간 값 대체. | PSR (토스의 매출 집계 기간 미확인) |
+| `pcr` | 배 | partial | krx_official_daily / fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 양수 TTM 재무 항목 우선, DART 연간 값 대체. | 관련 · PFCR (토스 분모는 주당 잉여현금흐름) |
+| `pgpr` | 배 | partial | krx_official_daily / fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 양수 TTM 재무 항목 우선, DART 연간 값 대체. | — |
+| `por` | 배 | partial | krx_official_daily / fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 공식 시가총액 ÷ 양수 TTM 재무 항목 우선, DART 연간 값 대체. | — |
+| `ev_ebitda` | 배 | partial | fnguide_snapshots + fnguide_values | Invest 실적 스냅샷 EV/EBITDA. 기준 가격 시점 차이 가능. | EV/EBITDA (토스 표기 최근 4개 분기) |
+| `dividend_yield` | % | partial | market_valuation_snapshots (naver_finance) | 최신 네이버 배당수익률 소수를 백분율로 변환. 배당 기준 기간 차이 가능. | 배당수익률 (최근 4개 분기 DPS ÷ 주가) |
+| `div_streak_years` | 년 | partial | financial_fundamentals_snapshots (dart) / invest_kr_fundamentals_snapshots (tvscreener_kr) | 연속 배당 지급 연수. 회계연도와 지급 관측 차이 가능. | 배당 연속지급 (연속 지급 연수. 회계연도와 지급 기준 차이 가능) |
+| `fcf_yield` | % | partial | fnguide_snapshots + fnguide_values / krx_official_daily | Invest 실적 FCF ÷ 시가총액 × 100. FnGuide 기간과 TTM 정의 차이 가능. | 변환 · PFCR (같은 가격·잉여현금흐름 기준에서 양수 PFCR의 역수 × 100) |
 | `dividend_ttm` |  | unavailable | 지급일이 있는 주당 배당 내역 | 연간 DPS만으로 지급일 기준 후행 12개월을 복원할 수 없다. | 관련 · 주당배당금 (토스는 최근 4개 분기의 주당 지급액. 원 지표의 단위·집계 확인 필요) |
-| `dps` | 원 | partial | financial_fundamentals_snapshots (dart).dividend_per_share | 최근 공시 회계연도 주당 현금배당. 수정주식수 미반영. | 주당배당금 (최근 4개 분기 지급액. 공시 회계연도와 기간 차이) |
+| `dps` | 원 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 실적 회계연도 주당 현금 배당 (원). | 주당배당금 (최근 4개 분기 지급액. 공시 회계연도와 기간 차이) |
 
 ## profitability
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 | 토스 대응 필터 |
 |---|---|---|---|---|---|
-| `roe` | % | partial | market_valuation_snapshots (naver_finance).roe / fnguide_snapshots + fnguide_values | 네이버 ROE 우선. 없으면 FnGuide 최근 회계연도 지배순이익 ÷ 기초·기말 평균 지배자본 × 100. 퀀터스 기간 차이 가능. | ROE (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 자본 분모 차이 가능) |
-| `roa` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 순이익 ÷ 기말자산 × 100. 평균자산 사용 여부 미확인. | ROA (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 자산 분모 차이 가능) |
-| `roic` | % | unavailable | 세후 영업이익과 투하자본 구성 계정 및 기간 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `gross_margin` | % | partial | financial_fundamentals_snapshots (dart).gross_profit / revenue | 최근 공시 회계연도 매출총이익률 %. TTM과 다를 수 있다. | 매출총이익률 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`) |
-| `operating_margin` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 영업이익 ÷ 매출 × 100. | 영업이익률 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`) |
-| `net_margin` | % | partial | financial_fundamentals_snapshots (dart).net_income / revenue | 최근 공시 회계연도 순이익률 %. TTM과 다를 수 있다. | 순이익률 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 순이익 범위 차이 가능) |
-| `gpa` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 매출총이익 ÷ 기말자산 × 100. | — |
-| `asset_turnover` |  | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 매출 ÷ 기말자산. | — |
-| `accruals` |  | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 (순이익−영업현금흐름) ÷ 기말자산. | — |
+| `roe` | % | partial | fnguide_snapshots + fnguide_values / market_valuation_snapshots (naver_finance) | TTM 지배순이익 ÷ 최근 지배자본 × 100 우선. 연간 ROE 대체 가능. | ROE (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 자본 분모 차이 가능) |
+| `roa` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 지배순이익 ÷ 기말자산 × 100 우선. | ROA (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 자산 분모 차이 가능) |
+| `roic` | % | partial | fnguide_snapshots + fnguide_values | 유효세율 조정 TTM 영업이익 ÷ 기말 투하자본 × 100. 퀀터스 산식 차이 가능. | — |
+| `gross_margin` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 매출총이익률 % 우선. 퀀터스의 단분기 수치와 기간 차이. | 매출총이익률 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`) |
+| `operating_margin` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 영업이익률 % 우선. 퀀터스의 단분기 수치와 기간 차이. | 영업이익률 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`) |
+| `net_margin` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 지배순이익률 % 우선. | 순이익률 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 순이익 범위 차이 가능) |
+| `gpa` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 매출총이익 ÷ 기말자산 × 100 우선. | — |
+| `asset_turnover` |  | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | FnGuide 최신 이산 분기 매출 × 4 ÷ 같은 분기 자산 × 100. DART 회계연도 매출 ÷ 기말자산 × 100 대체. | — |
+| `accruals` |  | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 동일 기간 지배순이익−영업현금흐름 ÷ 최신 자산. 연결 범위 및 퀀터스 발생액 정의 차이 가능. | — |
 | `reserve_ratio` | % | unavailable | 자본잉여금·이익잉여금·자본금의 표준화 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `earnings_vol` |  | unavailable | 이익 분모, 표본 기간과 일관된 분기 자료 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `asset_turnover_diff` |  | unavailable | 회전율의 비교 기간과 시점 자산 분모 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
@@ -64,12 +64,12 @@
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 | 토스 대응 필터 |
 |---|---|---|---|---|---|
-| `eps_growth` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 회계연도의 기본 EPS 증감률 %. 양수 기저만 사용하며 Quantus 기간 추정. | — |
-| `equity_growth` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 회계연도 자본총계 증감률 %. | — |
-| `asset_growth` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 회계연도 자산총계 증감률 %. | — |
-| `gp_growth` | % | partial | financial_fundamentals_snapshots (dart).gross_profit | 인접 회계연도 매출총이익 증감률 %. Quantus 기간 추정. | 매출총이익 증감률 (`QUARTER` 또는 `TTM`. AT 회계연도 비교와 기간 차이) |
+| `eps_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) / invest_kr_fundamentals_snapshots (tvscreener_kr) | 인접 연간 EPS 성장률 %. 기본 또는 희석 EPS 출처 차이 가능. | — |
+| `equity_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 인접 회계연도 자본총계 증감률 %. | — |
+| `asset_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 인접 회계연도 자산총계 증감률 %. | — |
+| `gp_growth` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | FnGuide 인접 회계연도 매출총이익 성장률 %. DART 대체. | 매출총이익 증감률 (`QUARTER` 또는 `TTM`. AT 회계연도 비교와 기간 차이) |
 | `gpa_growth` | % | unavailable | GPA 산식과 비교 기간 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `eps_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최신 지원 분기(Q1–Q3)의 기본 EPS 당기(thstrm_amount) 전분기 증감률 %. 연간 EPS가 복제된 Q4는 제외하고 양수 기저만 사용. | — |
+| `eps_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart) / invest_kr_fundamentals_snapshots (tvscreener_kr) | 이산 분기 EPS 전분기 성장률 %. 기본 또는 희석 EPS 출처 차이 가능. | — |
 | `accruals_growth` |  | unavailable | 발생액 단위와 연간 비교 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `accruals_accel` |  | unavailable | 발생액 변화의 연간 가속도 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `asset_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 분기의 자산총계 증감률 %. | — |
@@ -78,9 +78,9 @@
 | `gpa_growth_qoq` | % | unavailable | 이산 분기 매출총이익과 분기 GPA 산식 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `borrowing_growth_yoy` | % | unavailable | 차입금 구성 계정의 표준화와 동기간 비교 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `borrowing_growth_qoq` | % | unavailable | 연속 분기 단기·장기 차입금 표준화 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `cash_growth_yoy` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 회계연도 현금및현금성자산 증감률 %. | — |
+| `cash_growth_yoy` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 인접 회계연도 현금및현금성자산 증감률 %. | — |
 | `cash_growth_qoq` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 인접 분기의 현금및현금성자산 증감률 %. | — |
-| `div_growth_yoy` | % | partial | financial_fundamentals_snapshots (dart).dividend_per_share | 인접 회계연도 DPS 증감률 %. 지급일 기준 차이 가능. | 관련 · 배당 연속성장 (토스는 배당금이 증가한 연속 연수) |
+| `div_growth_yoy` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 인접 회계연도 DPS 증감률 %. | 관련 · 배당 연속성장 (토스는 배당금이 증가한 연속 연수) |
 | `div_growth_qoq` | % | unavailable | 지급일 기준 분기 주당 배당 자료 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | 관련 · 배당 연속성장 (토스는 연속 증액 연수) |
 | `eps_growth_4q` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최신 지원 분기(Q1–Q3)의 기본 EPS 전년 동분기 증감률 %. Quantus 비교 정의 추정. | — |
 | `accruals_growth_1q` |  | unavailable | 이산 분기 현금흐름과 발생액 분모 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
@@ -91,20 +91,20 @@
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 | 토스 대응 필터 |
 |---|---|---|---|---|---|
-| `debt_ratio` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 부채총계 ÷ 양수 자본총계 × 100. | 부채비율 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 국내는 총부채 ÷ 총자본) |
-| `current_ratio` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 유동자산 ÷ 유동부채 × 100. | 유동비율 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 유동자산 ÷ 유동부채) |
+| `debt_ratio` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최신 부채총계 ÷ 지배자본 × 100 우선. | 부채비율 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 국내는 총부채 ÷ 총자본) |
+| `current_ratio` | % | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최신 유동자산 ÷ 유동부채 × 100 우선. | 유동비율 (직전 분기 `QUARTER` 또는 최근 4개 분기 `TTM`. 유동자산 ÷ 유동부채) |
 | `net_debt_ratio` | % | unavailable | 총차입금 구성과 순부채 계산 기준 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 
 ## supply
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 | 토스 대응 필터 |
 |---|---|---|---|---|---|
-| `frgn_net` | 원 | partial | investor_flow_snapshots (naver_finance).foreign_net × krx_official_daily.close_price | 일 순매수 주식수 × 공식 종가. 실제 순매수 대금과 다르다. | 관련 · 외국인 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
-| `inst_net` | 원 | partial | investor_flow_snapshots (naver_finance).institution_net × krx_official_daily.close_price | 일 순매수 주식수 × 공식 종가. 실제 순매수 대금과 다르다. | 관련 · 기관 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
-| `indv_net` | 원 | partial | investor_flow_snapshots (naver_finance).individual_net × krx_official_daily.close_price | 개인 순매수 주식수는 잔차 추정일 수 있고 대금은 종가로 근사한다. | 관련 · 개인 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
-| `frgn_net_vol` |  | available | investor_flow_snapshots (naver_finance).foreign_net | 해당 세션 순매수 주식수. | 관련 · 외국인 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
-| `inst_net_vol` |  | available | investor_flow_snapshots (naver_finance).institution_net | 해당 세션 순매수 주식수. | 관련 · 기관 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
-| `turnover` | % | available | krx_official_daily.volume, listed_shares | 공식 거래량 ÷ 상장주식수 × 100. | 관련 · 거래량, 거래대금비율 (토스의 거래대금비율은 N일 평균 거래대금 대비) |
+| `frgn_net` | 원 | partial | investor_flow_snapshots (naver_finance).foreign_net × 동일 수급 스냅샷 종가 | 최근 가용 수급일 순매수 주식수 × 같은 수급 스냅샷 종가. 실제 대금과 차이 가능. | 관련 · 외국인 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
+| `inst_net` | 원 | partial | investor_flow_snapshots (naver_finance).institution_net × 동일 수급 스냅샷 종가 | 최근 가용 수급일 순매수 주식수 × 같은 수급 스냅샷 종가. 실제 대금과 차이 가능. | 관련 · 기관 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
+| `indv_net` | 원 | partial | investor_flow_snapshots (naver_finance).individual_net × 동일 수급 스냅샷 종가 | 개인 순매수 주식수는 잔차 추정일 수 있고 대금은 종가로 근사한다. | 관련 · 개인 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
+| `frgn_net_vol` |  | available | investor_flow_snapshots (naver_finance).foreign_net | 최근 가용 수급일 순매수 주식수. | 관련 · 외국인 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
+| `inst_net_vol` |  | available | investor_flow_snapshots (naver_finance).institution_net | 최근 가용 수급일 순매수 주식수. | 관련 · 기관 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
+| `turnover` | % | partial | (kr_candles_1d (KRX) / krx_official_daily).close, volume / krx_official_daily.market_cap | 20세션 평균 종가×거래량 ÷ 공식 시가총액 × 100. | 관련 · 거래량, 거래대금비율 (토스의 거래대금비율은 N일 평균 거래대금 대비) |
 
 ## risk
 
@@ -112,8 +112,8 @@
 |---|---|---|---|---|---|
 | `beta` |  | unavailable | PIT 벤치마크 수익률, 기간과 정렬 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `beta_60` |  | unavailable | PIT 벤치마크 수익률과 세션 정렬 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `vol` | % | partial | kr_candles_1d (KRX).close | 252개 일간 수익률의 표본 표준편차 × √252 × 100. 기간 추정. | — |
-| `vol_60` | % | partial | kr_candles_1d (KRX).close | 60개 일간 수익률의 표본 표준편차 × √252 × 100. 연율화 추정. | — |
+| `vol` | % | partial | kr_candles_1d (KRX).close | 252개 일간 수익률의 표본 표준편차 (백분율). | — |
+| `vol_60` | % | partial | kr_candles_1d (KRX).close | 60개 일간 수익률의 표본 표준편차 (백분율). | — |
 
 ## momentum
 
@@ -124,7 +124,7 @@
 | `rs_50` |  | partial | kr_candles_1d (KRX) | 50세션 종가 수익률(소수). 시장 대비 초과수익 여부가 공개되지 않아 절대수익률을 사용한다. | — (주가등락률에 대응 기간 없음) |
 | `rs_100` |  | partial | kr_candles_1d (KRX) | 100세션 종가 수익률(소수). 시장 대비 초과수익 여부가 공개되지 않아 절대수익률을 사용한다. | — (주가등락률에 대응 기간 없음) |
 | `rs_200` |  | partial | kr_candles_1d (KRX) | 200세션 종가 수익률(소수). 시장 대비 초과수익 여부가 공개되지 않아 절대수익률을 사용한다. | — (주가등락률에 대응 기간 없음) |
-| `w52_pos` | % | partial | kr_candles_1d (KRX).high, low, close | 최근 252세션의 (종가−최저가)/(최고가−최저가) × 100. 창 정의 추정. | 관련 · 신고가, 신저가 (토스는 고점·저점 달성 후 경과일) |
+| `w52_pos` | % | partial | kr_candles_1d (KRX).close | 최근 252세션의 종가 범위 안 현재 종가 위치 (백분율). | 관련 · 신고가, 신저가 (토스는 고점·저점 달성 후 경과일) |
 | `ret_1d` | % | partial | kr_candles_1d (KRX) | 직전 1세션 대비 종가 수익률 %. 수정주가 정의는 미확인. | 주가등락률 (`DAY_1`. 시세 기준 시각 차이 가능) |
 
 ## technical
@@ -158,25 +158,25 @@
 | `psr_rev` |  | partial | psr | 양수 배수의 역수. 원 지표의 기간·출처 한계가 이어진다. | 변환 · PSR (양수 PSR의 역수) |
 | `pcr_rev` |  | partial | pcr | 양수 배수의 역수. 원 지표의 기간·출처 한계가 이어진다. | 관련 · PFCR (PFCR의 역수는 잉여현금흐름을 사용) |
 | `pgpr_rev` |  | partial | pgpr | 양수 배수의 역수. 원 지표의 기간·출처 한계가 이어진다. | — |
-| `evebitda_rev` |  | unavailable | EV/EBITDA 계산에 필요한 기업가치·EBITDA | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | 변환 · EV/EBITDA (양수 배수의 역수) |
-| `roic_rev` |  | unavailable | ROIC 계산에 필요한 순영업이익·투하자본 및 변환 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
+| `evebitda_rev` |  | partial | fnguide_snapshots + fnguide_values | 양수 FnGuide EV/EBITDA의 역수. | 변환 · EV/EBITDA (양수 배수의 역수) |
+| `roic_rev` |  | partial | fnguide_snapshots + fnguide_values | 양수 ROIC 백분율 수치의 역수. | — |
 | `gpic_rev` |  | unavailable | GPIC 분모 및 변환 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `ic` |  | unavailable | 투하자본의 구성 계정과 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
+| `ic` |  | partial | fnguide_snapshots + fnguide_values | 최신 지배자본 + 명시된 단기·장기 차입금, 사채, 유동성장기부채 − 현금 (억원). 모든 구성 항목 필요. | — |
 | `abs_beta` |  | unavailable | PIT 벤치마크와 기간 기반 beta | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `asset_turnover_ttm` |  | unavailable | 연속 4분기 이산 매출과 TTM 자산 분모 정의 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
+| `asset_turnover_ttm` |  | partial | fnguide_snapshots + fnguide_values | TTM 매출 ÷ 최신 자산총계 × 100. | — |
 | `por_rev` |  | partial | por | 양수 배수의 역수. 원 지표의 기간·출처 한계가 이어진다. | — |
 | `abs_beta_60` |  | unavailable | PIT 벤치마크와 세션 정렬 기반 beta_60 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
-| `revenue` | 억 | partial | financial_fundamentals_snapshots (dart).revenue | 최근 공시 회계연도 매출 ÷ 1억. Quantus 기간 추정. | 관련 · 매출액 증감률 (토스는 변화율, 원 지표는 절대 매출액) |
-| `op_income` | 억 | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 영업이익 ÷ 1억. | 관련 · 영업이익 증감률 (토스는 변화율, 원 지표는 절대 영업이익) |
-| `net_income_abs` | 억 | partial | financial_fundamentals_snapshots (dart).net_income | 최근 공시 회계연도 순이익 ÷ 1억. 지배주주 기준은 미확인. | 관련 · 순이익 증감률 (토스는 변화율, 원 지표는 절대 순이익) |
-| `gross_profit_abs` | 억 | partial | financial_fundamentals_snapshots (dart).gross_profit | 최근 공시 회계연도 매출총이익 ÷ 1억. Quantus 기간 추정. | 관련 · 매출총이익 증감률 (토스는 변화율, 원 지표는 절대 매출총이익) |
-| `op_cashflow` | 억 | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 영업활동현금흐름 ÷ 1억. | — |
-| `ebitda_abs` | 억 | unavailable | 영업이익과 표준화한 감가·무형자산상각비 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | 관련 · EV/EBITDA (EBITDA는 분모) |
-| `fcf_abs` | 억 | unavailable | 영업현금흐름과 표준화한 자본적지출 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | 관련 · PFCR (주당 잉여현금흐름은 분모) |
-| `total_asset` | 억 | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 자산총계 ÷ 1억. | — |
-| `total_equity_abs` | 억 | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 자본총계 ÷ 1억. | — |
-| `total_liab` | 억 | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 부채총계 ÷ 1억. | — |
-| `capex` | 억 | unavailable | 유형·무형자산 취득 범위와 현금흐름표 계정 표준화 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
+| `revenue` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 매출 우선 (억원). | 관련 · 매출액 증감률 (토스는 변화율, 원 지표는 절대 매출액) |
+| `op_income` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 영업이익 우선 (억원). | 관련 · 영업이익 증감률 (토스는 변화율, 원 지표는 절대 영업이익) |
+| `net_income_abs` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 지배순이익 우선 (억원). | 관련 · 순이익 증감률 (토스는 변화율, 원 지표는 절대 순이익) |
+| `gross_profit_abs` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 매출총이익 우선 (억원). | 관련 · 매출총이익 증감률 (토스는 변화율, 원 지표는 절대 매출총이익) |
+| `op_cashflow` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | TTM 영업활동 현금흐름 우선 (억원). 동기 누적치 필요. | — |
+| `ebitda_abs` | 억 | partial | fnguide_snapshots + fnguide_values | Invest GRP_CD=3 EBITDA (억원). | 관련 · EV/EBITDA (EBITDA는 분모) |
+| `fcf_abs` | 억 | partial | fnguide_snapshots + fnguide_values | Invest GRP_CD=4 실적 잉여현금흐름 (억원). | 관련 · PFCR (주당 잉여현금흐름은 분모) |
+| `total_asset` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 공시 회계연도 자산총계 ÷ 1억. | — |
+| `total_equity_abs` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 공시 회계연도 자본총계 ÷ 1억. | — |
+| `total_liab` | 억 | partial | fnguide_snapshots + fnguide_values / financial_fundamentals_snapshots (dart) | 최근 공시 회계연도 부채총계 ÷ 1억. | — |
+| `capex` | 억 | partial | fnguide_snapshots + fnguide_values | Invest GRP_CD=4 실적 CAPEX (억원). | — |
 | `rnd` | 억 | unavailable | 연구개발비 주석 및 비용·자산화 구분 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `ad_exp` | 억 | unavailable | 광고선전비 주석 또는 표준 계정 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |
 | `labor` | 억 | unavailable | 인건비 주석 및 포함 범위 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. | — |

@@ -72,6 +72,16 @@ def technical_metrics(
         key = f"rs_{periods}"
         if key in metrics and len(closes) > periods:
             out[key] = price / closes[-1 - periods] - 1
+    if len(closes) > 5:
+        out["ret_5d"] = (price / closes[-6] - 1) * 100
+        streak = 0
+        for prior, current in zip(
+            reversed(closes[:-1]), reversed(closes[1:]), strict=True
+        ):
+            if current <= prior:
+                break
+            streak += 1
+        out["up_streak_days"] = Decimal(streak)
     if len(closes) >= 252:
         window = closes[-252:]
         low, high = min(window), max(window)
@@ -116,7 +126,7 @@ def technical_metrics(
             ]
             sigma = stdev(returns)
             if name in metrics:
-                out[name] = sigma * Decimal(252).sqrt() * 100
+                out[name] = sigma * 100
             if periods == 252 and "sharpe_252" in metrics and sigma > 0:
                 out["sharpe_252"] = mean(returns) / sigma
 

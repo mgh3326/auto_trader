@@ -14,7 +14,11 @@ from sqlalchemy import text
 
 from app.core.symbol import KR_SHORT_CODE
 from app.services.kr_screener.catalog import PRESETS
-from app.services.kr_screener.evaluation import compare_top10, evaluate
+from app.services.kr_screener.evaluation import (
+    compare_full_set,
+    compare_top10,
+    evaluate,
+)
 from app.services.kr_screener.grades import DEFINITION_VERSION
 from app.services.kr_screener.inputs import load_inputs, session_cutoff
 from app.services.kr_screener.store import persist, persist_grades
@@ -226,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         result = asyncio.run(
             _run_grades(day, cutoff, write=args.commit)
             if args.command == "grades"
-            else _run(args, day, cutoff, top10)
+            else _run(args, day, cutoff, reference)
         )
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

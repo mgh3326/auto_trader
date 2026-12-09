@@ -147,12 +147,14 @@ async def test_flow_amount_can_use_visible_lag_but_toss_delta_needs_both_session
 
 @pytest.mark.asyncio
 async def test_official_raw_prices_cannot_supply_split_sensitive_returns():
-    from app.services.kr_screener.inputs import _OFFICIAL_BARS
+    from app.services.kr_screener.inputs import _OFFICIAL, _OFFICIAL_BARS
     from app.services.market_events.session_calendar import trading_sessions_in_range
 
     day = date(2026, 12, 8)
     cutoff = datetime(2026, 12, 9, tzinfo=UTC)
-    dates = trading_sessions_in_range("kr", day - timedelta(days=14), day)[-6:]
+    known = datetime(2026, 12, 8, 18, tzinfo=UTC)
+    dates = trading_sessions_in_range("kr", day - timedelta(days=45), day)[-20:]
+    assert len(dates) == 20
 
     class Result(list):
         def mappings(self):
@@ -170,7 +172,21 @@ async def test_official_raw_prices_cannot_supply_split_sensitive_returns():
                             "symbol": "000001",
                             "exchange": "KOSPI",
                             "sector": None,
-                            "known_at": cutoff,
+                            "known_at": known,
+                        }
+                    ]
+                )
+            if statement == _OFFICIAL:
+                return Result(
+                    [
+                        {
+                            "symbol": "000001",
+                            "price": Decimal(50),
+                            "market_cap": Decimal(1000000),
+                            "amount": None,
+                            "shares": None,
+                            "known_at": known,
+                            "settled": True,
                         }
                     ]
                 )
@@ -178,20 +194,22 @@ async def test_official_raw_prices_cannot_supply_split_sensitive_returns():
                 return Result(
                     {
                         "symbol": "000001",
-                        "session_date": day,
-                        "known_at": cutoff,
-                        "close": Decimal(price),
-                        "high": Decimal(price),
-                        "low": Decimal(price),
-                        "volume": 100,
+                        "session_date": session,
+                        "known_at": known,
+                        "close": Decimal(100 if ix < 18 else 50),
+                        "high": Decimal(100),
+                        "low": Decimal(50),
+                        "volume": 100 if ix < 18 else 200,
                     }
-                    for day, price in zip(
-                        dates, (100, 100, 100, 50, 50, 50), strict=True
-                    )
+                    for ix, session in enumerate(dates)
                 )
             return Result()
 
-    inputs = await load_inputs(Reader(), day, cutoff, (PRESETS["toss_2"],))
+    probe = Preset(
+        "split_probe", (Filter("ret_5d", ">=", Decimal(0)),), sort_metric="turnover"
+    )
+    inputs = await load_inputs(Reader(), day, cutoff, (probe,))
+    assert inputs.universe["000001"]["turnover"] == Decimal(1)
     assert "ret_5d" not in inputs.universe["000001"]
 
 

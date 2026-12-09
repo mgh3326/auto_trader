@@ -300,3 +300,18 @@ def test_grade_ddl_bounds_each_child_even_after_deferred_check():
     assert "IF NEW.ordinal > declared_count THEN" in ddl
     assert "BEFORE INSERT ON research.kr_grade_rows" in ddl
     assert "AFTER INSERT ON research.kr_grade_runs DEFERRABLE INITIALLY DEFERRED" in ddl
+
+
+def test_toss_capture_requires_complete_unique_kr_rows(tmp_path):
+    path = tmp_path / "toss.json"
+    rows = [["A0013Y0"], ["A000010"]]
+    data = {"pid": "2", "nat": "kr", "total": 2, "rows": rows}
+    path.write_text(json.dumps({"2": data}))
+    assert read_toss_full_set(path, "toss_2") == ("0013Y0", "000010")
+    rows[1] = rows[0]
+    path.write_text(json.dumps({"2": data}))
+    with pytest.raises(ValueError, match="duplicate"):
+        read_toss_full_set(path, "toss_2")
+    path.write_text(json.dumps({"2": {**data, "rows": rows[:1]}}))
+    with pytest.raises(ValueError, match="complete result set"):
+        read_toss_full_set(path, "toss_2")

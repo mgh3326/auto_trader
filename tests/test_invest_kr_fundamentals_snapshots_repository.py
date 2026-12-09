@@ -189,51 +189,81 @@ def test_provider_read_requires_write_clock_marker_before_latest_selection():
     )
 
 
+@pytest.mark.asyncio
+async def test_batch_attestation_runs_only_after_the_data_commit():
+    class Session:
+        def __init__(self):
+            self.events = []
+
+        async def commit(self):
+            self.events.append("commit")
+
+        async def execute(self, statement, params=None):
+            self.events.append((str(statement), params))
+            return self
+
+        def scalar_one(self):
+            return dt.datetime(2026, 12, 9, tzinfo=dt.UTC)
+
+    session = Session()
+    repo = InvestKrFundamentalsSnapshotsRepository(session)
+    day = dt.date(2026, 12, 8)
+    await repo.upsert(KrFundamentalsSnapshotUpsert(symbol=_SYM_A, snapshot_date=day))
+    await repo.commit_and_publish(day)
+    [insert, first_commit, clock, update, second_commit] = session.events
+    assert "INSERT INTO" in insert[0]
+    assert first_commit == second_commit == "commit"
+    assert "clock_timestamp()" in clock[0]
+    assert "raw_payload ->> 'pit_batch_token' = :batch_token" in update[0]
+    assert update[1]["snapshot_date"] == day
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_provider_cutoff_between_transaction_start_and_written_version(
-    db_session,
-):
+async def test_provider_cutoff_between_batch_write_and_commit(db_session):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from app.services.kr_screener.inputs import _PROVIDER_FUNDAMENTALS
 
     day = dt.date(2026, 12, 8)
     symbol = "990004"
     repo = InvestKrFundamentalsSnapshotsRepository(db_session)
+    async with AsyncSession(bind=db_session.bind) as reader:
 
-    async def time_before_write():
-        return (await db_session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+        async def clock():
+            return (await reader.execute(text("SELECT clock_timestamp()"))).scalar_one()
 
-    async def visible_at(cutoff):
-        result = await db_session.execute(
-            _PROVIDER_FUNDAMENTALS, {"day": day, "symbols": [symbol], "cutoff": cutoff}
-        )
-        return result.mappings().one_or_none()
-
-    async def write(roe):
-        await repo.upsert(
-            KrFundamentalsSnapshotUpsert(
-                symbol=symbol, snapshot_date=day, roe_ttm=Decimal(roe)
+        async def visible_at(cutoff):
+            result = await reader.execute(
+                _PROVIDER_FUNDAMENTALS,
+                {"day": day, "symbols": [symbol], "cutoff": cutoff},
             )
-        )
+            return result.mappings().one_or_none()
 
-    await db_session.execute(text("SELECT transaction_timestamp()"))
-    before_insert = await time_before_write()
-    await write(16)
-    assert await visible_at(before_insert) is None
+        async def write(roe):
+            await repo.upsert(
+                KrFundamentalsSnapshotUpsert(
+                    symbol=symbol, snapshot_date=day, roe_ttm=Decimal(roe)
+                )
+            )
 
-    before_update = await time_before_write()
-    assert (await visible_at(before_update))["roe_ttm"] == 16
-    await write(35)
-    assert await visible_at(before_update) is None
-    assert (await visible_at(await time_before_write()))["roe_ttm"] == 35
+        await write(16)
+        before_publish = await clock()
+        assert await visible_at(before_publish) is None
+        await repo.commit_and_publish(day)
+        assert await visible_at(before_publish) is None
+        assert (await visible_at(await clock()))["roe_ttm"] == 16
 
-    # A pre-migration writer's row has no receipt-clock marker.
+        await write(35)
+        before_update = await clock()
+        assert (await visible_at(before_update))["roe_ttm"] == 16
+        await repo.commit_and_publish(day)
+        assert await visible_at(before_update) is None
+        assert (await visible_at(await clock()))["roe_ttm"] == 35
     await db_session.execute(
-        text("""
-        UPDATE public.invest_kr_fundamentals_snapshots
-        SET raw_payload = '{}'::jsonb WHERE symbol = :symbol
-    """),
+        text(
+            "DELETE FROM public.invest_kr_fundamentals_snapshots WHERE symbol = :symbol"
+        ),
         {"symbol": symbol},
     )
-    assert await visible_at(await time_before_write()) is None
-    await db_session.rollback()
+    await db_session.commit()

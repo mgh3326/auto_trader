@@ -84,6 +84,7 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
                 "symbol": "000001",
                 "price": None,
                 "market_cap": Decimal("30000000000"),
+                "settled": True,
                 "shares": None,
                 "amount": None,
                 "volume": None,
@@ -180,3 +181,46 @@ def test_dart_asset_turnover_fallback_uses_percentage_points():
         None,
     )
     assert metrics["asset_turnover"] == Decimal(100)
+
+
+@pytest.mark.asyncio
+async def test_one_unresolved_early_row_refuses_market_cap_ranking():
+    day = date(2026, 12, 8)
+    cutoff = datetime(2026, 12, 9, tzinfo=UTC)
+
+    class Result(list):
+        def mappings(self):
+            return self
+
+        def scalar_one(self):
+            return False
+
+    class Reader:
+        async def execute(self, statement, params):
+            rows = {
+                _UNIVERSE: [
+                    {"symbol": "000001", "exchange": "KOSPI", "sector": None},
+                    {"symbol": "000002", "exchange": "KOSDAQ", "sector": None},
+                ],
+                _OFFICIAL_COMPLETENESS: [{"market": "kospi"}, {"market": "kosdaq"}],
+                _OFFICIAL: [
+                    {
+                        "symbol": "000001",
+                        "market_cap": Decimal(1000000),
+                        "settled": True,
+                        "price": None,
+                        "amount": None,
+                        "shares": None,
+                    },
+                    {
+                        "symbol": "000002",
+                        "market_cap": Decimal(2000000),
+                        "settled": False,
+                    },
+                ],
+            }
+            return Result(dict(row, known_at=cutoff) for row in rows.get(statement, []))
+
+    inputs = await load_inputs(Reader(), day, cutoff, (PRESETS["low_per_high_roe"],))
+    assert inputs.unavailable_reason == "official_market_cap_unavailable"
+    assert "market_cap" not in inputs.universe["000002"]

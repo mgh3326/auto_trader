@@ -25,8 +25,8 @@ from .financials import (
     financial_metrics,
     fnguide_annual_roe,
     fnguide_grade_metrics,
-    ratio,
 )
+from .fnguide import fnguide_metrics
 from .grades import COMPONENTS, GRADE_METRICS, GradeRow, compute_grades
 from .technicals import BAR_METRICS, add_rs_rank, technical_metrics
 
@@ -57,12 +57,20 @@ _OFFICIAL_COMPLETENESS = text("""
     GROUP BY market
 """)
 _OFFICIAL = text("""
-    SELECT symbol, close_price AS price, market_cap, listed_shares AS shares,
-           trade_value / 100000000 AS amount, first_received_at AS known_at
-    FROM public.krx_official_daily
-    WHERE session_date = :day AND first_received_at < :cutoff
-      AND (first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date
-      AND symbol = ANY(:symbols)
+    SELECT d.symbol,
+           CASE WHEN s.symbol IS NOT NULL THEN s.close_price ELSE d.close_price END AS price,
+           CASE WHEN s.symbol IS NOT NULL THEN s.market_cap ELSE d.market_cap END AS market_cap,
+           CASE WHEN s.symbol IS NOT NULL THEN s.listed_shares ELSE d.listed_shares END AS shares,
+           (CASE WHEN s.symbol IS NOT NULL THEN s.trade_value ELSE d.trade_value END) / 100000000 AS amount,
+           COALESCE(s.first_received_at, d.first_received_at) AS known_at,
+           s.symbol IS NOT NULL
+             OR (d.first_received_at AT TIME ZONE 'Asia/Seoul')::date > d.session_date AS settled
+    FROM public.krx_official_daily AS d
+    LEFT JOIN public.krx_official_daily_settled AS s
+      ON s.session_date = d.session_date AND s.symbol = d.symbol
+      AND s.first_received_at < :cutoff
+    WHERE d.session_date = :day AND d.first_received_at < :cutoff
+      AND d.symbol = ANY(:symbols)
 """)
 _VALUATION = text("""
     SELECT DISTINCT ON (symbol) symbol, per, pbr, roe, dividend_yield,
@@ -104,10 +112,12 @@ _PROVIDER_FUNDAMENTALS = text(f"""
     SELECT DISTINCT ON (symbol) symbol, roe_ttm, gross_margin_ttm, payout_ratio_ttm,
            per AS toss_per, pbr AS toss_pbr, dividend_yield AS toss_dividend_yield,
            eps_yoy, eps_qoq, continuous_dividend_payout, continuous_dividend_growth,
-           GREATEST(created_at, computed_at, updated_at) AS known_at
+           GREATEST(created_at, computed_at, updated_at,
+               CAST(raw_payload ->> 'pit_published_at' AS timestamptz)) AS known_at
     FROM public.invest_kr_fundamentals_snapshots
     WHERE source = 'tvscreener_kr' AND symbol = ANY(:symbols)
       AND raw_payload ->> 'pit_computed_at_basis' = '{PIT_COMPUTED_AT_BASIS}'
+      AND CAST(raw_payload ->> 'pit_published_at' AS timestamptz) < :cutoff
       AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
     ORDER BY symbol, snapshot_date DESC
 """)
@@ -339,12 +349,16 @@ async def load_inputs(
             )
 
     if metric_keys & (_OFFICIAL_METRICS | _FINANCIAL_METRICS | _FNGUIDE_METRICS):
+        unresolved = False
         for row in await read("krx_official_daily", _OFFICIAL):
+            if not row["settled"]:
+                unresolved = True
+                continue
             values = universe[row["symbol"]]
             for key in ("price", "market_cap", "shares", "amount"):
                 _put(values, key, row[key])
-        if "market_cap" in metric_keys and not any(
-            "market_cap" in item for item in universe.values()
+        if "market_cap" in metric_keys and (
+            unresolved or not any("market_cap" in item for item in universe.values())
         ):
             return SessionInputs(
                 day, cutoff, universe, basis, "official_market_cap_unavailable"
@@ -489,8 +503,8 @@ async def load_inputs(
         for row in await read("fnguide_finance", _FNGUIDE_FINANCE):
             if (row["section"], row["item_name"]) in _FNGUIDE_GRADE_ACCOUNTS:
                 finance[row["symbol"]].append(row)
-        # Keep fallback observations local to grades. Presets with the same raw
-        # metric keys continue to see the hk 8614 sources and definitions.
+        # Keep fallback observations local to grades. Raw screener metrics
+        # retain their own source priority.
         grade_inputs = {symbol: values.copy() for symbol, values in universe.items()}
         for symbol, facts in finance.items():
             values = grade_inputs[symbol]
