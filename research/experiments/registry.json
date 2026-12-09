@@ -545,6 +545,23 @@
       ],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "hk-8634-strategy-replica",
+      "title": "퀀터스 공개 일간 교차·월간 자산배분 수익률 재현",
+      "tracker": "hk-8634",
+      "markets": [
+        "crypto",
+        "kr",
+        "us"
+      ],
+      "status": "draft",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8634-strategy-replica.json",
+      "manifest_sha256": "289c1f7a3294089c7e3271b669785343db7b3ccaa8636e71985d5b5c8b7573ec",
+      "previous_manifest_sha256": [],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }
