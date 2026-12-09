@@ -1,0 +1,13 @@
+# 미등록 사본. 평일 07:30 KST에 직전 정착 세션을 기록한다.
+description: "KR market temperature snapshot"
+schedule:
+  - "CRON_TZ=Asia/Seoul 30 7 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: record
+    script: |
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.kr_market_temperature --commit
+    timeout_sec: 900
