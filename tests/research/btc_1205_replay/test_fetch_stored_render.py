@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -71,7 +72,7 @@ def test_pagination_walks_back_with_to_and_keeps_only_the_window() -> None:
     bars, hashes = F.fetch_upbit(fake, "KRW-BTC", 1, start, end, sleep=lambda _s: None)
     assert [b.open_utc for b in bars] == universe
     assert len(hashes) == len(calls) == 3
-    assert bars[0].close == 105 and bars[0].last_trade_ms == 1796000000000
+    assert bars[0].close == 105 and bars[0].last_tick_stored_ms == 1796000000000
 
 
 def test_an_http_error_or_a_wrong_market_is_a_fetch_error_not_empty_data() -> None:
@@ -130,3 +131,45 @@ def test_renderers_escape_pipes_and_keep_unknown_text() -> None:
     assert R.won("UNKNOWN: x") == "UNKNOWN: x"
     assert R.won("58485000.000") == "58,485,000"
     assert R.pct(None) == "—" and R.pct(0.0123) == "1.23%"
+
+
+def test_repro_tables_render_the_sparse_rows_the_builder_emits() -> None:
+    from datetime import timedelta
+
+    from research.btc_1205_replay import render as R
+    from research.btc_1205_replay import table as T
+
+    # a deciding candle with a stored receipt but no scoring run, plan, holding or book
+    start = T.MOMENTS[0].bar_open
+    b = F.Bar(
+        start.astimezone(UTC),
+        *(Decimal(v) for v in ("10", "11", "9", "10", "1", "1")),
+        1,
+    )
+    stored = {
+        "candles_1m": [
+            {
+                "time": b.open_utc.isoformat(),
+                "open": 10,
+                "high": 11,
+                "low": 9,
+                "close": 10,
+                "source": "x",
+                "ingested_at": (b.open_utc + timedelta(minutes=1)).isoformat(),
+                "source_event_at": (b.open_utc + timedelta(minutes=1)).isoformat(),
+            }
+        ],
+        "level_plans": [],
+        "scoring_runs": [],
+        "exec_candidate_snapshots": [],
+        "holdings": [],
+        "live_orders": [],
+        "proposals": [],
+        "notices": [],
+    }
+    rows = T.build_table([b], [], stored, moments=(T.MOMENTS[0],))
+    text = "\n".join(R.repro_tables(rows).values())
+    assert text.count("UNKNOWN") >= 4
+    # a row whose deciding candle is absent entirely also renders
+    rows = T.build_table([], [], {**stored, "candles_1m": []}, moments=(T.MOMENTS[0],))
+    assert "UNKNOWN" in "\n".join(R.repro_tables(rows).values())

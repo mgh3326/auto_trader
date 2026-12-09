@@ -12,6 +12,7 @@ import pytest
 
 from research.btc_1205_replay import sealed
 
+
 def _exercise_the_package(tmp_path: Path) -> None:
     """Everything this package does with recordings, on exploration-window fixtures."""
     d = tmp_path / "ex" / "upbit" / "2026-11-17"
@@ -248,9 +249,12 @@ def test_a_symlinked_recording_root_component_is_refused(
     (root / "upbit").rmdir()
     (root / "upbit").symlink_to(sealed_dir.parent, target_is_directory=True)
     # upbit/2026-11-17 does not exist behind the link, so nothing is read ...
-    assert list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))[
-        0
-    ].kind == "gap"
+    assert (
+        list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))[
+            0
+        ].kind
+        == "gap"
+    )
     # ... and the link itself is refused as soon as an allowed day exists behind it
     (sealed_dir.parent / "2026-11-17").mkdir()
     with gzip.open(sealed_dir.parent / "2026-11-17" / "KRW-BTC.jsonl.gz", "wb") as fh:

@@ -159,7 +159,7 @@ def _bars(start: datetime, closes_lows: list[tuple[str, str]]) -> list[Bar]:
                 close=c,
                 volume=Decimal(1),
                 quote_volume=Decimal(1),
-                last_trade_ms=None,
+                last_tick_stored_ms=None,
             )
         )
     return out

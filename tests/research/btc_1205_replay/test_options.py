@@ -22,7 +22,7 @@ def bar(open_kst: datetime, o: str, h: str, low: str, c: str, minutes: int = 1) 
         close=Decimal(c),
         volume=Decimal(1),
         quote_volume=Decimal(1),
-        last_trade_ms=None,
+        last_tick_stored_ms=None,
     )
 
 
@@ -84,9 +84,14 @@ def test_scan_limit_separates_a_through_from_a_touch_and_ignores_bars_before_the
     through = O.Tranche("t", Decimal(1), "limit", level=Decimal("85"))
     O.scan_limit(bars, through, O.T0, O.T0 + O.LIFE)
     assert through.reach == "through" and through.reach_at == bars[2].open_utc
-    touch = O.Tranche("t", Decimal(1), "limit", level=Decimal("90"))
+    touch = O.Tranche("t", Decimal(1), "limit", level=Decimal("80"))
     O.scan_limit(bars, touch, O.T0, O.T0 + O.LIFE)
-    assert touch.reach == "touch" and touch.reach_at == bars[1].open_utc
+    assert touch.reach == "touch" and touch.reach_at == bars[2].open_utc
+    assert touch.through_at is None and touch.touch_at == bars[2].open_utc
+    both = O.Tranche("t", Decimal(1), "limit", level=Decimal("90"))
+    O.scan_limit(bars, both, O.T0, O.T0 + O.LIFE)  # touched first, crossed later
+    assert both.touch_at == bars[1].open_utc and both.through_at == bars[2].open_utc
+    assert both.reach == "through"
     miss = O.Tranche("t", Decimal(1), "limit", level=Decimal("70"))
     O.scan_limit(bars, miss, O.T0, O.T0 + O.LIFE)
     assert miss.reach == "not_reached"
@@ -146,6 +151,8 @@ def test_readings_differ_only_for_a_touch_reach() -> None:
         "limit",
         level=Decimal("100"),
         reach="through",
+        touch_at=O.T0.astimezone(UTC),
+        through_at=O.T0.astimezone(UTC),
         reach_at=O.T0.astimezone(UTC),
     )
     touch = O.Tranche(
@@ -154,6 +161,7 @@ def test_readings_differ_only_for_a_touch_reach() -> None:
         "limit",
         level=Decimal("100"),
         reach="touch",
+        touch_at=O.T0.astimezone(UTC),
         reach_at=O.T0.astimezone(UTC),
     )
     conv = {"through": Decimal("0.9"), "touch": Decimal(0)}
@@ -198,6 +206,8 @@ def test_a_tranche_bought_after_the_exit_is_not_sold_at_that_horizon() -> None:
         "limit",
         level=Decimal("100"),
         reach="through",
+        touch_at=O.T0.astimezone(UTC),
+        through_at=O.T0.astimezone(UTC),
         reach_at=O.T0.astimezone(UTC),
     )
     late_at = (O.T0 + timedelta(minutes=90)).astimezone(UTC)  # after the 1h exit
@@ -207,6 +217,8 @@ def test_a_tranche_bought_after_the_exit_is_not_sold_at_that_horizon() -> None:
         "limit",
         level=Decimal("100"),
         reach="through",
+        touch_at=late_at,
+        through_at=late_at,
         reach_at=late_at,
     )
     ev = O.evaluate(
@@ -218,3 +230,24 @@ def test_a_tranche_bought_after_the_exit_is_not_sold_at_that_horizon() -> None:
     assert Decimal(ev["h1"]["pnl_krw"]) == (
         O.BUDGET / 2 * (1 - O.FEE) - O.BUDGET / 2 * (1 + O.FEE)
     ).quantize(Decimal(1))
+
+
+def test_a_later_strict_crossing_is_not_hidden_by_an_earlier_touch() -> None:
+    bars = [
+        bar(O.T0 + timedelta(minutes=i), *px)
+        for i, px in enumerate(
+            [("101", "101", "100", "100"), ("100", "100", "99", "99")]
+        )
+    ]
+    tr = O.Tranche("x", O.BUDGET, "limit", level=Decimal(100))
+    O.scan_limit(bars, tr, O.T0, O.T0 + timedelta(hours=1))
+    assert tr.touch_at == bars[0].open_utc and tr.through_at == bars[1].open_utc
+    assert tr.reach == "through" and tr.reach_at == bars[1].open_utc
+    conv = {"through": Decimal(1), "touch": Decimal(0)}
+    for reading, fills in (("reach_full", 1), ("through_only", 1), ("measured", 1)):
+        ev = O.evaluate("x", [tr], bars, reading, conv, Decimal(0), horizons_h=(1,))
+        assert ev["fill_rate"] == fills
+    # timestamps differ by reading: optimistic at the touch, strict at the crossing
+    assert O.limit_fill_at(tr, "reach_full") == bars[0].open_utc
+    assert O.limit_fill_at(tr, "through_only") == bars[1].open_utc
+    assert O.limit_fill_at(tr, "measured") == bars[1].open_utc

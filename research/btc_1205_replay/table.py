@@ -109,26 +109,47 @@ def bar_view(bar: Bar | None, unit: int, as_of: datetime | None) -> dict:
         "high": str(bar.high),
         "low": str(bar.low),
         "close": str(bar.close),
-        "exchange_last_trade_kst": kst_text(
-            datetime.fromtimestamp(bar.last_trade_ms / 1000, tz=UTC), ms=True
+        "upbit_last_tick_stored_kst": kst_text(
+            datetime.fromtimestamp(bar.last_tick_stored_ms / 1000, tz=UTC), ms=True
         )
-        if bar.last_trade_ms
-        else unknown("거래소 마지막 체결 시각 없음"),
+        if bar.last_tick_stored_ms
+        else unknown("거래소 마지막 틱 저장시각 없음"),
         "confirmed_at_kst": kst_text(close_at),
         "confirmed_at_as_of": (as_of >= close_at) if as_of else None,
     }
 
 
 def first_receipt(stored_bar: dict | None) -> datetime | None:
-    """AT's first receipt of a stored 1m bar: the later of ingest and event-page time."""
-    if not stored_bar:
+    """AT's first receipt of a stored 1m bar: the collector's page receipt time
+    (``source_event_at``). ``ingested_at`` is the database write time and is kept
+    separate; a row without a page receipt time has no evidenced receipt."""
+    if not stored_bar or not stored_bar.get("source_event_at"):
         return None
-    times = [
-        parse_ts(stored_bar[k])
-        for k in ("ingested_at", "source_event_at")
-        if stored_bar.get(k)
-    ]
-    return max(times) if times else None
+    return parse_ts(stored_bar["source_event_at"])
+
+
+def deciding_receipt(
+    unit: int, bar_open: datetime, stored_candles: dict[datetime, dict]
+) -> tuple[datetime | None, str | None, list[datetime]]:
+    """When AT could first know a ``unit``-minute bar: the latest first receipt over
+    **all** of its component 1m bars. UNKNOWN (None, reason) if any component is not
+    stored or lacks a page receipt time. The stored timestamps describe the retained
+    row version (the minute upsert may have replaced earlier versions)."""
+    opens = [bar_open.astimezone(UTC) + timedelta(minutes=i) for i in range(unit)]
+    times: list[datetime] = []
+    for t in opens:
+        row = stored_candles.get(t)
+        if row is None:
+            return None, f"구성 1분봉 {kst_text(t)} 이 AT에 저장돼 있지 않음", []
+        r = first_receipt(row)
+        if r is None:
+            return (
+                None,
+                f"구성 1분봉 {kst_text(t)} 의 페이지 수신 시각(source_event_at) 없음",
+                [],
+            )
+        times.append(r)
+    return max(times), None, times
 
 
 def _latest_before(rows: list[dict], key: str, at: datetime) -> dict | None:
@@ -232,53 +253,85 @@ def book_view(snapshot: dict | None, at: datetime) -> dict:
     }
 
 
+_HOLDINGS_FAILED = ("holdings_read_failed", "account_identity_unknown")
+
+
 def holdings_view(rows: list[dict], at: datetime) -> dict:
-    row = _latest_before(rows, "observed_at", at)
+    """BTC holding in the latest observation AT had stored by ``at``. A failed
+    observation is stored with an empty holdings list; it never asserts a flat account."""
+    row = _latest_before(rows, "created_at", at)
     if row is None:
-        return unknown("이 시각 이전 보유 관측 없음")
+        return unknown("이 시각 이전 저장된 보유 관측 없음")
+    failed = [r for r in row.get("reasons") or [] if r in _HOLDINGS_FAILED]
+    if failed:
+        return unknown(
+            f"보유 관측 실패({failed[0]}), 관측 {kst_text(parse_ts(row['observed_at']))}"
+        )
     btc = next((h for h in row["holdings"] if h.get("symbol") == "KRW-BTC"), None)
     return {
         "observed_at_kst": kst_text(parse_ts(row["observed_at"])),
-        "btc_quantity": btc["quantity"] if btc else "0 (관측에 BTC 행 없음)",
+        "btc_quantity": btc["quantity"] if btc else "0 (성공한 관측에 BTC 행 없음)",
         "btc_mark": btc.get("mark") if btc else None,
     }
 
 
+def _state_as_of(updated_at: str | None, at: datetime) -> bool:
+    """The exported row is the state at ``at`` only if it was last written by then."""
+    return bool(updated_at) and parse_ts(updated_at) <= at
+
+
 def orders_view(ledger: list[dict], proposals: list[dict], at: datetime) -> list[dict]:
+    """Orders created by ``at``. status/filled_qty/rung state are mutable and the export
+    keeps only the current row, so they are shown only when the row's last write
+    (``updated_at``) is at or before ``at``; otherwise they are UNKNOWN."""
     out = []
     for row in ledger:
-        if parse_ts(row["created_at"]) <= at:
-            out.append(
-                {
-                    "kind": "live_order_ledger",
-                    "id": row["id"],
-                    "created_kst": kst_text(parse_ts(row["created_at"])),
-                    "side": row["side"],
-                    "limit_price": row["price"],
-                    "quantity": row["quantity"],
-                    "status": row["status"],
-                    "filled_qty": row["filled_qty"]
+        if parse_ts(row["created_at"]) > at:
+            continue
+        known = _state_as_of(row.get("updated_at"), at) and (
+            not row.get("reconciled_at") or parse_ts(row["reconciled_at"]) <= at
+        )
+        late = unknown("행이 이 시각 이후 갱신됨(이력 없음)")
+        out.append(
+            {
+                "kind": "live_order_ledger",
+                "id": row["id"],
+                "created_kst": kst_text(parse_ts(row["created_at"])),
+                "side": row["side"],
+                "limit_price": row["price"],
+                "quantity": row["quantity"],
+                "status": row["status"] if known else late,
+                "filled_qty": (
+                    row["filled_qty"]
                     if row["filled_qty"] is not None
-                    else unknown("체결 수량 미기록"),
-                    "reconciled_at": row["reconciled_at"] or unknown("대사 시각 없음"),
-                }
-            )
+                    else unknown("체결 수량 미기록")
+                )
+                if known
+                else late,
+                "reconciled_at": row["reconciled_at"] or unknown("대사 시각 없음")
+                if known
+                else late,
+            }
+        )
     for row in proposals:
-        if parse_ts(row["created_at"]) <= at:
-            out.append(
-                {
-                    "kind": "order_proposal",
-                    "id": row["id"],
-                    "created_kst": kst_text(parse_ts(row["created_at"])),
-                    "lifecycle_state": row["lifecycle_state"],
-                    "rung_state": row["rung_state"],
-                    "thesis": row["thesis"],
-                }
-            )
+        if parse_ts(row["created_at"]) > at:
+            continue
+        known = _state_as_of(row.get("updated_at"), at)
+        late = unknown("제안 행이 이 시각 이후 갱신됨(이력 없음)")
+        out.append(
+            {
+                "kind": "order_proposal",
+                "id": row["id"],
+                "created_kst": kst_text(parse_ts(row["created_at"])),
+                "lifecycle_state": row["lifecycle_state"] if known else late,
+                "rung_state": row["rung_state"] if known else late,
+                "thesis": row["thesis"],
+            }
+        )
     return out
 
 
-def invalidation_check(plans: list[dict], bar: dict, at: datetime) -> list[dict]:
+def invalidation_check(plans: list[dict], bar: dict | None, at: datetime) -> list[dict]:
     """Was the bar's low at or below each plan's invalidation price?
 
     Reported for the plan in force at ``at`` and for the last stored *buy*
@@ -291,6 +344,11 @@ def invalidation_check(plans: list[dict], bar: dict, at: datetime) -> list[dict]
         if parse_ts(plan["created_at"]) <= at and plan["side"] == "buy":
             last_buy = plan
     out = []
+    if bar is None:
+        return [
+            {"which": name, "result": unknown("판정에 쓸 확정 봉이 없음")}
+            for name in ("저장된 현행 plan", "직전 저장 매수 plan")
+        ]
     for name, plan in (
         ("저장된 현행 plan", in_force),
         ("직전 저장 매수 plan", last_buy),
@@ -314,6 +372,23 @@ def invalidation_check(plans: list[dict], bar: dict, at: datetime) -> list[dict]
     return out
 
 
+def _deciding_candle(m: Moment, one: dict, fifteen: dict) -> tuple[Bar | None, str]:
+    """The candle the moment is about: the REST candle, or a 15m rebuilt from all 15
+    REST 1m bars; None (UNKNOWN) otherwise. A partial 1m set is never substituted."""
+    open_utc = m.bar_open.astimezone(UTC)
+    if m.bar_unit == 1:
+        return one.get(open_utc), "rest_1m"
+    got = fifteen.get(open_utc)
+    if got is not None:
+        return got, "rest_15m"
+    parts = [one.get(open_utc + timedelta(minutes=i)) for i in range(15)]
+    if all(p is not None for p in parts):
+        rebuilt = aggregate_15m([p for p in parts if p is not None])
+        if rebuilt:
+            return rebuilt[0], "rebuilt_from_15_rest_1m"
+    return None, "unavailable"
+
+
 def build_table(
     bars_1m: list[Bar], bars_15m: list[Bar], stored: dict, *, moments=MOMENTS
 ) -> list[dict]:
@@ -321,13 +396,22 @@ def build_table(
     stored_candles = {parse_ts(c["time"]): c for c in stored["candles_1m"]}
     rows = []
     for m in moments:
-        open_utc = m.bar_open.astimezone(UTC)
-        key_bar = (one if m.bar_unit == 1 else fifteen).get(open_utc)
+        key_bar, key_basis = _deciding_candle(m, one, fifteen)
         knowledge_open = m.knowledge_bar_open.astimezone(UTC)
-        knowledge_stored = stored_candles.get(knowledge_open)
-        received = first_receipt(knowledge_stored)
         knowledge_rest = one.get(knowledge_open)
-        # as-of for "what AT had stored": AT's own first receipt of the deciding bar
+        received, why, comp_receipts = deciding_receipt(
+            m.bar_unit, m.bar_open, stored_candles
+        )
+        written = [
+            parse_ts(
+                stored_candles[m.bar_open.astimezone(UTC) + timedelta(minutes=i)][k]
+            )
+            for i in range(m.bar_unit)
+            for k in ("ingested_at",)
+            if stored_candles.get(m.bar_open.astimezone(UTC) + timedelta(minutes=i))
+            and stored_candles[m.bar_open.astimezone(UTC) + timedelta(minutes=i)].get(k)
+        ]
+        # as-of for "what AT had stored": AT's own first receipt of the whole deciding bar
         at = received
         row: dict = {
             "key": m.key,
@@ -335,35 +419,46 @@ def build_table(
             "note": m.note,
             "exchange": {
                 "bar": bar_view(key_bar, m.bar_unit, at),
+                "bar_basis": key_basis,
                 "deciding_1m_bar": bar_view(knowledge_rest, 1, at),
             },
             "first_receipt": {
-                "basis": "AT crypto_candles_1m: later of ingested_at, source_event_at, of the deciding 1m bar",
+                "basis": (
+                    "AT crypto_candles_1m source_event_at(수집기 페이지 수신 시각) 중 "
+                    f"구성 1분봉 {m.bar_unit}개 전부의 최댓값. 저장된 행 버전의 시각이며 "
+                    "같은 분의 upsert가 이전 버전을 대체했을 수 있음"
+                ),
                 "deciding_1m_bar_open_kst": kst_text(knowledge_open),
+                "component_1m_bars": m.bar_unit,
                 "at_first_receipt_kst": kst_text(received, ms=True)
                 if received
-                else unknown("AT에 이 1분봉이 저장돼 있지 않음"),
+                else unknown(why or "수신 시각 미증명"),
                 "lag_s_after_bar_close": round(
                     (
-                        received - (knowledge_open + timedelta(minutes=1))
+                        received
+                        - (m.bar_open.astimezone(UTC) + timedelta(minutes=m.bar_unit))
                     ).total_seconds(),
                     1,
                 )
                 if received
                 else None,
-                "stored_source": knowledge_stored["source"]
-                if knowledge_stored
+                "db_written_latest_kst": kst_text(max(written), ms=True)
+                if received and written
+                else unknown("DB 기록 시각 없음"),
+                "stored_source": stored_candles[knowledge_open]["source"]
+                if knowledge_open in stored_candles
                 else None,
                 "rest_reread": "공개 REST 재조회(2026-12-09) — 최초 수신이 아님",
             },
         }
-        if m.bar_unit == 15 and key_bar is not None:
-            # a 15m bar is "first known" when its last 1m bar was first received
+        if m.bar_unit == 15:
             row["first_receipt"]["note_15m"] = (
-                "15분봉은 AT에 저장되지 않음; 마지막 1분봉의 최초 수신이 확정을 안 시각"
+                "15분봉은 AT에 저장되지 않음; 구성 1분봉 15개 모두의 수신이 증명된 시각을 확정 시각으로 봄"
             )
         if at is None:
-            row["at_stored"] = unknown("최초 수신 시각을 몰라 기준 시각을 정할 수 없음")
+            row["at_stored"] = unknown(
+                "봉 전체의 최초 수신 시각을 증명하지 못해 기준 시각을 정할 수 없음"
+            )
         else:
             plans = stored["level_plans"]
             snap_book = _latest_before(
@@ -378,7 +473,7 @@ def build_table(
                 "next_level_plan": plan_view(_first_after(plans, "created_at", at), at),
                 "invalidation": invalidation_check(
                     plans,
-                    {"low": str(key_bar.low if key_bar else knowledge_rest.low)},  # type: ignore[union-attr]
+                    {"low": str(key_bar.low)} if key_bar is not None else None,
                     at,
                 ),
                 "holdings": holdings_view(stored["holdings"], at),
@@ -441,7 +536,7 @@ def aggregate_15m(bars_1m: list[Bar]) -> list[Bar]:
                 close=items[-1].close,
                 volume=sum((b.volume for b in items), Decimal(0)),
                 quote_volume=sum((b.quote_volume for b in items), Decimal(0)),
-                last_trade_ms=None,
+                last_tick_stored_ms=None,
             )
         )
     return out

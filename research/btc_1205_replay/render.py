@@ -31,97 +31,140 @@ def md_table(header: list[str], rows: list[list[object]]) -> str:
     return "\n".join(lines)
 
 
+def _bar_text(v: dict) -> str:
+    """One bar as text, or its UNKNOWN status when the candle is not available."""
+    if "open" not in v:
+        return str(v.get("status", "UNKNOWN"))
+    return (
+        f"{v['open_kst'][6:]}–{v['close_kst'][6:]} "
+        f"O {won(v['open'])} H {won(v['high'])} L {won(v['low'])} C {won(v['close'])}"
+    )
+
+
+def _run_text(run: object) -> str:
+    if not isinstance(run, dict):
+        return str(run)
+    buy = run["buy_row"]
+    buy_txt = (
+        str(buy)
+        if not isinstance(buy, dict)
+        else f"KRW-BTC rank={buy['rank']} 제외={buy['exclusion_reason']} "
+        f"({'; '.join(str(d) for d in buy['exclusion_detail'])})"
+    )
+    board = run["buy_board"]
+    state = board["state"] if isinstance(board, dict) else board
+    return (
+        f"{run['run_id'][:8]} (저장 {run['stored_at_kst'][6:]}, {run['age_min']:.0f}분 전) "
+        f"매수 보드 {state}, {buy_txt}"
+    )
+
+
+def _plan_text(plan: object, nxt: object) -> str:
+    if not isinstance(plan, dict):
+        return str(plan)
+    txt = (
+        f"id {plan['plan_id']} v{plan['plan_version']} {plan['side']} {plan['state']} "
+        f"reason_code={plan['reason_code']} stop {won(plan['stop_price'])} "
+        f"무효화 {won(plan['invalidation_price'])} 만료 {plan['valid_until_kst']}"
+    )
+    if isinstance(nxt, dict):
+        txt += f" (다음 저장: v{nxt['plan_version']} {nxt['batch_stored_at_kst']})"
+    return txt
+
+
+def _inval_text(items: list[dict]) -> str:
+    out = []
+    for i in items:
+        head = f"{i['which']} v{i.get('plan_version', '?')}({i.get('side', '?')})"
+        if "invalidation_price" in i:
+            out.append(
+                f"{head}: 무효화 {won(i['invalidation_price'])} vs 봉 저가 {won(i['bar_low'])} → "
+                + ("이하" if i["price_at_or_below_invalidation"] else "위")
+            )
+        else:
+            out.append(f"{i['which']}: {i['result']}")
+    return "; ".join(out)
+
+
+def _hold_text(hold: object) -> str:
+    if not isinstance(hold, dict):
+        return f"보유 {hold}"
+    return f"보유 BTC {hold['btc_quantity']} (관측 {hold['observed_at_kst'][6:]}, 마크 없음)"
+
+
+def _orders_text(orders: list[dict]) -> str:
+    return (
+        "; ".join(
+            f"{o['kind']} {o['id']} {o.get('side', '')} {won(o.get('limit_price'))} "
+            f"{o.get('status', o.get('rung_state', o.get('lifecycle_state')))} "
+            f"체결={o.get('filled_qty', '—')}"
+            for o in orders
+        )
+        or "없음"
+    )
+
+
+def _book_text(sb: object) -> str:
+    if not isinstance(sb, dict):
+        return str(sb)
+    d = sb["depth_krw"]
+    return (
+        f"스냅샷 {sb['snapshot_id']} 수신 {sb['book_received_kst'][6:]}(거래소 조회시각 "
+        f"{sb['book_exchange_time_kst'][6:]}, {sb['age_min']}분 전): 매수 {won(sb['best_bid'])} / "
+        f"매도 {won(sb['best_ask'])} 스프레드 {sb['spread_bp']}bp, "
+        f"10bp 깊이 매수 {won(d['bid_10bp'])}·매도 {won(d['ask_10bp'])} KRW "
+        f"(25bp: 매수 {won(d['bid_25bp'])}·매도 {won(d['ask_25bp'])}, 일부 잘림)"
+    )
+
+
 def repro_tables(rows: list[dict]) -> dict[str, str]:
-    """Four tables with the columns kept apart: times, bars, AT-stored state, book/trades."""
+    """Four tables with the columns kept apart: times, bars, AT-stored state, book/trades.
+
+    Every cell tolerates the builder's ``UNKNOWN`` strings and missing candles."""
     t_times, t_bars, t_at, t_book = [], [], [], []
     for r in rows:
         ex, fr = r["exchange"], r["first_receipt"]
         bar, one = ex["bar"], ex["deciding_1m_bar"]
+        tick = (
+            f"1분봉 {one['open_kst'][6:]} Upbit 마지막 틱 저장시각 {one['upbit_last_tick_stored_kst']}"
+            if "open_kst" in one
+            else _bar_text(one)
+        )
         t_times.append(
             [
                 r["label"],
-                f"1분봉 {one['open_kst'][6:]} 마지막 체결 {one['exchange_last_trade_kst']}",
+                tick,
                 fr["at_first_receipt_kst"],
                 f"{fr['lag_s_after_bar_close']}초"
                 if fr["lag_s_after_bar_close"] is not None
                 else "UNKNOWN",
-                bar["confirmed_at_kst"],
+                bar.get("confirmed_at_kst", _bar_text(bar)),
             ]
         )
-
-        def b(v: dict) -> str:
-            return (
-                f"{v['open_kst'][6:]}–{v['close_kst'][6:]} "
-                f"O {won(v['open'])} H {won(v['high'])} L {won(v['low'])} C {won(v['close'])}"
-            )
-
         t_bars.append(
-            [r["label"], b(one), b(bar) if bar["unit"] == 15 else "(15분봉: 아래)"]
+            [
+                r["label"],
+                _bar_text(one),
+                _bar_text(bar) if bar["unit"] == 15 else "(15분봉: 아래)",
+            ]
         )
         a = r["at_stored"]
         if isinstance(a, str):
             t_at.append([r["label"], a, "", "", ""])
         else:
-            run, plan = a["scoring_run"], a["level_plan"]
-            buy = run["buy_row"]
-            run_txt = (
-                f"{run['run_id'][:8]} (저장 {run['stored_at_kst'][6:]}, {run['age_min']:.0f}분 전) "
-                f"매수 보드 {run['buy_board']['state']}, KRW-BTC rank={buy['rank']} "
-                f"제외={buy['exclusion_reason']} ({'; '.join(buy['exclusion_detail'])})"
-            )
-            plan_txt = (
-                f"id {plan['plan_id']} v{plan['plan_version']} {plan['side']} {plan['state']} "
-                f"reason_code={plan['reason_code']} stop {won(plan['stop_price'])} "
-                f"무효화 {won(plan['invalidation_price'])} 만료 {plan['valid_until_kst']}"
-            )
-            inval = "; ".join(
-                f"{i['which']} v{i.get('plan_version', '?')}({i.get('side', '?')}): "
-                + (
-                    f"무효화 {won(i['invalidation_price'])} vs 봉 저가 {won(i['bar_low'])} → "
-                    + ("이하" if i["price_at_or_below_invalidation"] else "위")
-                    if "invalidation_price" in i
-                    else i["result"]
-                )
-                for i in a["invalidation"]
-            )
-            hold = a["holdings"]
-            orders = a["orders"]
-            order_txt = (
-                "; ".join(
-                    f"{o['kind']} {o['id']} {o.get('side', '')} {won(o.get('limit_price'))} "
-                    f"{o.get('status', o.get('rung_state'))} 체결={o.get('filled_qty', '—')}"
-                    for o in orders
-                )
-                or "없음"
-            )
             t_at.append(
                 [
                     r["label"],
-                    run_txt,
-                    plan_txt
-                    + f" (다음 저장: v{a['next_level_plan']['plan_version']} {a['next_level_plan']['batch_stored_at_kst']})"
-                    if isinstance(a["next_level_plan"], dict)
-                    else plan_txt,
-                    f"{inval}. 보유 BTC {hold['btc_quantity']} (관측 {hold['observed_at_kst'][6:]}, 마크 없음)",
-                    order_txt,
+                    _run_text(a["scoring_run"]),
+                    _plan_text(a["level_plan"], a["next_level_plan"]),
+                    f"{_inval_text(a['invalidation'])}. {_hold_text(a['holdings'])}",
+                    _orders_text(a["orders"]),
                 ]
             )
-        sb = r.get("stored_book_at_t")
-        if isinstance(sb, dict):
-            d = sb["depth_krw"]
-            book_txt = (
-                f"스냅샷 {sb['snapshot_id']} 수신 {sb['book_received_kst'][6:]}(거래소 조회시각 "
-                f"{sb['book_exchange_time_kst'][6:]}, {sb['age_min']}분 전): 매수 {won(sb['best_bid'])} / "
-                f"매도 {won(sb['best_ask'])} 스프레드 {sb['spread_bp']}bp, "
-                f"10bp 깊이 매수 {won(d['bid_10bp'])}·매도 {won(d['ask_10bp'])} KRW "
-                f"(25bp: 매수 {won(d['bid_25bp'])}·매도 {won(d['ask_25bp'])}, 일부 잘림)"
-            )
-        else:
-            book_txt = str(sb)
         t_book.append(
             [
                 r["label"],
-                book_txt,
+                _book_text(r.get("stored_book_at_t")),
                 r["recorded_book_levels"],
                 r["recorded_public_trades"],
             ]
@@ -130,7 +173,7 @@ def repro_tables(rows: list[dict]) -> dict[str, str]:
         "times": md_table(
             [
                 "시점",
-                "거래소 시각(1분봉 마지막 체결)",
+                "거래소 시각(Upbit 1분봉 마지막 틱 저장시각)",
                 "AT 최초 수신",
                 "봉 마감→수신",
                 "확정(봉 마감) 시각",

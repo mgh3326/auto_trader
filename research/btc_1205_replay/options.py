@@ -117,23 +117,33 @@ class Tranche:
     level: Decimal | None = None
     decided_at: datetime | None = None  # taker: bar-close decision time
     reach: str = "not_reached"  # through | touch | not_reached   (limit only)
-    reach_at: datetime | None = None
+    reach_at: datetime | None = None  # first bar of the ``reach`` category
+    touch_at: datetime | None = None  # first bar whose low <= level
+    through_at: datetime | None = None  # first bar whose low < level
     fill_at: datetime | None = None
     fill_px: Decimal | None = None
     note: str = ""
 
 
 def scan_limit(bars_1m: list[Bar], tr: Tranche, start: datetime, end: datetime) -> None:
-    """First 1m bar in [start, end) whose low reaches ``tr.level`` (a bar low is a
-    recorded trade price, but a reach is never a fill)."""
+    """Scan every 1m bar in [start, end) for the first touch (low <= level) and the first
+    strict crossing (low < level); a bar low is a recorded trade price, never a fill.
+    ``reach`` is ``through`` if any bar crossed strictly, else ``touch``; ``reach_at`` is
+    the first bar of that category."""
     assert tr.level is not None
+    lo, hi = start.astimezone(UTC), end.astimezone(UTC)
     for b in bars_1m:
-        if b.open_utc < start.astimezone(UTC) or b.open_utc >= end.astimezone(UTC):
+        if b.open_utc < lo or b.open_utc >= hi:
             continue
-        if b.low <= tr.level:
-            tr.reach = "through" if b.low < tr.level else "touch"
-            tr.reach_at = b.open_utc
-            return
+        if tr.touch_at is None and b.low <= tr.level:
+            tr.touch_at = b.open_utc
+        if b.low < tr.level:
+            tr.through_at = b.open_utc
+            break
+    if tr.through_at is not None:
+        tr.reach, tr.reach_at = "through", tr.through_at
+    elif tr.touch_at is not None:
+        tr.reach, tr.reach_at = "touch", tr.touch_at
 
 
 def set_taker(bars: dict[datetime, Bar], tr: Tranche, slip: Decimal) -> None:
@@ -217,6 +227,17 @@ def fill_fraction(tr: Tranche, reading: str, conv: dict[str, Decimal]) -> Decima
     return conv[tr.reach]
 
 
+def limit_fill_at(tr: Tranche, reading: str) -> datetime | None:
+    """When a reached limit is assumed to fill: ``reach_full`` at the first touch,
+    ``through_only`` at the first strict crossing, ``measured`` at the first bar of the
+    category whose measured conversion is applied."""
+    if reading == "reach_full":
+        return tr.touch_at
+    if reading == "through_only":
+        return tr.through_at
+    return tr.reach_at
+
+
 def evaluate(
     option: str,
     tranches: list[Tranche],
@@ -234,7 +255,7 @@ def evaluate(
         f = fill_fraction(tr, reading, conv)
         if f <= 0:
             continue
-        at = tr.fill_at if tr.kind == "taker" else tr.reach_at
+        at = tr.fill_at if tr.kind == "taker" else limit_fill_at(tr, reading)
         px = tr.fill_px if tr.kind == "taker" else tr.level
         if at is None or px is None:
             continue

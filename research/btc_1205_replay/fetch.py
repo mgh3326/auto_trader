@@ -54,7 +54,9 @@ class Bar:
     close: Decimal
     volume: Decimal
     quote_volume: Decimal
-    last_trade_ms: int | None  # Upbit ``timestamp``; None for Binance
+    last_tick_stored_ms: (
+        int | None
+    )  # Upbit ``timestamp`` = when the last tick was stored (documented), not a trade time; None for Binance
 
 
 def real_fetch() -> Fetch:
@@ -115,7 +117,7 @@ def parse_upbit_page(market: str, unit: int, body: bytes) -> list[Bar]:
                 close=Decimal(item["trade_price"]),
                 volume=Decimal(item["candle_acc_trade_volume"]),
                 quote_volume=Decimal(item["candle_acc_trade_price"]),
-                last_trade_ms=ts,
+                last_tick_stored_ms=ts,
             )
         except (KeyError, ValueError, ArithmeticError, TypeError) as exc:
             raise FetchError(f"malformed upbit candle {item!r}") from exc
@@ -146,7 +148,7 @@ def parse_binance_page(body: bytes) -> list[Bar]:
                     close=Decimal(row[4]),
                     volume=Decimal(row[5]),
                     quote_volume=Decimal(row[7]),
-                    last_trade_ms=None,
+                    last_tick_stored_ms=None,
                 )
             )
         except (ValueError, ArithmeticError, TypeError) as exc:
@@ -232,7 +234,7 @@ def bars_to_json(bars: list[Bar]) -> list[dict]:
             "close": str(b.close),
             "volume": str(b.volume),
             "quote_volume": str(b.quote_volume),
-            "last_trade_ms": b.last_trade_ms,
+            "last_tick_stored_ms": b.last_tick_stored_ms,
         }
         for b in bars
     ]
@@ -248,7 +250,7 @@ def bars_from_json(rows: list[dict]) -> list[Bar]:
             close=Decimal(r["close"]),
             volume=Decimal(r["volume"]),
             quote_volume=Decimal(r["quote_volume"]),
-            last_trade_ms=r["last_trade_ms"],
+            last_tick_stored_ms=r.get("last_tick_stored_ms", r.get("last_trade_ms")),
         )
         for r in rows
     ]

@@ -101,7 +101,7 @@ QUERIES: dict[str, str] = {
           AND first_received_at BETWEEN '{WINDOW_FROM}' AND '{WINDOW_TO}'
         ORDER BY first_received_at, id""",
     "live_orders": f"""
-        SELECT id, created_at, trade_date, order_time, reconciled_at, order_no, side,
+        SELECT id, created_at, updated_at, trade_date, order_time, reconciled_at, order_no, side,
                quantity, price, amount, status, lifecycle_state, reason, correlation_id,
                filled_qty, avg_fill_price
         FROM review.live_order_ledger WHERE broker = 'upbit' AND market = 'crypto'
