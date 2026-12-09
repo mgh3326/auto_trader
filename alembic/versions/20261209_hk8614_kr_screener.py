@@ -1,5 +1,6 @@
 """Append-only KR preset evaluations (hk 8614)."""
 
+# expand-contract: contract-step 8614
 from sqlalchemy import text
 
 from alembic import op
