@@ -9,7 +9,6 @@ from decimal import Decimal
 from pathlib import Path
 
 from app.services.market_events.session_calendar import trading_sessions_in_range
-
 from research.factor_builder import (
     Factor,
     Membership,
