@@ -118,8 +118,18 @@ async def test_record_session_writes_only_on_commit(monkeypatch, commit):
         db.commit.assert_awaited_once()
         insert, records = db.execute.call_args.args
         assert "DO NOTHING" in str(insert)
+        assert "GREATEST(clock_timestamp(), :input_basis_at)" in str(insert)
+        assert "computed_at" not in records[0]
         assert records[0]["symbol"] == row["symbol"]
         assert records[0]["rating_all"] is None
     else:
         db.execute.assert_not_awaited()
         db.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("official_match", [False, True])
+def test_kr_snapshot_requires_official_target_ohlc(official_match):
+    row = _row(SETTLED)
+    row.update(symbol="005930", listing="KRX", official_match=official_match)
+    result = session_snapshot([row], "kr", DAY, {DAY: SETTLED})
+    assert (result is not None) is official_match

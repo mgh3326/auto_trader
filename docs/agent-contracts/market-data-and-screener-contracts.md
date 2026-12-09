@@ -3827,6 +3827,6 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 ## 확정 일봉 기술 등급 (hk 8628)
 
 - `technical-rating/v1`은 최대 400개의 연속 확정 거래일의 저장 OHLCV에서 MA 15개와 오실레이터 11개를 평가한다. 성분별 투표와 결측 사유를 보존한다. 그룹에 결측이 있으면 그룹 점수와 All을 비워 둔다. All은 두 그룹 점수의 평균이다. 산식, 기준 및 검증은 [기술 등급 검증](../research/8628-technical-rating.md)에 있다.
-- `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KRX 일봉 중 KST 세션일이 지난 뒤 적재된 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이다. 배치 기록은 별도 예약 없이 실행한다.
+- `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KST 세션일이 지난 뒤 적재되고 대상 세션의 OHLC가 양수인 공식 KRX 일계와 일치하는 KRX 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이며, 계산 완료 시각은 삽입 시 DB 시계에서 얻는다. 배치 기록은 별도 예약 없이 실행한다.
 - `research.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/technical-rating?market=kr|us&date=YYYY-MM-DD[&symbol=CODE]`는 현재 정의 버전의 저장 보고서를 반환한다. 기존 `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token`을 DB 의존성보다 먼저 확인한다. KR 스크리너의 `technical_rating` 지표는 해당 세션의 KRX All 값이며, 입력과 계산이 모두 스크리너 컷오프보다 앞선 기록만 읽는다.

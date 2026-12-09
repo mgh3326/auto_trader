@@ -24,17 +24,29 @@ from app.services.technical_rating import (
 TABLE = "research.technical_rating"
 # Query text is shared with the operator's read-only evidence export.
 DAILY_SQL = {
-    market: f"""
-        SELECT symbol, {partition} AS listing, time, high, low, close, volume, ingested_at,
+    "kr": """
+        SELECT c.symbol, c.venue AS listing, c.time, c.high, c.low, c.close,
+               c.volume, c.ingested_at, statement_timestamp() AS input_basis_at,
+               CASE WHEN c.time >= :target_start THEN EXISTS (
+                   SELECT 1 FROM public.krx_official_daily AS o
+                   WHERE o.symbol = c.symbol
+                     AND o.session_date = (c.time AT TIME ZONE 'Asia/Seoul')::date
+                     AND o.open_price > 0 AND o.high_price > 0
+                     AND o.low_price > 0 AND o.close_price > 0
+                     AND (c.open, c.high, c.low, c.close) =
+                         (o.open_price, o.high_price, o.low_price, o.close_price)
+               ) ELSE false END AS official_match
+        FROM public.kr_candles_1d AS c
+        WHERE c.time >= :start AND c.time < :end AND c.venue = 'KRX'
+        ORDER BY c.symbol, listing, c.time
+    """,
+    "us": """
+        SELECT symbol, exchange AS listing, time, high, low, close, volume, ingested_at,
                statement_timestamp() AS input_basis_at
-        FROM public.{market}_candles_1d
-        WHERE time >= :start AND time < :end {selector}
+        FROM public.us_candles_1d
+        WHERE time >= :start AND time < :end
         ORDER BY symbol, listing, time
-    """
-    for market, partition, selector in (
-        ("kr", "venue", "AND venue = 'KRX'"),
-        ("us", "exchange", ""),
-    )
+    """,
 }
 _INSERT = text(f"""
     INSERT INTO {TABLE} (
@@ -42,7 +54,7 @@ _INSERT = text(f"""
         computed_at, rating_all, rating_ma, rating_other, votes, missing_reasons
     ) VALUES (
         :market, :symbol, :listing, :session_date, :definition_version, :input_basis_at,
-        :computed_at, :rating_all, :rating_ma, :rating_other, :votes, :missing_reasons
+        GREATEST(clock_timestamp(), :input_basis_at), :rating_all, :rating_ma, :rating_other, :votes, :missing_reasons
     )
     ON CONFLICT (market, symbol, listing, session_date, definition_version) DO NOTHING
 """).bindparams(
@@ -88,6 +100,9 @@ def session_snapshot(
         return None
     zone = KST if market == "kr" else UTC
     by_day = {row["time"].astimezone(zone).date(): row for row in rows}
+    last = by_day.get(day)
+    if last is None or (market == "kr" and not last["official_match"]):
+        return None
     bars = []
     for session, deadline in reversed(list(deadlines.items())):
         row = by_day.get(session)
@@ -103,7 +118,6 @@ def session_snapshot(
         )
     if not bars:
         return None
-    last = by_day[day]
     rating = calculate(bars[::-1])
     return {
         "market": market,
@@ -112,7 +126,6 @@ def session_snapshot(
         "session_date": day,
         "definition_version": DEFINITION_VERSION,
         "input_basis_at": last["input_basis_at"],
-        "computed_at": datetime.now(UTC),
         "rating_all": rating.overall,
         "rating_ma": rating.ma,
         "rating_other": rating.other,
@@ -128,13 +141,13 @@ async def record_session(
     if not deadlines or datetime.now(UTC) < deadlines[day]:
         return 0
     zone = KST if market == "kr" else UTC
-    rows = await db.stream(
-        text(DAILY_SQL[market]),
-        {
-            "start": datetime.combine(next(iter(deadlines)), time.min, zone),
-            "end": datetime.combine(day + timedelta(days=1), time.min, zone),
-        },
-    )
+    params = {
+        "start": datetime.combine(next(iter(deadlines)), time.min, zone),
+        "end": datetime.combine(day + timedelta(days=1), time.min, zone),
+    }
+    if market == "kr":
+        params["target_start"] = datetime.combine(day, time.min, zone)
+    rows = await db.stream(text(DAILY_SQL[market]), params)
     snapshots = []
     history: list[Mapping[str, Any]] = []
     previous = None
