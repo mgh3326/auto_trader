@@ -2973,16 +2973,25 @@ DB 읽기 오류는 세부 내용 없이 503으로 반환한다.
   이 회차인 계획 중 같은 종목·같은 편(`side`)의 계획을 관측 시각·플랜 버전 내림차순으로 고른다.
   - `buy` 행은 매수 측 계획(`side=buy`; v2 이전 행은 `side`가 없어 `buy`로 본다)을 받는다. 계획이
     `inputs.scoring_row_kind`를 저장했고 행에 `row_kind`가 있으면 둘이 같아야 한다(hk 8079).
+    **(hk 8594)** 계획은 자신이 만들어진 행을 `scoring_board`·`scoring_row_kind`로 싣고, 그 (보드, 행 종류)와
+    맞는 행에만 붙는다: 계획의 `scoring_board`가 있으면 행의 보드와 같아야 하고, `scoring_row_kind`가 없는
+    계획은 `new_entry` 계획으로 보아 `new_entry` 행에만 붙는다. 행에 `row_kind`가 없으면(행 종류 이전에
+    저장된 회차, 매도 보드) 같은 편의 어느 계획이든 받는다.
   - `sell` 행은 `side='reduce'` 계획(감축 또는 장기 보유 행, hk 8024)만 받는다. 없으면 `null` +
     `no_reduce_plan`이다. **매수 계획을 대신 붙이지 않는다** — 감축 보유 종목의 매도 행에 매수
     계획의 목표가·수량을 매도 계획처럼 보여 주던 버그(hk 8541)가 이것이다.
   - `cash_raising`·`futures_close`·`futures_short` 행은 계획 생산자가 없으므로 항상 `null` +
     `not_applicable_board`다.
-  - `row_kind`가 다른 매수 계획만 있으면 `null` + `row_kind_mismatch`다.
+  - 종목·편의 계획은 있지만 어느 것도 이 행(보드·행 종류)에서 만들어지지 않았으면 `null` +
+    `no_plan_for_row`다(hk 8594; 예: `add_on` 행에 `new_entry` 계획뿐). `row_kind_mismatch`는 enum에
+    남지만 더 이상 내지 않는다. 기존 사유(`no_plan_for_run`·`no_reduce_plan`·`not_applicable_board`·
+    `plan_product_unsupported`·`source_unavailable`)는 그대로다.
 
   계획은 `scoring_run_id`·`derived_after_cutoff: true`에 더해 v2 읽기 투영(hk 8002/8003/8024)을
   싣는다: `plan_id`, `plan_version`, `batch_id`, `side`, `horizon`, `row_kind`
-  (`inputs.scoring_row_kind`, 없으면 null), `trigger`(`kind`·`params`), `order_price`(`method`·
+  (`inputs.scoring_row_kind`, 없으면 null), `account_type`(저장된 v2 열 `live|mock|demo|shadow`,
+  v2 이전 행은 null), `scoring_board`(`inputs.scoring_board`)·`scoring_row_kind`(`inputs.scoring_row_kind`,
+  `row_kind`와 같은 값)(둘 다 기록이 없으면 null, hk 8594), `trigger`(`kind`·`params`), `order_price`(`method`·
   `lower_bound`·`upper_bound`·`params`), 감축·보유 행의 `held`(`HeldBasis`)와 `long_horizon`
   (`judgement`·`thesis_state`·`next_review_date`). 기존 v1 필드와 그 값은 그대로이고(십진 문자열
   포함) 새 키만 더해진다. 회차 **뒤에** 만든 계획이므로 시점 증거가 아니다. 계획 표가 없으면
