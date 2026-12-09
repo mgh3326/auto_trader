@@ -132,13 +132,20 @@ def test_the_official_close_replaces_the_stored_close_of_the_signal_session() ->
     assert stats["official_close_replaced"] == 1
 
 
-def test_the_official_close_of_an_earlier_session_never_replaces_a_stored_close() -> (
-    None
-):
+def test_historical_bars_retain_the_stored_price_basis() -> None:
     received = _kst(PRIOR + timedelta(days=1), 8, 40)
     stored = _bar(PRIOR, _kst(PRIOR + timedelta(days=1), 7, 10), close="100")
     bars, stats = _assemble([stored], [_official(PRIOR, received, close="104")])
     assert bars[PRIOR].close == Decimal("100")
+    assert bars[PRIOR].received_at == stored.first_received_at
+    assert stats["official_close_replaced"] == 0
+
+
+def test_an_official_close_cannot_settle_a_different_same_day_bar() -> None:
+    received = _kst(DAY + timedelta(days=1), 8, 40)
+    stored = _bar(DAY, _kst(DAY, 20, 25), close="100")
+    bars, stats = _assemble([stored], [_official(DAY, received, close="104")])
+    assert not bars[DAY].settled
     assert stats["official_close_replaced"] == 0
 
 

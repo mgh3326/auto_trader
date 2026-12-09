@@ -164,6 +164,7 @@ tests/scripts/test_dagu_daily_plan_bundle_dag.py
 tests/scripts/test_dagu_execution_ledger_reconcile_dag.py
 tests/scripts/test_dagu_gate_inputs_dag.py
 tests/scripts/test_dagu_kr_news_timing_dag.py
+tests/scripts/test_dagu_kr_signals.py
 tests/scripts/test_dagu_krx_official_daily.py
 tests/scripts/test_dagu_news_shadow_dag.py
 tests/scripts/test_dagu_official_events_dags.py
@@ -174,6 +175,7 @@ tests/scripts/test_dagu_toss_fill_poll_dag.py
 tests/scripts/test_dagu_us_premarket_forward.py
 tests/scripts/test_daily_candle_and_night_sweep_clis.py
 tests/scripts/test_deploy_ci_gate_anonymous.py
+tests/scripts/test_kr_signals_cli.py
 tests/scripts/test_kr_symbol_funnel_cli.py
 tests/scripts/test_list_recent_watch_events_cli.py
 tests/scripts/test_load_toss_ai_signals_cli.py
@@ -349,6 +351,12 @@ tests/services/kr_session_replay/test_book_tape.py
 tests/services/kr_session_replay/test_evaluator.py
 tests/services/kr_session_replay/test_report_and_cli.py
 tests/services/kr_session_replay/test_segments.py
+tests/services/kr_signals/test_kr_signals_db.py
+tests/services/kr_signals/test_kr_signals_definitions.py
+tests/services/kr_signals/test_kr_signals_migration_and_store.py
+tests/services/kr_signals/test_kr_signals_pipeline.py
+tests/services/kr_signals/test_kr_signals_reader_and_gate.py
+tests/services/kr_signals/test_kr_signals_rules.py
 tests/services/krx_short_daily/test_client_and_collector.py
 tests/services/krx_short_daily/test_migration_and_dag.py
 tests/services/krx_short_daily/test_parse.py

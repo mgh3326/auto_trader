@@ -17,6 +17,8 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -58,6 +60,28 @@ async def signal_tables(db_session):
             await connection.exec_driver_sql(statement)
     await db_session.commit()
     return module
+
+
+@pytest_asyncio.fixture
+async def candidate_scoring_table(db_session):
+    def ensure_table(connection):
+        if connection.scalar(
+            text("SELECT to_regclass('review.candidate_scoring_runs') IS NOT NULL")
+        ):
+            return
+        migration = _MIGRATION.with_name("20261130_hk7457_candidate_scoring.py")
+        spec = importlib.util.spec_from_file_location(
+            "hk7457_candidate_scoring", migration
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with Operations.context(MigrationContext.configure(connection)):
+            module.upgrade()
+
+    connection = await db_session.connection()
+    await connection.run_sync(ensure_table)
+    await db_session.commit()
 
 
 def _version() -> str:
@@ -224,7 +248,7 @@ async def test_an_event_needs_a_stored_definition_version(
 
 @pytest.mark.asyncio
 async def test_old_events_stay_readable_after_a_definition_change(
-    db_session, signal_tables
+    db_session, signal_tables, candidate_scoring_table
 ) -> None:
     old, new = _version(), _version()
     await store.ensure_definitions(db_session, _definitions(old))

@@ -421,7 +421,7 @@ def test_input_times_are_the_latest_window_ingest_and_the_signal_session_receipt
     late = datetime(2026, 1, 5, 7, 10, tzinfo=KST)
     newest = datetime(2026, 1, 6, 9, 0, tzinfo=KST)
     bars[days[50]] = rules.Bar(**{**bars[days[50]].__dict__, "ingested_at": newest})
-    bars[days[-1]] = rules.Bar(**{**bars[days[-1]].__dict__, "ingested_at": late})
+    bars[days[-1]] = replace(bars[days[-1]], ingested_at=late, received_at=old)
     later_unsettled = replace(
         bars[days[-1]], ingested_at=newest + timedelta(days=1), settled=False
     )
@@ -431,7 +431,7 @@ def test_input_times_are_the_latest_window_ingest_and_the_signal_session_receipt
         V1,
     )
     assert result.input_basis_at == newest
-    assert result.last_good_receipt_at == late
+    assert result.last_good_receipt_at == old
     assert old < late
 
 

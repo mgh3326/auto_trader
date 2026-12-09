@@ -55,6 +55,7 @@ class Bar:
     #: True when the latest write falls on a KST date after the session.
     settled: bool = True
     close_source: str = "kr_candles_1d"
+    received_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -352,10 +353,11 @@ def compute_session(
         s: defaultdict(list) for s in SIGNALS
     }
     rs_outcomes: dict[str, Outcome] = {}
-    used: list[Bar] = []
+    receipts: list[datetime] = []
     for inp in universe:
-        if day in inp.bars and inp.bars[day].settled:
-            used.append(inp.bars[day])
+        today = inp.bars.get(day)
+        if today is not None and today.settled and today.received_at is not None:
+            receipts.append(today.received_at)
         for signal, evaluate in (
             (HIGH52, evaluate_high52),
             (VOL, evaluate_vol),
@@ -410,7 +412,6 @@ def compute_session(
         }
         for signal in SIGNALS
     }
-    stamps = [b.ingested_at for b in used if b.ingested_at is not None]
     in_window = frozenset(sessions)
     window_stamps = [
         bar.ingested_at
@@ -424,5 +425,5 @@ def compute_session(
         counts=counts,
         undeterminable=sorted_undeterminable,
         input_basis_at=max(window_stamps) if window_stamps else None,
-        last_good_receipt_at=max(stamps) if stamps else None,
+        last_good_receipt_at=max(receipts) if receipts else None,
     )

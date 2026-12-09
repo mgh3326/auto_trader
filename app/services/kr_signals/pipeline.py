@@ -6,10 +6,9 @@ falls on a KST date after its session (hk 7647: a same-day bar is an after-hours
 print, never a settled close). A bar written on its own session day is still
 accepted when the KRX official daily row for that session, received after the
 session, carries the same close and volume (hk 8568 reconciliation); otherwise it
-stays unsettled and the symbol is undeterminable (``unsettled_bar``). For the
-signal session itself the KRX official close replaces the stored close whenever
-the official row was received after the session, and the bar's high and low are
-widened to include it.
+stays unsettled and the symbol is undeterminable (``unsettled_bar``). For
+the settled signal-session bar, the KRX official close takes precedence when
+available. Historical bars retain the stored price basis.
 
 The run is refused as ``collection_incomplete`` when too few symbols have a
 settled bar for the session, so a partial collection never fixes first-capture
@@ -175,29 +174,25 @@ def assemble_universe(
         low = _to_decimal(row.low)
         volume = _to_decimal(row.volume)
         ingested = row.ingested_at
+        receipt = row.first_received_at or ingested
         settled = ingested is not None and _kst_date(ingested) > session
         source = "kr_candles_1d"
         evidence = official.get((row.symbol, session))
         if evidence is not None:
             official_close, official_volume, received = evidence
-            agrees = official_close == close and (
-                official_volume is None or official_volume == volume
-            )
-            if session == day and official_close != close:
-                # The official close wins for the signal session.
+            if not settled and official_close == close and official_volume == volume:
+                settled = True
+                stats["settled_via_official"] += 1
+                ingested = received if ingested is None else max(ingested, received)
+                receipt = received if receipt is None else max(receipt, received)
+            if session == day and settled and official_close != close:
                 close = official_close
                 high = max(high, close)
                 low = min(low, close)
                 source = "krx_official_daily"
-                settled = True
                 stats["official_close_replaced"] += 1
                 ingested = received if ingested is None else max(ingested, received)
-            elif agrees and not settled:
-                # Written on its own session day, but the official row received
-                # after the session carries the same close and volume.
-                settled = True
-                stats["settled_via_official"] += 1
-                ingested = received if ingested is None else max(ingested, received)
+                receipt = received if receipt is None else max(receipt, received)
         series[row.symbol][session] = rules.Bar(
             session=session,
             open=_to_decimal(row.open),
@@ -208,6 +203,7 @@ def assemble_universe(
             ingested_at=ingested,
             settled=settled,
             close_source=source,
+            received_at=receipt,
         )
     inputs: list[rules.SymbolInput] = []
     for row in universe_rows:
