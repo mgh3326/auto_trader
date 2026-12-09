@@ -62,6 +62,10 @@ def technical_metrics(
                 change * 100 if periods == 1 else change
             )
 
+    for periods in (63, 126, 252):
+        key = f"rs_{periods}"
+        if key in metrics and len(closes) > periods:
+            out[key] = price / closes[-1 - periods] - 1
     if len(closes) >= 252:
         highs = [row["high"] for row in trail[-252:]]
         lows = [row["low"] for row in trail[-252:]]
@@ -84,13 +88,19 @@ def technical_metrics(
                 out["vol_ratio"] = volume_ratio
 
     for name, periods in (("vol", 252), ("vol_60", 60)):
-        if name in metrics and len(closes) > periods:
+        if (name in metrics or (periods == 252 and "sharpe_252" in metrics)) and len(
+            closes
+        ) > periods:
             recent = closes[-periods - 1 :]
             returns = [
                 next_close / close - 1
                 for close, next_close in zip(recent[:-1], recent[1:], strict=True)
             ]
-            out[name] = stdev(returns) * Decimal(252).sqrt() * 100
+            sigma = stdev(returns)
+            if name in metrics:
+                out[name] = sigma * Decimal(252).sqrt() * 100
+            if periods == 252 and "sharpe_252" in metrics and sigma > 0:
+                out["sharpe_252"] = mean(returns) / sigma
 
     if metrics & {"rsi", "boll_pctb"}:
         close_series = pd.Series(closes, dtype=float)
