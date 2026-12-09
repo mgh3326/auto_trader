@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from app.services.kr_screener.catalog import PRESETS, Filter, Preset
+from app.services.kr_screener.catalog import METRICS, PRESETS, Filter, Preset
 from app.services.kr_screener.evaluation import compare_full_set, evaluate
 from app.services.kr_screener.inputs import _FLOW, _UNIVERSE, load_inputs
 from app.services.kr_screener.technicals import technical_metrics
@@ -223,3 +223,4 @@ def test_toss_provider_only_roe_unavailable_without_committed_versions():
     result = evaluate(PRESETS["toss_20"], {"000001": {"toss_per": Decimal(5)}})
     assert result.status == "not_computable"
     assert result.missing_metrics == ("roe_ttm",)
+    assert METRICS["roe_ttm"].source == "no committed-publication evidence (hk 8641)"

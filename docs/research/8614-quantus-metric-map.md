@@ -104,7 +104,7 @@
 | `indv_net` | 원 | partial | investor_flow_snapshots (naver_finance).individual_net × 동일 수급 스냅샷 종가 | 개인 순매수 주식수는 잔차 추정일 수 있고 대금은 종가로 근사한다. | 관련 · 개인 순매수 비교 (토스는 비교 기준 대비 순매수 수량 증감) |
 | `frgn_net_vol` |  | available | investor_flow_snapshots (naver_finance).foreign_net | 최근 가용 수급일 순매수 주식수. | 관련 · 외국인 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
 | `inst_net_vol` |  | available | investor_flow_snapshots (naver_finance).institution_net | 최근 가용 수급일 순매수 주식수. | 관련 · 기관 순매수 비교 (일간 순매수 수량을 전일·5일 평균·20일 평균과 비교) |
-| `turnover` | % | partial | kr_candles_1d (KRX).close, volume / krx_official_daily.market_cap | 연속 20세션 정산 일봉의 평균 종가×거래량 ÷ 공식 시가총액 × 100. | 관련 · 거래량, 거래대금비율 (토스의 거래대금비율은 N일 평균 거래대금 대비) |
+| `turnover` | % | partial | kr_candles_1d (KRX).close, volume / krx_official_daily.market_cap | 연속 20세션 정산 일봉의 평균 종가×거래량 ÷ 공식 시가총액 × 100. 봉 또는 거래량이 빠지면 결측. | 관련 · 거래량, 거래대금비율 (토스의 거래대금비율은 N일 평균 거래대금 대비) |
 
 ## risk
 

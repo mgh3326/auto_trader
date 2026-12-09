@@ -50,7 +50,7 @@ METRICS: dict[str, Metric] = {
     "turnover": Metric(
         "partial",
         f"{_BARS}.close, volume / {_OFFICIAL}.market_cap",
-        "연속 20세션 정산 일봉의 평균 종가×거래량 ÷ 공식 시가총액 × 100.",
+        "연속 20세션 정산 일봉의 평균 종가×거래량 ÷ 공식 시가총액 × 100. 봉 또는 거래량이 빠지면 결측.",
     ),
     "frgn_net": Metric(
         "partial",
@@ -227,7 +227,7 @@ for _key, _required in {
     )
 
 _FNGUIDE = "fnguide_snapshots + fnguide_values"
-_PROVIDER_PUBLICATION = "TradingView 공급사 버전별 커밋 공개 이력 (hk 8642)"
+_PROVIDER_PUBLICATION = "no committed-publication evidence (hk 8641)"
 for _key, (_source, _definition) in {
     "per": (
         f"{_OFFICIAL} / {_FNGUIDE} / {_VALUATION}",

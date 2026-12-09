@@ -190,6 +190,17 @@ def test_dart_asset_turnover_fallback_uses_percentage_points():
         None,
     )
     assert metrics["asset_turnover"] == Decimal(100)
+    fnguide = fnguide_metrics(
+        [
+            fact("finBalance", "자산총계", "VAL4", "2026/09 (최근분기)", "100"),
+            fact(
+                "invValueIndex", "매출액", "VAL5", "2026/09", "25", qualifier="GRP_CD=1"
+            ),
+        ],
+        date(2026, 12, 8),
+        None,
+    )
+    assert fnguide["asset_turnover"] == metrics["asset_turnover"]
 
 
 @pytest.mark.asyncio
