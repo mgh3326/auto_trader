@@ -68,6 +68,11 @@ tests/models/test_rob734_mirror_schema.py
 tests/models/test_trading_decision_models.py
 tests/monitoring/test_execution_metrics.py
 tests/research/binance_archive/test_binance_archive.py
+tests/research/btc_1205_replay/test_fetch_stored_render.py
+tests/research/btc_1205_replay/test_level_fill.py
+tests/research/btc_1205_replay/test_options.py
+tests/research/btc_1205_replay/test_sealed.py
+tests/research/btc_1205_replay/test_table.py
 tests/research/crypto_drop_case/test_case.py
 tests/research/crypto_trend/test_archive.py
 tests/research/crypto_trend/test_http_allowlist.py
@@ -89,6 +94,7 @@ tests/research/rob1391_us_resubmit_shadow/test_fills.py
 tests/research/rob1391_us_resubmit_shadow/test_isolation.py
 tests/research/rob1391_us_resubmit_shadow/test_ledger_manifest.py
 tests/research/test_adjacent_window_predicate.py
+tests/research/test_factor_builder.py
 tests/research/test_kr_backfill_count_witness_removal.py
 tests/research/test_krb1_c_stress_reducer.py
 tests/research/test_rob1383_buy_drought_core.py

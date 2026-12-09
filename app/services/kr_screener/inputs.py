@@ -13,13 +13,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.timezone import KST
 from app.services.market_events.session_calendar import (
     next_trading_session,
+    previous_trading_session,
     regular_session_bounds,
     trading_sessions_in_range,
 )
-from app.services.technical_rating import DEFINITION_VERSION as TECHNICAL_RATING_VERSION
 
 from .catalog import METRICS, Preset, Value
-from .financials import financial_metrics, fnguide_annual_roe, ratio
+from .financials import (
+    _FNGUIDE_GRADE_ACCOUNTS,
+    financial_metrics,
+    fnguide_annual_roe,
+    fnguide_grade_metrics,
+)
+from .fnguide import fnguide_metrics
+from .grades import COMPONENTS, GRADE_METRICS, GradeRow, compute_grades
 from .technicals import BAR_METRICS, add_rs_rank, technical_metrics
 
 _UNIVERSE = text("""
@@ -80,12 +87,75 @@ _FNGUIDE_ROE = text("""
       AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
       AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
 """)
+_FNGUIDE = text("""
+    WITH observed AS MATERIALIZED (
+        SELECT id, symbol, page, observed_date, fetched_at, created_at,
+               xmin AS page_xid,
+               CASE WHEN current_setting('track_commit_timestamp') = 'on'
+                    THEN pg_xact_commit_timestamp(xmin) END AS committed_at
+        FROM public.fnguide_snapshots
+        WHERE page IN ('Finance', 'Invest') AND symbol = ANY(:symbols)
+          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
+    ), latest AS (
+        SELECT DISTINCT ON (symbol, page) id, symbol, page_xid,
+               GREATEST(fetched_at, created_at, committed_at) AS known_at
+        FROM observed
+        WHERE committed_at < :cutoff
+        ORDER BY symbol, page, observed_date DESC
+    )
+    SELECT s.symbol, s.known_at, v.section, v.column_key, v.column_label,
+           v.item_name, v.item_qualifier, v.value_text
+    FROM latest AS s
+    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id AND v.xmin = s.page_xid
+    WHERE (v.section = 'finIncome' AND v.item_name IN (
+               '매출액(수익)', '매출총이익', '영업이익', '(지배주주지분)당기순이익',
+               '법인세비용차감전계속사업이익', '법인세비용'))
+       OR (v.section = 'finBalance' AND v.item_name IN (
+               '자산총계', '지배주주지분', '부채총계', '유동자산', '유동부채', '현금및현금성자산',
+               '단기차입금', '장기차입금', '사채', '유동성장기부채'))
+       OR (v.section = 'finCashFlow' AND v.item_name = '영업활동으로인한현금흐름')
+       OR (v.section = 'invValueIndex' AND v.item_name IN (
+               'EPS', 'EBITDA', 'EV/EBITDA', 'CAPEX', 'FCF', '매출액'))
+       OR (v.section = 'invDividend' AND v.item_name = 'DPS')
+       OR (v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
+           AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
+           AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
+           AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM'))
+""")
+_FNGUIDE_FINANCE = text("""
+    WITH latest AS (
+        SELECT DISTINCT ON (symbol) id, symbol,
+               GREATEST(fetched_at, created_at) AS known_at
+        FROM public.fnguide_snapshots
+        WHERE page = 'Finance' AND symbol = ANY(:symbols)
+          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
+        ORDER BY symbol, observed_date DESC, fetched_at DESC, id DESC
+    )
+    SELECT s.symbol, s.known_at, v.section, v.column_label, v.item_name, v.value_text
+    FROM latest AS s
+    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
+    WHERE v.section IN ('finIncome', 'finBalance') AND v.item_name = ANY(:finance_names)
+      AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
+      AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
+      AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
+""")
 _FLOW = text("""
-    SELECT symbol, foreign_net, institution_net, individual_net,
-           GREATEST(created_at, collected_at, updated_at) AS known_at
-    FROM public.investor_flow_snapshots
-    WHERE market = 'kr' AND source = 'naver_finance' AND symbol = ANY(:symbols)
-      AND snapshot_date = :day AND GREATEST(created_at, collected_at, updated_at) < :cutoff
+    WITH visible AS (
+        SELECT symbol, snapshot_date, close, foreign_net, institution_net, individual_net,
+               GREATEST(created_at, collected_at, updated_at) AS known_at
+        FROM public.investor_flow_snapshots
+        WHERE market = 'kr' AND source = 'naver_finance' AND symbol = ANY(:symbols)
+          AND (snapshot_date BETWEEN :flow_start AND :day OR snapshot_date = :previous_day)
+          AND GREATEST(created_at, collected_at, updated_at) < :cutoff
+    ), latest AS (
+        SELECT max(snapshot_date) AS flow_day
+        FROM visible
+        WHERE snapshot_date >= :flow_start
+          AND (foreign_net IS NOT NULL OR institution_net IS NOT NULL)
+    )
+    SELECT v.*, l.flow_day
+    FROM visible v CROSS JOIN latest l
+    WHERE v.snapshot_date = l.flow_day OR v.snapshot_date IN (:day, :previous_day)
 """)
 _FINANCIALS = text("""
     SELECT symbol, period_type, period_end_date, revenue, net_income, gross_profit,
@@ -126,23 +196,38 @@ _BARS = text("""
       AND (written_at AT TIME ZONE 'Asia/Seoul')::date > (time AT TIME ZONE 'Asia/Seoul')::date
     ORDER BY symbol, time
 """)
-_TECHNICAL_RATING = text("""
-    SELECT symbol, rating_all, computed_at AS known_at
-    FROM research.technical_rating
-    WHERE market = 'kr' AND listing = 'KRX' AND session_date = :day
-      AND definition_version = :rating_version AND computed_at < :cutoff
-      AND input_basis_at < :cutoff AND symbol = ANY(:symbols)
-      AND rating_all IS NOT NULL
-""")
-_VALUATION_METRICS = {"per", "pbr", "roe", "dividend_yield", "per_rev"}
+_VALUATION_METRICS = {
+    "per",
+    "pbr",
+    "roe",
+    "dividend_yield",
+    "per_rev",
+    "toss_per",
+    "toss_pbr",
+    "toss_dividend_yield",
+}
 _OFFICIAL_METRICS = {"market_cap", "price", "amount", "shares", "turnover"}
-_FLOW_METRICS = {"frgn_net", "inst_net", "indv_net", "frgn_net_vol", "inst_net_vol"}
+_FLOW_METRICS = {
+    "frgn_net",
+    "inst_net",
+    "indv_net",
+    "frgn_net_vol",
+    "inst_net_vol",
+    "frgn_net_delta",
+    "inst_net_delta",
+}
 _FINANCIAL_METRICS = {
     key
     for key, metric in METRICS.items()
     if metric.status != "unavailable"
     and "financial_fundamentals_snapshots" in metric.source
 } | {"psr_rev", "pcr_rev", "pgpr_rev", "por_rev"}
+
+_FNGUIDE_METRICS = {
+    key
+    for key, metric in METRICS.items()
+    if metric.status != "unavailable" and "fnguide_snapshots" in metric.source
+} | {"per_rev", "psr_rev", "pcr_rev", "pgpr_rev", "por_rev"}
 
 
 @dataclass(frozen=True)
@@ -155,6 +240,7 @@ class SessionInputs:
         Literal["universe_coverage_unavailable", "official_market_cap_unavailable"]
         | None
     ) = None
+    grades: tuple[GradeRow, ...] = ()
 
 
 def session_cutoff(
@@ -186,6 +272,8 @@ async def load_inputs(
     day: date,
     cutoff: datetime,
     presets: tuple[Preset, ...],
+    *,
+    grades: bool = False,
 ) -> SessionInputs:
     metric_keys = {
         key
@@ -193,6 +281,12 @@ async def load_inputs(
         if all(METRICS[k].status != "unavailable" for k in preset.metrics)
         for key in preset.metrics
     }
+    load_raw_fnguide = bool(metric_keys & _FNGUIDE_METRICS)
+    grades = grades or bool(metric_keys & GRADE_METRICS)
+    if grades:
+        metric_keys.update(
+            metric for components in COMPONENTS.values() for _, metric, _ in components
+        )
     params: dict[str, Any] = {"day": day, "cutoff": cutoff}
     basis: dict[str, str] = {}
 
@@ -202,7 +296,10 @@ async def load_inputs(
         # DISTINCT ON) and before it can reach the evaluator.
         rows = list(result.mappings())
         if rows:
-            basis[source] = max(row["known_at"] for row in rows).isoformat()
+            latest = max(row["known_at"] for row in rows)
+            if source in basis:
+                latest = max(latest, datetime.fromisoformat(basis[source]))
+            basis[source] = latest.isoformat()
         return rows
 
     # An overwritten row can also have switched classification or deactivated.
@@ -231,16 +328,11 @@ async def load_inputs(
                 day, cutoff, universe, basis, "official_market_cap_unavailable"
             )
 
-    official_prices: dict[str, Decimal] = {}
-    if metric_keys & (_OFFICIAL_METRICS | _FLOW_METRICS | _FINANCIAL_METRICS):
+    if metric_keys & (_OFFICIAL_METRICS | _FINANCIAL_METRICS | _FNGUIDE_METRICS):
         for row in await read("krx_official_daily", _OFFICIAL):
             values = universe[row["symbol"]]
             for key in ("price", "market_cap", "shares", "amount"):
                 _put(values, key, row[key])
-            if row["price"] is not None:
-                official_prices[row["symbol"]] = row["price"]
-            if (turnover := ratio(row["volume"], row["shares"])) is not None:
-                values["turnover"] = turnover * 100
         if "market_cap" in metric_keys and not any(
             "market_cap" in item for item in universe.values()
         ):
@@ -249,6 +341,8 @@ async def load_inputs(
             )
 
     bar_keys = metric_keys & BAR_METRICS
+    if grades:
+        bar_keys.update({"rs_63", "rs_126", "rs_252", "sharpe_252"})
     if bar_keys:
         sessions = trading_sessions_in_range("kr", day - timedelta(days=450), day)[
             -253:
@@ -263,54 +357,62 @@ async def load_inputs(
         for row in await read("kr_candles_1d", _BARS):
             bars[row["symbol"]].append(row)
         for symbol, history in bars.items():
-            values = technical_metrics(history, sessions, bar_keys)
-            if symbol in official_prices:
-                values.pop("price", None)
-            universe[symbol].update(values)
+            observed = universe[symbol]
+            cap = observed.get("market_cap")
+            for key, value in technical_metrics(
+                history,
+                sessions,
+                bar_keys,
+                market_cap=cap if isinstance(cap, Decimal) else None,
+            ).items():
+                observed.setdefault(key, value)
         if "rs_rank" in bar_keys:
             add_rs_rank(universe)
-
-    if "technical_rating" in metric_keys:
-        params["rating_version"] = TECHNICAL_RATING_VERSION
-        for row in await read("technical_rating", _TECHNICAL_RATING):
-            universe[row["symbol"]]["technical_rating"] = Decimal(
-                str(row["rating_all"])
-            )
 
     if metric_keys & _VALUATION_METRICS:
         for row in await read("market_valuation_snapshots", _VALUATION):
             values = universe[row["symbol"]]
-            for key in ("per", "pbr", "roe", "dividend_yield"):
+            for key in ("per", "pbr", "roe"):
                 _put(values, key, row[key])
-
-    if "roe" in metric_keys:
-        missing_roe = [
-            symbol for symbol, values in universe.items() if "roe" not in values
-        ]
-        if missing_roe:
-            params["symbols"] = missing_roe
-            by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-            for row in await read("fnguide_snapshots", _FNGUIDE_ROE):
-                by_symbol[row["symbol"]].append(row)
-            for symbol, facts in by_symbol.items():
-                _put(universe[symbol], "roe", fnguide_annual_roe(facts))
-            params["symbols"] = list(universe)
+            for key in ("per", "pbr"):
+                _put(values, f"toss_{key}", row[key])
+            if row["dividend_yield"] is not None:
+                values["dividend_yield"] = row["dividend_yield"] * 100
+                values["toss_dividend_yield"] = values["dividend_yield"]
 
     if metric_keys & _FLOW_METRICS:
+        previous = previous_trading_session("kr", day)
+        params.update(
+            flow_start=day - timedelta(days=7),
+            previous_day=previous,
+        )
+        flow_by_symbol: dict[str, dict[date, Mapping[str, Any]]] = defaultdict(dict)
         for row in await read("investor_flow_snapshots", _FLOW):
-            values = universe[row["symbol"]]
-            price = official_prices.get(row["symbol"])
-            for key, column in (
-                ("frgn_net", "foreign_net"),
-                ("inst_net", "institution_net"),
-                ("indv_net", "individual_net"),
-            ):
-                shares = row[column]
-                if shares is not None:
-                    if key != "indv_net":
-                        values[f"{key}_vol"] = Decimal(shares)
-                    if price is not None:
-                        values[key] = price * shares
+            flow_by_symbol[row["symbol"]][row["snapshot_date"]] = row
+        for symbol, history in flow_by_symbol.items():
+            values = universe[symbol]
+            for flow_day, row in history.items():
+                if flow_day != row["flow_day"]:
+                    continue
+                for key, column in (
+                    ("frgn_net", "foreign_net"),
+                    ("inst_net", "institution_net"),
+                    ("indv_net", "individual_net"),
+                ):
+                    shares = row[column]
+                    if shares is not None:
+                        if key != "indv_net":
+                            values[f"{key}_vol"] = Decimal(shares)
+                        if row["close"] is not None:
+                            values[key] = row["close"] * shares
+            current, prior = history.get(day), history.get(previous)
+            if current is not None and prior is not None:
+                for key, column in (
+                    ("frgn_net_delta", "foreign_net"),
+                    ("inst_net_delta", "institution_net"),
+                ):
+                    if current[column] is not None and prior[column] is not None:
+                        values[key] = Decimal(current[column] - prior[column])
 
     if metric_keys & _FINANCIAL_METRICS:
         params["financial_start"] = date(max(day.year - 20, 1), 1, 1)
@@ -324,9 +426,67 @@ async def load_inputs(
                 financial_metrics(statements, cap if isinstance(cap, Decimal) else None)
             )
 
+    if "roe" in metric_keys:
+        missing_roe = [
+            symbol for symbol, values in universe.items() if "roe" not in values
+        ]
+        if missing_roe:
+            params["symbols"] = missing_roe
+            annual_roe: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for row in await read("fnguide_snapshots", _FNGUIDE_ROE):
+                annual_roe[row["symbol"]].append(row)
+            for symbol, facts in annual_roe.items():
+                _put(universe[symbol], "roe", fnguide_annual_roe(facts))
+            params["symbols"] = list(universe)
+
+    # hk 8615 v1 uses its original observations before new raw metrics.
+    grade_inputs = (
+        {symbol: values.copy() for symbol, values in universe.items()} if grades else {}
+    )
+    for values in grade_inputs.values():
+        yield_ratio = values.get("dividend_yield")
+        if isinstance(yield_ratio, Decimal):
+            values["dividend_yield"] = yield_ratio / 100
+
+    if load_raw_fnguide:
+        by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in await read("fnguide_committed", _FNGUIDE):
+            by_symbol[row["symbol"]].append(row)
+        for symbol, facts in by_symbol.items():
+            values = universe[symbol]
+            cap = values.get("market_cap")
+            values.update(
+                fnguide_metrics(facts, day, cap if isinstance(cap, Decimal) else None)
+            )
+
     for values in universe.values():
         for name in ("per", "psr", "pcr", "pgpr", "por"):
             value = values.get(name)
             if isinstance(value, Decimal) and value > 0:
                 values[f"{name}_rev"] = 1 / value
-    return SessionInputs(day, cutoff, universe, basis)
+    grade_rows: tuple[GradeRow, ...] = ()
+    if grades:
+        params["finance_names"] = sorted({name for _, name in _FNGUIDE_GRADE_ACCOUNTS})
+        finance: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for row in await read("fnguide_finance", _FNGUIDE_FINANCE):
+            if (row["section"], row["item_name"]) in _FNGUIDE_GRADE_ACCOUNTS:
+                finance[row["symbol"]].append(row)
+        # Keep fallback observations local to grades. Raw screener metrics
+        # retain their own source priority.
+        for symbol, facts in finance.items():
+            values = grade_inputs[symbol]
+            cap = values.get("market_cap")
+            for key, value in fnguide_grade_metrics(
+                facts, cap if isinstance(cap, Decimal) else None
+            ).items():
+                values.setdefault(key, value)
+        grade_rows = tuple(compute_grades(grade_inputs))
+        for row in grade_rows:
+            universe[row.symbol].update(
+                {
+                    key: value
+                    for key, value in row.points.items()
+                    if key in GRADE_METRICS
+                }
+            )
+    return SessionInputs(day, cutoff, universe, basis, grades=grade_rows)

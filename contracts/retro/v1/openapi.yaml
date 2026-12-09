@@ -877,6 +877,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /trading/api/retro/v1/latest_decision:
+    get:
+      operationId: latest_decision
+      description: Latest stored judgement for one symbol in the KST date window. Returns zero or one row, without retrospective enrichment.
+      parameters:
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: market
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - kr
+          - us
+          - crypto
+      - name: symbol
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:/\-]{1,32}$
+      responses:
+        '200':
+          description: Read-only result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatestDecisionResponse'
+        '401':
+          description: auth_missing or auth_invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: scope_denied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: feature_off
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: validation_error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: timeout, upstream_unavailable or schema_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /trading/api/retro/v1/retro_timeline:
     get:
       operationId: retro_timeline
@@ -2937,6 +3006,39 @@ components:
           $ref: '#/components/schemas/DecimalValue'
         sell_fill_reason:
           $ref: '#/components/schemas/DecisionReason'
+    LatestDecisionResponse:
+      allOf:
+      - $ref: '#/components/schemas/Envelope'
+      - type: object
+        properties:
+          data:
+            type: array
+            maxItems: 1
+            items:
+              type: object
+              additionalProperties: false
+              required: [symbol, decided_at, decision_kind, side, strategy, stop_price, reference_price, reference_kind]
+              properties:
+                symbol:
+                  type: string
+                  pattern: '^[A-Za-z0-9_.:/-]{1,32}$'
+                decided_at:
+                  type: string
+                  format: date-time
+                decision_kind:
+                  type: [string, 'null']
+                  pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+                side:
+                  enum: [buy, sell, null]
+                strategy:
+                  type: [string, 'null']
+                  pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+                stop_price:
+                  $ref: '#/components/schemas/DecimalValue'
+                reference_price:
+                  $ref: '#/components/schemas/DecimalValue'
+                reference_kind:
+                  enum: [limit, approval_price, quote_at_decision, candidate_price, null]
     RetroDecisionsResponse:
       allOf:
       - $ref: '#/components/schemas/Envelope'

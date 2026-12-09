@@ -38,6 +38,7 @@
 - KR 부스팅 베이스라인·동결 대조군 (ROB-1441)
 - Upbit KRW 15분 봉 장중 신호 사전등록·과거 재생 (hk 6035)
 - Upbit 녹화 호가 주문 방식 재생 — 테이커 vs 지정가 대기 (hk 6024)
+- Upbit 급락 지지 사다리 네 방식 비교 — 사전등록 연구 (hk 8590)
 - 세션 분봉 타임라인 — research 분봉 수집·커버리지 진단 (hk 6145)
 - 미국 데이마켓 Toss 1분봉 — `TOSS_INTEGRATED` venue·달력 기반 `US_DAY` (hk 6322)
 - KIS 주간거래 분봉 — `KIS_DAY` venue·달력 기반 `US_DAY` (hk 7037)
@@ -57,6 +58,7 @@
 - KR 종목 퍼널 추적 `get_kr_symbol_funnel` (hk 8013)
 - KR 프로그램 매매 수급 — Naver trendProgram 차익·비차익·전체 (hk 8035)
 - KOFIA FreeSIS 일별 통계 — 증시자금·신용공여·대차거래 (hk 8200)
+- KR 확정 신호 v1 — 52주 신고가·거래량 급증·상대강도 (hk 8600)
 
 ## 기준 원문 계약
 
@@ -1554,6 +1556,15 @@ CLI는 `scripts/prune_nonprice_history.py` 하나이며 정본 설명은 `docs/r
 - kimchi: 입력별 `inputs.<leg>.source_at`/`source_time_basis`를 남긴다(Binance 현물 가격은 시각을 주지 않아 요청 시각을 상한으로 쓰고 `source_at=null`). Upbit 마지막 체결이 120초보다 오래됐거나, FX 발행이 36시간(FX 휴장 금 22:00~일 22:00 UTC 구간에서는 84시간)보다 오래됐거나, 출처 시각이 수신보다 5초 넘게 미래이거나, 출처 시각을 읽을 수 없으면 행 없이 경고만 남는다. `timing`에 `max_skew_seconds`·`spot_skew_seconds`·`fx_age_seconds`·`fx_weekend_carry`와 가정 문구 `usdt_usd_assumption`(USDT=1 USD, USDT/USD 환산 없음)을 기록한다. FX 출처는 open.er-api(`time_last_update_unix`)다. `snapshot_at`은 주입된 `now`가 아니라 `event_at`이다.
 - funding: 행마다 `settlement_period_seconds`를 기록하고, 정확히 3회가 단일 정산 주기(1·2·4·8시간, ±60초)로 연속일 때만 쓴다 — 주기가 창 안에서 바뀌면 행 없이 경고(`select_funding_window`는 저장된 행에서 같은 판정으로 `missing`/`period_changed` 사유를 돌려준다). 정산율 0 은 실제 값(`value_state="zero"`, 라벨 neutral)이고 필드 누락·빈 값·비수치는 행이 없다.
 - **테스트**: `tests/test_crypto_gate_input_timing.py`(cutoff 이후 도착·누락 뒤 backfill·정산 주기 변경·stale 출처·0 대 누락·삽입 전용). 게이트 판정 로직·DAG 등록·주문은 이 변경의 범위 밖이다.
+
+### Upbit 급락 지지 사다리 네 방식 비교 — 사전등록 연구 (hk 8590)
+
+`research/upbit_support_ladder/` — KRW-BTC·ETH·SOL·XRP·LINK 의 하락 이벤트에서 (a) 사전 지정가 사다리, (b) 15분 회복 뒤 분할, (c) 현금, (d) 소량 지정가 + 회복 뒤 나머지를 같은 최대 예산·같은 청산·같은 비용으로 비교한다. 연구 전용이다: 공개 Upbit `GET /v1/candles/minutes/1` 만 허용 목록 URL 검사 후 읽고(키·계좌·주문·websocket·DB·스케줄러 없음, 정적 시험이 `app`·브로커 import 부재를 고정), 원자료는 해시와 함께 레포 밖에 두며 레포에는 `data_manifest.json`·집계·보고서만 둔다. 규칙·상수·판정식은 `PREREG.md` 와 `config.py` 에 있다. v1은 시험 구간의 군집 수를 사용해 깊이를 선택한 탐색 결과다. 레지스트리는 원래 열람 `k=1`과 보고서를 보존하며, 현행 manifest v2는 새 시험 구간과 데이터 해시가 정해지지 않은 실행 불가 초안이다.
+
+- 🔴 신호는 마감된 15분 슬롯만 읽고, 체결은 결정 시각 이후 시작하는 1분 봉에서만 판정한다. 지정가는 `low < 지정가`(trade-through)일 때만 체결이며 터치(`low == 지정가`)는 체결이 아니다. 같은 1분 봉에서 신호·체결·청산을 되돌리지 않는다. 호가 큐·호가 단위 체결은 이 연구가 다루지 않는다(hk 8591).
+- 🔴 이벤트 당일 KST 2026-12-05 는 성과 표본에 없다(성과 데이터는 그 직전에서 끝나고 로더가 더 늦은 파일을 거부한다). 그날은 `caseday.py` 의 서술 재현에만 쓰며 규칙을 바꾸지 않는다. 동시에 움직이는 코인의 이벤트는 24시간 앵커 군집으로 하나로 센다(추론 단위는 군집).
+- 결과는 `docs/research/8590-upbit-support-ladder.md` 와 레지스트리 사본 `research/experiments/reports/hk-8590-upbit-support-ladder.md` 에 있다. 이 연구는 레벨 플랜·점수·주문·정책을 바꾸지 않는다. Pine 미러 `research/tradingview/pine/upbit_support_ladder.pine` 은 TradingView 컴파일러 없이 작성했다(UNVERIFIED).
+- 테스트: `tests/research/upbit_support_ladder/`(체결 순서·터치≠체결·군집·12-05 제외·등록 일치·보고서 서식).
 
 ### 세션 분봉 타임라인 — research 분봉 수집·커버리지 진단 (hk 6145)
 
@@ -3690,6 +3701,21 @@ Binance and new-entry rows carry none. The candidate-scoring v1 read API serves
 - **DAG 사본**: `deploy/dagu/at-kofia-freesis/`(평일 19:40 KST, 최근 14일 `--commit`)는 등록하지 않는 복사본이다. 등록은 설계 세션이 한다.
 - **테스트**: `tests/services/test_kofia_freesis_parse.py`·`test_kofia_freesis_client.py`·`test_kofia_freesis_db.py`(CI), `tests/test_kofia_freesis_cli.py`·`test_hk8200_kofia_freesis_migration.py`, `tests/scripts/test_dagu_kofia_freesis.py`. 픽스처 `tests/fixtures/kofia_freesis/` 의 값은 모두 지어낸 것이다.
 
+### KR 확정 신호 v1 — 52주 신고가·거래량 급증·상대강도 (hk 8600)
+
+Quantus(https://www.quantus.kr/signal)류의 발견 기능 1단계다. 저장된 AT 데이터만으로 KR 확정 일봉 신호 셋을 계산해 버전이 붙은 추가 전용 표에 쌓는다. 나중에 같은 정의로 다시 돌리고 1·5세션 결과를 붙일 수 있게 하는 것이 목적이다. 🔴 관측 전용이다: 주문·점수 가중치·순위·정책·승인 경로에 연결하지 않았고 스케줄러에 등록하지 않는다(Dagu 사본은 미등록). 장중 잠정 신호(hk 8601)·보드 화면(hk 8602)·섹터/수급 탭·US·crypto는 범위 밖이다. 비교 결과와 공개 정의 출처는 `docs/research/8600-kr-signals-vs-quantus.md`.
+
+- **표면**: `app/services/kr_signals/`(`definitions` 정의 데이터, `rules` 순수 규칙, `pipeline` 입력 조립·세션 계획(SELECT 전용), `store` 유일 writer, `reader` 읽기), 라우터 `app/routers/kr_signals.py`, CLI `scripts/kr_signals.py`, 미등록 Dagu 사본 `deploy/dagu/at-kr-signals/`(평일 07:30 KST, 일봉 동기화 07:10 뒤).
+- **정의 v1 — 퀀터스 공개 정의 기반** (`DEFINITIONS_V1`, `basis='specified'`): `high52`는 최대 252세션의 고가를 쓰며 이력이 200세션 미만이면 판정하지 않는다. near는 종가가 고가의 95~100%, breakout은 신호일 포함 최근 3세션에 직전 최대 252세션의 고가를 넘었고 종가가 고가의 97~100%인 경우다. `vol` surge는 신호일 거래량이 직전 20세션 평균의 1.8배 이상, breakout은 surge와 함께 당일 고가가 직전 20세션 최고가를 넘고 종가가 당일 고가의 98% 이상인 경우다. `rs`는 2·R3개월 + R6개월 + R9개월 + R12개월을 판정 가능한 KR 종목 내 mid-rank 백분위(1~99)로 변환하며 leader는 90 이상이다. 달력 기준 수익률 기준일이 휴장이면 직전 KRX 세션을 쓰고 1년 이력 미만은 판정하지 않는다. 정의의 키는 `(name, version)`이며 params 내용 해시를 저장한다. 같은 버전의 값이 바뀌면 저장소가 `DefinitionDrift`로 거부한다. 정의를 바꿀 때 새 버전을 추가하며 이전 이벤트는 해당 정의와 함께 읽을 수 있다.
+- **universe·입력**: `kr_symbol_universe`의 활성 KOSPI/KOSDAQ `security_type='STOCK'`(`universe_basis`에 기록; 과거 세션에 현재 목록을 소급해 쓴 값이다). 봉은 `public.kr_candles_1d` KRX venue의 **확정 봉**만 쓴다(hk 7647/8568/7095): 마지막 쓰기가 세션 다음 KST 날짜 이후이면 확정이고, 세션 당일에 쓴 봉은 세션 뒤에 받은 `krx_official_daily` 행이 같은 종가·거래량을 보일 때만 확정으로 인정한다. 신호일과 비교 창의 각 확정 봉에 같은 기준을 적용한다. 저장 시가가 공식 시가와 일치하고 유효한 공식 OHLC가 있으면 공식 고가·저가·종가를 함께 적용한다(치환 시 `close_source`에 기록). 시가가 일치하고 양수인 공식 종가가 저장 종가와 다른데 유효한 공식 OHLC가 없으면, 그 봉이 필요한 신호는 `official_close_conflict`로 판정 불가이며 실행 입력 계수에 충돌 봉 수를 기록한다. 오늘 이후·미확정 세션은 거부한다(`session_not_settled`).
+- **판정 불가**: 모든 종목을 판정하거나 닫힌 사유로 판정 불가로 센다 — 신호 없음으로 세지 않는다. 사유: `insufficient_history`(창에 필요한 세션이 종목의 첫 저장 봉보다 앞섬), `missing_session_bar`(첫 저장 봉 뒤의 세션에 봉이 없음), `unsettled_bar`, `official_close_conflict`, `invalid_bar`, `halted_suspect`(`halt_detection.classify_bars` 재사용: 3세션 연속 죽은 봉), `trading_suspended`, `delisted`, `no_volume`. 필요한 세션 중 하나라도 봉이 없으면 판정하지 않는다(앞 값으로 채우지 않는다).
+- **실행 거부**: 세션이 거래일이 아니면 `not_a_session`, 확정되지 않았으면 `session_not_settled`, 달력을 판독하지 못하면 `calendar_unknown`, 정지·상장폐지가 아닌 활성 종목 중 신호 세션의 확정 봉이 있는 비율이 95%(`MIN_SESSION_COVERAGE`) 미만이면 `collection_incomplete`. 거부된 실행은 아무것도 쓰지 않는다(rs 백분위가 일부 universe에서 틀리고, 최초 포착 시각은 다시 쓰지 않기 때문이다).
+- **표(추가 전용, 마이그레이션 `20261209_hk8600_kr_signals`)**: `research.kr_signal_definitions`(이름·버전·params·params 해시·basis·출처 및 구현 기준, 유일 `(name, version)`), `research.kr_signal_runs`(세션 날짜·`computed_at`(DB 시계)·`input_basis_at`(창 안 확정 봉 중 가장 늦은 `ingested_at`)·`last_good_receipt_at`(신호 세션 확정 봉의 가장 늦은 수신 시각. 최초 수신 시각이 없는 레거시 봉은 `ingested_at`을 쓰고 공식 행으로 확정·치환한 경우 그 수신 시각도 반영)·`definition_versions`·`backfilled`(신호 세션이 실행일 기준 가장 최근 확정 세션이 아니면 true)·`universe_basis`·`counts`·`undeterminable`(신호→사유→종목)), `research.kr_signal_events`(세션·신호·`definition_version`·종목·단계·`signal_values`(정확한 십진 문자열)·`first_captured_at`·`run_id`·`backfilled`, 유일 `(session_date, signal, definition_version, symbol, stage)`, 단계 CHECK는 신호별). 삽입은 `ON CONFLICT DO NOTHING`이라 **같은 세션 재실행은 이벤트를 0행 추가하고 첫 실행의 `first_captured_at`을 바꾸지 않는다.** 세 표는 UPDATE·DELETE·TRUNCATE를 모든 역할에 트리거가 거부한다(`restrict_violation`). `at_app`에는 조건부 SELECT·INSERT와 시퀀스 권한만 주고, `at_factortrail_reader`에는 이 세 표의 SELECT만 명시 목록으로(그룹 역할과 `factortrail_board_login`이 모두 있을 때만, 없으면 경고 후 건너뜀) 준다. downgrade는 세 표를 잠그고 행이 하나라도 있으면 거부한다.
+- **CLI** `python -m scripts.kr_signals --date YYYY-MM-DD [--commit | --dry-run]`: 기본은 드라이런(세션 계획·계수만 출력, 쓰기 0)이고 `--commit`만 쓴다(정의 확인/저장 → 실행 행 → 이벤트, 한 트랜잭션). 과거 날짜는 `backfilled=true`로 표시한다. 종료 코드 0 정상, 2 거부(JSON으로 사유 출력). 스케줄 등록은 하지 않는다.
+- **읽기 API** `GET /trading/api/kr-signals?date=YYYY-MM-DD[&signal=high52|vol|rs][&stage=…][&limit=1..500][&offset=…][&version=vN]`: 후보 점수 읽기 게이트(`CANDIDATE_SCORING_ENABLED` 기본 off → DB 접근 전 404, 토큰 미설정·`X-Candidate-Scoring-Read-Token` 누락 403, 불일치 401, 세션 쿠키 대체 불가)와 kr-swing과 같은 `AuthMiddleware` 분기다. 모르는 `stage`는 422. 응답 `schema_version="kr-signals/v1"`, `run`(위 실행 행 메타와 그 날짜의 `run_count`), `counts`(신호×단계 건수), `total`·`limit`·`offset`, `candidate_scoring_run`(최신 KR 후보 점수 회차의 `run_id`·`cutoff_at`·`stored_at`), `signals[]`: `symbol`·`name`·`exchange`·`signal`·`stage`·`definition_version`·`values`·`first_captured_at`·`run_id`·`backfilled`·`candidate`(`in_latest_run`·`board`·`rank`). 기본 버전은 그 날짜의 최신 실행이 쓴 `definition_versions`다. `version`을 지정하면 해당 버전(및 지정된 신호)에 맞는 최신 실행의 메타데이터를 반환한다. 한 응답의 실행·집계·이벤트·후보 점수는 읽기 전용 REPEATABLE READ 스냅샷을 공유한다. 후보 점수 존재는 최신 KR 점수 회차의 `buy`·`sell` 보드를 읽어 정하고(둘 다 있으면 `buy`), 순위가 정수가 아니면 `rank=null`이다. 읽기 전용이며 쓰기·브로커·주문 import가 없다.
+- **테스트**: `tests/services/kr_signals/`(`test_kr_signals_rules.py` 신호별 near/breakout/none/판정 불가 사유, `test_kr_signals_pipeline.py` 확정 봉·공식 종가·거부, `test_kr_signals_definitions.py` 해시 고정·v2 공존, `test_kr_signals_migration_and_store.py` 마이그레이션 모양·트리거·권한·downgrade 거부·store, `test_kr_signals_reader_and_gate.py` 게이트·응답 모양), `tests/scripts/test_kr_signals_cli.py`, `tests/scripts/test_dagu_kr_signals.py`. `test_kr_signals_db.py`는 PostgreSQL이 필요해 CI에서만 돈다(표 왕복·트리거 거부·재실행 0행·정의 드리프트 거부·정의 변경 뒤 이전 이벤트 읽기).
+- **알려진 한계**: Dagu 사본의 07:30 실행은 `krx_official_daily` 수집(08:30 이후)보다 앞서 돌 수 있어 그때는 저장된 일봉을 쓰고 값에 출처를 남긴다. 후속 실행에서 공식 OHLC를 쓰더라도 이미 저장된 이벤트의 값과 `first_captured_at`은 바뀌지 않고, 단계가 달라지는 신호는 다른 단계의 새 이벤트로만 추가된다(같은 종목·날짜에 두 단계가 함께 남을 수 있다). 공개 정의를 구현한 결과와 Quantus 보드의 차이는 연구 문서에 기록했다.
+
 ## KR 200일 돌파 전향 기록 (hk 8231)
 
 운영자 결정 `decision/2026-12-03/at-kr-swing-200d-hypothesis`에 따른 사전등록 규칙을 **기록만** 한다. 주문·점수·승인·정책 경로와 연결하지 않으며, 보드 UI·코퍼스 재생(hk 8230)은 범위 밖이다. 규칙 상수는 `app/services/kr_swing/rules.py`에 한 번만 둔다(`RULE_VERSION = kr-swing-200d-v1`).
@@ -3768,20 +3794,32 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
   `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token` 게이트가 DB 의존성보다
   먼저 실행된다. 두 날짜가 필요하며 역순이면 422다.
 
-## KR 프리셋 스크리너 (hk 8614)
+## KR 프리셋 스크리너 (hk 8614, hk 8623)
 
-- `app/services/kr_screener/catalog.py`의 지표 119개와 v1 프리셋 18개를 사용한다. 정의와 출처는 [지표 매핑](../research/8614-quantus-metric-map.md)에 있다. KR 캡처 요청 기준 시가총액 내림차순이고 동률은 종목 코드 오름차순이다.
+- `app/services/kr_screener/catalog.py`에 퀀터스 프리셋 18개(v2)와 Toss 프리셋 11개(`toss_v1`, ID `toss_<capture_id>`, 버전 1)가 있다. 퀀터스는 캡처 요청의 시가총액 내림차순을 사용한다. Toss는 캡처별 정렬과 범위 경계 포함 여부를 적용한다. 동률은 종목 코드 오름차순이다. [지표 및 비교 근거](../research/8623-screener-iteration.md).
 - `python -m scripts.kr_screener run --preset P|--all --date YYYY-MM-DD [--commit]`은 기본 드라이런이다. 확정된 KRX 세션을 선택하며 기본 가용 시각 컷오프는 실행 시각과 다음 KRX 개장 시각 중 이른 쪽이다. `--cutoff`로 해당 세션 종가 확정 이후부터 현재까지의 timezone-aware 시각을 명시할 수 있다. 데이터는 요청 세션 이후의 관측일이나 컷오프 이상인 가용 시각이면 제외한다. 수정 가능한 표는 최초 수신과 마지막 쓰기의 최댓값을 사용한다.
-- 모집단은 컷오프 전에 알려진 `kr_symbol_universe` 현재 행의 활성 KOSPI·KOSDAQ `STOCK`이며 상장·상폐 날짜를 확인한다. 이 표에 이력이 없으므로 컷오프 전부터 존재하던 행을 컷오프 이후 덮어썼거나 적격 행이 없으면 `universe_coverage_unavailable`로 평가를 보류한다. 평가에는 정산된 KRX 일봉, 공식 KRX 일자 자료, 네이버 밸류에이션·수급, FnGuide 연간 ROE 대체값과 DART 공시 재무 스냅샷을 사용한다. 빠진 세션을 건너뛰어 기술지표 기간을 채우지 않는다. 컷오프 이후 일봉이 정정된 경우 첫 정정의 이전 값과 쓰기 시각으로 이미 정산된 봉만 복원한다.
-- 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
+- 모집단은 컷오프 전에 알려진 `kr_symbol_universe` 현재 행의 활성 KOSPI·KOSDAQ `STOCK`이며 상장·상폐 날짜를 확인한다. 이 표에 이력이 없으므로 컷오프 전부터 존재하던 행을 컷오프 이후 덮어썼거나 적격 행이 없으면 `universe_coverage_unavailable`로 평가를 보류한다. 평가는 정산된 KRX 일봉, 공식 KRX 일자 자료, 네이버 밸류에이션·종목 수급, FnGuide 실적 및 DART 공시 스냅샷을 사용한다. 수익률·고저점 등 가격 연속성이 필요한 기술지표는 정산 일봉으로 연속 세션을 채운다. 회전율은 연속 20개 정산 일봉의 종가×거래량 평균과 공식 시가총액을 사용한다. 창에 빠진 세션이 있으면 결측이다. 컷오프 이후 일봉이 정정된 경우 첫 정정의 이전 값과 쓰기 시각으로 이미 정산된 봉만 복원한다.
+- 재무 스냅샷은 관측일이 세션일 이하이고 모든 가용 시각이 컷오프 미만인 행에서 최신본을 고른다. 새 FnGuide Finance·Invest 실적 입력은 페이지의 커밋 시각이 컷오프보다 이르고 값 행이 같은 트랜잭션의 결과인 경우만 사용한다. 커밋 시각이 확인되지 않으면 기존 원천으로 판정한다. Finance TTM은 연간값 + 당기 누적 − 전년 동기 누적으로 계산한다. 회계 기간을 대조하고 전망 및 충돌 값은 제외한다. 기말 자산·자본을 분모로 쓰는 TTM 비율의 두 기말일은 같아야 한다. 퀀터스 ROE는 관측된 TTM 지배순이익과 기말 지배자본을 우선 사용한다. Toss의 공급사 전용 재무 지표는 공개 커밋을 검증할 버전 이력이 없으면 평가하지 않는다. 원천의 공개·확정 버전 이력은 hk 8641에서 다룬다. 네이버 배당수익률 소수는 평가 경계에서 백분율로 바꾼다. 관측 가능한 분기 이력으로 계산할 수 없는 Toss 기간 지표는 `unavailable`이다.
+- 퀀터스 수급은 컷오프 전에 확인된 스크리너 모집단 안의 공통 최신 수급일을 최근 7일 범위에서 선택한다. 실제 종목별 수급 대금 대신 해당 수급 행의 종가로 주식수를 환산한 금액을 부분 지표로 표시한다. Toss 쌍끌이 증분은 요청 세션과 직전 거래 세션에 각각 관측된 순매수 값을 사용한다. 시장별 합계는 종목별 수급을 채우지 않는다.
+- 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 개별 시세는 컷오프 전에 알려진 기존 공식 일자 행을 사용한다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
 - 프리셋에 전역 `unavailable` 지표가 있으면 `not_computable`과 지표 목록을 기록한다. `partial`은 출처·기간 차이를 문구로 표시하며 관측값으로 평가한다. 종목의 관측값 하나라도 조건을 위반하면 해당 값과 조건을 남긴다. 위반 없이 필요한 값이 부족하면 `not_computable`이며 지표별 사유를 집계한다. 사유 건수에는 한 종목이 여러 번 포함될 수 있다.
 - `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
 - `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
 
-## 확정 일봉 기술 등급 (hk 8628)
+- `python -m scripts.kr_screener compare --preset toss_20 --toss FILE --date YYYY-MM-DD [--cutoff TIMESTAMP]`는 선택한 KR Toss 프리셋의 `total`과 중복 없는 `rows`가 일치하는 전체 집합을 비교한다. precision, recall, Jaccard와 양쪽 단독 종목을 반환하며 비교 불가 또는 분모가 없는 수치는 `null`이다. `--all`은 두 프리셋 계열을 실행한다. 운영 입력은 AT에 저장된 자료만 사용한다.
 
-- `technical-rating/v1`은 최대 400개의 연속 확정 거래일의 저장 OHLCV에서 MA 15개와 오실레이터 11개를 평가한다. 성분별 투표와 결측 사유를 보존한다. 그룹에 결측이 있으면 그룹 점수와 All을 비워 둔다. All은 두 그룹 점수의 평균이다. 산식, 기준 및 검증은 [기술 등급 검증](../research/8628-technical-rating.md)에 있다.
-- `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KRX 일봉 중 KST 세션일이 지난 뒤 적재된 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이다. 배치 기록은 별도 예약 없이 실행한다.
-- `research.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
-- `GET /trading/api/technical-rating?market=kr|us&date=YYYY-MM-DD[&symbol=CODE]`는 현재 정의 버전의 저장 보고서를 반환한다. 기존 `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token`을 DB 의존성보다 먼저 확인한다. KR 스크리너의 `technical_rating` 지표는 해당 세션의 KRX All 값이며, 입력과 계산이 모두 스크리너 컷오프보다 앞선 기록만 읽는다.
+### KR 업종 내 등급 (hk 8615)
+
+- `python -m scripts.kr_screener grades --date YYYY-MM-DD [--cutoff TIMESTAMP] [--commit]`은 동일한 시점 제한을 사용하며 기본은 읽기 전용 드라이런이다. `grade_*` 프리셋은 같은 트랜잭션에서 등급 점수를 계산하고 기존 공식 시가총액 근거를 요구한다.
+- 등급 정의 v1은 `kr_symbol_universe.sector_id → symbol_sectors`의 업종에서 각 지표를 중간순위 백분위로 변환한다. 관측 가능한 입력이 두 개 이상이면 평균을 구한 뒤 업종 안에서 재순위화한다. 각 입력과 각 등급의 비교 집단은 최소 5종목이다. 종합 점수는 다섯 등급이 모두 나온 종목의 평균을 같은 방식으로 순위화한다. 결측 입력과 산출 불가 사유를 남긴다.
+- 등급 정의 v1은 hk 8615 당시의 관측값을 우선하며, 등급에 한해 PIT FnGuide Finance 연간 실적을 PSR, 매출·영업이익·순이익 성장률, 매출총이익률·영업이익률, 부채·유동비율의 대체값으로 사용한다. 모멘텀은 연속 정산 KRX 종가 수익률과 252세션 일간 수익률의 평균/표본 표준편차를 사용한다. 비교 정의와 근거는 [퀀터스 등급 비교](../research/8615-kr-grades.md)에 있다.
+- `--commit`은 `research.kr_grade_runs`와 `research.kr_grade_rows`를 한 트랜잭션으로 발행한다. 실행에는 정의 버전·세션·컷오프와 소스별 가용 시각을, 종목별 행에는 업종·점수(십진 문자열)·문자·결측과 사유를 보존한다. UPDATE·DELETE·TRUNCATE와 발행 이후 자식 행 추가를 차단한다. 자식 행의 고유 순번은 선언 행 수 이하여야 하고 발행 트랜잭션에서 전체 행 수를 확인한다. `at_app`에 조건부 SELECT·INSERT, `at_factortrail_reader`에 조건부 SELECT를 두 표에만 부여한다.
+- `GET /trading/api/kr-screener/grades?date=YYYY-MM-DD`는 기존 스크리너 게이트와 인증을 적용한 뒤 세션의 최신 발행 스냅샷을 반환한다. 저장된 실행이 없으면 `run: null`이다.
+
+### KR 장중 잠정 거래량 신호 (hk 8601)
+
+- `python -m scripts.kr_signals --provisional [--as-of ISO8601_WITH_OFFSET] [--commit]`으로 실행한다. 기본은 dry-run이고 `--as-of`를 생략하면 현재 KST 분 경계를 관측 시각으로 쓴다. 수집 유예 1분을 둬 관측 시각보다 1분 전을 평가 경계로 삼는다. `planned_counts`는 계산 결과이며 커밋 출력에 실제 삽입 수와 기존 기록 수도 표시한다.
+- `research.kr_candles_1m`의 종료된 분봉 중 관측 시각까지 처음 수신한 행을 사용하고 승격·백필 배치는 제외한다. 거래소 일정에서 예상한 분봉 키가 모두 있어야 누적을 평가한다. 무거래는 저장된 0 거래량 봉으로만 인정한다. KRX 연속매매와 NTX 프리·중첩·포스트를 거래소별로 합산한다. 날짜별 개장 시간을 적용하며 KRX 종가 단일가 체결은 확정 일봉에서 처리한다. 같은 개장 시각의 직전 20개 거래일을 거래소별로 골라 동일 KST 시각까지 누적한 거래량의 평균을 분모로 쓴다. 개장 시각이 다른 날은 이전 거래일로 보충하고 제외 날짜와 사유를 `baseline_exclusions`에 남긴다. 선택한 날짜에서 분봉이 비면 해당 기준선은 미평가다. 원본은 거래소·KST 날짜·분봉 시각으로 고른다. 가격 판정은 같은 거래소·시각 범위의 장중 고가와 마지막 분봉 종가에 일봉 v1 임계값을 적용한다.
+- 분봉이 없거나 20개 세션 기준선을 만들 수 없으면 `not_evaluable`과 사유를 기록한다. `research.kr_signal_provisional`은 세션·평가 분 경계·종목·거래소·신호·정의 버전별 최초 평가만 추가한다. 각 행에 `basis=provisional`, 원본 분봉 시각과 최초 수신 시각을 포함한다. 분봉이 없는 행의 두 원본 시각은 null이다.
+- 기존 게이트 뒤의 `GET /trading/api/kr-signals?date=YYYY-MM-DD&basis=provisional`은 해당 날짜의 최신 분 평가를 페이지로 반환한다. `basis=confirmed`가 기본값이며 일봉 실행과 확정 이벤트를 조회한다.

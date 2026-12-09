@@ -1,0 +1,28 @@
+operation: latest_decision
+request:
+  path: /trading/api/retro/v1/latest_decision
+  query:
+    from: '2026-01-01'
+    to: '2026-01-31'
+    market: kr
+    symbol: '005930'
+status: 200
+response:
+  as_of: '2026-01-31T12:00:00Z'
+  data_as_of: '2026-01-05T02:00:00Z'
+  timezone: KST
+  total: 1
+  truncated: false
+  limit: 1
+  cursor: null
+  next_cursor: null
+  unknowns: []
+  data:
+  - symbol: '005930'
+    decided_at: '2026-01-05T02:00:00Z'
+    decision_kind: proposal
+    side: buy
+    strategy: example
+    stop_price: '60000'
+    reference_price: '65000'
+    reference_kind: limit

@@ -203,3 +203,244 @@ async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session)
     assert run["passed"] == 1
     assert [row["rank"] for row in run["rows"]] == [1]
     await db_session.rollback()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_grade_preset_uses_only_valuations_known_before_cutoff(
+    db_session, monkeypatch
+):
+    day = date(2090, 1, 5)
+    cutoff = datetime(2090, 1, 6, tzinfo=UTC)
+    before = cutoff - timedelta(hours=1)
+    monkeypatch.setattr(
+        "app.services.kr_screener.inputs.trading_sessions_in_range",
+        lambda market, start, end: [day],
+    )
+    sector = (
+        await db_session.execute(
+            text("""
+                INSERT INTO public.symbol_sectors
+                    (market, source, source_key, name_kr, created_at, updated_at)
+                VALUES ('kr', 'naver_upjong', 'fixture-8615', '등급 테스트', :before, :before)
+                RETURNING id
+            """),
+            {"before": before},
+        )
+    ).scalar_one()
+    for index in range(1, 6):
+        symbol = f"9988{index:02d}"
+        args = {
+            "symbol": symbol,
+            "sector": sector,
+            "before": before,
+            "older_day": day - timedelta(days=1),
+            "day": day,
+            "cutoff": cutoff,
+            "valuation": index,
+        }
+        await db_session.execute(
+            text("""
+                INSERT INTO public.kr_symbol_universe
+                    (symbol, name, exchange, security_type, nxt_eligible, is_active,
+                     sector_id, sector_updated_at, created_at, updated_at)
+                VALUES (:symbol, 'Grade PIT', 'KOSPI', 'STOCK', false, true,
+                        :sector, :before, :before, :before)
+            """),
+            args,
+        )
+        await db_session.execute(
+            text("""
+                INSERT INTO public.market_valuation_snapshots
+                    (symbol, market, source, snapshot_date, per, pbr, created_at, computed_at, updated_at)
+                VALUES (:symbol, 'kr', 'naver_finance', :older_day, :valuation, :valuation,
+                        :before, :before, :before),
+                       (:symbol, 'kr', 'naver_finance', :day, 6 - :valuation, 6 - :valuation,
+                        :cutoff, :cutoff, :cutoff)
+            """),
+            args,
+        )
+    result = await load_inputs(db_session, day, cutoff, (), grades=True)
+    rows = {row.symbol: row for row in result.grades}
+    assert rows["998801"].points["value_grade"] == 100
+    assert rows["998805"].points["value_grade"] == 0
+    assert rows["998801"].letters["value_grade"] == "A+"
+    assert rows["998801"].reasons["growth_grade"] == "missing_inputs"
+    assert result.basis["market_valuation_snapshots"] == before.isoformat()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
+    from pathlib import Path
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import DBAPIError
+
+    from app.services.kr_screener.grades import compute_grades
+    from app.services.kr_screener.inputs import SessionInputs
+    from app.services.kr_screener.store import persist_grades, read_grade_run
+
+    revisions = Path(__file__).resolve().parents[3] / "alembic/versions"
+
+    def install(connection):
+        connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS research")
+        with Operations.context(MigrationContext.configure(connection)):
+            for table, revision in (
+                ("kr_screener_runs", "20261209_hk8614_kr_screener.py"),
+                ("kr_grade_runs", "20261209_hk8615_kr_grades.py"),
+            ):
+                if connection.exec_driver_sql(
+                    f"SELECT to_regclass('research.{table}') IS NULL"
+                ).scalar_one():
+                    run_path(str(revisions / revision))["upgrade"]()
+
+    await (await db_session.connection()).run_sync(install)
+    day = date(2090, 5, 2)
+    cutoff = datetime(2090, 5, 3, tzinfo=UTC)
+    values = {"000001": {"sector": "작은 업종"}}
+    inputs = SessionInputs(
+        day, cutoff, values, {}, grades=tuple(compute_grades(values))
+    )
+    run_id = await persist_grades(db_session, inputs, computed_at=cutoff)
+    extra_row = text("""
+        INSERT INTO research.kr_grade_rows
+            (run_id, symbol, ordinal, points, letters, missing_inputs, reasons)
+        VALUES (:id, '000002', :ordinal, '{}', '{}', '{}', '{}')
+    """)
+    # Fire the parent's deferred completeness check while the run is complete.
+    await db_session.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+    for ordinal, message in ((2, "ordinal exceeds"), (1, "unique constraint")):
+        with pytest.raises(DBAPIError, match=message):
+            async with db_session.begin_nested():
+                await db_session.execute(extra_row, {"id": run_id, "ordinal": ordinal})
+    await db_session.commit()
+    with pytest.raises(DBAPIError, match="publication transaction"):
+        async with db_session.begin_nested():
+            await db_session.execute(extra_row, {"id": run_id, "ordinal": 2})
+    for statement, message in (
+        (
+            "UPDATE research.kr_grade_runs SET row_count = 2 WHERE id = :id",
+            "append-only",
+        ),
+        ("DELETE FROM research.kr_grade_rows WHERE run_id = :id", "append-only"),
+    ):
+        with pytest.raises(DBAPIError, match=message):
+            async with db_session.begin_nested():
+                await db_session.execute(text(statement), {"id": run_id})
+    run = await read_grade_run(db_session, day)
+    assert run is not None and run["id"] == run_id and run["row_count"] == 1
+    assert run["rows"][0]["reasons"]["value_grade"] == "small_sector"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_latest_flow_day_is_selected_from_eligible_symbols_only(db_session):
+    from app.services.kr_screener.inputs import _FLOW
+
+    day = date(2090, 1, 5)
+    previous = day - timedelta(days=1)
+    cutoff = datetime(2090, 1, 6, tzinfo=UTC)
+    known = cutoff - timedelta(hours=1)
+    for symbol, observed, shares in (("999991", previous, 10), ("999992", day, 50)):
+        await db_session.execute(
+            text("""
+                INSERT INTO public.investor_flow_snapshots
+                (market, symbol, snapshot_date, source, foreign_net, close,
+                 double_buy, double_sell, created_at, collected_at, updated_at)
+                VALUES ('kr', :symbol, :observed, 'naver_finance', :shares, 100,
+                        false, false, :known, :known, :known)
+            """),
+            {"symbol": symbol, "observed": observed, "shares": shares, "known": known},
+        )
+    rows = await db_session.execute(
+        _FLOW,
+        {
+            "symbols": ["999991"],
+            "day": day,
+            "previous_day": previous,
+            "flow_start": previous,
+            "cutoff": cutoff,
+        },
+    )
+    row = rows.mappings().one()
+    assert row["flow_day"] == row["snapshot_date"] == previous
+    assert row["symbol"] == "999991"
+    assert row["foreign_net"] == 10
+    await db_session.rollback()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
+    db_session,
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.services.fnguide_consensus.parser import ParsedPage, ValueRow
+    from app.services.fnguide_consensus.writer import FnguideSnapshotWriter
+    from app.services.kr_screener.inputs import _FNGUIDE
+
+    day = date(2090, 1, 6)
+    symbol = "998821"
+    async with AsyncSession(bind=db_session.bind) as reader:
+        tracks_commits = (
+            await reader.execute(
+                text("SELECT current_setting('track_commit_timestamp')")
+            )
+        ).scalar_one() == "on"
+
+        async def clock():
+            return (await reader.execute(text("SELECT clock_timestamp()"))).scalar_one()
+
+        async def read_visible(cutoff):
+            result = await reader.execute(
+                _FNGUIDE, {"day": day, "symbols": [symbol], "cutoff": cutoff}
+            )
+            return [row["value_text"] for row in result.mappings()]
+
+        async def write_page(observed, amount):
+            writer = FnguideSnapshotWriter(db_session)
+            await writer.write_page(
+                ParsedPage(
+                    symbol=symbol,
+                    page="Finance",
+                    observed_date=observed,
+                    fetched_at=await clock() - timedelta(minutes=1),
+                    source_url=f"https://wcomp.fnguide.com/CompanyInfo/Finance?cmp_cd={symbol}",
+                    page_title=None,
+                    company_name=None,
+                    status="parsed",
+                    reason=None,
+                    headers={},
+                    reports=[],
+                    raw_embedded={},
+                    raw_reason=None,
+                    values=[
+                        ValueRow(
+                            section="finIncome",
+                            item_name="영업이익",
+                            item_code="",
+                            item_qualifier="",
+                            column_key="VAL3",
+                            column_label="2089/12",
+                            value_text=amount,
+                            value_reason=None,
+                            unit=None,
+                            digit=None,
+                        )
+                    ],
+                )
+            )
+
+        await write_page(day - timedelta(days=1), "10")
+        await db_session.commit()
+        await write_page(day, "20")
+        before_commit = await clock()
+        expected = ["10"] if tracks_commits else []
+        assert await read_visible(before_commit) == expected
+        await db_session.commit()
+        assert await read_visible(before_commit) == expected
+        assert await read_visible(await clock()) == (["20"] if tracks_commits else [])

@@ -642,6 +642,7 @@ tests/test_partition_health_loader_wiring.py
 tests/test_portfolio_cash_kis_mock.py
 tests/test_portfolio_overview_service.py
 tests/test_preopen_market_news_briefing.py
+tests/test_request_trace.py
 tests/test_research_ingestion_service.py
 tests/test_research_reports_freshness.py
 tests/test_research_reports_ingest_bridge.py

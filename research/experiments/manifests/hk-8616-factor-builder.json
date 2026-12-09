@@ -1,0 +1,105 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-8616",
+  "version": 2,
+  "title": "퀀터스 월별 고PER 전략의 국내 시점 자료 재현",
+  "status": "draft",
+  "question": "시점이 확인되는 국내 PER 자료로 저장 전략의 순수익률, 낙폭, 회전율을 어디까지 비교할 수 있는가?",
+  "markets": [
+    "kr"
+  ],
+  "hashes": {
+    "backtest_results_sha256": "3aa3435d06dc76994f6aecf7d254f35ad559e31498685059b1eb95e0833379f7",
+    "saved_strategy_sha256": "fec8b7f5d8815bdebff484b861fb480bc2be17eacedbed9d049741180070e174",
+    "step2_text_sha256": "c588c0a5415a597c2909a93e7c41e71459d011b4f50350b672cba3e586ee1e2a",
+    "strategy_builder_spec_sha256": "21b94252131665e6487575813b2eb6d88f101013bc98d629e00ca515c8d0996c",
+    "strategy_factor_list_sha256": "eda4998263008401dc10964f68daec453cea5a67d540a7537d8b85b8c0c420fe"
+  },
+  "features": [
+    {
+      "name": "per",
+      "available_at": "Naver 관측일 및 greatest(created_at, computed_at, updated_at)이 신호 컷오프 이하. 가장 최근 관측을 사용하고 그 관측에 PER이 없으면 제외.",
+      "source": "market_valuation_snapshots"
+    },
+    {
+      "name": "membership",
+      "available_at": "보존된 STOCK 행의 마지막 변경 시각 이후에만 사용. 상장일 및 상폐일 적용.",
+      "source": "kr_symbol_universe"
+    },
+    {
+      "name": "krx_published_membership_proxy",
+      "available_at": "2026-11-26 공식 KOSPI/KOSDAQ 종목별 일별매매정보에서 2026-12-01 09:00 KST까지 수신한 양의 거래량 종목. 별도 종목 분류나 이후 마스터를 결합하지 않는다.",
+      "source": "krx_official_daily"
+    }
+  ],
+  "labels": [
+    {
+      "name": "net_nav_return",
+      "definition": "정규장 공식 종가 사이의 동일가중 리밸런싱 순 가격수익률",
+      "horizon_sessions": 1
+    }
+  ],
+  "calendar": {
+    "kr": "XKRX"
+  },
+  "splits": {
+    "scheme": "2026-10-01~2026-12-08 전체를 표본 내 재현에만 사용한다. 첫 PER 수신 월은 준비 기간으로 둔다. v1 공식 종가 및 마스터 범위 부족을 확인했다. v2에서 2026-12-01~2026-12-08 보조 구간을 추가한다. 둘 다 표본 내 기술통계이며 시험 구간은 없다.",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 1,
+    "gap_sessions": 5,
+    "folds": [],
+    "test": {
+      "kind": "prospective_seal",
+      "period": {
+        "pending": "시험 구간 미등록"
+      },
+      "exposure_audit": "표본 외 자료 개봉 없음. k=0.",
+      "seal_rule": "전향 시험은 별도 사전등록 전 개봉 금지."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "saved-per",
+      "description": "전체 업종 KOSPI/KOSDAQ STOCK, 양수 PER 내림차순, 동률 종목코드 오름차순, 상위 20개 동일가중. 기타 필터는 저장값이 확인되지 않아 적용하지 않는다. 월 첫 거래일 09:00 KST 신호, 같은 날 공식 종가 체결. 체결 종가 결측 시 순위에서 대체하지 않고 중단."
+    },
+    {
+      "id": "saved-per-december-coverage-fallback",
+      "description": "v1의 순위, 비용, 체결, 보유 정책을 그대로 사용한다. 유니버스는 11월 26일 KRX 관측으로 대체하고 12월 1일에 한 번만 구성한다. 기존 결과를 재분류하지 않는다."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "저장 전략 기준 편도 0bp. 현금 제외 절대 거래금액/NAV를 회전율로 보고.",
+    "fill_models": [
+      "공식 종가 전량 체결 가정. 배당 및 기업행사 조정 없음."
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 0,
+    "search": "없음. 저장 전략 한 개 고정."
+  },
+  "seeds": [
+    8616
+  ],
+  "metrics": {
+    "primary": "순 NAV 수익률",
+    "secondary": [
+      "CAGR",
+      "MDD",
+      "누적 회전율 및 회차별 회전율",
+      "의사결정일별 적격 종목 수"
+    ],
+    "family": [
+      "저장 전략 1건, 기술통계"
+    ],
+    "alpha": "0.05",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "2026-12-08 이후 사용 금지. 보유 또는 선정 종목의 종가가 결측이면 중단. 공통기간 퀀터스 결과가 없으면 비교 차이는 산출하지 않는다.",
+    "보조 구간의 필수 세션 종가나 선정 종목의 상장주식수가 빠지거나, 12월 1일~8일 동일 종목 상장주식수가 달라지면 보조 성과는 미측정으로 둔다."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

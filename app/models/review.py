@@ -19,18 +19,167 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.schema import conv
 from sqlalchemy.sql import func, text
 
 from app.models.base import Base
 from app.models.decision_vocabulary import DECISION_BUCKETS, sql_in_list
 from app.models.trading import InstrumentType
+
+
+class DecisionEvidenceRow(Base):
+    """Metadata for the migration-owned append-only decision table."""
+
+    __tablename__ = "decision_evidence"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="decision_evidence_pkey"),
+        UniqueConstraint("decision_id", name="decision_evidence_decision_id_key"),
+        Index(
+            "ix_decision_evidence_market_symbol_time",
+            "market",
+            "symbol",
+            "decided_at",
+            "id",
+        ),
+        CheckConstraint(
+            "decision_kind IN ('proposal','direct_order','declined')",
+            name=conv("decision_evidence_decision_kind_check"),
+        ),
+        CheckConstraint(
+            "market IN ('equity_kr','equity_us','crypto')",
+            name=conv("decision_evidence_market_check"),
+        ),
+        CheckConstraint(
+            "account_mode IN ('kis_live','toss_live','upbit')",
+            name=conv("decision_evidence_account_mode_check"),
+        ),
+        CheckConstraint(
+            "side IN ('buy','sell')", name=conv("decision_evidence_side_check")
+        ),
+        CheckConstraint(
+            "candidate_link_basis IN ('recorded','inference')",
+            name=conv("decision_evidence_candidate_link_basis_check"),
+        ),
+        CheckConstraint(
+            "currency IN ('KRW','USD')", name=conv("decision_evidence_currency_check")
+        ),
+        CheckConstraint(
+            "stop_basis IN ('support','pct_floor','volatility')",
+            name=conv("decision_evidence_stop_basis_check"),
+        ),
+        CheckConstraint(
+            "stop_source IN ('exit_plan','order_argument')",
+            name=conv("decision_evidence_stop_source_check"),
+        ),
+        CheckConstraint(
+            "horizon_sessions > 0",
+            name=conv("decision_evidence_horizon_sessions_check"),
+        ),
+        CheckConstraint(
+            "evidence_hash ~ '^[0-9a-f]{64}$'",
+            name=conv("decision_evidence_evidence_hash_check"),
+        ),
+        CheckConstraint(
+            "candidate_call_id IS NULL OR candidate_symbol IS NOT NULL",
+            name=conv("decision_evidence_check"),
+        ),
+        CheckConstraint(
+            "candidate_call_id IS NULL OR candidate_link_basis IS NOT NULL",
+            name=conv("decision_evidence_check1"),
+        ),
+        CheckConstraint(
+            "stop_price IS NULL OR stop_source IS NOT NULL",
+            name=conv("decision_evidence_check2"),
+        ),
+        {"schema": "review"},
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    decision_id: Mapped[uuid.UUID] = mapped_column(PG_UUID)
+    decision_kind: Mapped[str] = mapped_column(Text)
+    decided_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now()
+    )
+    decided_by: Mapped[str] = mapped_column(Text)
+    market: Mapped[str] = mapped_column(Text)
+    account_mode: Mapped[str | None] = mapped_column(Text)
+    symbol: Mapped[str] = mapped_column(Text)
+    side: Mapped[str | None] = mapped_column(Text)
+    strategy: Mapped[str | None] = mapped_column(Text)
+    sleeve_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey(
+            "review.strategy_sleeves.id",
+            name="decision_evidence_sleeve_id_fkey",
+            ondelete="RESTRICT",
+        ),
+    )
+    candidate_call_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID)
+    candidate_symbol: Mapped[str | None] = mapped_column(Text)
+    candidate_link_basis: Mapped[str | None] = mapped_column(Text)
+    currency: Mapped[str | None] = mapped_column(Text)
+    stop_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 12))
+    stop_basis: Mapped[str | None] = mapped_column(Text)
+    stop_source: Mapped[str | None] = mapped_column(Text)
+    target_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 12))
+    horizon_sessions: Mapped[int | None] = mapped_column(Integer)
+    forecast_ids: Mapped[list[uuid.UUID] | None] = mapped_column(ARRAY(PG_UUID))
+    report_item_uuid: Mapped[uuid.UUID | None] = mapped_column(PG_UUID)
+    policy_version: Mapped[str | None] = mapped_column(Text)
+    policy_content_hash: Mapped[str | None] = mapped_column(Text)
+    evidence_hash: Mapped[str] = mapped_column(Text)
+
+
+class DecisionReferencePriceRow(Base):
+    """Metadata for migration-owned decision reference prices."""
+
+    __tablename__ = "decision_reference_prices"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="decision_reference_prices_pkey"),
+        Index("ix_decision_reference_prices_decision_id_id", "decision_id", "id"),
+        Index(
+            "uq_decision_reference_prices",
+            "decision_id",
+            text("COALESCE(rung_index, -1)"),
+            "kind",
+            unique=True,
+        ),
+        CheckConstraint(
+            "rung_index >= 0", name=conv("decision_reference_prices_rung_index_check")
+        ),
+        CheckConstraint(
+            "kind IN ('limit','approval_price','quote_at_decision','candidate_price')",
+            name=conv("decision_reference_prices_kind_check"),
+        ),
+        CheckConstraint(
+            "price > 0", name=conv("decision_reference_prices_price_check")
+        ),
+        {"schema": "review"},
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    decision_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID,
+        ForeignKey(
+            "review.decision_evidence.decision_id",
+            name="decision_reference_prices_decision_id_fkey",
+        ),
+    )
+    rung_index: Mapped[int | None] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(Text)
+    price: Mapped[Decimal] = mapped_column(Numeric(38, 12))
+    asof: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    recorded_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now()
+    )
 
 
 # ---------------------------------------------------------------------------

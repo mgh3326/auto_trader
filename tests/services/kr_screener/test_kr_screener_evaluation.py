@@ -10,9 +10,9 @@ from app.services.kr_screener.inputs import session_cutoff
 
 
 def test_catalog_and_evaluation():
-    assert len(METRICS) == 119
-    assert METRICS["technical_rating"].status == "available"
-    assert len(PRESETS) == 18
+    assert len(METRICS) == 134
+    assert sum(p.family == "quantus" for p in PRESETS.values()) == 18
+    assert sum(p.family == "toss_v1" for p in PRESETS.values()) == 11
     preset = PRESETS["low_per_high_roe"]
     rows = {
         "000001": {
@@ -38,9 +38,9 @@ def test_catalog_and_evaluation():
     assert result.summary()["undeterminable_symbols"] == 1
     assert set(result.summary()["caveats"]) == {"per", "roe"}
 
-    unavailable = evaluate(PRESETS["grade_quality_value"], rows)
+    unavailable = evaluate(PRESETS["toss_4"], rows)
     assert unavailable.status == "not_computable"
-    assert unavailable.missing_metrics == ("value_grade", "quality_grade")
+    assert unavailable.missing_metrics == ("revenue_cagr_3y_ttm", "income_cagr_3y_ttm")
     assert unavailable.undeterminable == {"unavailable_metric": 4}
     assert compare_top10(unavailable, ("000001",))["overlap_at_10"] is None
 

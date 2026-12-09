@@ -2,6 +2,31 @@
   "schema_version": 1,
   "hypotheses": [
     {
+      "id": "HK-8590-upbit-support-ladder",
+      "title": "Upbit dip support-ladder: resting ladder vs recovery tranches vs cash vs small first + recovery rest",
+      "tracker": "hk-8590",
+      "markets": [
+        "crypto"
+      ],
+      "status": "retired",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8590-upbit-support-ladder.json",
+      "manifest_sha256": "dfdf038110756636f5c082265db07d099750a7a95241f90e99828443687b3df5",
+      "previous_manifest_sha256": [
+        "f06d67b438843573bbf742f517926e64bb2bf8fc132efec308abd83fc34c0e5e"
+      ],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-09",
+          "manifest_sha256": "f06d67b438843573bbf742f517926e64bb2bf8fc132efec308abd83fc34c0e5e",
+          "report": "research/experiments/reports/hk-8590-upbit-support-ladder.md",
+          "report_sha256": "101e42c3efb3094bc3a459272a14eca52df70aaefaa49fa4c421c49856330083"
+        }
+      ]
+    },
+    {
       "id": "ROB-1411",
       "title": "Buy-drought same-candidate comparison (crypto V4, US V4, KR entry) - pre-registration draft",
       "tracker": "ROB-1411",
@@ -501,6 +526,40 @@
         "3f08415401ee96206fa30a877962b08bc6bd3303868789193eb16046121512d4",
         "de750d8d3fe24c5642a8ed57abe667bf31d00060006e1e50eb669d6602397bb1"
       ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
+      "id": "HK-8616",
+      "title": "퀀터스 월별 고PER 전략의 국내 시점 자료 재현",
+      "tracker": "HK-8616",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8616-factor-builder.json",
+      "manifest_sha256": "d31ffe530165424ca81433b7fc1811b506e9e7cec4bf7867ad82b499c9f870bb",
+      "previous_manifest_sha256": [
+        "1fbd05f751593e0f9f443e8b8142eaf5260e854e480f1bd6bef2aba8f96f28ac"
+      ],
+      "k": 0,
+      "test_looks": []
+    },
+    {
+      "id": "hk-8634-strategy-replica",
+      "title": "퀀터스 공개 일간 교차·월간 자산배분 수익률 재현",
+      "tracker": "hk-8634",
+      "markets": [
+        "crypto",
+        "kr",
+        "us"
+      ],
+      "status": "draft",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8634-strategy-replica.json",
+      "manifest_sha256": "289c1f7a3294089c7e3271b669785343db7b3ccaa8636e71985d5b5c8b7573ec",
+      "previous_manifest_sha256": [],
       "k": 0,
       "test_looks": []
     }
