@@ -487,27 +487,22 @@
       ]
     },
     {
-      "id": "HK-8590-upbit-support-ladder",
-      "title": "Upbit dip support-ladder: resting ladder vs recovery tranches vs cash vs small first + recovery rest",
-      "tracker": "hk-8590",
+      "id": "HK-8612",
+      "title": "퀀터스 국내주식 공개 신호 사건연구",
+      "tracker": "hk-8612",
       "markets": [
-        "crypto"
+        "kr"
       ],
-      "status": "sealed",
+      "status": "draft",
       "registered_at": "2026-12-09",
-      "manifest": "research/experiments/manifests/hk-8590-upbit-support-ladder.json",
-      "manifest_sha256": "f06d67b438843573bbf742f517926e64bb2bf8fc132efec308abd83fc34c0e5e",
-      "previous_manifest_sha256": [],
-      "k": 1,
-      "test_looks": [
-        {
-          "seq": 1,
-          "at": "2026-12-09",
-          "manifest_sha256": "f06d67b438843573bbf742f517926e64bb2bf8fc132efec308abd83fc34c0e5e",
-          "report": "research/experiments/reports/hk-8590-upbit-support-ladder.md",
-          "report_sha256": "101e42c3efb3094bc3a459272a14eca52df70aaefaa49fa4c421c49856330083"
-        }
-      ]
+      "manifest": "research/experiments/manifests/hk-8612-quantus-kr-signals.json",
+      "manifest_sha256": "52b82807135c1546657f30cdb1b4b2976b320b7c50bb86060c244d308c7350bf",
+      "previous_manifest_sha256": [
+        "3f08415401ee96206fa30a877962b08bc6bd3303868789193eb16046121512d4",
+        "de750d8d3fe24c5642a8ed57abe667bf31d00060006e1e50eb669d6602397bb1"
+      ],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }

@@ -1,0 +1,205 @@
+"""CI-only PostgreSQL verification of the screener's as-of input selection."""
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import text
+
+from app.services.kr_screener.catalog import PRESETS
+from app.services.kr_screener.evaluation import evaluate
+from app.services.kr_screener.inputs import _BARS, load_inputs
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_late_arrivals_and_revisions_are_excluded_before_selecting_latest(
+    db_session,
+):
+    day = date(2090, 1, 5)
+    cutoff = datetime(2090, 1, 6, tzinfo=UTC)
+    before = cutoff - timedelta(hours=1)
+    after = cutoff + timedelta(hours=1)
+    for symbol, known in (("999991", before), ("999992", after)):
+        await db_session.execute(
+            text("""
+            INSERT INTO public.kr_symbol_universe
+                (symbol, name, exchange, security_type, nxt_eligible, is_active, created_at, updated_at)
+            VALUES (:symbol, 'PIT test', 'KOSPI', 'STOCK', false, true, :known, :known)
+        """),
+            {"symbol": symbol, "known": known},
+        )
+    for observed, updated, per in (
+        (day - timedelta(days=1), before, 5),
+        (day, cutoff, 30),
+        (day + timedelta(days=1), before, 60),
+    ):
+        await db_session.execute(
+            text("""
+            INSERT INTO public.market_valuation_snapshots
+                (symbol, market, source, snapshot_date, per, roe, created_at, computed_at, updated_at)
+            VALUES ('999991', 'kr', 'naver_finance', :day, :per, 20, :known, :known, :updated)
+        """),
+            {"day": observed, "per": per, "known": before, "updated": updated},
+        )
+    await db_session.execute(
+        text("""
+        INSERT INTO public.krx_official_daily
+            (symbol, session_date, market, market_cap, source, first_received_at)
+        VALUES ('999991', :day, 'kospi', 1000000, 'krx_open_api', :known)
+    """),
+        {"day": day, "known": before},
+    )
+    preset = PRESETS["low_per_high_roe"]
+    completion = text("""
+        INSERT INTO public.krx_official_daily_market_completions
+            (session_date, market, first_received_at, row_count, rejected_count)
+        VALUES (:day, :market, :known, 1, 0)
+    """)
+    await db_session.execute(
+        completion, {"day": day, "market": "kospi", "known": before}
+    )
+    await db_session.execute(
+        completion, {"day": day, "market": "kosdaq", "known": cutoff}
+    )
+    incomplete = await load_inputs(db_session, day, cutoff, (preset,))
+    assert incomplete.unavailable_reason == "official_market_cap_unavailable"
+    await db_session.execute(
+        completion, {"day": day, "market": "kosdaq", "known": before}
+    )
+    result = await load_inputs(db_session, day, cutoff, (preset,))
+    assert "999992" not in result.universe
+    assert result.universe["999991"]["per"] == Decimal("5")
+    assert result.basis["market_valuation_snapshots"] == before.isoformat()
+    assert evaluate(preset, result.universe).decisions["999991"].status == "passed"
+    await db_session.execute(
+        text("""
+        UPDATE public.kr_symbol_universe
+        SET toss_master_updated_at = :after, updated_at = :after
+        WHERE symbol = '999991'
+        """),
+        {"after": after},
+    )
+    refreshed = await load_inputs(db_session, day, cutoff, (preset,))
+    assert refreshed.unavailable_reason == "universe_coverage_unavailable"
+    assert not refreshed.universe
+    await db_session.rollback()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_candle_uses_the_first_revision_at_or_after_exclusive_cutoff(db_session):
+    moment = datetime(2090, 1, 5, tzinfo=UTC)
+    received = moment + timedelta(days=1)
+    cutoff = received + timedelta(hours=2)
+    later = cutoff + timedelta(hours=1)
+    await db_session.execute(
+        text("""
+        INSERT INTO public.kr_candles_1d
+            (time, symbol, venue, open, high, low, close, volume, value, source, ingested_at, first_received_at)
+        VALUES (:moment, '999994', 'KRX', 125, 125, 125, 125, 25, 3125, 'kis', :later, :received)
+    """),
+        {"moment": moment, "later": later, "received": received},
+    )
+    for observed, old_at, old, new in (
+        (cutoff, received, 100, 110),
+        (later, cutoff, 110, 125),
+    ):
+        await db_session.execute(
+            text("""
+            INSERT INTO public.kr_candles_1d_revisions (
+                time, symbol, venue, prev_open, prev_high, prev_low, prev_close, prev_volume,
+                prev_value, prev_source, prev_ingested_at, new_open, new_high, new_low, new_close,
+                new_volume, new_value, new_source, observed_at, batch_id, kind
+            ) VALUES (
+                :moment, '999994', 'KRX', :old, :old, :old, :old, 20, 2000, 'kis', :old_at,
+                :new, :new, :new, :new, 25, 3125, 'kis', :observed, 'hk8614-test', 'change'
+            )
+        """),
+            {
+                "moment": moment,
+                "old": old,
+                "new": new,
+                "old_at": old_at,
+                "observed": observed,
+            },
+        )
+    result = await db_session.execute(
+        _BARS,
+        {
+            "symbols": ["999994"],
+            "bar_start": moment,
+            "bar_end": moment + timedelta(days=1),
+            "cutoff": cutoff,
+        },
+    )
+    row = result.mappings().one()
+    assert (row["close"], row["volume"], row["known_at"]) == (
+        Decimal(100),
+        Decimal(20),
+        received,
+    )
+    await db_session.rollback()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session):
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import DBAPIError
+
+    from app.services.kr_screener.inputs import SessionInputs
+    from app.services.kr_screener.store import persist, read_runs
+
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "alembic/versions/20261209_hk8614_kr_screener.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk8614_db_migration", path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    def install(connection):
+        connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS research")
+        if not connection.exec_driver_sql(
+            "SELECT to_regclass('research.kr_screener_runs') IS NOT NULL"
+        ).scalar_one():
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+
+    await (await db_session.connection()).run_sync(install)
+    preset = PRESETS["low_per_high_roe"]
+    day = date(2090, 1, 6)
+    cutoff = datetime(2090, 1, 7, tzinfo=UTC)
+    values = {
+        "000001": {"per": Decimal(5), "roe": Decimal(20), "market_cap": Decimal(100)}
+    }
+    run_id = await persist(
+        db_session,
+        SessionInputs(day, cutoff, values, {}),
+        evaluate(preset, values),
+        computed_at=cutoff,
+    )
+    await db_session.commit()
+    with pytest.raises(DBAPIError, match="publication transaction"):
+        async with db_session.begin_nested():
+            await db_session.execute(
+                text("""
+                INSERT INTO research.kr_screener_rows (run_id, symbol, rank, metric_values)
+                VALUES (:id, '000003', 2, '{}')
+            """),
+                {"id": run_id},
+            )
+    run = next(
+        row
+        for row in await read_runs(db_session, preset.id, day)
+        if row["id"] == run_id
+    )
+    assert run["passed"] == 1
+    assert [row["rank"] for row in run["rows"]] == [1]
+    await db_session.rollback()

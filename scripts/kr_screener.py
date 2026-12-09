@@ -1,0 +1,159 @@
+"""Run or compare KR screener presets using stored AT data."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import re
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from sqlalchemy import text
+
+from app.services.kr_screener.catalog import PRESETS
+from app.services.kr_screener.evaluation import compare_top10, evaluate
+from app.services.kr_screener.inputs import load_inputs, session_cutoff
+from app.services.kr_screener.store import persist
+
+_TICKER = re.compile(r"A?([0-9][0-9A-Z]{5})")
+
+
+def read_quantus_top10(
+    path: Path, preset: str, override_date: date | None
+) -> tuple[date, tuple[str, ...]]:
+    capture = json.loads(path.read_text(encoding="utf-8"))
+
+    if not isinstance(capture, dict) or capture.get("country") != "KR":
+        raise ValueError("comparison capture must be a KR screener response")
+    if capture.get("page") != 1:
+        raise ValueError("comparison capture must be the first result page")
+    captured_preset = capture.get("_preset")
+    if captured_preset is not None and (
+        not isinstance(captured_preset, dict) or captured_preset.get("id") != preset
+    ):
+        raise ValueError("comparison capture names another preset")
+
+    raw_day = capture.get("session_date")
+    day = date.fromisoformat(raw_day) if isinstance(raw_day, str) else None
+    if override_date is not None and day is not None and override_date != day:
+        raise ValueError("--date does not match the comparison session")
+    day = day or override_date
+    if day is None:
+        raise ValueError("comparison capture has no session date; supply --date")
+    rows = capture.get("stocks")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("comparison capture must contain ordered stocks")
+
+    symbols = []
+    for row in rows[:10]:
+        symbol = row.get("ticker") if isinstance(row, dict) else None
+        match = _TICKER.fullmatch(symbol) if isinstance(symbol, str) else None
+        row_country = row.get("country") if isinstance(row, dict) else None
+        if match is None or row_country not in (None, "KR", "Korea"):
+            raise ValueError("comparison row is missing a valid KR ticker")
+        symbols.append(match[1])
+    if len(set(symbols)) != len(symbols):
+        raise ValueError("comparison rows contain duplicate tickers")
+    return day, tuple(symbols)
+
+
+def _parse(
+    argv: list[str] | None,
+) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    run = commands.add_parser("run", help="evaluate KR presets")
+    selection = run.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--preset", choices=PRESETS)
+    selection.add_argument("--all", action="store_true")
+    run.add_argument("--date", required=True, type=date.fromisoformat)
+    run.add_argument("--commit", action="store_true")
+
+    compare = commands.add_parser("compare", help="compare with a captured KR top ten")
+    compare.add_argument("--preset", choices=PRESETS, required=True)
+    compare.add_argument("--quantus", type=Path, required=True)
+    compare.add_argument("--date", type=date.fromisoformat)
+    for command in (run, compare):
+        command.add_argument("--cutoff", type=datetime.fromisoformat)
+    return parser, parser.parse_args(argv)
+
+
+async def _run(
+    args: argparse.Namespace,
+    day: date,
+    cutoff: datetime,
+    top10: tuple[str, ...] | None,
+) -> dict:
+    from app.core.db import AsyncSessionLocal
+
+    write = args.command == "run" and args.commit
+    presets = (PRESETS[args.preset],) if args.preset else tuple(PRESETS.values())
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            text(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+                + ("" if write else " READ ONLY")
+            )
+        )
+        inputs = await load_inputs(db, day, cutoff, presets)
+        computed_at = datetime.now(UTC)
+        publish = write and inputs.unavailable_reason is None
+        runs = []
+        for preset in presets:
+            evaluation = evaluate(
+                preset, inputs.universe, unavailable_reason=inputs.unavailable_reason
+            )
+            run = evaluation.summary()
+            if publish:
+                run["run_id"] = await persist(
+                    db, inputs, evaluation, computed_at=computed_at
+                )
+            if top10 is not None:
+                run["comparison"] = compare_top10(evaluation, top10)
+            else:
+                run["top10"] = [
+                    {
+                        "symbol": row.symbol,
+                        "rank": row.rank,
+                        "metric_values": row.values,
+                    }
+                    for row in evaluation.ranked[:10]
+                ]
+            runs.append(run)
+        if publish:
+            await db.commit()
+
+    return {
+        "mode": ("committed" if publish else "refused")
+        if write
+        else args.command
+        if top10 is not None
+        else "dry_run",
+        "session_date": day,
+        "cutoff": cutoff,
+        "computed_at": computed_at,
+        "input_basis": inputs.basis,
+        "runs": runs,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser, args = _parse(argv)
+    try:
+        day, top10 = (
+            read_quantus_top10(args.quantus, args.preset, args.date)
+            if args.command == "compare"
+            else (args.date, None)
+        )
+        cutoff = session_cutoff(day, datetime.now(UTC), args.cutoff)
+        result = asyncio.run(_run(args, day, cutoff, top10))
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    return 2 if result["mode"] == "refused" else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
