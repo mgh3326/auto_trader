@@ -1,0 +1,173 @@
+"""The only writer of the KR signal tables (hk 8600).
+
+``research.kr_signal_definitions``, ``research.kr_signal_runs`` and
+``research.kr_signal_events`` are insert-only: UPDATE, DELETE and TRUNCATE are
+refused by triggers for every role. Definitions and events are written with
+``ON CONFLICT DO NOTHING`` on their natural keys, so a re-run never rewrites a
+first capture. A definition whose stored content hash differs from the code's
+is refused (``DefinitionDrift``): changing a definition means a new version.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services.kr_signals.definitions import Definition
+from app.services.kr_signals.rules import Event
+
+_INSERT_DEFINITION = text(
+    """
+    INSERT INTO research.kr_signal_definitions
+        (name, version, params, params_sha256, basis, inference)
+    VALUES
+        (:name, :version, CAST(:params AS jsonb), :params_sha256, :basis,
+         CAST(:inference AS jsonb))
+    ON CONFLICT (name, version) DO NOTHING
+    """
+)
+
+_LOAD_DEFINITION = text(
+    """
+    SELECT params_sha256 FROM research.kr_signal_definitions
+    WHERE name = :name AND version = :version
+    """
+)
+
+_INSERT_RUN = text(
+    """
+    INSERT INTO research.kr_signal_runs (
+        session_date, computed_at, input_basis_at, last_good_receipt_at,
+        definition_versions, backfilled, universe_basis, counts, undeterminable
+    ) VALUES (
+        :session_date, clock_timestamp(), :input_basis_at, :last_good_receipt_at,
+        CAST(:definition_versions AS jsonb), :backfilled, :universe_basis,
+        CAST(:counts AS jsonb), CAST(:undeterminable AS jsonb)
+    )
+    RETURNING id, computed_at
+    """
+)
+
+_INSERT_EVENT = text(
+    """
+    INSERT INTO research.kr_signal_events (
+        run_id, session_date, symbol, signal, stage, definition_version,
+        signal_values, first_captured_at
+    ) VALUES (
+        :run_id, :session_date, :symbol, :signal, :stage, :definition_version,
+        CAST(:signal_values AS jsonb), :first_captured_at
+    )
+    ON CONFLICT (session_date, signal, definition_version, symbol, stage)
+    DO NOTHING
+    """
+)
+
+
+class DefinitionDrift(RuntimeError):
+    """The code's definition differs from the stored one of the same version."""
+
+
+@dataclass(frozen=True)
+class RunWritten:
+    run_id: int
+    computed_at: datetime
+    events_inserted: int
+
+
+def _dumps(value: object) -> str:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+async def ensure_definitions(
+    session: AsyncSession, definitions: Mapping[str, Definition]
+) -> None:
+    """Insert missing definitions and refuse any whose stored content differs."""
+    for definition in definitions.values():
+        await session.execute(
+            _INSERT_DEFINITION,
+            {
+                "name": definition.name,
+                "version": definition.version,
+                "params": _dumps(definition.params),
+                "params_sha256": definition.params_sha256,
+                "basis": definition.basis,
+                "inference": _dumps(definition.inference),
+            },
+        )
+        stored = (
+            await session.execute(
+                _LOAD_DEFINITION,
+                {"name": definition.name, "version": definition.version},
+            )
+        ).scalar_one()
+        if stored != definition.params_sha256:
+            raise DefinitionDrift(
+                f"{definition.name} {definition.version}: stored hash {stored} "
+                f"differs from the code's {definition.params_sha256}; "
+                "a definition change needs a new version"
+            )
+
+
+async def insert_run(
+    session: AsyncSession,
+    *,
+    session_date: date,
+    input_basis_at: datetime | None,
+    last_good_receipt_at: datetime | None,
+    definition_versions: Mapping[str, str],
+    backfilled: bool,
+    universe_basis: str,
+    counts: Mapping[str, Any],
+    undeterminable: Mapping[str, Any],
+) -> tuple[int, datetime]:
+    row = (
+        await session.execute(
+            _INSERT_RUN,
+            {
+                "session_date": session_date,
+                "input_basis_at": input_basis_at,
+                "last_good_receipt_at": last_good_receipt_at,
+                "definition_versions": _dumps(dict(definition_versions)),
+                "backfilled": backfilled,
+                "universe_basis": universe_basis,
+                "counts": _dumps(counts),
+                "undeterminable": _dumps(undeterminable),
+            },
+        )
+    ).one()
+    return int(row.id), row.computed_at
+
+
+async def insert_events(
+    session: AsyncSession,
+    *,
+    run_id: int,
+    session_date: date,
+    first_captured_at: datetime,
+    definition_versions: Mapping[str, str],
+    events: Sequence[Event],
+) -> int:
+    """Insert events not already captured. Returns the number actually inserted."""
+    inserted = 0
+    for event in events:
+        result = await session.execute(
+            _INSERT_EVENT,
+            {
+                "run_id": run_id,
+                "session_date": session_date,
+                "symbol": event.symbol,
+                "signal": event.signal,
+                "stage": event.stage,
+                "definition_version": definition_versions[event.signal],
+                "signal_values": _dumps(event.values),
+                "first_captured_at": first_captured_at,
+            },
+        )
+        inserted += int(result.rowcount or 0)
+    return inserted

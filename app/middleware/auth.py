@@ -415,6 +415,8 @@ class AuthMiddleware:
         is_scoring_detail = is_scoring_run or scoring_path in (
             f"{scoring_base}/plan-outcomes",
             "/trading/api/kr-swing/signals",
+            # hk 8600: the KR confirmed-signal read shares the same gate.
+            "/trading/api/kr-signals",
         )
         if scoring_path == scoring_base or is_scoring_detail:
             if not settings.candidate_scoring_enabled or request.method != "GET":
