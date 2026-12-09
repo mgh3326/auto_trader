@@ -380,3 +380,22 @@ def test_an_ancestor_swapped_after_its_descriptor_is_held_cannot_redirect_the_re
     assert swapped
     # the held directory descriptor still names the approved folder: 11-17 content, not 12-05
     assert len(events) == 1 and format_ns(events[0].at).startswith("2026-11-17")
+
+
+def test_a_market_path_outside_the_requested_day_is_refused_before_recording_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, day, _ = _ancestor_tree(tmp_path)
+    other_day = day.with_name("2026-11-18")
+    other_day.mkdir()
+    (other_day / "KRW-BTC.jsonl.gz").write_bytes(
+        (day / "KRW-BTC.jsonl.gz").read_bytes()
+    )
+    spy = OpenSpy(monkeypatch)
+    with pytest.raises(sealed.SealedWindowError, match="requested day"):
+        list(
+            sealed.guarded_iter_market(
+                root, str(other_day / "KRW-BTC"), [date(2026, 11, 17)], []
+            )
+        )
+    assert spy.recording_kinds() == []

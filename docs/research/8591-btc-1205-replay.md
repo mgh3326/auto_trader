@@ -16,7 +16,7 @@
 | 쓴 것 | 내용 |
 |---|---|
 | 공개 REST 봉 | Upbit `KRW-BTC` 1분봉 2160개·15분봉 144개(2026-12-05 12:00 ~ 12-07 00:00 KST), Binance `BTCUSDT` 1분봉 2160개(교차 확인용). 인증 없는 GET만, 경로 허용 목록(`fetch.py::ENDPOINTS`). 조회 2026-12-09T05:05:23Z. sha256 앞 16자: Upbit 1m `99dc97fd21b7e237`, 15m `d93884ec301bd008`, Binance `1eac3818e015fd33` |
-| AT 저장 행 | pi DB 읽기 전용(`BEGIN READ ONLY`, SELECT 한 문장씩, `stored.py`의 쿼리 목록): 레벨 플랜 47행(12-03~12-07 저장분), 점수 회차 24개, 호가 스냅샷(hk 7356) 288개, 보유 관측 26개, 공지 0, 주문 원장 1·제안 1, 1분봉 2,160개. 파일 sha256 앞 16자 `e1b5a67e1c8e650f`(제안 쿼리는 rung 자체의 `created_at`·`updated_at` 도 내보낸다) |
+| AT 저장 행 | pi DB 읽기 전용(`BEGIN READ ONLY`, SELECT 한 문장씩, `stored.py`의 쿼리 목록): 레벨 플랜 47행(12-03~12-07 저장분), 점수 회차 24개, 호가 스냅샷(hk 7356) 288개, 보유 관측 26개, 공지 0, 주문 원장 1·제안 1, 1분봉 2,160개. §2.3에 사용한 재내보내기 파일의 SHA-256 앞 16자는 `e1b5a67e1c8e650f`이다. 이 파일에는 rung 자체의 `created_at`·`updated_at`이 있다. 이전 내보내기(`063e6a81d0ea4ffd`)에는 rung 시각이 없어 현재 렌더러에서 rung 상태가 `UNKNOWN`이다. |
 | 비봉인 녹화 | pi `/var/lib/fillwire-rec/recordings/upbit/<UTC 날짜>/KRW-BTC.jsonl.gz`, **2026-11-16..11-24만** 사본(아래 표). hk 6024 탐색 창 11-17..11-23과 그 앞뒤 상태용 하루씩이다 |
 | 비봉인 1분봉 | 같은 공개 REST, 2026-11-17 00:00 KST ~ 11-26 09:00 KST 13,500개(체결 후 수익·낙폭 계산) |
 
@@ -225,6 +225,7 @@
 - 12-05의 호가 단계별 수량·공개 체결·체결 여부: 봉인 창이라 열지 않았다(UNKNOWN). 2026-12-15 01:00Z 이후 hk 6024의 시험 열람 절차가 열리면 그쪽 산출물로만 채울 수 있다.
 - 공개 REST 1분봉에는 체결이 없는 분의 봉이 없다. 이 구간은 2,160분 모두 있었다(결손 0).
 - AT 저장 호가 스냅샷은 hk 7356이 MCP 호출 때 남긴 것이라 시각이 불규칙하다(12-05~12-06 288개, 약 10분 간격).
+- §2.3 주문 열은 내보내기에 남아 있는 최신 행만 사용한다. 원장 상태와 체결 수량, 제안 상태, rung 상태는 각 행의 갱신 시각을 기준 시점과 대조한다. 갱신 시각이 없거나 기준 시점 이후이면 해당 상태는 `UNKNOWN`으로 표시한다. 이전 행 버전이 없어 과거 상태를 복원할 수 없다. 원장은 대사 시각도 기준 시점까지인지 확인한다.
 - 점수 회차의 `data_readiness` 등은 읽기만 했다. 점수 규칙·레벨 플랜 규칙·정책은 건드리지 않았다.
 
 ## 8. 재현
@@ -233,13 +234,17 @@
 # 1. 공개 봉 (인증 없음) — research/btc_1205_replay/fetch.py
 # 2. AT 저장 행(읽기 전용 SQL) — research/btc_1205_replay/stored.py::QUERIES (pi 에서 BEGIN READ ONLY)
 # 3. 표·옵션·재생
+# fills와 options가 읽는 KRW-BTC.upbit_1m.unsealed.json 생성
+uv run python -m research.btc_1205_replay.cli fetch-unsealed-bars --out "$OUT"
 uv run python -m research.btc_1205_replay.cli table   --out "$OUT"
 uv run python -m research.btc_1205_replay.cli fills   --out "$OUT" --rec-root "$OUT/recordings" --life-s 3600  --step-s 900
 uv run python -m research.btc_1205_replay.cli fills   --out "$OUT" --rec-root "$OUT/recordings" --life-s 21600 --step-s 3600
-uv run python -m research.btc_1205_replay.cli options --out "$OUT" --rec-root "$OUT/recordings"   # KRW-BTC.upbit_1m.unsealed.json(fetch-unsealed-bars)도 $OUT 에 필요; 전환율은 이 명령이 가드 재생으로 직접 측정(약 10분)
+uv run python -m research.btc_1205_replay.cli options --out "$OUT" --rec-root "$OUT/recordings"
 # 시험
 AUTO_TRADER_TEST_DATABASE_URL=postgresql+asyncpg://nobody:x@127.0.0.1:1/test_db uv run pytest tests/research/btc_1205_replay -q
 ```
+`options`는 `--rec-root`의 비봉인 녹화와 `fetch-unsealed-bars`가 생성한 1분봉으로 전환율을 직접 측정한다(약 10분).
+
 `fills` 는 비봉인 날(11-16..11-24)만 받으며 그 밖의 날이 필요하면 `SealedWindowError` 로 끝난다.
 
 ## 9. noticed but not touched

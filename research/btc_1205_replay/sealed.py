@@ -58,6 +58,10 @@ def assert_unsealed(days: list[date]) -> None:
 
 def _open_at(parent_fd: int, name: str, *, directory: bool) -> int:
     """Open ``name`` relative to ``parent_fd`` without following a link at that component."""
+    if Path(name).name != name or name in {"", ".", ".."}:
+        raise SealedWindowError(
+            f"recorder path must stay in the requested day: {name!r}"
+        )
     flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if directory else 0)
     try:
         return os.open(name, flags, dir_fd=parent_fd)
