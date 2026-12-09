@@ -12,11 +12,25 @@ from app.services.kr_market_temperature import (
     DEFINITION_VERSION,
     build_snapshot,
     insert_snapshot,
+    snapshot_exists,
 )
 from app.services.market_events.session_calendar import (
     is_trading_session,
     previous_trading_session,
 )
+
+
+def _already_recorded(day: date) -> int:
+    print(
+        json.dumps(
+            {
+                "status": "already_recorded",
+                "session_date": day.isoformat(),
+                "definition_version": DEFINITION_VERSION,
+            }
+        )
+    )
+    return 0
 
 
 async def record(day: date | None, *, commit: bool) -> int:
@@ -33,6 +47,8 @@ async def record(day: date | None, *, commit: bool) -> int:
     from app.core.db import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
+        if commit and await snapshot_exists(db, target):
+            return _already_recorded(target)
         snapshot = await build_snapshot(
             db, target, backfilled=target < previous, require_complete=commit
         )
@@ -45,16 +61,7 @@ async def record(day: date | None, *, commit: bool) -> int:
             inserted = await insert_snapshot(db, snapshot)
             await db.commit()
             if not inserted:
-                print(
-                    json.dumps(
-                        {
-                            "status": "already_recorded",
-                            "session_date": target.isoformat(),
-                            "definition_version": DEFINITION_VERSION,
-                        }
-                    )
-                )
-                return 0
+                return _already_recorded(target)
             status = "committed"
         print(json.dumps({"status": status, **snapshot}, default=str, sort_keys=True))
     return 0

@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Literal
 
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import KST
@@ -159,18 +159,11 @@ _INPUTS = text("""
     -- hk 8568: matching opens preserve the adjusted candle price basis.
     SELECT u.symbol, c.time, c.ingested_at, c.first_received_at,
            statement_timestamp() AS input_basis_at,
-           (
-               u.krx_trading_suspended IS TRUE
-               OR COALESCE(u.delist_date <= :session_date, FALSE)
-               OR (lists.both_complete AND (
-                   evidence.symbol IS NULL OR (
-                       evidence.market = lower(u.exchange)
-                       AND evidence.full_day_zero_volume IS TRUE
-                       AND (evidence.first_received_at AT TIME ZONE 'Asia/Seoul')::date
-                           > :session_date
-                   )
-               ))
-           ) AS documented_no_bar,
+           u.delist_date, lists.both_complete,
+           evidence.symbol AS official_symbol,
+           evidence.market = lower(u.exchange) AS official_matches_market,
+           evidence.volume AS official_volume,
+           evidence.first_received_at AS official_received_at,
            COALESCE(o.close_price, c.close) AS close,
            COALESCE(o.high_price, c.high) AS high
     FROM public.kr_symbol_universe AS u
@@ -191,6 +184,23 @@ _INPUTS = text("""
       AND u.exchange IN ('KOSPI', 'KOSDAQ')
     ORDER BY u.symbol, c.time, c.ingested_at
 """)
+
+
+def _documented_no_bar(row: Row, day: date) -> bool:
+    volume = row.official_volume
+    if volume is not None and volume > 0:
+        return False
+    if row.delist_date is not None and row.delist_date <= day:
+        return True
+    return row.both_complete and (
+        row.official_symbol is None
+        or (
+            row.official_matches_market
+            and volume == 0
+            and row.official_received_at is not None
+            and kr_daily_bar_kst_date(row.official_received_at) > day
+        )
+    )
 
 
 async def build_snapshot(
@@ -216,9 +226,11 @@ async def build_snapshot(
     documented_no_bar: set[str] = set()
     for row in result:
         input_basis_at = row.input_basis_at
-        series = universe.setdefault(row.symbol, {})
-        if require_complete and row.documented_no_bar:
-            documented_no_bar.add(row.symbol)
+        if row.symbol not in universe:
+            universe[row.symbol] = {}
+            if require_complete and _documented_no_bar(row, day):
+                documented_no_bar.add(row.symbol)
+        series = universe[row.symbol]
         if row.time is None:
             continue
         session_day = kr_daily_bar_kst_date(row.time)
@@ -267,6 +279,19 @@ _INSERT = text("""
     ON CONFLICT (session_date, definition_version) DO NOTHING
     RETURNING session_date
 """)
+
+
+async def snapshot_exists(db: AsyncSession, day: date) -> bool:
+    result = await db.execute(
+        text("""
+            SELECT EXISTS (
+                SELECT 1 FROM research.kr_market_temperature
+                WHERE session_date = :session_date AND definition_version = :definition_version
+            )
+        """),
+        {"session_date": day, "definition_version": DEFINITION_VERSION},
+    )
+    return result.scalar_one()
 
 
 async def insert_snapshot(db: AsyncSession, snapshot: dict[str, object]) -> bool:

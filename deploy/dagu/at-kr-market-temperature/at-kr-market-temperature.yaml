@@ -12,5 +12,6 @@ steps:
       docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.kr_market_temperature --commit
     timeout_sec: 900
     retry_policy:
-      limit: 9
+      # 즉시 실패해도 10:30 공식 수집(최대 5분) 이후에 같은 세션을 재시도한다.
+      limit: 20
       interval_sec: 600
