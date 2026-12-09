@@ -71,9 +71,7 @@ def version_clause(
     parts = []
     params: dict[str, Any] = {}
     for index, (signal, version) in enumerate(sorted(versions.items())):
-        parts.append(
-            f"(e.signal = :vs{index} AND e.definition_version = :vv{index})"
-        )
+        parts.append(f"(e.signal = :vs{index} AND e.definition_version = :vv{index})")
         params[f"vs{index}"] = signal
         params[f"vv{index}"] = version
     return "(" + " OR ".join(parts) + ")", params
@@ -224,9 +222,7 @@ async def read_signals(
         )
     ).all()
     symbols = sorted({row.symbol for row in event_rows})
-    scoring_rows = (
-        await session.execute(_SCORING_SQL, {"symbols": symbols})
-    ).all()
+    scoring_rows = (await session.execute(_SCORING_SQL, {"symbols": symbols})).all()
     scoring_run = None
     if scoring_rows:
         head = scoring_rows[0]
