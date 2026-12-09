@@ -56,3 +56,19 @@ def test_unsettled_exits_and_longer_horizons_are_excluded():
     signals = [signal("A", close(7))]
     assert study(signals, sessions, close(9).replace(hour=12)) == {}
     assert {key[1] for key in study(signals, sessions, close(9))} == {1}
+
+
+def test_incompatible_mixed_source_endpoint_is_unmeasured():
+    entry = session(8, {"A": 100, "B": 100})
+    exit_session = replace(
+        session(9, {"A": 120, "B": 100}),
+        official_symbols=frozenset({"A"}),
+        incompatible_official=frozenset({"A"}),
+    )
+    result = study([signal("A", close(7))], [entry, exit_session], close(9))[
+        "badge/strong",
+        1,
+        0.0045,
+    ]
+    assert result.unmeasured == 1
+    assert result.baseline_unmeasured_members == 1

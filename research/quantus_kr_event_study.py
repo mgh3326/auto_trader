@@ -1,11 +1,14 @@
 """Offline calculation over normalized Quantus signals and settled XKRX data."""
 
+import argparse
+import csv
 import gzip
 import json
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from math import isfinite
 from pathlib import Path
 from random import Random
@@ -36,6 +39,8 @@ class Session:
     # because of an action or incomplete action coverage.
     unadjusted_actions: frozenset[str] = frozenset()
     temperature_bucket: str | None = None
+    official_symbols: frozenset[str] = frozenset()
+    incompatible_official: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -106,6 +111,12 @@ def stock_return(
         return None
     if not (isfinite(before) and isfinite(after) and before > 0 and after > 0):
         return None
+    if (symbol in entry.official_symbols) != (symbol in exit_session.official_symbols):
+        if (
+            symbol in entry.incompatible_official
+            or symbol in exit_session.incompatible_official
+        ):
+            return None
     return after / before - 1
 
 
@@ -208,3 +219,120 @@ def study(
         for (group, horizon), dates in grouped.items()
         for cost in COSTS
     }
+
+
+def read_sessions(prices_path: Path, universe_path: Path) -> list[Session]:
+    from app.services.market_events.session_calendar import (
+        regular_session_bounds,
+        trading_sessions_in_range,
+    )
+
+    listings = []
+    with universe_path.open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            if row["is_active"] == "t" or row["delist_date"]:
+                listings.append(
+                    (
+                        row["symbol"],
+                        date.fromisoformat(row["list_date"]),
+                        date.fromisoformat(row["delist_date"])
+                        if row["delist_date"]
+                        else date.max,
+                    )
+                )
+
+    daily_rows = defaultdict(dict)
+    with prices_path.open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            day = date.fromisoformat(row["session_date"])
+            symbol = row["symbol"]
+            if symbol in daily_rows[day]:
+                raise ValueError(f"duplicate KRX bar for {day}, {symbol}")
+            daily_rows[day][symbol] = row
+
+    sessions = []
+    previous_shares: dict[str, str] = {}
+    for day in trading_sessions_in_range("kr", date(2026, 4, 27), date(2026, 12, 8)):
+        bounds = regular_session_bounds("kr", day)
+        if bounds is None:
+            raise ValueError(f"missing XKRX close time for {day}")
+        active = frozenset(
+            symbol for symbol, start, end in listings if start <= day < end
+        )
+        prices = {}
+        shares = {}
+        official = set()
+        incompatible = set()
+        for symbol, row in daily_rows[day].items():
+            closing = row["official_close"] or row["krx_close"]
+            if closing:
+                prices[symbol] = float(closing)
+            if row["official_close"]:
+                official.add(symbol)
+                if (
+                    not row["krx_close"]
+                    or abs(Decimal(row["official_close"]) - Decimal(row["krx_close"]))
+                    > 1
+                ):
+                    incompatible.add(symbol)
+            if row["listed_shares"]:
+                shares[symbol] = row["listed_shares"]
+        actions = frozenset(
+            symbol
+            for symbol, value in shares.items()
+            if symbol in previous_shares and value != previous_shares[symbol]
+        )
+        sessions.append(
+            Session(
+                bounds[1],
+                active,
+                prices,
+                actions,
+                official_symbols=frozenset(official),
+                incompatible_official=frozenset(incompatible),
+            )
+        )
+        previous_shares = shares
+    return sessions
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("prices", type=Path)
+    parser.add_argument("universe", type=Path)
+    args = parser.parse_args()
+    signals, excluded = read_signals(
+        args.archive,
+        {date(2026, 12, 9): datetime.fromisoformat("2026-12-09T03:28+00:00")},
+    )
+    sessions = read_sessions(args.prices, args.universe)
+    scores = study(signals, sessions, sessions[-1].closes_at)
+    session_closes = [session.closes_at for session in sessions]
+    print(
+        f"signals={len(signals)} backfilled_excluded={excluded} sessions={len(sessions)}"
+    )
+    print(f"last_settled={sessions[-1].closes_at.isoformat()}")
+    print(
+        "unmatured="
+        + str(
+            {
+                h: sum(
+                    entry_index(signal, session_closes) + h >= len(sessions)
+                    for signal in signals
+                )
+                for h in HORIZONS
+            }
+        )
+    )
+    for (group, horizon, cost), summary in sorted(scores.items()):
+        print(
+            json.dumps(
+                {"group": group, "horizon": horizon, "cost": cost, **vars(summary)},
+                ensure_ascii=False,
+            )
+        )
+
+
+if __name__ == "__main__":
+    main()
