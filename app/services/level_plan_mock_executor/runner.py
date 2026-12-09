@@ -442,8 +442,7 @@ class Executor:
                 superseded=superseded,
                 entries_left=entries_left,
                 marketable=(
-                    self.adapter.venue
-                    in (VENUE_ALPACA_PAPER, VENUE_KIS_MOCK)
+                    self.adapter.venue in (VENUE_ALPACA_PAPER, VENUE_KIS_MOCK)
                     and core.order_style(origin.market, origin.symbol, origin.version)
                     == "marketable"
                 ),
