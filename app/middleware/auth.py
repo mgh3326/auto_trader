@@ -411,13 +411,13 @@ class AuthMiddleware:
         is_scoring_run = scoring_path == scoring_runs or scoring_path.startswith(
             f"{scoring_runs}/"
         )
-        # hk 8231: the KR swing read shares the candidate-scoring gate and token.
+        # KR swing (hk 8231) and KR screener (hk 8614) share this read gate.
         is_scoring_detail = is_scoring_run or scoring_path in (
             f"{scoring_base}/plan-outcomes",
             "/trading/api/kr-market-temperature",
             "/trading/api/kr-swing/signals",
-            # hk 8600: the KR confirmed-signal read shares the same gate.
-            "/trading/api/kr-signals",
+            "/trading/api/kr-screener/presets",
+            "/trading/api/kr-screener/runs",
         )
         if scoring_path == scoring_base or is_scoring_detail:
             if not settings.candidate_scoring_enabled or request.method != "GET":

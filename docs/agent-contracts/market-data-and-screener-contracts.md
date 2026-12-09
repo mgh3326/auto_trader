@@ -3783,3 +3783,14 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
   포함하며 세션일·정의 버전 순서로 `sessions`를 반환한다. `kr-swing`과 같은
   `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token` 게이트가 DB 의존성보다
   먼저 실행된다. 두 날짜가 필요하며 역순이면 422다.
+
+## KR 프리셋 스크리너 (hk 8614)
+
+- `app/services/kr_screener/catalog.py`의 지표 118개와 v1 프리셋 18개를 사용한다. 정의와 출처는 [지표 매핑](../research/8614-quantus-metric-map.md)에 있다. KR 캡처 요청 기준 시가총액 내림차순이고 동률은 종목 코드 오름차순이다.
+- `python -m scripts.kr_screener run --preset P|--all --date YYYY-MM-DD [--commit]`은 기본 드라이런이다. 확정된 KRX 세션을 선택하며 기본 가용 시각 컷오프는 실행 시각과 다음 KRX 개장 시각 중 이른 쪽이다. `--cutoff`로 해당 세션 종가 확정 이후부터 현재까지의 timezone-aware 시각을 명시할 수 있다. 데이터는 요청 세션 이후의 관측일이나 컷오프 이상인 가용 시각이면 제외한다. 수정 가능한 표는 최초 수신과 마지막 쓰기의 최댓값을 사용한다.
+- 모집단은 컷오프 전에 알려진 `kr_symbol_universe` 현재 행의 활성 KOSPI·KOSDAQ `STOCK`이며 상장·상폐 날짜를 확인한다. 이 표에 이력이 없으므로 컷오프 전부터 존재하던 행을 컷오프 이후 덮어썼거나 적격 행이 없으면 `universe_coverage_unavailable`로 평가를 보류한다. 평가에는 정산된 KRX 일봉, 공식 KRX 일자 자료, 네이버 밸류에이션·수급, FnGuide 연간 ROE 대체값과 DART 공시 재무 스냅샷을 사용한다. 빠진 세션을 건너뛰어 기술지표 기간을 채우지 않는다. 컷오프 이후 일봉이 정정된 경우 첫 정정의 이전 값과 쓰기 시각으로 이미 정산된 봉만 복원한다.
+- 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
+- 프리셋에 전역 `unavailable` 지표가 있으면 `not_computable`과 지표 목록을 기록한다. `partial`은 출처·기간 차이를 문구로 표시하며 관측값으로 평가한다. 종목의 관측값 하나라도 조건을 위반하면 해당 값과 조건을 남긴다. 위반 없이 필요한 값이 부족하면 `not_computable`이며 지표별 사유를 집계한다. 사유 건수에는 한 종목이 여러 번 포함될 수 있다.
+- `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
+- `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
+- `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
