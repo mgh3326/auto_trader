@@ -3747,3 +3747,39 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 나타낸다. 실제 관측 시각은 `last_use`가 나타낸다. DB 일일 쓰기량은 최근 24시간
 테이블별 수신 행 수의 합이며 공용 테이블의 다른 작성자가 포함될 수 있다.
 입력 위치·보존 기간·측정량이 미확인이면 null과 사유를 반환하며 파일은 조회하지 않는다.
+
+### KR 시장 온도 (hk 8611)
+
+- 세션일이 KST 오늘보다 앞선 KRX 정착 일봉만 사용한다. 유니버스는 계산 시점
+  `public.kr_symbol_universe`의 활성 KOSPI·KOSDAQ `STOCK`이다. 과거일의 유니버스도 계산
+  시점 기준이므로 상장폐지 이력이 복원되지는 않는다. KRX 봉의 마지막 적재일이 세션일
+  이후여야 한다. 입력 조회 시점에 수신된 동일 종목·시장·세션의 공식 OHLC가 모두 양수이고
+  저장 시가와 공식 시가가 일치하면 공식 고가·종가를 우선한다(hk 8568/7624). 분봉과 NXT 봉은 사용하지 않는다.
+- 장기·단기는 해당 세션 종가가 각각 마지막 200·20 세션 단순평균보다 높은 비율이고,
+  상승은 직전 정규 세션 종가보다 높은 비율이다. 신고가 근접은 마지막 52주
+  (`session_date - 52주` 초과, 세션일 이하)의 일중 최고가 × 0.95 이상인 종가의 비율이다.
+  순과열은 공통 `technical_math.calculate_rsi_series`의 Wilder RSI(14)가 70 이상인
+  비율에서 30 이하인 비율을 뺀 포인트다. RSI는 연속 정착 종가 15개 이상으로 평가하고
+  최대 250개에서 평활화한다. 지표마다 `counts`에 `checked`와 발생한 `excluded` 사유별
+  건수를 제공한다. 평가 종목이 0인 지표와 그때의 합성값은 NULL이다.
+- `kr-market-temperature/v1` 합성값은 네 비율과 `50 + 순과열`의 산술평균이며
+  `composite_basis="inferred_equal_weight"`다. 입력 관측 시각 `input_basis_at`은
+  가격과 유니버스를 함께 읽은 SQL 문 시작 시각이며 `computed_at`은 계산 완료 시각이다.
+- `research.kr_market_temperature`의 (세션일, 정의 버전)은 유일하며 재실행은 기존 행을
+  유지한다. UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT,
+  `at_factortrail_reader`는 해당 표에만 조건부 SELECT를 부여한다. 행이 있으면
+  다운그레이드를 거부한다.
+- `python -m scripts.kr_market_temperature --date YYYY-MM-DD [--commit]`은 기본 드라이런이다.
+  날짜를 생략하면 직전 거래일을 선택하며, 직전 거래일보다 이전을 계산하면
+  `backfilled=true`다. `--commit`은 정착 봉이 하나 이상 있고 활성 종목 전부에 해당 세션의
+  정착 봉 또는 결손 근거(세션일까지 상장폐지, 두 시장의 공식 수집 완료 후 목록 부재 또는
+  거래량 0)가 있을 때만 쓴다. 해당 세션에 공식 양수 거래량이 있으면 정착 봉이 필요하다.
+  근거 없는 결손이 있으면 `collection_incomplete`로 종료한다. `--commit`은 입력을 읽기 전에
+  동일 세션·정의 버전 기록을 확인한다. 중복 응답에는 상태와 세션일·정의 버전만 들어간다.
+  `deploy/dagu/at-kr-market-temperature/`는 미등록 평일 07:30 KST 사본이다. 실패 시
+  10분 간격으로 최대 20회 재시도해 10:30 공식 수집의 종료 시각을 포함한다. 공식 봉이 미수신이면 같은 세션의 정착 KRX 봉을 쓰며
+  기존 행은 보존한다.
+- `GET /trading/api/kr-market-temperature?from=YYYY-MM-DD&to=YYYY-MM-DD`는 양 끝 날짜를
+  포함하며 세션일·정의 버전 순서로 `sessions`를 반환한다. `kr-swing`과 같은
+  `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token` 게이트가 DB 의존성보다
+  먼저 실행된다. 두 날짜가 필요하며 역순이면 422다.
