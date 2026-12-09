@@ -82,7 +82,7 @@ Execution Time: 25.991 ms
 
 ## 배포 후 비교
 
-1. 설계 세션에서 마이그레이션을 적용하고 `pg_indexes`로 세 키를 확인한다. 동일한 SQL projection, 바인드, LIMIT으로 `EXPLAIN (ANALYZE, BUFFERS)`를 다시 실행해 위 표에 after 실행 시간·버퍼·행 수와 계획 노드를 추가한다. 참조 가격 UUID는 위의 KST 창과 종목으로 조회해 준비한다. 실행 횟수, 시각, I/O 상황을 기록하고, 작은 표에서 여전히 순차 스캔을 선택하면 그 계획도 기록한다.
+1. 설계 세션에서 평일 20:30 KST 이후 마이그레이션을 적용하고 `pg_indexes`로 세 키를 확인한다. 인덱스는 autocommit에서 `CREATE INDEX CONCURRENTLY IF NOT EXISTS`와 5초 `lock_timeout`으로 생성한다. 실패로 INVALID 인덱스가 남으면 온라인 마이그레이션 재실행 시 해당 인덱스만 `DROP INDEX CONCURRENTLY IF EXISTS`로 제거한 뒤 재생성한다. 동일한 SQL projection, 바인드, LIMIT으로 `EXPLAIN (ANALYZE, BUFFERS)`를 다시 실행해 위 표에 after 실행 시간·버퍼·행 수와 계획 노드를 추가한다. 참조 가격 UUID는 위의 KST 창과 종목으로 조회해 준비한다. 실행 횟수, 시각, I/O 상황을 기록하고, 작은 표에서 여전히 순차 스캔을 선택하면 그 계획도 기록한다.
 2. PostgreSQL 로그에 연결하려면 배포 설정에서 `log_line_prefix`에 `%a`를 포함한다. 실행 중인 연결은 `SELECT pid, application_name FROM pg_stat_activity WHERE application_name LIKE 'at-%'`로 확인한다.
 3. 같은 거래일 14:00–16:40 KST에 blue/green API의 `request route=...` 로그를 집계한다. 경로별 수, 4xx/5xx, total·db_wait·sql ms의 p50/p95를 기록한다. 시간대별 `at-pg` statement timeout과 사용자 취소를 `db_tag`로 조인한다. HTTP 200 안의 retro `unknowns`도 재현 요청에서 확인한다.
 4. 종목 첫 화면이 `latest_decision`만 호출하는지, `/strategies`가 활동 상세를 연 뒤에만 호출하는지 확인한다. 보드 변경 시점과 인덱스 배포 시점을 함께 기록한다. 쿼리별 실행 계획과 보드 fan-out 감소를 각각 관찰할 수 있다.

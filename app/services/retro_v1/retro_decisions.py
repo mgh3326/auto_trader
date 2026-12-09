@@ -6,9 +6,8 @@ derivable is null with a closed reason — never zero and never invented.
 
 All reads are SELECT inside the reader's own snapshot (``read_snapshot``);
 each source group runs in a SAVEPOINT via ``guarded`` so a failed or capped
-read is an ``unknowns`` entry, not a wrong number. The decision tables have no
-ORM model (their only writer uses SQL text), so the reader describes the
-columns it reads as lightweight Core tables, the same rule as ``links``.
+read is an ``unknowns`` entry. The reader uses a lightweight Core projection,
+as does ``links``. The writer uses SQL text and Alembic owns the schema.
 """
 
 from __future__ import annotations

@@ -634,3 +634,90 @@ def test_declined_evidence_hash_is_unchanged_by_new_inputs():
         evidence_hash(evidence)
         == "ee5f44d3aed074413d32e01788c25d974856a6992ede9ad76f4ee702fcaf7afb"
     )
+
+
+def _retro_indexes_migration():
+    path = Path("alembic/versions/20261209_hk8639_retro_read_indexes.py")
+    spec = spec_from_file_location("migration_8639", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _retro_index_sql(direction):
+    from io import StringIO
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    stream = StringIO()
+    migration = _retro_indexes_migration()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": stream}
+    )
+    with Operations.context(context), context.begin_transaction():
+        getattr(migration, direction)()
+    return stream.getvalue()
+
+
+def test_retro_migration_indexes_match_model_metadata():
+    import re
+
+    from app.models.base import Base
+
+    sql = _retro_index_sql("upgrade")
+    definitions = re.findall(
+        r"CREATE INDEX (?:CONCURRENTLY IF NOT EXISTS )?(\w+) ON (review\.\w+) \(([^)]+)\)",
+        sql,
+    )
+    assert len(definitions) == 3
+    for name, table, columns in definitions:
+        metadata_indexes = {
+            index.name: tuple(column.name for column in index.columns)
+            for index in Base.metadata.tables[table].indexes
+        }
+        assert metadata_indexes[name] == tuple(columns.split(", "))
+
+
+def test_retro_index_migration_uses_bounded_concurrent_ddl():
+    upgrade = _retro_index_sql("upgrade")
+    downgrade = _retro_index_sql("downgrade")
+    for sql, ddl in (
+        (upgrade, "CREATE INDEX CONCURRENTLY IF NOT EXISTS"),
+        (downgrade, "DROP INDEX CONCURRENTLY IF EXISTS"),
+    ):
+        assert sql.count(ddl) == 3
+        assert sql.index("COMMIT;") < sql.index("SET lock_timeout = '5s';")
+        assert sql.index("SET lock_timeout = '5s';") < sql.index(ddl)
+        assert sql.rindex(ddl) < sql.index("RESET lock_timeout;") < sql.rindex("BEGIN;")
+
+
+def test_retro_index_migration_replaces_only_invalid_indexes(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    migration = _retro_indexes_migration()
+    bind = Mock()
+    bind.scalar.side_effect = [False, True, False]
+    statements = []
+    monkeypatch.setattr(
+        migration.op,
+        "get_context",
+        lambda: SimpleNamespace(as_sql=False, autocommit_block=nullcontext),
+    )
+    monkeypatch.setattr(migration.op, "get_bind", lambda: bind)
+    monkeypatch.setattr(migration.op, "execute", statements.append)
+
+    migration.upgrade()
+
+    invalid = "review.ix_decision_reference_prices_decision_id_id"
+    assert bind.scalar.call_args_list[1].args[1] == {
+        "index_name": invalid,
+        "table_name": "review.decision_reference_prices",
+    }
+    drops = [statement for statement in statements if statement.startswith("DROP")]
+    assert drops == [f"DROP INDEX CONCURRENTLY IF EXISTS {invalid}"]
+    assert statements[statements.index(drops[0]) + 1].startswith(
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_decision_reference_prices_decision_id_id "
+    )

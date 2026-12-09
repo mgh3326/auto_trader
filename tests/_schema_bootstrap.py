@@ -3485,10 +3485,20 @@ async def apply_test_schema(conn) -> None:
     await _rebuild_legacy_paper_cohort_schema(conn)
     await _rebuild_legacy_paper_evaluation_schema(conn)
     await _ensure_evaluation_assignment_identity_index(conn)
-    await conn.run_sync(Base.metadata.create_all)
+    # These metadata declarations are for schema comparison. The migration
+    # installs the decision tables together with their append-only triggers.
+    decision_tables = {"review.decision_evidence", "review.decision_reference_prices"}
+    await conn.run_sync(
+        Base.metadata.create_all,
+        tables=[
+            table
+            for table in Base.metadata.tables.values()
+            if table.key not in decision_tables
+        ],
+    )
 
-    # The decision tables are migration-owned and have no ORM models. Install
-    # their actual migrations so proposal tests exercise the same writer schema.
+    # Install the actual decision migrations so proposal tests also exercise
+    # the trigger, grant, and related table DDL.
     def install_decision_schema(sync_conn):
         import importlib.util
         from pathlib import Path
