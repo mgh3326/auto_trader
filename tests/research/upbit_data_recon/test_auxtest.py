@@ -62,3 +62,23 @@ def test_training_targets_never_reach_into_the_test_period():
     # the old split (train on every row up to the cut) would have kept 4 more rows whose
     # targets end after the cut
     assert (usable & (times <= cut)).sum() - train.sum() == A.LABEL_BARS
+
+
+def test_notices_are_frozen_at_the_study_cutoff_before_any_shift():
+    from research.upbit_data_recon.run import point_in_time_notices
+
+    def n(created, rx):
+        return {"source": "upbit_notice", "provider_created": created, "first_rx": rx}
+
+    cutoff = 1_796_000_000  # 2026-11-30T... any fixed second
+    from datetime import UTC, datetime
+
+    iso = lambda t: datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
+    keep = n(iso(cutoff - 600), iso(cutoff - 590))
+    late_rx = n(iso(cutoff - 60), iso(cutoff + 60))  # received after the cutoff
+    late_created = n(iso(cutoff + 60), iso(cutoff + 70))
+    stale = n(
+        iso(cutoff - 90000), iso(cutoff - 1000)
+    )  # back-filled, > 1h after provider time
+    got = point_in_time_notices([keep, late_rx, late_created, stale], cutoff)
+    assert got == [keep]

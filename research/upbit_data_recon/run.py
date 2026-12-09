@@ -284,7 +284,9 @@ def agreement(data: Path) -> dict[str, Any]:
             near = {m for m in any_bad if {m - 1, m, m + 1} & dark}
             e["recording_price_compare_excludes"] = {
                 "sealed_window_counts_only_trade_minutes": sum(
-                    1 for v in rec.trades.values() if v[1] is None
+                    1
+                    for m, v in rec.trades.items()
+                    if v[1] is None and WINDOW_START <= m < CUTOFF
                 ),
                 "compared_minutes": len(rec.trades.keys() & r1.keys() & rc.keys()),
             }
@@ -428,6 +430,24 @@ def _surge_table(hist: dict[str, Any]) -> dict[str, int]:
     return out
 
 
+def point_in_time_notices(notices: list[dict], cutoff_ts: int) -> list[dict]:
+    """Upbit notices received within an hour of their provider time, frozen at the
+    study cutoff (nothing created or received after it, so a shift cannot pull a
+    post-cutoff notice into the window)."""
+    return [
+        n
+        for n in notices
+        if n["source"] == "upbit_notice"
+        and n["first_rx"]
+        and parse_utc(n["first_rx"]).timestamp() < cutoff_ts
+        and parse_utc(n["provider_created"]).timestamp() < cutoff_ts
+        and (
+            parse_utc(n["first_rx"]) - parse_utc(n["provider_created"])
+        ).total_seconds()
+        <= 3600
+    ]
+
+
 def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
     pub = data / "pub"
     t0 = int(datetime(2026, 11, 16, tzinfo=UTC).timestamp())
@@ -436,16 +456,7 @@ def aux_inputs(data: Path, notice_shift_days: int = 0) -> dict[str, Any]:
     notices = load_notices(data / "notices.psv")
     # Only notices first received within an hour of their provider time count as
     # point-in-time; the rest were back-filled by a later collection run.
-    up_notices = [
-        n
-        for n in notices
-        if n["source"] == "upbit_notice"
-        and n["first_rx"]
-        and (
-            parse_utc(n["first_rx"]) - parse_utc(n["provider_created"])
-        ).total_seconds()
-        <= 3600
-    ]
+    up_notices = point_in_time_notices(notices, CUTOFF * 60)
     shift = notice_shift_days * 86400
     rx = [int(parse_utc(n["first_rx"]).timestamp()) + shift for n in up_notices]
     pair_to_bin = {m: m.replace("KRW-", "") + "USDT" for m in MARKETS}

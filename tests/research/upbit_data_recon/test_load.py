@@ -57,3 +57,19 @@ def test_gap_record_text_is_classified_even_when_truncated(tmp_path):
     )
     rec = L.load_recording(tmp_path, "KRW-BTC")
     assert [(k, r) for _, k, r in rec.events] == [("gap", "DNS lookup failure")]
+
+
+def test_legacy_priced_sealed_file_is_reduced_to_counts(tmp_path):
+    # a file from the first scan: sealed date, same name/layout, but it carries OHLCV
+    minute = 29_100_000
+    (tmp_path / "2026-12-05.KRW-BTC.json").write_text(
+        json.dumps(_raw("2026-12-05", {str(minute): [2, 0.5, 10.0, 11.0, 9.0, 10.5]}))
+    )
+    rec = L.load_recording(tmp_path, "KRW-BTC")
+    assert rec.trades[minute] == [2, None, None, None, None, None]
+    assert L.recording_candles(rec) == {}
+    # an open-window file keeps its prices
+    (tmp_path / "2026-11-20.KRW-BTC.json").write_text(
+        json.dumps(_raw("2026-11-20", {str(minute + 5): [1, 0.1, 5.0, 5.0, 5.0, 5.0]}))
+    )
+    assert L.load_recording(tmp_path, "KRW-BTC").trades[minute + 5][1] == 0.1

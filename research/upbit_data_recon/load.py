@@ -15,6 +15,8 @@ from .recon import Candle, candle_from_rest, rest_minute
 
 MARKETS = ("KRW-BTC", "KRW-ETH", "KRW-SOL", "KRW-XRP", "KRW-LINK")
 RECORDED = ("KRW-BTC", "KRW-ETH", "KRW-SOL", "KRW-XRP")  # LINK has no recording files
+SEALED_FROM = "2026-11-30"  # hk 6024 sealed replay window, by recording-file UTC date
+SEALED_TO = "2026-12-13"
 WINDOW_START = int(datetime(2026, 11, 16, tzinfo=UTC).timestamp()) // 60
 CUTOFF = int(datetime(2026, 12, 9, 5, 0, tzinfo=UTC).timestamp()) // 60  # exclusive
 
@@ -139,8 +141,11 @@ def load_recording(raw_dir: Path, market: str) -> Recording:
                 datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp()
             ) // 60 + int(mod)
             rec.ob_count[em] = rec.ob_count.get(em, 0) + n
+        sealed_file = SEALED_FROM <= path.name[:10] <= SEALED_TO
         for key, (n, vol, o, h, lo, c) in d["trade_min"].items():
             m = int(key)
+            if sealed_file:  # keep counts only, whatever the file carries
+                vol = o = h = lo = c = None
             cur = rec.trades.get(m)
             if cur is None:
                 rec.trades[m] = [n, vol, o, h, lo, c]

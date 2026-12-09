@@ -24,7 +24,7 @@
    },
    "recording_price_compare_excludes": {
     "compared_minutes": 17889,
-    "sealed_window_counts_only_trade_minutes": 13236
+    "sealed_window_counts_only_trade_minutes": 13193
    },
    "recording_trades_vs_rest1m": {
     "close_mismatch": 9,
@@ -75,7 +75,7 @@
    },
    "recording_price_compare_excludes": {
     "compared_minutes": 17850,
-    "sealed_window_counts_only_trade_minutes": 13215
+    "sealed_window_counts_only_trade_minutes": 13172
    },
    "recording_trades_vs_rest1m": {
     "close_mismatch": 5,
@@ -160,7 +160,7 @@
    },
    "recording_price_compare_excludes": {
     "compared_minutes": 17616,
-    "sealed_window_counts_only_trade_minutes": 13141
+    "sealed_window_counts_only_trade_minutes": 13098
    },
    "recording_trades_vs_rest1m": {
     "close_mismatch": 6,
@@ -211,7 +211,7 @@
    },
    "recording_price_compare_excludes": {
     "compared_minutes": 17888,
-    "sealed_window_counts_only_trade_minutes": 13237
+    "sealed_window_counts_only_trade_minutes": 13194
    },
    "recording_trades_vs_rest1m": {
     "close_mismatch": 3,
@@ -264,18 +264,18 @@
    "-1": {
     "fwd_range": {
      "ci_hi": 0.04820635407278029,
-     "ci_lo": -0.46666035299109554,
+     "ci_lo": -0.7989337868528166,
      "explains": false,
-     "gain": -0.09608916798028178,
+     "gain": -0.18921146147029821,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.012025949174194861,
-     "ci_lo": -0.02461295517886075,
+     "ci_hi": 0.01103442555925449,
+     "ci_lo": -0.046064506127142524,
      "explains": false,
-     "gain": -0.00669817614467938,
+     "gain": -0.012056229077418656,
      "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
@@ -284,18 +284,18 @@
    "-2": {
     "fwd_range": {
      "ci_hi": 0.024711807856386714,
-     "ci_lo": -0.30773867404746813,
+     "ci_lo": -0.335896812515702,
      "explains": false,
-     "gain": -0.07746690759321773,
+     "gain": -0.08874742659918633,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.015987515781023753,
-     "ci_lo": -0.10531740049752836,
+     "ci_hi": 0.0014577081350929388,
+     "ci_lo": -0.1167236949583399,
      "explains": false,
-     "gain": -0.022408527793002175,
+     "gain": -0.031775511429079195,
      "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
@@ -303,19 +303,19 @@
    },
    "-3": {
     "fwd_range": {
-     "ci_hi": 0.001808160323917729,
-     "ci_lo": -0.04891735033941269,
+     "ci_hi": 0.003354094249384598,
+     "ci_lo": -0.04810607139395784,
      "explains": false,
-     "gain": -0.013667619888887428,
+     "gain": -0.01252012678598402,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.004281537618044617,
-     "ci_lo": -0.0018435866885642138,
+     "ci_hi": 0.002661616410172485,
+     "ci_lo": -0.0007305138518471921,
      "explains": false,
-     "gain": 0.0018054058946149754,
+     "gain": 0.0011299385781650129,
      "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
@@ -323,19 +323,19 @@
    },
    "-4": {
     "fwd_range": {
-     "ci_hi": 0.15938844167447086,
-     "ci_lo": -0.04189770642110324,
+     "ci_hi": 0.07707806903107806,
+     "ci_lo": -0.0020294312650450674,
      "explains": false,
-     "gain": 0.014514350181145774,
+     "gain": 0.020141079853526422,
      "price_only_r2_vs_train_mean": 0.005925316188394203,
      "test_days": 4,
      "test_rows": 1310
     },
     "fwd_ret": {
-     "ci_hi": 0.025821898448075475,
-     "ci_lo": 0.0001656177796968139,
+     "ci_hi": 0.02427981835028603,
+     "ci_lo": 0.0005278536366211117,
      "explains": true,
-     "gain": 0.014320293310199128,
+     "gain": 0.013914271063526606,
      "price_only_r2_vs_train_mean": 0.008027715053929296,
      "test_days": 4,
      "test_rows": 1310
@@ -442,7 +442,7 @@
     }
    }
   },
-  "upbit_notices_received_within_1h": 32,
+  "upbit_notices_received_within_1h": 31,
   "window_A_from_2026-11-18T10:00Z": {
    "fwd_range": {
     "all_groups": {
@@ -5029,9 +5029,9 @@
   }
  },
  "inputs_sha256": {
-  "db_1d.psv": "bec36deeaac0990f29b336f71be9221c97f3900c8ec295d637681b7c922f8eeb",
-  "db_1m.psv": "866fb889551b7611536ae86ec4659af9c9b1d7e4e8deb9a0ea0bcae3b04da185",
-  "notices.psv": "26f32b13cba00130b535c53e2519e0024f76b884356de8888d0db879b38fc95e",
+  "db_1d.psv": "6967ff2267bcc4c57875865702fea2b90ed344c2beeb5e3800e5303de84c5ce4",
+  "db_1m.psv": "f6b58622694ae93ed78385cf957547d1480687103d2b8d754f7ced6d01246f48",
+  "notices.psv": "fab6ee5dd93b5c3ed068aedc248e77cdd66201654ca520faba8a61e810c8ab17",
   "pub/BTCUSDT.bk15m.json": "ab3d31f954872311da0c74a8693e05a612771c01716fa158a9f2d3bb099b11f5",
   "pub/BTCUSDT.funding.json": "074892deb86c2a4bc76d51359b82d2c82a3f9e9960a4201de3c0bf0b8276be3f",
   "pub/BTCUSDT.oi15m.json": "65705ee5b9fbf59d9202e80de19866bd5c00e1593c9b668b653f1eec443fe958",

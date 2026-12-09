@@ -92,6 +92,7 @@ tests/research/test_screener_bakeoff_parity.py
 tests/research/trade_retro/test_audit_sensitivity.py
 tests/research/trade_retro/test_markouts.py
 tests/research/upbit_data_recon/test_auxtest.py
+tests/research/upbit_data_recon/test_export_at.py
 tests/research/upbit_data_recon/test_fetch.py
 tests/research/upbit_data_recon/test_load.py
 tests/research/upbit_data_recon/test_quantus.py
