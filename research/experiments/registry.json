@@ -2,6 +2,31 @@
   "schema_version": 1,
   "hypotheses": [
     {
+      "id": "HK-8590-upbit-support-ladder",
+      "title": "Upbit dip support-ladder: resting ladder vs recovery tranches vs cash vs small first + recovery rest",
+      "tracker": "hk-8590",
+      "markets": [
+        "crypto"
+      ],
+      "status": "retired",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8590-upbit-support-ladder.json",
+      "manifest_sha256": "dfdf038110756636f5c082265db07d099750a7a95241f90e99828443687b3df5",
+      "previous_manifest_sha256": [
+        "f06d67b438843573bbf742f517926e64bb2bf8fc132efec308abd83fc34c0e5e"
+      ],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-09",
+          "manifest_sha256": "f06d67b438843573bbf742f517926e64bb2bf8fc132efec308abd83fc34c0e5e",
+          "report": "research/experiments/reports/hk-8590-upbit-support-ladder.md",
+          "report_sha256": "101e42c3efb3094bc3a459272a14eca52df70aaefaa49fa4c421c49856330083"
+        }
+      ]
+    },
+    {
       "id": "ROB-1411",
       "title": "Buy-drought same-candidate comparison (crypto V4, US V4, KR entry) - pre-registration draft",
       "tracker": "ROB-1411",
