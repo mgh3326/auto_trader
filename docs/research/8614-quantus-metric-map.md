@@ -182,25 +182,8 @@
 
 ## 프리셋 정렬
 
-추출 필터에는 정렬 키가 없다. 아래 정렬은 AT 추정이며 동률이면 종목 코드 오름차순을 적용한다.
-
-| 프리셋 | v1 정렬 |
-|---|---|
-| `low_per_high_roe` | `per` 오름차순 (추정) |
-| `high_dividend` | `dividend_yield` 내림차순 (추정) |
-| `dividend_10y_streak` | `div_streak_years` 내림차순 (추정) |
-| `growth_stocks` | `eps_growth` 내림차순 (추정) |
-| `low_pbr_improving` | `pbr` 오름차순 (추정) |
-| `momentum_large_cap` | `rs_50` 내림차순 (추정) |
-| `quality_growth` | `roe` 내림차순 (추정) |
-| `deep_value` | `per` 오름차순 (추정) |
-| `cash_rich` | `current_ratio` 내림차순 (추정) |
-| `turnaround` | `eps_growth` 내림차순 (추정) |
-| `frgn_buying_momentum` | `rs_50` 내림차순 (추정) |
-| `high_roic_low_accruals` | `roic` 내림차순 (추정) |
-| `grade_quality_value` | `value_grade` 내림차순 (추정) |
-| `grade_garp` | `growth_grade` 내림차순 (추정) |
-| `grade_quality_growth` | `profit_grade` 내림차순 (추정) |
-| `grade_momentum_leader` | `momentum_grade` 내림차순 (추정) |
-| `oneil_canslim` | `rs_rank` 내림차순 (추정) |
-| `minervini_trend` | `rs_rank` 내림차순 (추정) |
+12월 9일 KR 프리셋 캡처 18개에서 `_request.sort_by=market_cap`과
+`_request.sort_dir=desc`를 확인했다. v1은 이 순서를 사용하고 동률이면 종목
+코드 오름차순을 적용한다. 이 근거는 API 요청 캡처이며 UI 기본 동작은 미확인이다.
+12월 7일 비교 원본의 상위 10개는 `rs_rank` 내림차순이지만 그 파일에는
+정렬 요청이 없어 기준은 추정이다.

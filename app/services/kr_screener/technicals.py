@@ -94,8 +94,10 @@ def technical_metrics(
 
     if metrics & {"rsi", "boll_pctb"}:
         close_series = pd.Series(closes, dtype=float)
-        if "rsi" in metrics and (rsi := calculate_rsi(close_series)["14"]) is not None:
-            out["rsi"] = Decimal(str(rsi))
+        if "rsi" in metrics:
+            rsi = calculate_rsi(close_series)["14"]
+            if rsi is not None:
+                out["rsi"] = Decimal(str(rsi))
         if "boll_pctb" in metrics:
             bands = calculate_bollinger(close_series)
             upper, lower = bands["upper"], bands["lower"]

@@ -344,10 +344,10 @@ class Filter:
 class Preset:
     id: str
     filters: tuple[Filter, ...]
-    sort_metric: str
-    descending: bool
+    sort_metric: str = "market_cap"
+    descending: bool = True
     version: int = 1
-    sort_basis: Literal["inferred"] = "inferred"
+    sort_basis: Literal["quantus_capture", "inferred"] = "quantus_capture"
 
     @property
     def metrics(self) -> tuple[str, ...]:
@@ -366,8 +366,6 @@ PRESETS = {
                 Filter("per", "<", Decimal("10")),
                 Filter("roe", ">", Decimal("15")),
             ),
-            "per",
-            False,
         ),
         Preset(
             "high_dividend",
@@ -376,14 +374,10 @@ PRESETS = {
                 Filter("per", ">", Decimal("0")),
                 Filter("debt_ratio", "<", Decimal("200")),
             ),
-            "dividend_yield",
-            True,
         ),
         Preset(
             "dividend_10y_streak",
             (Filter("div_streak_years", ">=", Decimal("10")),),
-            "div_streak_years",
-            True,
         ),
         Preset(
             "growth_stocks",
@@ -392,8 +386,6 @@ PRESETS = {
                 Filter("gp_growth", ">", Decimal("20")),
                 Filter("operating_margin", ">", Decimal("5")),
             ),
-            "eps_growth",
-            True,
         ),
         Preset(
             "low_pbr_improving",
@@ -402,8 +394,6 @@ PRESETS = {
                 Filter("roe", ">", Decimal("5")),
                 Filter("eps_growth", ">", Decimal("0")),
             ),
-            "pbr",
-            False,
         ),
         Preset(
             "momentum_large_cap",
@@ -412,8 +402,6 @@ PRESETS = {
                 Filter("rs_50", ">", Decimal("0")),
                 Filter("rs_20", ">", Decimal("0")),
             ),
-            "rs_50",
-            True,
         ),
         Preset(
             "quality_growth",
@@ -423,8 +411,6 @@ PRESETS = {
                 Filter("eps_growth", ">", Decimal("10")),
                 Filter("debt_ratio", "<", Decimal("150")),
             ),
-            "roe",
-            True,
         ),
         Preset(
             "deep_value",
@@ -434,8 +420,6 @@ PRESETS = {
                 Filter("pbr", "<", Decimal("0.7")),
                 Filter("debt_ratio", "<", Decimal("100")),
             ),
-            "per",
-            False,
         ),
         Preset(
             "cash_rich",
@@ -444,8 +428,6 @@ PRESETS = {
                 Filter("debt_ratio", "<", Decimal("50")),
                 Filter("market_cap", ">", Decimal("100000000000")),
             ),
-            "current_ratio",
-            True,
         ),
         Preset(
             "turnaround",
@@ -454,8 +436,6 @@ PRESETS = {
                 Filter("eps_growth", ">", Decimal("10")),
                 Filter("gp_growth", ">", Decimal("20")),
             ),
-            "eps_growth",
-            True,
         ),
         Preset(
             "frgn_buying_momentum",
@@ -464,8 +444,6 @@ PRESETS = {
                 Filter("rs_20", ">", Decimal("0")),
                 Filter("rs_50", ">", Decimal("0")),
             ),
-            "rs_50",
-            True,
         ),
         Preset(
             "high_roic_low_accruals",
@@ -474,8 +452,6 @@ PRESETS = {
                 Filter("accruals", "<", Decimal("0")),
                 Filter("operating_margin", ">", Decimal("5")),
             ),
-            "roic",
-            True,
         ),
         Preset(
             "grade_quality_value",
@@ -483,8 +459,6 @@ PRESETS = {
                 Filter("value_grade", ">=", Decimal("70")),
                 Filter("quality_grade", ">=", Decimal("70")),
             ),
-            "value_grade",
-            True,
         ),
         Preset(
             "grade_garp",
@@ -492,8 +466,6 @@ PRESETS = {
                 Filter("value_grade", ">=", Decimal("50")),
                 Filter("growth_grade", ">=", Decimal("50")),
             ),
-            "growth_grade",
-            True,
         ),
         Preset(
             "grade_quality_growth",
@@ -501,8 +473,6 @@ PRESETS = {
                 Filter("profit_grade", ">=", Decimal("70")),
                 Filter("growth_grade", ">=", Decimal("70")),
             ),
-            "profit_grade",
-            True,
         ),
         Preset(
             "grade_momentum_leader",
@@ -510,8 +480,6 @@ PRESETS = {
                 Filter("momentum_grade", ">=", Decimal("70")),
                 Filter("quality_grade", ">=", Decimal("50")),
             ),
-            "momentum_grade",
-            True,
         ),
         Preset(
             "oneil_canslim",
@@ -521,8 +489,6 @@ PRESETS = {
                 Filter("w52_pos", ">=", Decimal("85")),
                 Filter("rs_rank", ">=", Decimal("80")),
             ),
-            "rs_rank",
-            True,
         ),
         Preset(
             "minervini_trend",
@@ -531,8 +497,6 @@ PRESETS = {
                 Filter("w52_pos", ">=", Decimal("70")),
                 Filter("rs_rank", ">=", Decimal("70")),
             ),
-            "rs_rank",
-            True,
         ),
     )
 }

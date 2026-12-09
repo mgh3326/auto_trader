@@ -13,9 +13,17 @@ def test_catalog_and_evaluation():
     assert len(PRESETS) == 18
     preset = PRESETS["low_per_high_roe"]
     rows = {
-        "000001": {"per": Decimal("5"), "roe": Decimal("16")},
-        "000002": {"per": Decimal("10"), "roe": Decimal("16")},
-        "000003": {"per": Decimal("3")},
+        "000001": {
+            "per": Decimal("5"),
+            "roe": Decimal("16"),
+            "market_cap": Decimal("100"),
+        },
+        "000002": {
+            "per": Decimal("10"),
+            "roe": Decimal("16"),
+            "market_cap": Decimal("100"),
+        },
+        "000003": {"per": Decimal("3"), "market_cap": Decimal("100")},
         "000004": {"per": Decimal("-1")},
     }
     result = evaluate(preset, rows)
@@ -38,11 +46,15 @@ def test_catalog_and_evaluation():
 def test_comparison_distinguishes_filter_missing_rank_and_extras():
     preset = PRESETS["low_per_high_roe"]
     rows = {
-        str(i).zfill(6): {"per": Decimal(i) / 2, "roe": Decimal("20")}
+        str(i).zfill(6): {
+            "per": Decimal(i) / 2,
+            "roe": Decimal("20"),
+            "market_cap": Decimal(100 - i),
+        }
         for i in range(1, 12)
     }
     rows["000012"] = {"per": Decimal("15")}
-    rows["000013"] = {"per": Decimal("1")}
+    rows["000013"] = {"per": Decimal("1"), "market_cap": Decimal("100")}
     result = compare_top10(
         evaluate(preset, rows), ("000001", "000011", "000012", "000013", "000014")
     )
