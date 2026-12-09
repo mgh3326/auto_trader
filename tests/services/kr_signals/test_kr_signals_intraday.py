@@ -93,3 +93,51 @@ async def test_commit_retry_reports_planned_hits_and_zero_insertions(
     assert summary["planned_counts"] == {"KRX.surge": 1}
     assert summary["rows_inserted"] == 0
     assert summary["rows_already_captured"] == 1
+
+
+def test_expected_ntx_minutes_use_csat_trading_windows():
+    from datetime import date, time
+
+    from app.core.timezone import KST
+    from app.services.kr_signals.intraday import expected_minutes
+
+    day = date(2026, 11, 19)
+    columns = expected_minutes([day], datetime.combine(day, time(17), tzinfo=KST))
+    minutes = {
+        (minute.astimezone(KST).time(), segment)
+        for minute, venue, segment in zip(
+            columns["expected_times"],
+            columns["expected_venues"],
+            columns["expected_segments"],
+            strict=True,
+        )
+        if venue == "NTX"
+    }
+    assert {segment for _, segment in minutes} == {"NXT_OVERLAP", "NXT_POST"}
+    overlap = {clock for clock, segment in minutes if segment == "NXT_OVERLAP"}
+    post = {clock for clock, segment in minutes if segment == "NXT_POST"}
+    assert (min(overlap), max(overlap), len(overlap)) == (time(10), time(16, 19), 380)
+    assert (min(post), max(post), len(post)) == (time(16, 40), time(16, 59), 20)
+
+
+@pytest.mark.parametrize(
+    ("day_text", "last_clock"),
+    [("2026-12-08", "15:19"), ("2026-11-19", "16:19")],
+)
+def test_expected_krx_minutes_end_before_closing_auction(day_text, last_clock):
+    from datetime import date, time
+
+    from app.core.timezone import KST
+    from app.services.kr_signals.intraday import expected_minutes
+
+    day = date.fromisoformat(day_text)
+    columns = expected_minutes([day], datetime.combine(day, time(17), tzinfo=KST))
+    minutes = [
+        minute.astimezone(KST).time()
+        for minute, venue in zip(
+            columns["expected_times"], columns["expected_venues"], strict=True
+        )
+        if venue == "KRX"
+    ]
+    assert len(minutes) == 380
+    assert max(minutes) == time.fromisoformat(last_clock)

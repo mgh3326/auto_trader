@@ -9,7 +9,12 @@ from app.core.timezone import KST
 from app.services.kr_signals.definitions import DEFINITIONS_V1, VOL, decimal_param
 from app.services.kr_signals.pipeline import SignalsRefused
 from app.services.market_events.session_calendar import trading_sessions_in_range
-from app.services.research_candles.session_segment import KR_VENUES, KRX_AFTER
+from app.services.research_candles.session_segment import (
+    KR_VENUES,
+    KRX_AFTER,
+    KRX_REGULAR,
+    krx_equity_window,
+)
 
 COLLECTION_GRACE = timedelta(minutes=1)
 _LOOKBACK = DEFINITIONS_V1[VOL].params["baseline_sessions"]
@@ -80,14 +85,23 @@ def expected_minutes(days: list[date], cutoff: datetime) -> dict[str, list]:
     }
     for day in days:
         clock_cutoff = datetime.combine(day, cutoff.time(), tzinfo=KST)
+        krx_window = krx_equity_window(day, KRX_REGULAR)
+        # KRX continuous trading stops ten minutes before the date-specific
+        # close. The closing auction print belongs to the settled daily path.
+        krx_cutoff = (
+            min(clock_cutoff, krx_window[1] - timedelta(minutes=10))
+            if krx_window is not None
+            else clock_cutoff
+        )
         for venue in KR_VENUES:
+            venue_cutoff = krx_cutoff if venue == "KRX" else clock_cutoff
             for segment, minutes in expected_minutes_by_segment(
                 "kr", venue, day
             ).items():
                 if segment == KRX_AFTER:
                     continue
                 for minute in sorted(minutes):
-                    if minute < clock_cutoff:
+                    if minute < venue_cutoff:
                         columns["expected_times"].append(minute)
                         columns["expected_days"].append(day)
                         columns["expected_venues"].append(venue)
