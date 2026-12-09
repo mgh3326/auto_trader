@@ -5,6 +5,7 @@ import pytest
 
 from app.services.kr_screener.catalog import METRICS, PRESETS
 from app.services.kr_screener.evaluation import compare_top10, evaluate
+from app.services.kr_screener.financials import fnguide_annual_roe
 from app.services.kr_screener.inputs import session_cutoff
 
 
@@ -86,3 +87,18 @@ def test_cutoff_clamps_at_next_session_open_and_rejects_future_override():
         session_cutoff(day, now, datetime(2026, 12, 9, tzinfo=UTC))
     with pytest.raises(ValueError, match="closed KR"):
         session_cutoff(date(2026, 12, 5), now)
+
+
+def test_fnguide_annual_roe_uses_controlling_equity_and_rejects_conflicts():
+    rows = [
+        {"column_label": "2024/12", "item_name": "자본총계(지배)", "value_text": "100"},
+        {"column_label": "2025/12", "item_name": "자본총계(지배)", "value_text": "120"},
+        {
+            "column_label": "2025/12",
+            "item_name": "당기순이익(지배)",
+            "value_text": "22",
+        },
+    ]
+    assert fnguide_annual_roe([*rows, rows[-1]]) == Decimal("20")
+    assert fnguide_annual_roe([*rows, {**rows[-1], "value_text": "23"}]) is None
+    assert fnguide_annual_roe(rows[1:]) is None

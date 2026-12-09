@@ -45,7 +45,7 @@
 
 | 지표 | 단위 | 상태 | AT 원천 또는 필요 자료 | 정의 |
 |---|---|---|---|---|
-| `roe` | % | partial | market_valuation_snapshots (naver_finance).roe | 네이버 최근 공시 ROE %, 연결 우선. 퀀터스 기간 차이 가능. |
+| `roe` | % | partial | market_valuation_snapshots (naver_finance).roe / fnguide_snapshots + fnguide_values | 네이버 ROE 우선. 없으면 FnGuide 최근 회계연도 지배순이익 ÷ 기초·기말 평균 지배자본 × 100. 퀀터스 기간 차이 가능. |
 | `roa` | % | partial | financial_fundamentals_snapshots (dart).raw_payload.income_statement | 최근 공시 회계연도 순이익 ÷ 기말자산 × 100. 평균자산 사용 여부 미확인. |
 | `roic` | % | unavailable | 세후 영업이익과 투하자본 구성 계정 및 기간 | 정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다. |
 | `gross_margin` | % | partial | financial_fundamentals_snapshots (dart).gross_profit / revenue | 최근 공시 회계연도 매출총이익률 %. TTM과 다를 수 있다. |

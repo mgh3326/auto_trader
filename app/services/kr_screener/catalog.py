@@ -62,8 +62,8 @@ METRICS: dict[str, Metric] = {
     ),
     "roe": Metric(
         "partial",
-        f"{_VALUATION}.roe",
-        "네이버 최근 공시 ROE %, 연결 우선. 퀀터스 기간 차이 가능.",
+        f"{_VALUATION}.roe / fnguide_snapshots + fnguide_values",
+        "네이버 ROE 우선. 없으면 FnGuide 최근 회계연도 지배순이익 ÷ 기초·기말 평균 지배자본 × 100. 퀀터스 기간 차이 가능.",
     ),
     "turnover": Metric(
         "available",

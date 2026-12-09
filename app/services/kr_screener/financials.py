@@ -171,3 +171,30 @@ def financial_metrics(
             # A proven lower bound is enough for the v1 >= 10 predicate.
             output["div_streak_years"] = Decimal(streak + 1)
     return {key: value for key, value in output.items() if value is not None}
+
+
+def fnguide_annual_roe(rows: Sequence[Mapping[str, Any]]) -> Decimal | None:
+    """Use the two latest contiguous annual points from one Invest snapshot."""
+    facts: dict[tuple[str, str], set[Decimal]] = {}
+    for row in rows:
+        key = row["column_label"], row["item_name"]
+        values = facts.setdefault(key, set())
+        if (value := _decimal(row["value_text"])) is not None:
+            values.add(value)
+
+    periods = sorted({period for period, _ in facts})
+    if len(periods) < 2:
+        return None
+    prior, current = periods[-2:]
+    if current[4:] != prior[4:] or int(current[:4]) != int(prior[:4]) + 1:
+        return None
+
+    current_income = facts.get((current, "당기순이익(지배)"), set())
+    closing_equity = facts.get((current, "자본총계(지배)"), set())
+    opening_equity = facts.get((prior, "자본총계(지배)"), set())
+    if not len(current_income) == len(closing_equity) == len(opening_equity) == 1:
+        return None
+    returns = ratio(
+        next(iter(current_income)), (sum(opening_equity) + sum(closing_equity)) / 2
+    )
+    return returns * 100 if returns is not None else None

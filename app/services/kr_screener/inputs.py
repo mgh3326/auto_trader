@@ -18,7 +18,7 @@ from app.services.market_events.session_calendar import (
 )
 
 from .catalog import METRICS, Preset, Value
-from .financials import financial_metrics, ratio
+from .financials import financial_metrics, fnguide_annual_roe, ratio
 from .technicals import BAR_METRICS, add_rs_rank, technical_metrics
 
 _UNIVERSE = text("""
@@ -48,6 +48,23 @@ _VALUATION = text("""
     WHERE market = 'kr' AND source = 'naver_finance' AND symbol = ANY(:symbols)
       AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
     ORDER BY symbol, snapshot_date DESC
+""")
+_FNGUIDE_ROE = text("""
+    WITH latest AS (
+        SELECT DISTINCT ON (symbol) id, symbol,
+               GREATEST(fetched_at, created_at) AS known_at
+        FROM public.fnguide_snapshots
+        WHERE page = 'Invest' AND symbol = ANY(:symbols)
+          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
+        ORDER BY symbol, observed_date DESC
+    )
+    SELECT s.symbol, s.known_at, v.column_label, v.item_name, v.value_text
+    FROM latest AS s
+    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
+    WHERE v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
+      AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
+      AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
+      AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
 """)
 _FLOW = text("""
     SELECT symbol, foreign_net, institution_net, individual_net,
@@ -191,6 +208,19 @@ async def load_inputs(
             values = universe[row["symbol"]]
             for key in ("per", "pbr", "roe", "dividend_yield"):
                 _put(values, key, row[key])
+
+    if "roe" in metric_keys:
+        missing_roe = [
+            symbol for symbol, values in universe.items() if "roe" not in values
+        ]
+        if missing_roe:
+            params["symbols"] = missing_roe
+            by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for row in await read("fnguide_snapshots", _FNGUIDE_ROE):
+                by_symbol[row["symbol"]].append(row)
+            for symbol, facts in by_symbol.items():
+                _put(universe[symbol], "roe", fnguide_annual_roe(facts))
+            params["symbols"] = list(universe)
 
     if metric_keys & _FLOW_METRICS:
         for row in await read("investor_flow_snapshots", _FLOW):
