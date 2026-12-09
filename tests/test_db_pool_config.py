@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool
 
 from app.core.db import build_engine
 
@@ -16,7 +16,7 @@ def test_default_is_async_queue_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     # loops); clear it here to verify build_engine's TRUE default (queue).
     monkeypatch.delenv("DB_POOL_CLASS", raising=False)
     engine = build_engine(_URL)
-    assert type(engine.pool).__name__ == "AsyncAdaptedQueuePool"
+    assert isinstance(engine.pool, AsyncAdaptedQueuePool)
     assert engine.pool.size() == 5  # default DB_POOL_SIZE
 
 

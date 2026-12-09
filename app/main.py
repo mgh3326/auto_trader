@@ -24,6 +24,7 @@ from app.core.taskiq_broker import broker
 from app.middleware.auth import AuthMiddleware
 from app.middleware.csrf import TemplateFormCSRFMiddleware
 from app.middleware.invest_timing import InvestTimingMiddleware
+from app.monitoring.request_trace import REQUEST_ID_HEADER, RequestTraceMiddleware
 from app.monitoring.sentry import capture_exception, init_sentry
 from app.monitoring.trade_notifier.runtime import (
     configure_trade_notifier_from_settings,
@@ -211,15 +212,20 @@ def create_app() -> FastAPI:
             },
         )
 
+        request_id = getattr(request.state, "request_id", None)
+        headers = {REQUEST_ID_HEADER: request_id} if request_id else None
+
         if is_domain_error(exc):
             return JSONResponse(
                 status_code=domain_error_status_code(exc),
                 content=serialize_domain_error(exc),
+                headers=headers,
             )
 
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"detail": str(exc)},
+            headers=headers,
         )
 
     # Include routers
@@ -352,6 +358,7 @@ def create_app() -> FastAPI:
     # Last-added middleware executes first.  Keep timing outside auth/CSRF so
     # an authenticated API request includes their fixed overhead too.
     app.add_middleware(InvestTimingMiddleware)
+    app.add_middleware(RequestTraceMiddleware)
 
     taskiq_fastapi.init(broker, "app.main:api")
 

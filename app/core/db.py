@@ -6,9 +6,13 @@ from typing import Any
 from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+from app.monitoring.request_trace import (
+    TracedNullPool,
+    TracedQueuePool,
+    install_sql_trace,
+)
 
 logger = logging.getLogger(__name__)
 # MCP 서버에서는 stdout 오염 방지를 위해 echo=False 필수
@@ -31,19 +35,20 @@ def build_engine(database_url: str | None = None) -> AsyncEngine:
       DB_POOL_TIMEOUT_S (10)
 
     NOTE: never pass the sync ``QueuePool`` class to an async engine — SQLAlchemy
-    raises ArgumentError. Omitting ``poolclass`` selects AsyncAdaptedQueuePool.
+    raises ArgumentError. ``TracedQueuePool`` extends AsyncAdaptedQueuePool.
     """
     url = database_url if database_url is not None else settings.DATABASE_URL
     pool_class = os.getenv("DB_POOL_CLASS", "queue").strip().lower()
     if pool_class == "null":
         engine = create_async_engine(
-            url, echo=_echo, pool_pre_ping=True, poolclass=NullPool
+            url, echo=_echo, pool_pre_ping=True, poolclass=TracedNullPool
         )
     else:
         engine = create_async_engine(
             url,
             echo=_echo,
             pool_pre_ping=True,
+            poolclass=TracedQueuePool,
             pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
             max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
             pool_recycle=int(os.getenv("DB_POOL_RECYCLE_S", "1800")),
@@ -60,6 +65,7 @@ def build_engine(database_url: str | None = None) -> AsyncEngine:
         )
     except Exception:  # noqa: BLE001 - engine must survive telemetry failure
         logger.exception("Failed to attach Sentry db.call_count listener")
+    install_sql_trace(engine.sync_engine)
     return engine
 
 
