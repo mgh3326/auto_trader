@@ -369,6 +369,7 @@ tests/services/kr_session_replay/test_report_and_cli.py
 tests/services/kr_session_replay/test_segments.py
 tests/services/kr_signals/test_kr_signals_db.py
 tests/services/kr_signals/test_kr_signals_definitions.py
+tests/services/kr_signals/test_kr_signals_intraday.py
 tests/services/kr_signals/test_kr_signals_migration_and_store.py
 tests/services/kr_signals/test_kr_signals_pipeline.py
 tests/services/kr_signals/test_kr_signals_reader_and_gate.py

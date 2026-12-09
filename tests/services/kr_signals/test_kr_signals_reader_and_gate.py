@@ -67,6 +67,9 @@ class _Rows:
     def first(self):
         return self._rows[0] if self._rows else None
 
+    def one(self):
+        return self._rows[0]
+
     def scalar_one(self):
         return self._scalar
 
@@ -89,6 +92,23 @@ class _FakeDB:
         if sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY":
             self.pinned = len(self.statements) == 1
             return _Rows()
+        if "FROM research.kr_signal_provisional" in sql:
+            return _Rows(
+                [
+                    SimpleNamespace(
+                        total=1,
+                        minute=RECEIPT,
+                        signals=[
+                            {
+                                "symbol": "000100",
+                                "basis": "provisional",
+                                "status": "not_evaluable",
+                                "reason": "missing_session_bar",
+                            }
+                        ],
+                    )
+                ]
+            )
         if "FROM research.kr_signal_runs" in sql:
             if not self.run:
                 return _Rows()
@@ -359,3 +379,16 @@ def test_candidate_presence_prefers_the_buy_board_and_tolerates_unranked_rows() 
     assert present["000100"] == {"in_latest_run": True, "board": "buy", "rank": 2}
     assert present["000200"] == {"in_latest_run": True, "board": "sell", "rank": None}
     assert present["000300"]["in_latest_run"] is False
+
+
+@pytest.mark.asyncio
+async def test_provisional_view_shares_gate_and_keeps_confirmed_default(signals_http):
+    app, _ = signals_http
+    async with _client(app) as client:
+        pending = await client.get(f"{PATH}&basis=provisional", headers=TOKEN)
+        confirmed = await client.get(PATH, headers=TOKEN)
+    assert pending.status_code == confirmed.status_code == 200
+    assert pending.json()["signals"][0]["basis"] == "provisional"
+    assert pending.json()["signals"][0]["status"] == "not_evaluable"
+    assert confirmed.json()["run"]["run_id"] == 11
+    assert all(row["basis"] == "confirmed" for row in confirmed.json()["signals"])
