@@ -6,12 +6,14 @@ import builtins
 import gzip
 import json
 import os
+import re
 from datetime import date
 from pathlib import Path
 
 import pytest
 
 from research.btc_1205_replay import sealed
+from research.upbit_book_replay.records import format_ns
 
 
 def _exercise_the_package(tmp_path: Path) -> None:
@@ -98,10 +100,13 @@ def test_unsealed_exploration_days_pass() -> None:
 
 
 class OpenSpy:
-    """Records every way a recording could be opened: os.open, open, gzip.open, Path reads."""
+    """Records every way a recording could be opened: os.open (also relative to a directory
+    descriptor), open, gzip.open and Path reads, as (kind, name) pairs."""
+
+    DAY = re.compile(r"^\d{4}-\d\d-\d\d$")
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
-        self.paths: list[str] = []
+        self.events: list[tuple[str, str]] = []
         real = {
             "os.open": os.open,
             "builtins.open": builtins.open,
@@ -110,32 +115,29 @@ class OpenSpy:
             "path_open": Path.open,
         }
 
-        self.kinds: list[str] = []
-
-        def note(path, kind: str = "") -> None:  # noqa: ANN001
-            text = str(path)
-            if "/upbit/" in text:
-                self.paths.append(text)
-                self.kinds.append(kind)
+        def note(kind: str, path) -> None:  # noqa: ANN001
+            name = Path(str(path)).name
+            if "KRW-BTC.jsonl" in name or self.DAY.match(name):
+                self.events.append((kind, name))
 
         def os_open(path, *a, **k):  # noqa: ANN001
-            note(path, "os.open")
+            note("os.open", path)
             return real["os.open"](path, *a, **k)
 
         def b_open(path, *a, **k):  # noqa: ANN001
-            note(path, "open")
+            note("open", path)
             return real["builtins.open"](path, *a, **k)
 
         def g_open(path, *a, **k):  # noqa: ANN001
-            note(path, "gzip.open")
+            note("gzip.open", path)
             return real["gzip.open"](path, *a, **k)
 
         def read_bytes(self_path):  # noqa: ANN001
-            note(self_path, "read_bytes")
+            note("read_bytes", self_path)
             return real["read_bytes"](self_path)
 
         def path_open(self_path, *a, **k):  # noqa: ANN001
-            note(self_path, "path_open")
+            note("path_open", self_path)
             return real["path_open"](self_path, *a, **k)
 
         mp.setattr(os, "open", os_open)
@@ -145,11 +147,13 @@ class OpenSpy:
         mp.setattr(Path, "open", path_open)
 
     def clear(self) -> None:
-        self.paths.clear()
-        self.kinds.clear()
+        self.events.clear()
 
-    def recording_opens(self) -> list[str]:
-        return [p for p in self.paths if "KRW-BTC.jsonl" in p]
+    def day_opens(self) -> set[str]:
+        return {n for k, n in self.events if k == "os.open" and self.DAY.match(n)}
+
+    def recording_kinds(self) -> list[str]:
+        return [k for k, n in self.events if "KRW-BTC.jsonl" in n]
 
 
 def _record(market: str, received: str) -> bytes:
@@ -176,10 +180,7 @@ def test_guard_opens_no_file_for_a_sealed_day_and_reads_only_unsealed_ones(
         )
     )
     assert len(events) == 2
-    assert {Path(p).parent.name for p in spy.recording_opens()} == {
-        "2026-11-17",
-        "2026-11-18",
-    }
+    assert spy.day_opens() == {"2026-11-17", "2026-11-18"}
     assert set(hashes) == {"2026-11-17", "2026-11-18"}
     spy.clear()
     with pytest.raises(sealed.SealedWindowError):
@@ -188,7 +189,7 @@ def test_guard_opens_no_file_for_a_sealed_day_and_reads_only_unsealed_ones(
                 tmp_path, "KRW-BTC", [date(2026, 11, 17), date(2026, 12, 5)], []
             )
         )
-    assert spy.recording_opens() == []
+    assert spy.events == []  # not even a directory was opened
 
 
 def test_the_recording_hash_is_of_the_bytes_decoded_and_the_file_is_opened_once(
@@ -211,9 +212,7 @@ def test_the_recording_hash_is_of_the_bytes_decoded_and_the_file_is_opened_once(
     )
     assert hashes["2026-11-17"] == want
     # one handle: a single O_NOFOLLOW os.open, no second read of the pathname
-    assert [k for p, k in zip(spy.paths, spy.kinds, strict=True) if "KRW-BTC" in p] == [
-        "os.open"
-    ]
+    assert spy.recording_kinds() == ["os.open"]
     # a full replay run hashes what it replayed, again with a single open per day
     spy.clear()
     from research.btc_1205_replay import level_fill as L
@@ -226,9 +225,7 @@ def test_the_recording_hash_is_of_the_bytes_decoded_and_the_file_is_opened_once(
         step_s=900,
     )
     assert meta["recording_sha256"]["2026-11-17"] == want
-    assert [k for p, k in zip(spy.paths, spy.kinds, strict=True) if "KRW-BTC" in p] == [
-        "os.open"
-    ]
+    assert spy.recording_kinds() == ["os.open"]
 
 
 def test_a_hard_link_to_a_sealed_recording_is_refused(tmp_path: Path) -> None:
@@ -261,15 +258,11 @@ def test_a_fill_run_over_the_exploration_window_opens_only_unsealed_recorder_fil
     assert (
         meta["days_read"][0] == "2026-11-16" and meta["days_read"][-1] == "2026-11-24"
     )
-    opened = spy.recording_opens()
-    assert opened and all(
-        "2026-11-30" not in p and "2026-12-05" not in p for p in opened
-    )
-    assert {Path(p).parent.name for p in opened} <= {
-        "2026-11-16",
-        "2026-11-17",
-        "2026-11-24",
-    }
+    opened = spy.day_opens()
+    assert opened.isdisjoint({"2026-11-30", "2026-12-05"})
+    assert max(opened) == "2026-11-24" and "2026-11-16" in opened
+    # only the three exploration files exist here and only they were opened as files
+    assert spy.recording_kinds() == ["os.open"] * 3
 
 
 def test_a_fill_run_that_would_need_a_sealed_day_is_refused_before_any_open(
@@ -286,7 +279,7 @@ def test_a_fill_run_that_would_need_a_sealed_day_is_refused_before_any_open(
             life_s=3600,
             step_s=900,
         )  # reads 11-28..11-30: 11-30 is the first sealed day
-    assert spy.recording_opens() == []
+    assert spy.recording_kinds() == []
 
 
 def _fixture_tree(tmp_path: Path) -> tuple[Path, Path]:
@@ -309,7 +302,9 @@ def test_an_allowed_day_file_that_is_a_symlink_to_a_sealed_recording_is_refused(
     spy = OpenSpy(monkeypatch)
     with pytest.raises(sealed.SealedWindowError):
         list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))
-    assert spy.recording_opens() == []
+    assert set(spy.recording_kinds()) <= {
+        "os.open"
+    }  # the refused O_NOFOLLOW attempt only
 
 
 def test_an_allowed_day_directory_that_is_a_symlink_to_a_sealed_day_is_refused(
@@ -320,25 +315,68 @@ def test_an_allowed_day_directory_that_is_a_symlink_to_a_sealed_day_is_refused(
     spy = OpenSpy(monkeypatch)
     with pytest.raises(sealed.SealedWindowError):
         list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))
-    assert spy.recording_opens() == []
+    assert spy.recording_kinds() == []
 
 
-def test_a_symlinked_recording_root_component_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_symlinked_recording_root_component_is_refused(tmp_path: Path) -> None:
     root, sealed_dir = _fixture_tree(tmp_path)
     (root / "upbit").rmdir()
     (root / "upbit").symlink_to(sealed_dir.parent, target_is_directory=True)
-    # upbit/2026-11-17 does not exist behind the link, so nothing is read ...
-    assert (
-        list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))[
-            0
-        ].kind
-        == "gap"
-    )
-    # ... and the link itself is refused as soon as an allowed day exists behind it
     (sealed_dir.parent / "2026-11-17").mkdir()
     with gzip.open(sealed_dir.parent / "2026-11-17" / "KRW-BTC.jsonl.gz", "wb") as fh:
         fh.write(_record("KRW-BTC", "2026-11-17T00:00:00Z"))
     with pytest.raises(sealed.SealedWindowError):
         list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))
+
+
+def _ancestor_tree(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """root with an approved 11-17 recording, and a sealed 12-05 recording elsewhere."""
+    root, sealed_dir = _fixture_tree(tmp_path)
+    day = root / "upbit" / "2026-11-17"
+    day.mkdir()
+    with gzip.open(day / "KRW-BTC.jsonl.gz", "wb") as fh:
+        fh.write(_record("KRW-BTC", "2026-11-17T00:00:00Z"))
+    return root, day, sealed_dir
+
+
+def test_an_ancestor_swapped_for_a_link_before_it_is_opened_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, day, sealed_dir = _ancestor_tree(tmp_path)
+    real_open = os.open
+    swapped: list[bool] = []
+
+    def swap_then_open(path, *a, **k):  # noqa: ANN001
+        if str(path) == "2026-11-17" and not swapped:  # between "upbit" and the day dir
+            day.rename(day.with_name("moved"))
+            day.symlink_to(sealed_dir, target_is_directory=True)
+            swapped.append(True)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    with pytest.raises(sealed.SealedWindowError):
+        list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))
+    assert swapped
+
+
+def test_an_ancestor_swapped_after_its_descriptor_is_held_cannot_redirect_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, day, sealed_dir = _ancestor_tree(tmp_path)
+    real_open = os.open
+    swapped: list[bool] = []
+
+    def swap_after_day_dir_opened(path, *a, **k):  # noqa: ANN001
+        if str(path).startswith("KRW-BTC.jsonl") and not swapped:
+            day.rename(
+                day.with_name("moved")
+            )  # the day folder path now leads elsewhere
+            day.symlink_to(sealed_dir, target_is_directory=True)
+            swapped.append(True)
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(os, "open", swap_after_day_dir_opened)
+    events = list(sealed.guarded_iter_market(root, "KRW-BTC", [date(2026, 11, 17)], []))
+    assert swapped
+    # the held directory descriptor still names the approved folder: 11-17 content, not 12-05
+    assert len(events) == 1 and format_ns(events[0].at).startswith("2026-11-17")

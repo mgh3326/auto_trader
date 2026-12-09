@@ -27,7 +27,6 @@ from research.upbit_book_replay.records import (
     NS,
     Event,
     RecordError,
-    day_path,
     day_range,
     decode_line,
 )
@@ -57,51 +56,57 @@ def assert_unsealed(days: list[date]) -> None:
         )
 
 
-def _verified_bytes(root: Path, market: str, day: date) -> tuple[Path, bytes] | None:
-    """Bytes of the approved recorder file of ``day``, read once from one verified handle.
-
-    The path must be reached through real directories only and sit in its own day's folder
-    under ``root/upbit``. The file is opened with ``O_NOFOLLOW`` and the *handle* is checked
-    (regular file, a single hard link) before a byte is read, so a link swapped in after the
-    path check, or a hard link to another recording, is refused. Replay and hashing both use
-    these bytes; the file is never opened again."""
-    p = day_path(root, day, market)
-    if p is None:
-        return None
-    real_root = Path(root).resolve()
-    probe = Path(root)
-    for part in p.relative_to(root).parts:
-        probe = probe / part
-        if probe.is_symlink():
-            raise SealedWindowError(
-                f"recorder path contains a symlink, refusing before any open: {probe}"
-            )
-    resolved = p.resolve()
-    if (
-        real_root not in resolved.parents
-        or resolved.parent != real_root / "upbit" / day.isoformat()
-    ):
-        raise SealedWindowError(
-            f"recorder file for {day.isoformat()} resolves outside its day folder: {p}"
-        )
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+def _open_at(parent_fd: int, name: str, *, directory: bool) -> int:
+    """Open ``name`` relative to ``parent_fd`` without following a link at that component."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if directory else 0)
     try:
-        fd = os.open(p, flags)
-    except OSError as exc:  # a link swapped in after the check fails here
+        return os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        raise
+    except (
+        OSError
+    ) as exc:  # ELOOP / ENOTDIR: a link or non-directory where none belongs
         raise SealedWindowError(
-            f"recorder file cannot be opened safely: {p}: {exc}"
+            f"recorder path component {name!r} is a link or not a directory/file: {exc}"
         ) from exc
+
+
+def _verified_bytes(root: Path, market: str, day: date) -> tuple[str, bytes] | None:
+    """Bytes of the approved recorder file of ``day``, or None if the day has no file.
+
+    The path is walked with directory descriptors: ``root`` is opened once, then ``upbit``,
+    then the requested day's folder, then the file, each relative to the descriptor of the
+    previous, verified component with ``O_NOFOLLOW``. No pathname is ever resolved as a
+    whole, so no ancestor swapped for a link can redirect the read; a swap before a
+    component is opened is refused, a swap after it is opened cannot change what that
+    descriptor points to. The final descriptor must be a regular file with a single hard
+    link (a link to another recording is refused). Replay and hashing both use these bytes;
+    the file is never opened again."""
+    fds: list[int] = []
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            raise SealedWindowError(
-                f"recorder file is not a regular single-link file (hard link?): {p}"
-            )
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            data = fh.read()
+        fds.append(os.open(Path(root), os.O_RDONLY | os.O_DIRECTORY))
+        try:
+            fds.append(_open_at(fds[-1], "upbit", directory=True))
+            fds.append(_open_at(fds[-1], day.isoformat(), directory=True))
+        except FileNotFoundError:
+            return None
+        for name in (f"{market}.jsonl.gz", f"{market}.jsonl"):
+            try:
+                fd = _open_at(fds[-1], name, directory=False)
+            except FileNotFoundError:
+                continue
+            fds.append(fd)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise SealedWindowError(
+                    f"recorder file is not a regular single-link file (hard link?): {name}"
+                )
+            with os.fdopen(fd, "rb", closefd=False) as fh:
+                return name, fh.read()
+        return None
     finally:
-        os.close(fd)
-    return p, data
+        for fd in reversed(fds):
+            os.close(fd)
 
 
 def guarded_iter_market(
@@ -123,12 +128,12 @@ def guarded_iter_market(
             start = int(datetime(d.year, d.month, d.day, tzinfo=UTC).timestamp()) * NS
             yield Event("gap", market, start, reason="missing_file")
             continue
-        path, data = got
+        name, data = got
         if hashes is not None:
             hashes[d.isoformat()] = hashlib.sha256(data).hexdigest()
         stream = (
             gzip.GzipFile(fileobj=io.BytesIO(data))
-            if path.name.endswith(".gz")
+            if name.endswith(".gz")
             else io.BytesIO(data)
         )
         with stream as fh:
@@ -138,7 +143,9 @@ def guarded_iter_market(
                 try:
                     yield decode_line(line)
                 except RecordError as exc:
-                    raise RecordError(f"{path} line {n}: {exc}") from exc
+                    raise RecordError(
+                        f"{d.isoformat()}/{name} line {n}: {exc}"
+                    ) from exc
 
 
 def unsealed_days(first: date, last: date) -> list[date]:
