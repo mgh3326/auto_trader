@@ -19,7 +19,7 @@ class Metric:
 _UNIVERSE = "kr_symbol_universe"
 _OFFICIAL = "krx_official_daily"
 _VALUATION = "market_valuation_snapshots (naver_finance)"
-_BARS = "kr_candles_1d (KRX) / krx_official_daily"
+_BARS = "kr_candles_1d (KRX)"
 _FLOW = "investor_flow_snapshots (naver_finance)"
 _DART = "financial_fundamentals_snapshots (dart)"
 _XBRL = f"{_DART}.raw_payload.income_statement"
@@ -49,7 +49,7 @@ METRICS: dict[str, Metric] = {
     ),
     "turnover": Metric(
         "partial",
-        f"{_BARS}.close, volume / {_OFFICIAL}.market_cap",
+        f"({_BARS} / {_OFFICIAL}).close, volume / {_OFFICIAL}.market_cap",
         "20세션 평균 종가×거래량 ÷ 공식 시가총액 × 100.",
     ),
     "frgn_net": Metric(
@@ -286,7 +286,7 @@ for _key, (_source, _definition) in {
     "gpa": (f"{_FNGUIDE} / {_DART}", "TTM 매출총이익 ÷ 기말자산 × 100 우선."),
     "asset_turnover": (
         f"{_FNGUIDE} / {_DART}",
-        "FnGuide 최신 이산 분기 매출 × 4 ÷ 같은 분기 자산 × 100. DART 회계연도 원배수 대체.",
+        "FnGuide 최신 이산 분기 매출 × 4 ÷ 같은 분기 자산 × 100. DART 회계연도 매출 ÷ 기말자산 × 100 대체.",
     ),
     "asset_turnover_ttm": (_FNGUIDE, "TTM 매출 ÷ 최신 자산총계 × 100."),
     "accruals": (

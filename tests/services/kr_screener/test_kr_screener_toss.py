@@ -117,6 +117,7 @@ async def test_flow_amount_can_use_visible_lag_but_toss_delta_needs_both_session
                 assert params["day"] == day and params["previous_day"] == previous
                 assert params["cutoff"] == cutoff
                 query = str(statement)
+                assert "symbol = ANY(:symbols)" in query.split("), latest AS", 1)[0]
                 assert query.index(
                     "GREATEST(created_at, collected_at, updated_at) < :cutoff"
                 ) < query.index("max(snapshot_date)")
@@ -142,3 +143,63 @@ async def test_flow_amount_can_use_visible_lag_but_toss_delta_needs_both_session
     assert inputs.universe["000001"]["frgn_net"] == 70
     assert inputs.universe["000001"]["frgn_net_vol"] == 7
     assert "frgn_net_delta" not in inputs.universe["000001"]
+
+
+@pytest.mark.asyncio
+async def test_official_raw_prices_cannot_supply_split_sensitive_returns():
+    from app.services.kr_screener.inputs import _OFFICIAL_BARS
+    from app.services.market_events.session_calendar import trading_sessions_in_range
+
+    day = date(2026, 12, 8)
+    cutoff = datetime(2026, 12, 9, tzinfo=UTC)
+    dates = trading_sessions_in_range("kr", day - timedelta(days=14), day)[-6:]
+
+    class Result(list):
+        def mappings(self):
+            return self
+
+        def scalar_one(self):
+            return False
+
+    class Reader:
+        async def execute(self, statement, params):
+            if statement == _UNIVERSE:
+                return Result(
+                    [
+                        {
+                            "symbol": "000001",
+                            "exchange": "KOSPI",
+                            "sector": None,
+                            "known_at": cutoff,
+                        }
+                    ]
+                )
+            if statement == _OFFICIAL_BARS:
+                return Result(
+                    {
+                        "symbol": "000001",
+                        "session_date": day,
+                        "known_at": cutoff,
+                        "close": Decimal(price),
+                        "high": Decimal(price),
+                        "low": Decimal(price),
+                        "volume": 100,
+                    }
+                    for day, price in zip(
+                        dates, (100, 100, 100, 50, 50, 50), strict=True
+                    )
+                )
+            return Result()
+
+    inputs = await load_inputs(Reader(), day, cutoff, (PRESETS["toss_2"],))
+    assert "ret_5d" not in inputs.universe["000001"]
+
+
+def test_official_bar_receipt_must_follow_its_own_session_date():
+    from app.services.kr_screener.inputs import _OFFICIAL_BARS
+
+    statement = str(_OFFICIAL_BARS)
+    assert (
+        "(first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date"
+        in statement
+    )

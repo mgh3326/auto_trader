@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import KST
+from app.models.invest_kr_fundamentals_snapshot import PIT_COMPUTED_AT_BASIS
 from app.services.market_events.session_calendar import (
     next_trading_session,
     previous_trading_session,
@@ -54,6 +55,7 @@ _OFFICIAL = text("""
            trade_value / 100000000 AS amount, first_received_at AS known_at
     FROM public.krx_official_daily
     WHERE session_date = :day AND first_received_at < :cutoff
+      AND (first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date
       AND symbol = ANY(:symbols)
 """)
 _VALUATION = text("""
@@ -92,13 +94,14 @@ _FNGUIDE = text("""
            AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
            AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM'))
 """)
-_PROVIDER_FUNDAMENTALS = text("""
+_PROVIDER_FUNDAMENTALS = text(f"""
     SELECT DISTINCT ON (symbol) symbol, roe_ttm, gross_margin_ttm, payout_ratio_ttm,
            per AS toss_per, pbr AS toss_pbr, dividend_yield AS toss_dividend_yield,
            eps_yoy, eps_qoq, continuous_dividend_payout, continuous_dividend_growth,
            GREATEST(created_at, computed_at, updated_at) AS known_at
     FROM public.invest_kr_fundamentals_snapshots
     WHERE source = 'tvscreener_kr' AND symbol = ANY(:symbols)
+      AND raw_payload ->> 'pit_computed_at_basis' = '{PIT_COMPUTED_AT_BASIS}'
       AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
     ORDER BY symbol, snapshot_date DESC
 """)
@@ -107,7 +110,7 @@ _FLOW = text("""
         SELECT symbol, snapshot_date, close, foreign_net, institution_net, individual_net,
                GREATEST(created_at, collected_at, updated_at) AS known_at
         FROM public.investor_flow_snapshots
-        WHERE market = 'kr' AND source = 'naver_finance'
+        WHERE market = 'kr' AND source = 'naver_finance' AND symbol = ANY(:symbols)
           AND (snapshot_date BETWEEN :flow_start AND :day OR snapshot_date = :previous_day)
           AND GREATEST(created_at, collected_at, updated_at) < :cutoff
     ), latest AS (
@@ -118,8 +121,7 @@ _FLOW = text("""
     )
     SELECT v.*, l.flow_day
     FROM visible v CROSS JOIN latest l
-    WHERE v.symbol = ANY(:symbols)
-      AND (v.snapshot_date = l.flow_day OR v.snapshot_date IN (:day, :previous_day))
+    WHERE v.snapshot_date = l.flow_day OR v.snapshot_date IN (:day, :previous_day)
 """)
 _FINANCIALS = text("""
     SELECT symbol, period_type, period_end_date, revenue, net_income, gross_profit,
@@ -166,6 +168,7 @@ _OFFICIAL_BARS = text("""
     FROM public.krx_official_daily
     WHERE session_date BETWEEN :lookback_start AND :day
       AND first_received_at < :cutoff AND symbol = ANY(:symbols)
+      AND (first_received_at AT TIME ZONE 'Asia/Seoul')::date > session_date
       AND close_price > 0
 """)
 _VALUATION_METRICS = {
@@ -328,25 +331,26 @@ async def load_inputs(
             day + timedelta(days=1), time.min, tzinfo=KST
         )
         params["lookback_start"] = sessions[0]
-        for source, statement in (
-            ("kr_candles_1d", _BARS),
-            ("krx_official_daily", _OFFICIAL_BARS),
-        ):
+        sources = [("kr_candles_1d", _BARS)]
+        if "turnover" in bar_keys:
+            sources.append(("krx_official_daily", _OFFICIAL_BARS))
+        for source, statement in sources:
             bars: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
             for row in await read(source, statement):
                 bars[row["symbol"]].append(row)
             for symbol, history in bars.items():
                 observed = universe[symbol]
                 cap = observed.get("market_cap")
-                # Each window uses one source so raw official prices cannot
-                # introduce a synthetic return into split-adjusted history.
+                # Raw official close × same-day shares supports turnover.
+                # Split-sensitive indicators require the settled candle series.
                 for key, value in technical_metrics(
                     history,
                     sessions,
                     bar_keys,
                     market_cap=cap if isinstance(cap, Decimal) else None,
                 ).items():
-                    observed.setdefault(key, value)
+                    if statement == _BARS or key == "turnover":
+                        observed.setdefault(key, value)
         if "rs_rank" in bar_keys:
             add_rs_rank(universe)
 

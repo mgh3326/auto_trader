@@ -11,7 +11,10 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.invest_kr_fundamentals_snapshot import InvestKrFundamentalsSnapshot
+from app.models.invest_kr_fundamentals_snapshot import (
+    PIT_COMPUTED_AT_BASIS,
+    InvestKrFundamentalsSnapshot,
+)
 
 
 class KrFundamentalsSnapshotUpsert(BaseModel):
@@ -60,7 +63,12 @@ class InvestKrFundamentalsSnapshotsRepository:
 
     async def upsert(self, payload: KrFundamentalsSnapshotUpsert) -> None:
         values = payload.model_dump()
-        stmt = insert(InvestKrFundamentalsSnapshot).values(**values)
+        # A collector may start its transaction before requesting the provider.
+        # Stamp each version at the DB write, after the provider returned.
+        values["raw_payload"]["pit_computed_at_basis"] = PIT_COMPUTED_AT_BASIS
+        stmt = insert(InvestKrFundamentalsSnapshot).values(
+            **values, computed_at=func.clock_timestamp()
+        )
         stmt = stmt.on_conflict_do_update(
             constraint="uq_invest_kr_fundamentals_snapshots_symbol_date",
             set_={
@@ -70,7 +78,7 @@ class InvestKrFundamentalsSnapshotsRepository:
                     if k not in {"symbol", "snapshot_date"}
                 },
                 "updated_at": func.now(),
-                "computed_at": func.now(),
+                "computed_at": func.clock_timestamp(),
             },
         )
         await self._session.execute(stmt)

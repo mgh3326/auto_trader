@@ -150,3 +150,90 @@ async def test_coverage_counts_latest_and_stale(db_session):
     # The 2098-12-31 row is strictly before today → stale.
     assert coverage.stale_count >= 1
     assert coverage.last_computed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_upsert_sets_post_provider_clock_on_insert_and_conflict():
+    from sqlalchemy.dialects import postgresql
+
+    class Session:
+        async def execute(self, stmt):
+            self.compiled = stmt.compile(dialect=postgresql.dialect())
+
+    session = Session()
+    repo = InvestKrFundamentalsSnapshotsRepository(session)
+    await repo.upsert(
+        KrFundamentalsSnapshotUpsert(symbol=_SYM_A, snapshot_date=dt.date(2026, 6, 4))
+    )
+    insert, update = str(session.compiled).split("DO UPDATE SET")
+    assert "clock_timestamp()" in insert
+    assert "computed_at = clock_timestamp()" in update
+    assert (
+        session.compiled.params["raw_payload"]["pit_computed_at_basis"]
+        == "post_provider_write_clock_v1"
+    )
+    assert "raw_payload = excluded.raw_payload" in update
+
+
+def test_provider_read_requires_write_clock_marker_before_latest_selection():
+    from app.services.kr_screener.inputs import _PROVIDER_FUNDAMENTALS
+
+    query = str(_PROVIDER_FUNDAMENTALS)
+    assert (
+        "raw_payload ->> 'pit_computed_at_basis' = 'post_provider_write_clock_v1'"
+        in query.split("ORDER BY", 1)[0]
+    )
+    assert (
+        "GREATEST(created_at, computed_at, updated_at) < :cutoff"
+        in query.split("ORDER BY", 1)[0]
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_provider_cutoff_between_transaction_start_and_written_version(
+    db_session,
+):
+    from app.services.kr_screener.inputs import _PROVIDER_FUNDAMENTALS
+
+    day = dt.date(2026, 12, 8)
+    symbol = "990004"
+    repo = InvestKrFundamentalsSnapshotsRepository(db_session)
+
+    async def time_before_write():
+        return (await db_session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+
+    async def visible_at(cutoff):
+        result = await db_session.execute(
+            _PROVIDER_FUNDAMENTALS, {"day": day, "symbols": [symbol], "cutoff": cutoff}
+        )
+        return result.mappings().one_or_none()
+
+    async def write(roe):
+        await repo.upsert(
+            KrFundamentalsSnapshotUpsert(
+                symbol=symbol, snapshot_date=day, roe_ttm=Decimal(roe)
+            )
+        )
+
+    await db_session.execute(text("SELECT transaction_timestamp()"))
+    before_insert = await time_before_write()
+    await write(16)
+    assert await visible_at(before_insert) is None
+
+    before_update = await time_before_write()
+    assert (await visible_at(before_update))["roe_ttm"] == 16
+    await write(35)
+    assert await visible_at(before_update) is None
+    assert (await visible_at(await time_before_write()))["roe_ttm"] == 35
+
+    # A pre-migration writer's row has no receipt-clock marker.
+    await db_session.execute(
+        text("""
+        UPDATE public.invest_kr_fundamentals_snapshots
+        SET raw_payload = '{}'::jsonb WHERE symbol = :symbol
+    """),
+        {"symbol": symbol},
+    )
+    assert await visible_at(await time_before_write()) is None
+    await db_session.rollback()

@@ -130,7 +130,7 @@ def financial_metrics(
         ("current_ratio", "current_assets", "current_liab", 100),
         ("roa", "net_income_abs", "total_asset", 100),
         ("gpa", "gross_profit_abs", "total_asset", 100),
-        ("asset_turnover", "revenue", "total_asset", 1),
+        ("asset_turnover", "revenue", "total_asset", 100),
     ):
         value = ratio(facts.get(numerator), facts.get(denominator))
         if value is not None:

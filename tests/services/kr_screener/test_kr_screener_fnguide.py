@@ -131,3 +131,52 @@ def test_margins_require_period_alignment(actuals):
         fact("finIncome", "매출총이익", "VAL5", "2025/09 (전년동기)", "10"),
     ]
     assert "gross_margin_ttm" not in fnguide_metrics(rows, date(2026, 12, 8), None)
+
+
+def test_ttm_return_ratios_require_matching_balance_end(actuals):
+    rows = [
+        {**row, "column_label": "2025/12", "column_key": "VAL3"}
+        if row["section"] == "finBalance"
+        else row
+        for row in actuals
+    ]
+    rows += [
+        fact("finBalance", "자산총계", "VAL3", "2025/12", "180"),
+    ]
+    for item, annual, current, prior in (
+        ("매출액(수익)", "105", "90", "80"),
+        ("매출총이익", "60", "65", "55"),
+    ):
+        rows += [
+            fact("finIncome", item, "VAL3", "2025/12", annual),
+            fact("finIncome", item, "VAL4", "2026/09 (최근분기)", current),
+            fact("finIncome", item, "VAL5", "2025/09 (전년동기)", prior),
+        ]
+    metrics = fnguide_metrics(rows, date(2026, 12, 8), Decimal("30000000000"))
+    assert not {"roe", "roa", "gpa", "asset_turnover_ttm", "roic"} & metrics.keys()
+    assert metrics["net_income_abs"] == 30 and "gross_margin_ttm" in metrics
+
+
+def test_dart_asset_turnover_fallback_uses_percentage_points():
+    from app.services.kr_screener.financials import financial_metrics
+
+    metrics = financial_metrics(
+        [
+            {
+                "period_end_date": date(2025, 12, 31),
+                "period_type": "annual",
+                "revenue": Decimal(100),
+                "raw_payload": {
+                    "income_statement": [
+                        {
+                            "sj_div": "BS",
+                            "account_id": "ifrs-full_Assets",
+                            "thstrm_amount": "100",
+                        }
+                    ]
+                },
+            }
+        ],
+        None,
+    )
+    assert metrics["asset_turnover"] == Decimal(100)

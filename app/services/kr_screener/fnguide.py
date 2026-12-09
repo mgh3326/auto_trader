@@ -164,16 +164,19 @@ def fnguide_metrics(
     for key in ("total_asset", "total_equity_abs", "total_liab"):
         out[key] = balance[key]
 
+    same_end = balance_date == income_date
+    return_assets = balance["total_asset"] if same_end else None
+    return_equity = balance["total_equity_abs"] if same_end else None
     for key, numerator, denominator in (
-        ("roe", facts_ttm["net_income_abs"], balance["total_equity_abs"]),
-        ("roa", facts_ttm["net_income_abs"], balance["total_asset"]),
+        ("roe", facts_ttm["net_income_abs"], return_equity),
+        ("roa", facts_ttm["net_income_abs"], return_assets),
         ("gross_margin", facts_ttm["gross_profit_abs"], facts_ttm["revenue"]),
         ("operating_margin", facts_ttm["op_income"], facts_ttm["revenue"]),
         ("net_margin", facts_ttm["net_income_abs"], facts_ttm["revenue"]),
-        ("gpa", facts_ttm["gross_profit_abs"], balance["total_asset"]),
+        ("gpa", facts_ttm["gross_profit_abs"], return_assets),
         ("debt_ratio", balance["total_liab"], balance["total_equity_abs"]),
         ("current_ratio", balance["current_assets"], balance["current_liab"]),
-        ("asset_turnover_ttm", facts_ttm["revenue"], balance["total_asset"]),
+        ("asset_turnover_ttm", facts_ttm["revenue"], return_assets),
     ):
         if (value := ratio(numerator, denominator)) is not None:
             out[key] = value * 100
@@ -211,7 +214,12 @@ def fnguide_metrics(
         capital = equity + sum(debt for debt in borrowings if debt is not None) - cash
         if capital > 0:
             out["ic"] = capital
-            if operating is not None and tax_rate is not None and 0 <= tax_rate <= 1:
+            if (
+                same_end
+                and operating is not None
+                and tax_rate is not None
+                and 0 <= tax_rate <= 1
+            ):
                 roic = operating * (1 - tax_rate) / capital * 100
                 out["roic"] = roic
                 if roic > 0:
