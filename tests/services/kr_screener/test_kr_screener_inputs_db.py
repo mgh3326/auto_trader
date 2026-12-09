@@ -203,3 +203,61 @@ async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session)
     assert run["passed"] == 1
     assert [row["rank"] for row in run["rows"]] == [1]
     await db_session.rollback()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_grade_preset_uses_only_valuations_known_before_cutoff(db_session):
+    day = date(2090, 1, 5)
+    cutoff = datetime(2090, 1, 6, tzinfo=UTC)
+    before = cutoff - timedelta(hours=1)
+    sector = (
+        await db_session.execute(
+            text("""
+                INSERT INTO public.symbol_sectors
+                    (market, source, source_key, name_kr, created_at, updated_at)
+                VALUES ('kr', 'naver', 'fixture-8615', '등급 테스트', :before, :before)
+                RETURNING id
+            """),
+            {"before": before},
+        )
+    ).scalar_one()
+    for index in range(1, 6):
+        symbol = f"9988{index:02d}"
+        args = {
+            "symbol": symbol,
+            "sector": sector,
+            "before": before,
+            "older_day": day - timedelta(days=1),
+            "day": day,
+            "cutoff": cutoff,
+            "valuation": index,
+        }
+        await db_session.execute(
+            text("""
+                INSERT INTO public.kr_symbol_universe
+                    (symbol, name, exchange, security_type, nxt_eligible, is_active,
+                     sector_id, sector_updated_at, created_at, updated_at)
+                VALUES (:symbol, 'Grade PIT', 'KOSPI', 'STOCK', false, true,
+                        :sector, :before, :before, :before)
+            """),
+            args,
+        )
+        await db_session.execute(
+            text("""
+                INSERT INTO public.market_valuation_snapshots
+                    (symbol, market, source, snapshot_date, per, pbr, created_at, computed_at, updated_at)
+                VALUES (:symbol, 'kr', 'naver_finance', :older_day, :valuation, :valuation,
+                        :before, :before, :before),
+                       (:symbol, 'kr', 'naver_finance', :day, 6 - :valuation, 6 - :valuation,
+                        :cutoff, :cutoff, :cutoff)
+            """),
+            args,
+        )
+    result = await load_inputs(db_session, day, cutoff, (), grades=True)
+    rows = {row.symbol: row for row in result.grades}
+    assert rows["998801"].points["value_grade"] == 100
+    assert rows["998805"].points["value_grade"] == 0
+    assert rows["998801"].letters["value_grade"] == "A+"
+    assert rows["998801"].reasons["growth_grade"] == "missing_inputs"
+    assert result.basis["market_valuation_snapshots"] == before.isoformat()

@@ -15,6 +15,7 @@ from scripts.kr_screener import read_quantus_top10
 
 _PREFIX = "/trading/api/kr-screener"
 _RUNS = "/runs?preset=low_per_high_roe&date=2026-12-07"
+_GRADES = "/grades?date=2026-12-07"
 _TOKEN = {"X-Candidate-Scoring-Read-Token": "synthetic-token"}
 
 
@@ -27,18 +28,28 @@ def screener_http(monkeypatch):
     app.include_router(router)
     queries = []
 
+    class OrderedResult(list):
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return self[0] if self else None
+
     class Database:
         async def execute(self, statement, params):
             queries.append((str(statement), params))
-            return self
-
-        def mappings(self):
-            return [
-                {
-                    "preset_id": "low_per_high_roe",
-                    "rows": [{"symbol": "000001", "rank": 1}],
-                }
-            ]
+            if "FROM research.kr_grade_runs" in str(statement):
+                rows = [{"id": "example-run", "definition_version": 1, "row_count": 1}]
+            elif "FROM research.kr_grade_rows" in str(statement):
+                rows = [{"symbol": "000001", "points": {"value_grade": "75"}}]
+            else:
+                rows = [
+                    {
+                        "preset_id": "low_per_high_roe",
+                        "rows": [{"symbol": "000001", "rank": 1}],
+                    }
+                ]
+            return OrderedResult(rows)
 
     async def session():
         yield Database()
@@ -48,7 +59,7 @@ def screener_http(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/presets", _RUNS])
+@pytest.mark.parametrize("path", ["/presets", _RUNS, _GRADES])
 @pytest.mark.parametrize(
     "enabled,configured,headers,status",
     [
@@ -87,7 +98,13 @@ async def test_authorized_reads(screener_http):
         assert response.json()["runs"][0]["rows"][0]["symbol"] == "000001"
         assert queries[0][1] == {"preset": "low_per_high_roe", "day": date(2026, 12, 7)}
         assert (await client.post(_PREFIX + _RUNS, headers=_TOKEN)).status_code == 404
-        assert len(queries) == 1
+        response = await client.get(_PREFIX + _GRADES, headers=_TOKEN)
+        assert response.status_code == 200
+        assert response.json()["run"]["rows"] == [
+            {"symbol": "000001", "points": {"value_grade": "75"}}
+        ]
+        assert queries[-1][1] == {"run_id": "example-run"}
+        assert len(queries) == 3
 
 
 def test_original_capture_schema_and_validation(tmp_path):

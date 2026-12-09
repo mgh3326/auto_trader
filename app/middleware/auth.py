@@ -418,6 +418,7 @@ class AuthMiddleware:
             "/trading/api/kr-swing/signals",
             "/trading/api/kr-screener/presets",
             "/trading/api/kr-screener/runs",
+            "/trading/api/kr-screener/grades",
         )
         if scoring_path == scoring_base or is_scoring_detail:
             if not settings.candidate_scoring_enabled or request.method != "GET":
