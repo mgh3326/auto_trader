@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "20261209_hk8639_retro_indexes"
-down_revision = "20261209_hk8615_kr_grades"
+down_revision = "20261209_hk8601_kr_intraday"
 branch_labels = None
 depends_on = None
 
