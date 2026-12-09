@@ -2,6 +2,8 @@
 
 # expand-contract: contract-step 8601
 
+from sqlalchemy import text
+
 from alembic import op
 
 revision = "20261209_hk8601_kr_intraday"
@@ -34,7 +36,8 @@ def upgrade() -> None:
             CHECK ((status = 'hit') = (stage IS NOT NULL)),
             CHECK ((status = 'not_evaluable') = (reason IS NOT NULL)),
             CHECK ((bar_minute IS NULL) = (first_received_at IS NULL)),
-            CHECK (bar_minute < evaluated_minute AND first_received_at <= evaluated_minute),
+            CHECK (bar_minute < evaluated_minute
+                   AND first_received_at <= evaluated_minute + interval '1 minute'),
             CHECK (bar_minute IS NOT NULL OR status = 'not_evaluable')
         )
     """)
@@ -62,4 +65,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    connection = op.get_bind()
+    connection.execute(text(f"LOCK TABLE {TABLE} IN ACCESS EXCLUSIVE MODE"))
+    if connection.scalar(text(f"SELECT EXISTS (SELECT 1 FROM {TABLE})")):
+        raise RuntimeError(f"refusing to downgrade: {TABLE} contains records")
     op.execute(f"DROP TABLE {TABLE}")

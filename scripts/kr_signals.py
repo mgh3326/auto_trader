@@ -31,7 +31,7 @@ from app.services.kr_signals.definitions import (
     DEFINITIONS_V1,
     definition_versions,
 )
-from app.services.kr_signals.intraday import plan_intraday
+from app.services.kr_signals.intraday import COLLECTION_GRACE, plan_intraday
 from app.services.kr_signals.pipeline import (
     UNIVERSE_BASIS,
     SignalsRefused,
@@ -123,12 +123,14 @@ async def _run(day: date | None, *, commit: bool) -> int:
 async def _run_provisional(cutoff: datetime, *, commit: bool) -> int:
     from app.core.db import AsyncSessionLocal
 
+    inserted = 0
+
     async with AsyncSessionLocal() as session:
         try:
             rows = await plan_intraday(session, cutoff)
             if commit:
                 await ensure_definitions(session, {"vol": DEFINITIONS_V1["vol"]})
-                await insert_provisional(session, rows)
+                inserted = await insert_provisional(session, rows)
                 await session.commit()
         except SignalsRefused as exc:
             return _refusal(exc.code, cutoff.date())
@@ -137,20 +139,20 @@ async def _run_provisional(cutoff: datetime, *, commit: bool) -> int:
     counts = Counter(
         (row["venue"], row["stage"] or row["reason"] or row["status"]) for row in rows
     )
-    print(
-        json.dumps(
-            {
-                "basis": "provisional",
-                "status": "committed" if commit else "dry_run",
-                "evaluated_minute": cutoff.isoformat(timespec="minutes"),
-                "counts": {
-                    f"{venue}.{outcome}": n
-                    for (venue, outcome), n in sorted(counts.items())
-                },
-            },
-            sort_keys=True,
+    summary = {
+        "basis": "provisional",
+        "status": "committed" if commit else "dry_run",
+        "observed_at": cutoff.isoformat(timespec="minutes"),
+        "evaluated_minute": (cutoff - COLLECTION_GRACE).isoformat(timespec="minutes"),
+        "planned_counts": {
+            f"{venue}.{outcome}": n for (venue, outcome), n in sorted(counts.items())
+        },
+    }
+    if commit:
+        summary.update(
+            rows_inserted=inserted, rows_already_captured=len(rows) - inserted
         )
-    )
+    print(json.dumps(summary, sort_keys=True))
     return 0
 
 

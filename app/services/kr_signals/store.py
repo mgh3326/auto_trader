@@ -175,18 +175,30 @@ async def insert_events(
 
 async def insert_provisional(
     session: AsyncSession, rows: Sequence[Mapping[str, Any]]
-) -> None:
+) -> int:
     if not rows:
-        return
-    await session.execute(
+        return 0
+    payload = json.dumps(rows, default=lambda value: value.isoformat())
+    result = await session.execute(
         text("""
-            INSERT INTO research.kr_signal_provisional (
-                session_date, evaluated_minute, symbol, venue, basis, signal,
-                definition_version, bar_minute, first_received_at, status, stage, reason
-            ) VALUES (
-                :session_date, :evaluated_minute, :symbol, :venue, :basis, :signal,
-                :definition_version, :bar_minute, :first_received_at, :status, :stage, :reason
-            ) ON CONFLICT DO NOTHING
+            WITH inserted AS (
+                INSERT INTO research.kr_signal_provisional (
+                    session_date, evaluated_minute, symbol, venue, basis, signal,
+                    definition_version, bar_minute, first_received_at, status, stage, reason
+                )
+                SELECT session_date, evaluated_minute, symbol, venue, basis, signal,
+                       definition_version, bar_minute, first_received_at, status, stage, reason
+                FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS p(
+                    session_date date, evaluated_minute timestamptz, symbol text,
+                    venue text, basis text, signal text, definition_version text,
+                    bar_minute timestamptz, first_received_at timestamptz,
+                    status text, stage text, reason text
+                )
+                ON CONFLICT DO NOTHING
+                RETURNING 1
+            )
+            SELECT count(*) FROM inserted
         """),
-        list(rows),
+        {"payload": payload},
     )
+    return int(result.scalar_one())

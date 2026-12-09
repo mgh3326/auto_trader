@@ -295,18 +295,28 @@ async def test_old_events_stay_readable_after_a_definition_change(
 
 
 @pytest.mark.asyncio
-async def test_minute_baseline_matches_clock_and_venue(db_session):
+@pytest.mark.parametrize(
+    ("gap", "expected"),
+    [
+        (None, ("hit", "breakout", None)),
+        ("target", ("not_evaluable", None, "incomplete_session_coverage")),
+        ("history", ("not_evaluable", None, "insufficient_history")),
+        ("promotion", ("not_evaluable", None, "insufficient_history")),
+    ],
+)
+async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected):
     from datetime import timedelta
 
     from app.core.timezone import KST
     from app.services.kr_signals.intraday import _MINUTES, volume_outcome
+    from app.services.research_candles.session_coverage import BACKFILL_BATCH_LIKE
 
     await db_session.execute(
         text("""
         CREATE TEMP TABLE signal_minute_test (
             symbol text, venue text, session_date_kst date, time_utc timestamptz,
             retrieved_at timestamptz, volume numeric, high numeric, close numeric,
-            session_segment text
+            session_segment text, batch_id text
         ) ON COMMIT DROP
     """)
     )
@@ -334,20 +344,42 @@ async def test_minute_baseline_matches_clock_and_venue(db_session):
                (day + bar_time) AT TIME ZONE 'Asia/Seoul',
                (day + bar_time + interval '1 minute') AT TIME ZONE 'Asia/Seoul',
                CASE WHEN bar_time = time '10:00' THEN 10000
-                    WHEN day = :target THEN 180 ELSE baseline END,
-               CASE WHEN day = :target THEN 101 ELSE 100 END, 100, segment
+                    WHEN day = :target THEN 90 ELSE baseline END,
+               CASE WHEN day = :target THEN 101 ELSE 100 END, 100, segment,
+               CASE WHEN day = :affected AND venue = 'KRX' AND bar_time = time '09:58'
+                         AND CAST(:gap AS text) = 'promotion'
+                    THEN 'promote-test' ELSE 'collector-test' END
         FROM unnest(CAST(:days AS date[])) AS dates(day)
-        CROSS JOIN (VALUES ('KRX', 'KRX_REGULAR', 100),
+        CROSS JOIN (VALUES ('KRX', 'KRX_REGULAR', 50),
                            ('NTX', 'NXT_OVERLAP', 200)) AS venues(venue, segment, baseline)
-        CROSS JOIN (VALUES (time '09:59'), (time '10:00')) AS times(bar_time)
+        CROSS JOIN (VALUES (time '09:58'), (time '09:59'), (time '10:00')) AS times(bar_time)
+        WHERE NOT (day = :affected AND venue = 'KRX' AND bar_time = time '09:58'
+                   AND COALESCE(CAST(:gap AS text), '') IN ('target', 'history'))
     """),
-        {"days": days, "target": cutoff.date()},
+        {
+            "days": days,
+            "target": cutoff.date(),
+            "gap": gap,
+            "affected": cutoff.date() if gap == "target" else days[0],
+        },
     )
     statement = text(
         _MINUTES.text.replace("research.kr_candles_1m", "signal_minute_test").replace(
             "public.kr_symbol_universe", "signal_universe_test"
         )
     )
+    expected_keys = [
+        (
+            datetime.combine(day, cutoff.time(), tzinfo=KST) - timedelta(minutes=ago),
+            day,
+            venue,
+            segment,
+        )
+        for day in days
+        for venue, segment in (("KRX", "KRX_REGULAR"), ("NTX", "NXT_OVERLAP"))
+        for ago in (1, 2)
+    ]
+    times, expected_days, venues, segments = map(list, zip(*expected_keys, strict=True))
     rows = (
         await db_session.execute(
             statement,
@@ -356,13 +388,18 @@ async def test_minute_baseline_matches_clock_and_venue(db_session):
                 "day": cutoff.date(),
                 "start": cutoff - timedelta(days=21),
                 "cutoff": cutoff,
-                "clock": cutoff.time(),
+                "observed_at": cutoff + timedelta(minutes=1),
+                "expected_times": times,
+                "expected_days": expected_days,
+                "expected_venues": venues,
+                "expected_segments": segments,
+                "excluded_batches": list(BACKFILL_BATCH_LIKE),
             },
         )
     ).all()
     outcomes = {(row.symbol, row.venue): volume_outcome(row) for row in rows}
     assert outcomes == {
-        ("000001", "KRX"): ("hit", "breakout", None),
+        ("000001", "KRX"): expected,
         ("000001", "NTX"): ("no_signal", None, None),
         ("000002", "KRX"): ("not_evaluable", None, "missing_session_bar"),
         ("000002", "NTX"): ("not_evaluable", None, "missing_session_bar"),
