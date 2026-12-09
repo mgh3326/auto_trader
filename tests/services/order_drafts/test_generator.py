@@ -1118,3 +1118,230 @@ async def test_a_failed_commit_reports_no_writes(
 async def test_unknown_market_is_refused() -> None:
     with pytest.raises(ValueError):
         await generator.generate_market(None, "binance", now=NOW, commit=False)
+
+
+# ---- hk 8583: held live accounts make sell drafts on a not-live reduce row -----
+
+KIS = "kis:aaaaaaaaaaaaaaaa"
+TOSS = "toss:bbbbbbbbbbbbbbbb"
+UPBIT = "upbit:cccccccccccccccc"
+
+
+def held_reduce(
+    accounts: list[tuple[str, str]], *, quantity: str | None = None, **overrides: Any
+) -> dict:
+    """A mock, mock_only reduce row whose held block names ``accounts``."""
+    row = reduce_plan(account_type="mock", mock_only=True, **overrides)
+    block = {
+        **row["held"],
+        "quantity": {
+            **row["held"]["quantity"],
+            "accounts": [{"account_ref": r, "quantity": q} for r, q in accounts],
+        },
+    }
+    row["held"] = block
+    if quantity is not None:
+        row["quantity"] = quantity
+    return row
+
+
+def test_one_held_live_account_makes_one_sell_draft_with_its_quantity() -> None:
+    decision = decide([held_reduce([(KIS, "120")], quantity="100")])
+
+    assert [c.draft_key for c in decision.saves] == ["gen:kr:234567:sell:kis_live"]
+    command = decision.saves[0]
+    assert (command.kind, command.side, command.account_mode) == (
+        "reduce",
+        "sell",
+        "kis_live",
+    )
+    assert command.quantity == "100"
+    assert command.limit_price == "10900"
+    assert command.reduce_basis == "swing_resistance"
+    assert command.source_ref["held_account_override"] is True
+    assert decision.held_account_unmapped == ()
+    normalize(command, now=NOW)
+
+
+def test_two_held_accounts_each_stay_within_their_own_held_quantity() -> None:
+    decision = decide([held_reduce([(KIS, "60"), (TOSS, "20")], quantity="40")])
+
+    by_key = {c.draft_key: c for c in decision.saves}
+    assert set(by_key) == {
+        "gen:kr:234567:sell:kis_live",
+        "gen:kr:234567:sell:toss_live",
+    }
+    assert by_key["gen:kr:234567:sell:kis_live"].quantity == "30"
+    assert by_key["gen:kr:234567:sell:toss_live"].quantity == "10"
+    assert {c.group_key for c in decision.saves} == {"gen:kr:234567:sell"}
+    assert all(c.source_ref["held_account_override"] for c in decision.saves)
+
+
+def test_a_share_is_capped_by_the_accounts_held_quantity() -> None:
+    # a plan quantity above the held total never sells more than an account holds
+    decision = decide([held_reduce([(KIS, "1"), (TOSS, "2")], quantity="10")])
+
+    quantities = {c.account_mode: c.quantity for c in decision.saves}
+    assert quantities == {"kis_live": "1", "toss_live": "2"}
+
+
+def test_a_share_is_floored_to_whole_shares() -> None:
+    decision = decide([held_reduce([(KIS, "4"), (TOSS, "5")], quantity="5")])
+
+    # 5 x 4/9 = 2.22 -> 2 and 5 x 5/9 = 2.77 -> 2
+    quantities = {c.account_mode: c.quantity for c in decision.saves}
+    assert quantities == {"kis_live": "2", "toss_live": "2"}
+
+
+def test_an_account_whose_share_floors_to_zero_makes_no_draft() -> None:
+    decision = decide([held_reduce([(KIS, "1"), (TOSS, "99")], quantity="5")])
+
+    assert [c.account_mode for c in decision.saves] == ["toss_live"]
+
+
+def test_upbit_shares_are_floored_to_the_eighth_decimal() -> None:
+    targets, unmapped = generator._held_targets(
+        "upbit",
+        {
+            "quantity": "0.123456789",
+            "held": {
+                "quantity": {
+                    "accounts": [{"account_ref": UPBIT, "quantity": "0.30000000"}]
+                }
+            },
+        },
+    )
+    assert unmapped == []
+    assert [(t.account_mode, t.quantity) for t in targets] == [
+        ("upbit_live", "0.12345678")
+    ]
+
+
+def test_an_unmappable_account_is_skipped_and_reported() -> None:
+    row = held_reduce(
+        [(KIS, "100"), ("bogus:1234567890abcdef", "50"), ("kis:unidentified", "9")],
+        quantity="100",
+    )
+    decision = decide([row])
+
+    assert [c.account_mode for c in decision.saves] == ["kis_live"]
+    assert decision.held_account_unmapped == (
+        "234567:bogus:1234567890abcdef",
+        "234567:kis:unidentified",
+    )
+
+
+def test_a_ref_of_a_broker_the_market_does_not_allow_is_unmapped() -> None:
+    row = held_reduce([(UPBIT, "100")], quantity="100")
+    decision = decide([row])  # kr market: upbit_live is not one of its modes
+
+    assert decision.saves == ()
+    assert decision.held_account_unmapped == (f"234567:{UPBIT}",)
+
+
+@pytest.mark.parametrize("accounts", [[], [(KIS, "0")], [(KIS, "-3")]])
+def test_no_held_account_makes_no_draft(accounts) -> None:
+    decision = decide([held_reduce(accounts, quantity="100")])
+
+    assert decision.saves == () and decision.held_account_unmapped == ()
+
+
+def test_a_mock_buy_row_still_makes_no_draft() -> None:
+    decision = decide([plan(account_type="mock", mock_only=True)])
+
+    assert decision.saves == () and decision.held_account_unmapped == ()
+
+
+def test_a_mock_account_batch_makes_no_override_draft() -> None:
+    row = held_reduce([(KIS, "120")], quantity="100")
+    decision = generator.decide(
+        "kr", [row], {}, [], now=NOW, proof="proven", live_batch=False
+    )
+
+    assert decision.saves == ()
+
+
+def test_an_expired_or_watch_reduce_row_makes_no_override_draft() -> None:
+    expired = held_reduce([(KIS, "120")], valid_until=NOW - timedelta(minutes=1))
+    watching = held_reduce([(KIS, "120")], state="watch", reason_code="stale_bars")
+
+    assert decide([expired]).saves == ()
+    assert decide([watching]).saves == ()
+
+
+def test_a_live_reduce_row_keeps_the_all_accounts_fan_out() -> None:
+    decision = decide([reduce_plan()])
+
+    assert [c.account_mode for c in decision.saves] == ["kis_live", "toss_live"]
+    assert all("held_account_override" not in c.source_ref for c in decision.saves)
+
+
+@pytest.mark.asyncio
+async def test_override_drafts_are_idempotent_on_the_same_plan_version(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    batch["plans"] = [held_reduce([(KIS, "60"), (TOSS, "20")], quantity="40")]
+    first = await _run()
+    before = _writes(fake)
+    # a later batch restating the same version
+    batch["batch_id"] = 6
+    batch["plans"] = [
+        held_reduce([(KIS, "60"), (TOSS, "20")], quantity="40", batch_id=6, id=99)
+    ]
+
+    second = await _run()
+
+    assert len(first["saves"]) == 2
+    assert second["saves"] == [] and second["withdrawals"] == []
+    assert second["unchanged"] == 2
+    assert _writes(fake) == before
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_stops_holding_the_symbol_has_its_draft_withdrawn(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    batch["plans"] = [held_reduce([(KIS, "60"), (TOSS, "20")], quantity="40")]
+    await _run()
+    batch["plans"] = [held_reduce([(KIS, "60")], quantity="40")]
+
+    report = await _run()
+
+    assert {(w["draft_key"], w["reason"]) for w in report["withdrawals"]} == {
+        ("gen:kr:234567:sell:toss_live", "held_account_absent")
+    }
+    # the account that still holds the symbol keeps its open draft
+    assert [d.draft_key for d in _latest(fake) if d.open] == [
+        "gen:kr:234567:sell:kis_live"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_mock_account_batch_writes_no_override_draft(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    batch["plans"] = [held_reduce([(KIS, "120")], quantity="100")]
+    batch["params"] = _scoring(account="kis_mock")
+
+    report = await _run()
+
+    assert report["saves"] == [] and _writes(fake) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_the_report_counts_unmapped_held_accounts(
+    fake: FakeStore,
+    batch: dict,
+) -> None:
+    batch["plans"] = [
+        held_reduce([(KIS, "100"), ("bogus:1234567890abcdef", "5")], quantity="100")
+    ]
+
+    report = await _run()
+
+    assert len(report["saves"]) == 1
+    assert report["held_account_unmapped"] == 1
+    assert report["held_account_unmapped_accounts"] == ["234567:bogus:1234567890abcdef"]
