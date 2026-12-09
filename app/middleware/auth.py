@@ -414,6 +414,7 @@ class AuthMiddleware:
         # hk 8231: the KR swing read shares the candidate-scoring gate and token.
         is_scoring_detail = is_scoring_run or scoring_path in (
             f"{scoring_base}/plan-outcomes",
+            "/trading/api/kr-market-temperature",
             "/trading/api/kr-swing/signals",
         )
         if scoring_path == scoring_base or is_scoring_detail:

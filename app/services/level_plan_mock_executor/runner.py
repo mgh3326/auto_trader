@@ -442,7 +442,7 @@ class Executor:
                 superseded=superseded,
                 entries_left=entries_left,
                 marketable=(
-                    self.adapter.venue == VENUE_ALPACA_PAPER
+                    self.adapter.venue in (VENUE_ALPACA_PAPER, VENUE_KIS_MOCK)
                     and core.order_style(origin.market, origin.symbol, origin.version)
                     == "marketable"
                 ),
@@ -805,7 +805,10 @@ class Executor:
 
     def _entry_style(self, plan: core.PlanView, leg: str) -> str | None:
         """How an entry is priced (journaled as ``order_style``); ``None`` otherwise."""
-        if self.adapter.venue != VENUE_ALPACA_PAPER or leg != "entry":
+        if (
+            self.adapter.venue not in (VENUE_ALPACA_PAPER, VENUE_KIS_MOCK)
+            or leg != "entry"
+        ):
             return None
         return core.order_style(plan.market, plan.symbol, plan.version)
 

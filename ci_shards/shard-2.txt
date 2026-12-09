@@ -91,6 +91,13 @@ tests/research/test_kr_backfill_cursor_overlap.py
 tests/research/test_screener_bakeoff_parity.py
 tests/research/trade_retro/test_audit_sensitivity.py
 tests/research/trade_retro/test_markouts.py
+tests/research/upbit_data_recon/test_auxtest.py
+tests/research/upbit_data_recon/test_export_at.py
+tests/research/upbit_data_recon/test_fetch.py
+tests/research/upbit_data_recon/test_load.py
+tests/research/upbit_data_recon/test_quantus.py
+tests/research/upbit_data_recon/test_recon.py
+tests/research/upbit_data_recon/test_run_pointer.py
 tests/research/upbit_intraday/test_fetch_data.py
 tests/research/upbit_intraday/test_rules.py
 tests/research/upbit_intraday/test_run.py
@@ -338,6 +345,10 @@ tests/services/kis_mock_runner/test_session.py
 tests/services/kis_websocket/test_approval_key_single_flight.py
 tests/services/kis_websocket/test_events.py
 tests/services/kis_websocket/test_parsers.py
+tests/services/kr_market_temperature/test_api.py
+tests/services/kr_market_temperature/test_kr_market_temperature_cli.py
+tests/services/kr_market_temperature/test_kr_market_temperature_migration.py
+tests/services/kr_market_temperature/test_temperature.py
 tests/services/kr_session_replay/test_book_tape.py
 tests/services/kr_session_replay/test_evaluator.py
 tests/services/kr_session_replay/test_report_and_cli.py
