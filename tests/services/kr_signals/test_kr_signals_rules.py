@@ -306,6 +306,18 @@ def test_vol_no_volume_when_today_or_the_baseline_has_no_volume(overrides) -> No
     assert outcome.reason == "no_volume"
 
 
+def test_short_volume_definition_requires_enough_bars_for_halt_check() -> None:
+    definition = replace(
+        V1[VOL],
+        params={**V1[VOL].params, "baseline_sessions": 3, "near_high_sessions": 3},
+    )
+    assert (
+        _vol(_input("000001", _series(count=4)), definition).reason
+        == "insufficient_history"
+    )
+    assert _vol(_input("000001", _series(count=5)), definition).reason is None
+
+
 def test_vol_halted_symbols_are_not_judged() -> None:
     bars = _series(
         overrides={-1: {"volume": "0"}, -2: {"volume": "0"}, -3: {"volume": "0"}}

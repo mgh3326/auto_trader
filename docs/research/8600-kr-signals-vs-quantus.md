@@ -15,7 +15,7 @@
 - **12월 7일** `board_hot_fresh.json`(SHA-256 `25c56de0cb5180fa…`). `meta_fresh.json`(`5b0cf669ab76d81f…`)의 `close_dates.KR=2026-12-07`. 3,005행 중 KR KOSPI/KOSDAQ 405행을 사용하고 ETF는 제외했다. 고가 신호 표본은 메타 총계와 맞지만 거래량과 RS는 보드 일부만 제공된다.
 - **12월 8일 보조 비교** `finance-ref-analysis@49ed21b`의 `board_all.json`(`a7477e1531cd9388…`). 보드 파일에는 날짜가 없다. 이전 검증에서 이 파일의 KR 종가가 AT의 12월 8일 종가와 가장 많이 일치해 해당 날짜로 분류했다.
 - **AT 입력** 12월 9일 pi에서 읽기 전용 `SELECT`로 내보낸 KRX 일봉 714,056행(`6cacfc2e520af6962…`), KRX 공식 행 136,114행(`a20f0af8e5acdc6a9…`), KOSPI/KOSDAQ 종목 목록 4,082행(`27c163d9bfb91628…`). `kr_candles_1d`는 활성 `STOCK`의 KRX 봉, `krx_official_daily`는 종가와 수신 시각이 있는 행을 2025-10-01부터 2026-12-08까지 읽었다. 12월 7일은 추출 당시 저장 상태로 재계산한 과거 실행이다.
-- 리뷰 수정 뒤 동일한 공식 행 키에 읽기 전용 SELECT로 받은 시가를 합쳤다(결합 CSV SHA-256 `643c1bf4fde152cb…`). 각 날짜의 `pipeline.session_window`로 입력을 잘라 `pipeline.assemble_universe`, `pipeline.coverage`, `rules.compute_session`을 실행했다. 신호 세션의 저장 시가와 공식 시가가 일치할 때만 공식 종가 치환 조건을 적용했고 과거 수익률 입력은 저장된 일봉의 가격 기준을 유지했다. 실행과 이벤트는 저장하지 않았다.
+- 리뷰 수정 뒤 동일한 공식 행 키에 읽기 전용 SELECT로 받은 시가·고가·저가를 합쳤다(결합 CSV SHA-256 `e5a7ab8a7f0991b6…`). 각 날짜의 `pipeline.session_window`로 입력을 잘라 `pipeline.assemble_universe`, `pipeline.coverage`, `rules.compute_session`을 실행했다. 신호 세션의 저장 시가와 공식 시가가 일치하고 공식 OHLC가 유효한 경우에만 공식 고가·저가·종가를 적용했고 과거 수익률 입력은 저장된 일봉의 가격 기준을 유지했다. 실행과 이벤트는 저장하지 않았다.
 
 ## 일치율과 차이 분류
 
@@ -25,7 +25,7 @@
 
 ### 2026-12-07 (`board_hot_fresh.json`)
 
-Quantus KOSPI/KOSDAQ 405행. AT 활성 STOCK 2,728종목, 255세션(2025-11-21~2026-12-07), 확정 봉 수집률 100.00%. 공식 자료 대조로 확정 931봉, 신호일 공식 종가 치환 0봉. `backfilled=true`.
+Quantus KOSPI/KOSDAQ 405행. AT 활성 STOCK 2,728종목, 255세션(2025-11-21~2026-12-07), 확정 봉 수집률 100.00%. 공식 자료 대조로 확정 931봉, 신호일 공식 OHLC 치환 0봉(종가 변경 0봉). `backfilled=true`.
 
 | 신호 | AT 판정 | AT 신호 | Quantus 신호 | 공통 | 재현율 | 공통 중 단계 일치 | 양쪽 비교 가능 범위 정밀도 / 재현율 |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -47,7 +47,7 @@ Quantus KOSPI/KOSDAQ 405행. AT 활성 STOCK 2,728종목, 255세션(2025-11-21~2
 
 ### 2026-12-08 (`board_all.json`)
 
-Quantus KOSPI/KOSDAQ 2,527행. AT 활성 STOCK 2,728종목, 255세션(2025-11-24~2026-12-08), 확정 봉 수집률 99.92%. 공식 자료 대조로 확정 931봉, 신호일 공식 종가 치환 0봉. `backfilled=false`.
+Quantus KOSPI/KOSDAQ 2,527행. AT 활성 STOCK 2,728종목, 255세션(2025-11-24~2026-12-08), 확정 봉 수집률 99.92%. 공식 자료 대조로 확정 931봉, 신호일 공식 OHLC 치환 0봉(종가 변경 0봉). `backfilled=false`.
 
 | 신호 | AT 판정 | AT 신호 | Quantus 신호 | 공통 | 재현율 | 공통 중 단계 일치 | 양쪽 비교 가능 범위 정밀도 / 재현율 |
 |---|---:|---:|---:|---:|---:|---:|---:|

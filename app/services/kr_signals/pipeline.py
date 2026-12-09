@@ -7,7 +7,7 @@ print, never a settled close). A bar written on its own session day is still
 accepted when the KRX official daily row for that session, received after the
 session, carries the same close and volume (hk 8568 reconciliation); otherwise it
 stays unsettled and the symbol is undeterminable (``unsettled_bar``). For
-the settled signal-session bar, the KRX official close takes precedence when
+the settled signal-session bar, valid KRX official OHLC takes precedence when
 its open matches the stored open, as in hk 8568 reconciliation. Historical bars
 retain the stored price basis.
 
@@ -93,12 +93,36 @@ _BARS_SQL = text(
 
 _OFFICIAL_SQL = text(
     """
-    SELECT symbol, session_date, open_price, close_price, volume, first_received_at
+    SELECT symbol, session_date, open_price, high_price, low_price, close_price,
+           volume, first_received_at
     FROM public.krx_official_daily
     WHERE session_date >= :start AND session_date <= :end
       AND close_price IS NOT NULL AND first_received_at IS NOT NULL
     """
 )
+
+
+@dataclass(frozen=True)
+class OfficialEvidence:
+    opening: Decimal | None
+    high: Decimal | None
+    low: Decimal | None
+    close: Decimal
+    volume: Decimal | None
+    received_at: datetime
+
+    def compatible_prices(
+        self, stored_open: Decimal
+    ) -> tuple[Decimal, Decimal, Decimal] | None:
+        if (
+            self.opening == stored_open
+            and self.high is not None
+            and self.low is not None
+            and 0 < self.low <= min(stored_open, self.close)
+            and max(stored_open, self.close) <= self.high
+        ):
+            return self.high, self.low, self.close
+        return None
 
 
 def _kst_midnight(day: date) -> datetime:
@@ -113,6 +137,10 @@ def _to_decimal(value: object) -> Decimal:
     return Decimal(str(value))
 
 
+def _optional_decimal(value: object) -> Decimal | None:
+    return None if value is None else _to_decimal(value)
+
+
 def required_sessions(definitions: dict[str, Definition] | None = None) -> int:
     """Session-count lookback needed for the high and volume signals."""
     defs = definitions if definitions is not None else DEFINITIONS_V1
@@ -121,6 +149,7 @@ def required_sessions(definitions: dict[str, Definition] | None = None) -> int:
         + int(defs[HIGH52].params["breakout_recent_sessions"]),
         int(defs[VOL].params["baseline_sessions"]) + 1,
         int(defs[VOL].params["near_high_sessions"]) + 1,
+        rules.HALT_LOOKBACK,
     )
 
 
@@ -150,24 +179,24 @@ def assemble_universe(
 
     Returns the inputs and input statistics for the run counts.
     """
-    official: dict[
-        tuple[str, date], tuple[Decimal | None, Decimal, Decimal | None, datetime]
-    ] = {}
+    official: dict[tuple[str, date], OfficialEvidence] = {}
     for row in official_rows:
         session = row.session_date
         received = row.first_received_at
         if received is None or _kst_date(received) <= session:
             continue  # not received after the session: not confirmed evidence
-        volume = None if row.volume is None else _to_decimal(row.volume)
-        official[(row.symbol, session)] = (
-            None if row.open_price is None else _to_decimal(row.open_price),
-            _to_decimal(row.close_price),
-            volume,
-            received,
+        official[(row.symbol, session)] = OfficialEvidence(
+            opening=_optional_decimal(row.open_price),
+            high=_optional_decimal(row.high_price),
+            low=_optional_decimal(row.low_price),
+            close=_to_decimal(row.close_price),
+            volume=_optional_decimal(row.volume),
+            received_at=received,
         )
     stats = {
         "official_rows": len(official),
         "official_close_replaced": 0,
+        "official_ohlc_replaced": 0,
         "settled_via_official": 0,
     }
     series: dict[str, dict[date, rules.Bar]] = defaultdict(dict)
@@ -184,27 +213,21 @@ def assemble_universe(
         source = "kr_candles_1d"
         evidence = official.get((row.symbol, session))
         if evidence is not None:
-            official_open, official_close, official_volume, received = evidence
-            if not settled and official_close == close and official_volume == volume:
+            received = evidence.received_at
+            if not settled and evidence.close == close and evidence.volume == volume:
                 settled = True
                 stats["settled_via_official"] += 1
                 ingested = received if ingested is None else max(ingested, received)
                 receipt = received if receipt is None else max(receipt, received)
-            if (
-                session == day
-                and settled
-                and official_open == opening
-                and opening > 0
-                and official_close > 0
-                and official_close != close
-            ):
-                close = official_close
-                high = max(high, close)
-                low = min(low, close)
-                source = "krx_official_daily"
-                stats["official_close_replaced"] += 1
-                ingested = received if ingested is None else max(ingested, received)
-                receipt = received if receipt is None else max(receipt, received)
+            if session == day and settled:
+                prices = evidence.compatible_prices(opening)
+                if prices is not None and prices != (high, low, close):
+                    stats["official_close_replaced"] += prices[2] != close
+                    stats["official_ohlc_replaced"] += 1
+                    high, low, close = prices
+                    source = "krx_official_daily"
+                    ingested = received if ingested is None else max(ingested, received)
+                    receipt = received if receipt is None else max(receipt, received)
         series[row.symbol][session] = rules.Bar(
             session=session,
             open=opening,

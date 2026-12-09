@@ -98,7 +98,12 @@ class _FakeDB:
                     and params.get("signal") == "high52"
                     and "jsonb_each_text(definition_versions)" in sql
                 ):
-                    return _Rows([_run_row()])
+                    count_before_version = (
+                        sql.index("count(*) OVER ()")
+                        < sql.index("jsonb_each_text(definition_versions)")
+                        and "WITH session_runs AS" in sql
+                    )
+                    return _Rows([_run_row(run_count=2 if count_before_version else 1)])
                 return _Rows(
                     [
                         _run_row(
@@ -284,6 +289,18 @@ async def test_an_explicit_older_version_selects_matching_run_times(signals_http
     assert run["computed_at"] == COMPUTED.isoformat()
     assert run["input_basis_at"] == BASIS.isoformat()
     assert run["last_good_receipt_at"] == RECEIPT.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_version_filter_preserves_the_date_wide_run_count(signals_http):
+    app, db = signals_http
+    db.old_version = True
+    async with _client(app) as client:
+        latest = await client.get(PATH, headers=TOKEN)
+        earlier = await client.get(f"{PATH}&signal=high52&version=v1", headers=TOKEN)
+    assert latest.status_code == earlier.status_code == 200
+    assert latest.json()["run"]["run_id"] != earlier.json()["run"]["run_id"]
+    assert latest.json()["run"]["run_count"] == earlier.json()["run"]["run_count"] == 2
 
 
 @pytest.mark.asyncio

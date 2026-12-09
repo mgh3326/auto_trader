@@ -227,10 +227,10 @@ def evaluate_vol(
     early = _precheck(inp, day)
     if early is not None:
         return Outcome(VOL, reason=early)
-    span = max(base_n, near_n)
-    needed = list(sessions[-(span + 1) :])
+    span = max(base_n + 1, near_n + 1, HALT_LOOKBACK)
+    needed = sessions[-span:]
     first_bar = min(inp.bars) if inp.bars else None
-    if len(needed) < span + 1:
+    if len(needed) < span:
         return Outcome(VOL, reason="insufficient_history")
     problem = window_problem(inp.bars, needed, first_bar)
     if problem is not None:

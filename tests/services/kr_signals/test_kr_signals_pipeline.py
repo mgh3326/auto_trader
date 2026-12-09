@@ -8,7 +8,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from app.services.kr_signals import pipeline
+from app.services.kr_signals import pipeline, rules
+from app.services.kr_signals.definitions import DEFINITIONS_V1, HIGH52
 
 pytestmark = pytest.mark.unit
 
@@ -55,12 +56,16 @@ def _official(
     close: str = "100",
     volume: str | None = "1000",
     opening: str = "100",
+    high: str | None = None,
+    low: str | None = None,
 ) -> NS:
     return NS(
         symbol=symbol,
         session_date=session,
         close_price=close,
         open_price=opening,
+        high_price=high or str(max(Decimal(opening), Decimal(close))),
+        low_price=low or str(min(Decimal(opening), Decimal(close))),
         volume=volume,
         first_received_at=received,
     )
@@ -132,6 +137,35 @@ def test_the_official_close_replaces_the_stored_close_of_the_signal_session() ->
     assert bar.settled
     assert bar.ingested_at == received
     assert stats["official_close_replaced"] == 1
+
+
+@pytest.mark.parametrize("stored_close", ["100", "101"])
+def test_official_ohlc_removes_an_unconfirmed_stored_breakout(stored_close) -> None:
+    received = _kst(DAY + timedelta(days=1), 8, 40)
+    stored = _bar(DAY, received, close=stored_close)
+    stored.open, stored.high, stored.low = "99", "102", "97"
+    official = _official(DAY, received, close="100", opening="99", high="100", low="98")
+    sessions = pipeline.session_window(DAY)
+    prior = [_bar(day, received) for day in sessions[:-1]]
+    inputs, _ = pipeline.assemble_universe(
+        [_universe()], [*prior, stored], [official], DAY
+    )
+    bar = inputs[0].bars[DAY]
+    assert (bar.open, bar.high, bar.low, bar.close) == (99, 100, 98, 100)
+    assert bar.close_source == "krx_official_daily"
+    assert (
+        rules.evaluate_high52(inputs[0], sessions, DEFINITIONS_V1[HIGH52]).stage
+        == "near"
+    )
+
+
+def test_invalid_official_ohlc_keeps_the_settled_stored_bar() -> None:
+    received = _kst(DAY + timedelta(days=1), 8, 40)
+    stored = _bar(DAY, received)
+    official = _official(DAY, received, close="104", high="102")
+    bars, _ = _assemble([stored], [official])
+    assert bars[DAY].close == Decimal("100")
+    assert bars[DAY].close_source == "kr_candles_1d"
 
 
 def test_a_split_adjusted_backfill_keeps_its_settled_price_basis() -> None:

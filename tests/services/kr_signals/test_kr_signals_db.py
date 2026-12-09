@@ -291,3 +291,4 @@ async def test_old_events_stay_readable_after_a_definition_change(
     assert earlier["run"]["last_good_receipt_at"] == previous_receipt.isoformat()
     assert earlier["run"]["definition_versions"]["high52"] == old
     assert latest["run"]["run_id"] != earlier["run"]["run_id"]
+    assert latest["run"]["run_count"] == earlier["run"]["run_count"] == 2

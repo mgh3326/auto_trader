@@ -19,12 +19,16 @@ from app.services.kr_signals.definitions import SIGNALS, STAGES
 
 _RUN_SQL = text(
     """
-    SELECT id, session_date, computed_at, input_basis_at, last_good_receipt_at,
-           definition_versions, backfilled, universe_basis, counts,
-           count(*) OVER () AS run_count
-    FROM research.kr_signal_runs
-    WHERE session_date = :session_date
-      AND (
+    WITH session_runs AS (
+        SELECT id, session_date, computed_at, input_basis_at, last_good_receipt_at,
+               definition_versions, backfilled, universe_basis, counts,
+               count(*) OVER () AS run_count
+        FROM research.kr_signal_runs
+        WHERE session_date = :session_date
+    )
+    SELECT *
+    FROM session_runs
+    WHERE (
           CAST(:version AS text) IS NULL OR EXISTS (
               SELECT 1
               FROM jsonb_each_text(definition_versions) AS definition(signal, version)
