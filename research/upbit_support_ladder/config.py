@@ -23,11 +23,11 @@ ATR_BASE_MIN = 500
 # --- event detection ---------------------------------------------------------
 DROP_LOOKBACK = 96  # 24 h high
 DROP_LOOKBACK_MIN = 90
-D_DROP = 25.0  # (H96 - close) / ATR_BASE at or above: drop family
-D_RANGE = 8.0  # at or above, below D_DROP, inside a compressed range: range
+D_TRIGGER = 15.0  # (H96 - close) / ATR_BASE at or above: a decline event
+D_REARM = 8.0  # the coin is armed again once depth has fallen below this
 RANGE_WINDOW = 192  # 48 h
 RANGE_WINDOW_MIN = 170
-RANGE_MAX = 30.0  # 48 h (high - low) / ATR_BASE at or below: "compressed"
+RANGE_MAX = 30.0  # 48 h (high - low) / ATR_BASE at or below: a "range" context
 LOCKOUT = 96  # slots after a trigger during which the coin triggers nothing
 REDROP_WINDOW = 672  # a prior drop-family trigger within 7 days ...
 REDROP_BOUNCE = 1 / 3  # ... and a bounce of this fraction of its depth in between
@@ -76,8 +76,8 @@ def constants_pairs() -> list[tuple[str, str]]:
         ("ATR_PERIOD", str(ATR_PERIOD)),
         ("ATR_BASE_LOOKBACK", str(ATR_BASE_LOOKBACK)),
         ("DROP_LOOKBACK", str(DROP_LOOKBACK)),
-        ("D_DROP", _fmt(D_DROP)),
-        ("D_RANGE", _fmt(D_RANGE)),
+        ("D_TRIGGER", _fmt(D_TRIGGER)),
+        ("D_REARM", _fmt(D_REARM)),
         ("RANGE_WINDOW", str(RANGE_WINDOW)),
         ("RANGE_MAX", _fmt(RANGE_MAX)),
         ("LOCKOUT", str(LOCKOUT)),

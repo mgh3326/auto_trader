@@ -206,6 +206,11 @@ def load_panels(
     window = manifest["window"]
     start = int(pd.Timestamp(window["start_utc"]).tz_convert("UTC").timestamp())
     end = int(pd.Timestamp(window["end_exclusive_utc"]).tz_convert("UTC").timestamp())
+    if end > int(pd.Timestamp(C.DATA_END).timestamp()):
+        raise DatasetError(
+            "the performance dataset must end by KST 2026-12-05 00:00; "
+            "bars of the event day are only read by the reproduction loader"
+        )
     panels: dict[str, Panel] = {}
     for market in markets:
         entry = manifest["markets"].get(market)

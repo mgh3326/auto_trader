@@ -14,27 +14,12 @@ from research.upbit_support_ladder.events import (
     swing_low_mask,
 )
 
-from .helpers import T0, rebuild
+from .helpers import T0, series_panel
 
 pytestmark = pytest.mark.unit
 
 
-def _series_panel(closes: list[float], market: str = "KRW-BTC"):
-    """One 1-minute bar per minute, 15 identical minutes per slot."""
-
-    n_slots = len(closes)
-    arrs = {k: np.empty(n_slots * 15) for k in "ohlc"}
-    prev = closes[0]
-    for s, c in enumerate(closes):
-        lo, hi = min(prev, c) - 0.5, max(prev, c) + 0.5
-        for m in range(15):
-            i = s * 15 + m
-            arrs["o"][i] = prev if m == 0 else c
-            arrs["c"][i] = c
-            arrs["h"][i] = hi
-            arrs["l"][i] = lo
-        prev = c
-    return rebuild(arrs, market)
+_series_panel = series_panel
 
 
 def _quiet(n: int, level: float = 1000.0, noise: float = 0.0, seed: int = 0):
@@ -51,17 +36,30 @@ def test_swing_low_mask_needs_k_bars_on_each_side():
     assert not swing_low_mask(low2, k=3).any()
 
 
-def test_a_drop_trigger_fires_once_then_locks_out():
-    closes = (
-        _quiet(900, noise=1.0) + [1000 - 6 * i for i in range(1, 30)] + [840.0] * 200
-    )
-    panel = _series_panel(closes)
-    events, _ = detect(panel)
-    drops = [e for e in events if e.regime in ("drop", "re_drop")]
-    assert len(drops) >= 1
-    first = drops[0]
-    assert first.slot >= 900
-    assert all(e.slot - first.slot >= C.LOCKOUT for e in events[1:])
+def _with_support(closes: list[float]) -> list[float]:
+    closes = list(closes)
+    closes[500] = 800.0  # an unbroken swing low far below the later decline
+    return closes
+
+
+def test_a_decline_is_one_event_not_one_per_day():
+    base = _quiet(900, noise=1.0) + [1000 - 6 * i for i in range(1, 30)] + [840.0] * 400
+    events, skips = detect(_series_panel(_with_support(base)))
+    triggers = [e.slot for e in events] + [s.slot for s in skips]
+    assert (
+        len(triggers) == 1
+    )  # the decline stays deep: armed again only after depth < D_REARM
+    assert triggers[0] >= 900
+
+
+def test_the_coin_is_armed_again_after_the_depth_recovers_and_the_lockout_ends():
+    down = [1000 - 6 * i for i in range(1, 30)] + [840.0] * 250
+    up = [840 + 6 * i for i in range(1, 31)] + [1020.0] * 250
+    again = [1020 - 6 * i for i in range(1, 30)] + [850.0] * 150
+    closes = _with_support(_quiet(900, noise=1.0) + down + up + again)
+    events, skips = detect(_series_panel(closes))
+    slots = sorted([e.slot for e in events] + [s.slot for s in skips])
+    assert len(slots) == 2 and slots[1] - slots[0] >= C.LOCKOUT
 
 
 def test_detection_is_causal_a_later_change_never_alters_an_earlier_event():
@@ -126,7 +124,7 @@ def test_events_of_co_moving_coins_are_one_cluster():
         _ev("KRW-ETH", 30),
         _ev("KRW-SOL", 200),
         _ev("KRW-XRP", 700, "range"),  # still inside BTC's 24 h window
-        _ev("KRW-LINK", 2200),  # after the last member window ends (700 + 1440)
+        _ev("KRW-LINK", 1500),  # past the anchor window (the window never extends)
     ]
     clusters = cluster_events(events)
     assert len(clusters) == 2
@@ -140,9 +138,24 @@ def test_events_of_co_moving_coins_are_one_cluster():
     assert clusters[1].markets == ("KRW-LINK",)
 
 
+def test_a_cluster_window_is_measured_from_its_anchor_not_chained():
+    events = [_ev("KRW-BTC", 0), _ev("KRW-ETH", 1000), _ev("KRW-SOL", 1900)]
+    clusters = cluster_events(events)
+    # SOL is within 24 h of ETH but not of the BTC anchor: a new cluster, not a chain
+    assert [c.markets for c in clusters] == [("KRW-BTC", "KRW-ETH"), ("KRW-SOL",)]
+
+
 def test_two_events_exactly_24h_apart_are_two_clusters():
     events = [_ev("KRW-BTC", 0), _ev("KRW-ETH", 1440)]
     assert len(cluster_events(events)) == 2
+
+
+def test_same_time_events_are_ordered_btc_first():
+    events = [_ev("KRW-LINK", 0), _ev("KRW-BTC", 0)]
+    assert [m.market for m in cluster_events(events)[0].members] == [
+        "KRW-BTC",
+        "KRW-LINK",
+    ]
 
 
 def test_in_window_uses_the_decision_time_half_open():

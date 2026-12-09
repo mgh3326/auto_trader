@@ -108,7 +108,7 @@ def find_supports(
 
 
 def _redrop(panel: Panel, i: int, prior: list[tuple[int, float]]) -> bool:
-    """A prior drop-family trigger 96..672 slots back and a bounce since its trough."""
+    """A prior trigger of this coin 96..672 slots back and a bounce since its trough."""
 
     for p, h96 in reversed(prior):
         gap = i - p
@@ -132,7 +132,14 @@ def _redrop(panel: Panel, i: int, prior: list[tuple[int, float]]) -> bool:
 
 
 def detect(panel: Panel) -> tuple[list[Event], list[Skip]]:
-    """One pass over the whole panel; windows are applied by the caller."""
+    """One pass over the whole panel; windows are applied by the caller.
+
+    A trigger is the first closed slot whose ``depth`` reaches ``D_TRIGGER``
+    while the coin is armed. The coin is armed again once ``depth`` has fallen
+    below ``D_REARM`` and ``LOCKOUT`` slots have passed since the last trigger,
+    so one long decline is one event. The regime is a label of the context the
+    trigger came out of (known at the trigger), not of what happens next.
+    """
 
     c, h, low = panel.s_close, panel.s_high, panel.s_low
     hs = pd.Series(h)
@@ -161,32 +168,26 @@ def detect(panel: Panel) -> tuple[list[Event], list[Skip]]:
 
     events: list[Event] = []
     skips: list[Skip] = []
-    prior_drops: list[tuple[int, float]] = []
+    prior: list[tuple[int, float]] = []
     locked_until = -1
-    last_trigger = -(10**9)
+    armed = True
     for i in range(C.ATR_BASE_LOOKBACK, panel.n_slots):
-        if i < locked_until:
-            continue
         if np.isnan(c[i]) or np.isnan(ab[i]) or np.isnan(h96[i]):
             continue
         depth = (h96[i] - c[i]) / ab[i]
-        regime = None
-        if depth >= C.D_DROP:
-            regime = "drop"
-        elif depth >= C.D_RANGE and i - last_trigger >= C.RANGE_WINDOW:
-            if (
-                not np.isnan(rng_hi[i])
-                and (rng_hi[i] - rng_lo[i]) / ab[i] <= C.RANGE_MAX
-            ):
-                regime = "range"
-        if regime is None:
+        if depth < C.D_REARM:
+            armed = True
+        if i < locked_until or not armed or depth < C.D_TRIGGER:
             continue
-        if regime == "drop" and _redrop(panel, i, prior_drops):
+        if _redrop(panel, i, prior):
             regime = "re_drop"
+        elif not np.isnan(rng_hi[i]) and (rng_hi[i] - rng_lo[i]) / ab[i] <= C.RANGE_MAX:
+            regime = "range"
+        else:
+            regime = "drop"
         locked_until = i + C.LOCKOUT
-        last_trigger = i
-        if regime != "range":
-            prior_drops.append((i, float(h96[i])))
+        armed = False
+        prior.append((i, float(h96[i])))
         t_dec = panel.slot_end(i)
         if i > end_slot:
             skips.append(Skip(panel.market, i, t_dec, regime, "horizon_beyond_data"))
@@ -229,7 +230,15 @@ class Cluster:
 
 
 def cluster_events(events: list[Event]) -> list[Cluster]:
-    """Merge events whose [decision, decision + 24 h) windows overlap, any coin."""
+    """Anchor clustering: events of any coin within 24 h of the earliest event.
+
+    The earliest not-yet-clustered event (ties: market order, BTC first) opens a
+    cluster; every event whose decision time lies in ``[anchor, anchor + 24 h)``
+    joins it. The next cluster opens at the first event after that. Co-moving
+    signals of other coins on the same drop therefore count once. The window is
+    measured from the anchor, never extended by later members, so a long down
+    week still yields several clusters.
+    """
 
     span = C.H24_MINUTES * 60
     order = {m: i for i, m in enumerate(C.MARKETS)}
@@ -239,7 +248,6 @@ def cluster_events(events: list[Event]) -> list[Cluster]:
     for ev in ordered:
         if groups and ev.t_decision < end:
             groups[-1].append(ev)
-            end = max(end, ev.t_decision + span)
         else:
             groups.append([ev])
             end = ev.t_decision + span
@@ -251,7 +259,7 @@ def cluster_events(events: list[Event]) -> list[Cluster]:
                 cluster_id=n,
                 regime=first.regime,
                 start=first.t_decision,
-                end=max(m.t_decision for m in members) + span,
+                end=first.t_decision + span,
                 members=tuple(members),
             )
         )

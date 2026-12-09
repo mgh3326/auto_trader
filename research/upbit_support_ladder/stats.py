@@ -151,5 +151,17 @@ def table(
         row["worst_dd_mean"] = float(np.mean(dd)) if dd else None
         row["worst_dd_min"] = float(np.min(dd)) if dd else None
         row["n_filled_events"] = len(dd)
+        runs = [results[(ev.market, ev.slot)][arm] for ev in events]
+        n = len(runs)
+        row["fill_rate_events"] = len(dd) / n if n else None
+        row["stopped_share"] = (
+            sum(r.stop_minute is not None for r in runs) / n if n else None
+        )
+        row["halted_share"] = (
+            sum(r.halt_slot is not None for r in runs) / n if n else None
+        )
+        row["mean_tranches_filled"] = (
+            float(np.mean([r.h24.n_filled for r in runs])) if n else None
+        )
         out["arms"][arm] = row
     return out

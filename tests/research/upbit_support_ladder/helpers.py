@@ -50,6 +50,24 @@ def rebuild(
     )
 
 
+def series_panel(closes: list[float], market: str = "KRW-BTC", t0: int = T0) -> Panel:
+    """One 15-minute slot per close, 15 identical 1-minute bars per slot."""
+
+    n_slots = len(closes)
+    arrs = {k: np.empty(n_slots * 15) for k in "ohlc"}
+    prev = closes[0]
+    for s, c in enumerate(closes):
+        lo, hi = min(prev, c) - 0.5, max(prev, c) + 0.5
+        for m in range(15):
+            i = s * 15 + m
+            arrs["o"][i] = prev if m == 0 else c
+            arrs["c"][i] = c
+            arrs["h"][i] = hi
+            arrs["l"][i] = lo
+        prev = c
+    return rebuild(arrs, market, t0)
+
+
 def set_minute(arrs: dict[str, np.ndarray], minute: int, o, h, low, c) -> None:
     arrs["o"][minute], arrs["h"][minute] = o, h
     arrs["l"][minute], arrs["c"][minute] = low, c
@@ -109,6 +127,7 @@ __all__ = [
     "event",
     "make_panel",
     "rebuild",
+    "series_panel",
     "set_minute",
     "set_slot",
 ]
