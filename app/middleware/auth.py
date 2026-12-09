@@ -418,6 +418,7 @@ class AuthMiddleware:
             "/trading/api/kr-swing/signals",
             "/trading/api/kr-screener/presets",
             "/trading/api/kr-screener/runs",
+            "/trading/api/kr-screener/grades",
             # hk 8600: the KR confirmed-signal read shares the same gate.
             "/trading/api/kr-signals",
         )
