@@ -1,0 +1,101 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-8612",
+  "version": 1,
+  "title": "퀀터스 국내주식 공개 신호 사건연구",
+  "status": "draft",
+  "question": "퀀터스 공개 신호가 발표 후 KRX 보통 주식 유니버스 대비 비용 차감 초과수익을 보였는가?",
+  "markets": [
+    "kr"
+  ],
+  "hashes": {
+    "dataset_manifest": {
+      "pending": "원본과 시점별 유니버스·거래일·확정 종가·기업행사 입력을 확보하면 기록한다."
+    }
+  },
+  "features": [
+    {
+      "name": "badges_and_rs",
+      "available_at": "타임존이 명시된 빌드 시각. 미상 시 D+1 KST 일자 종료 후 첫 정규장 종가를 사용한다.",
+      "source": "Quantus 2026-04-28~2026-12-09 공개 다이제스트."
+    }
+  ],
+  "labels": [
+    {
+      "name": "net_excess_1",
+      "definition": "공개 이후 첫 정규장 공식 종가에서 h거래일 후 공식 종가까지의 가격수익률에서 동일 창의 KRX STOCK 동일가중 가격수익률과 거래비용을 뺀다.",
+      "horizon_sessions": 1
+    },
+    {
+      "name": "net_excess_5",
+      "definition": "공개 이후 첫 정규장 공식 종가에서 h거래일 후 공식 종가까지의 가격수익률에서 동일 창의 KRX STOCK 동일가중 가격수익률과 거래비용을 뺀다.",
+      "horizon_sessions": 5
+    },
+    {
+      "name": "net_excess_20",
+      "definition": "공개 이후 첫 정규장 공식 종가에서 h거래일 후 공식 종가까지의 가격수익률에서 동일 창의 KRX STOCK 동일가중 가격수익률과 거래비용을 뺀다.",
+      "horizon_sessions": 20
+    }
+  ],
+  "calendar": {
+    "kr": "XKRX"
+  },
+  "splits": {
+    "scheme": "2026-04-28~2026-12-09 다이제스트 전체를 표본 내 관측으로 사용한다. 학습·검증·시험 분할이나 추정 대상 선정은 없다.",
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "purge_sessions": 20,
+    "gap_sessions": 20,
+    "folds": [],
+    "test": {
+      "kind": "prospective_seal",
+      "period": {
+        "pending": "본 연구에 시험 기간 없음. 이후 전향 검증은 별도 사전 등록이 필요하다."
+      },
+      "exposure_audit": "과거 구간은 표본 내 관측으로만 사용하며 k는 0이다.",
+      "seal_rule": "본 등록으로 시험 구간을 열지 않는다."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "cohorts",
+      "description": "배지별 중복 소속 허용, RS ≥90 및 <90. hk 8611 시점별 자료가 있으면 진입 시점에 이용 가능했던 시장 온도 구간 추가."
+    },
+    {
+      "id": "krx-stock",
+      "description": "진입일 기준 상장 중인 KRX STOCK 전수. 이후 상장폐지 종목 포함. 해당 기간 기업행사 또는 양 끝 종가 결측은 미측정으로 계수한다. 생존 종목만 있는 원천으로 시장 전수 비교를 수행하지 않는다."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "신호 왕복비용 0.45% 기본, 0.25% 민감도. 동일가중 시장 가격 벤치마크에는 비용을 부과하지 않는다.",
+    "fill_models": [
+      "정규장 확정 종가 대용치."
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 0,
+    "search": "없음"
+  },
+  "seeds": [
+    8612
+  ],
+  "metrics": {
+    "primary": "진입일 내 순초과수익률 평균 후 진입일 동일가중 평균. 진입일 전체를 군집 단위로 재표집한 95% 백분위 부트스트랩 구간(10,000회).",
+    "secondary": [
+      "이벤트 순초과수익률 중앙값, 0 초과 비율, 성숙·유효 이벤트 수, 진입일 수, 미측정 수."
+    ],
+    "family": [
+      "배지·RS·시장 온도, 3개 보유 기간, 2개 비용의 기술통계. 구간은 비교별로 산출."
+    ],
+    "alpha": "0.05",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "2026-12-09 KST까지 확정된 거래일의 만기만 집계한다.",
+    "기준 유니버스, 기업행사, 또는 가격을 확인할 수 없는 사건을 0으로 대체하지 않는다.",
+    "진입일 2개 미만은 신뢰구간 없음. 표본 내 개별 구간을 전략 검증으로 해석하지 않는다."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}
