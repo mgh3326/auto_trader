@@ -34,12 +34,14 @@ def upgrade() -> None:
         CREATE TABLE research.kr_grade_rows (
             run_id uuid NOT NULL REFERENCES research.kr_grade_runs(id),
             symbol varchar(6) NOT NULL CHECK (symbol ~ '^[0-9A-Z]{6}$'),
+            ordinal integer NOT NULL CHECK (ordinal > 0),
             sector text,
             points jsonb NOT NULL CHECK (jsonb_typeof(points) = 'object'),
             letters jsonb NOT NULL CHECK (jsonb_typeof(letters) = 'object'),
             missing_inputs jsonb NOT NULL CHECK (jsonb_typeof(missing_inputs) = 'object'),
             reasons jsonb NOT NULL CHECK (jsonb_typeof(reasons) = 'object'),
-            PRIMARY KEY (run_id, symbol)
+            PRIMARY KEY (run_id, symbol),
+            UNIQUE (run_id, ordinal)
         )
     """)
     for table in _TABLES:
@@ -60,13 +62,18 @@ def upgrade() -> None:
     op.execute("""
         CREATE FUNCTION research.kr_grade_guard_child_insert() RETURNS trigger
         LANGUAGE plpgsql AS $$
+        DECLARE
+            declared_count integer;
         BEGIN
-            IF NOT EXISTS (
-                SELECT FROM research.kr_grade_runs
-                WHERE id = NEW.run_id AND publication_xid = pg_current_xact_id()
-            ) THEN
+            SELECT row_count INTO declared_count FROM research.kr_grade_runs
+            WHERE id = NEW.run_id AND publication_xid = pg_current_xact_id();
+            IF NOT FOUND THEN
                 RAISE EXCEPTION 'KR grade rows require their run publication transaction'
                     USING ERRCODE = 'restrict_violation';
+            END IF;
+            IF NEW.ordinal > declared_count THEN
+                RAISE EXCEPTION 'KR grade row ordinal exceeds the declared count'
+                    USING ERRCODE = 'check_violation';
             END IF;
             RETURN NEW;
         END;

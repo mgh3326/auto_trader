@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 from datetime import date
 from pathlib import Path
@@ -273,3 +274,27 @@ async def test_cutoff_coverage_refuses_publication_and_overlap(
     evidence = result["runs"][0]["comparison"]
     assert evidence["overlap_at_10"] is None
     assert evidence["missed"][0]["reason"] == reason
+
+
+def test_grade_ddl_bounds_each_child_even_after_deferred_check():
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    sql = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": sql}
+    )
+    revision = (
+        Path(__file__).resolve().parents[3]
+        / "alembic/versions/20261209_hk8615_kr_grades.py"
+    )
+    with Operations.context(context):
+        run_path(str(revision))["upgrade"]()
+    ddl = sql.getvalue()
+    assert "ordinal integer NOT NULL CHECK (ordinal > 0)" in ddl
+    assert "UNIQUE (run_id, ordinal)" in ddl
+    assert "IF NEW.ordinal > declared_count THEN" in ddl
+    assert "BEFORE INSERT ON research.kr_grade_rows" in ddl
+    assert "AFTER INSERT ON research.kr_grade_runs DEFERRABLE INITIALLY DEFERRED" in ddl

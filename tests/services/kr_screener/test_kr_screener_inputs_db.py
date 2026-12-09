@@ -305,16 +305,22 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
         day, cutoff, values, {}, grades=tuple(compute_grades(values))
     )
     run_id = await persist_grades(db_session, inputs, computed_at=cutoff)
+    extra_row = text("""
+        INSERT INTO research.kr_grade_rows
+            (run_id, symbol, ordinal, points, letters, missing_inputs, reasons)
+        VALUES (:id, '000002', :ordinal, '{}', '{}', '{}', '{}')
+    """)
+    # Fire the parent's deferred completeness check while the run is complete.
+    await db_session.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+    for ordinal, message in ((2, "ordinal exceeds"), (1, "unique constraint")):
+        with pytest.raises(DBAPIError, match=message):
+            async with db_session.begin_nested():
+                await db_session.execute(extra_row, {"id": run_id, "ordinal": ordinal})
     await db_session.commit()
+    with pytest.raises(DBAPIError, match="publication transaction"):
+        async with db_session.begin_nested():
+            await db_session.execute(extra_row, {"id": run_id, "ordinal": 2})
     for statement, message in (
-        (
-            """
-            INSERT INTO research.kr_grade_rows
-                (run_id, symbol, points, letters, missing_inputs, reasons)
-            VALUES (:id, '000002', '{}', '{}', '{}', '{}')
-            """,
-            "publication transaction",
-        ),
         (
             "UPDATE research.kr_grade_runs SET row_count = 2 WHERE id = :id",
             "append-only",

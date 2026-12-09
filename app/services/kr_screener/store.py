@@ -97,9 +97,9 @@ _INSERT_GRADE_RUN = text("""
 """)
 _INSERT_GRADE_ROWS = text("""
     INSERT INTO research.kr_grade_rows (
-        run_id, symbol, sector, points, letters, missing_inputs, reasons
+        run_id, symbol, ordinal, sector, points, letters, missing_inputs, reasons
     ) VALUES (
-        :run_id, :symbol, :sector, CAST(:points AS jsonb), CAST(:letters AS jsonb),
+        :run_id, :symbol, :ordinal, :sector, CAST(:points AS jsonb), CAST(:letters AS jsonb),
         CAST(:missing_inputs AS jsonb), CAST(:reasons AS jsonb)
     )
 """)
@@ -137,11 +137,11 @@ async def persist_grades(
         },
     )
     rows = []
-    for row in inputs.grades:
+    for ordinal, row in enumerate(inputs.grades, start=1):
         payload = asdict(row)
         for key in ("points", "letters", "missing_inputs", "reasons"):
             payload[key] = json.dumps(payload[key], default=str)
-        rows.append({**payload, "run_id": run_id})
+        rows.append({**payload, "run_id": run_id, "ordinal": ordinal})
     await db.execute(_INSERT_GRADE_ROWS, rows)
     return run_id
 
