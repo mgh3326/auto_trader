@@ -1,0 +1,190 @@
+"""Settled-bar assembly for the KR signals (hk 8600). No database."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta, timezone
+from decimal import Decimal
+from types import SimpleNamespace as NS
+
+import pytest
+
+from app.services.kr_signals import pipeline
+
+pytestmark = pytest.mark.unit
+
+KST = timezone(timedelta(hours=9))
+DAY = date(2026, 12, 7)
+PRIOR = date(2026, 12, 4)
+
+
+def _universe(symbol: str = "005930", **kw: object) -> NS:
+    return NS(
+        symbol=symbol,
+        exchange="KOSPI",
+        krx_trading_suspended=kw.get("suspended", False),
+        delist_date=kw.get("delist_date"),
+    )
+
+
+def _bar(
+    session: date,
+    ingested: datetime,
+    *,
+    symbol: str = "005930",
+    close: str = "100",
+    volume: str = "1000",
+) -> NS:
+    return NS(
+        symbol=symbol,
+        time=datetime.combine(session, datetime.min.time(), tzinfo=KST),
+        open=close,
+        high=close,
+        low=close,
+        close=close,
+        volume=volume,
+        first_received_at=ingested,
+        ingested_at=ingested,
+    )
+
+
+def _official(
+    session: date,
+    received: datetime,
+    *,
+    symbol: str = "005930",
+    close: str = "100",
+    volume: str | None = "1000",
+) -> NS:
+    return NS(
+        symbol=symbol,
+        session_date=session,
+        close_price=close,
+        volume=volume,
+        first_received_at=received,
+    )
+
+
+def _kst(day: date, hour: int, minute: int = 0) -> datetime:
+    return datetime.combine(day, datetime.min.time(), tzinfo=KST) + timedelta(
+        hours=hour, minutes=minute
+    )
+
+
+def _assemble(bars, officials=(), universe=None):
+    inputs, stats = pipeline.assemble_universe(
+        universe or [_universe()], bars, officials, DAY
+    )
+    return inputs[0].bars, stats
+
+
+def test_a_bar_written_after_its_session_is_settled() -> None:
+    bars, stats = _assemble([_bar(DAY, _kst(DAY + timedelta(days=1), 7, 10))])
+    assert bars[DAY].settled
+    assert stats["settled_via_official"] == 0
+
+
+def test_a_bar_written_on_its_own_session_day_is_unsettled() -> None:
+    bars, _ = _assemble([_bar(PRIOR, _kst(PRIOR, 20, 25))])
+    assert not bars[PRIOR].settled
+
+
+def test_a_same_day_bar_is_settled_when_the_official_row_agrees() -> None:
+    received = _kst(PRIOR + timedelta(days=1), 8, 40)
+    bars, stats = _assemble(
+        [_bar(PRIOR, _kst(PRIOR, 20, 25))], [_official(PRIOR, received)]
+    )
+    assert bars[PRIOR].settled
+    assert bars[PRIOR].close_source == "kr_candles_1d"  # the stored values are kept
+    assert stats["settled_via_official"] == 1
+    assert bars[PRIOR].ingested_at == received
+
+
+def test_a_same_day_bar_stays_unsettled_when_the_official_row_disagrees() -> None:
+    received = _kst(PRIOR + timedelta(days=1), 8, 40)
+    bars, stats = _assemble(
+        [_bar(PRIOR, _kst(PRIOR, 20, 25), close="100")],
+        [_official(PRIOR, received, close="99")],
+    )
+    assert not bars[PRIOR].settled
+    assert stats["settled_via_official"] == 0
+
+
+def test_an_official_row_received_on_the_session_day_is_no_evidence() -> None:
+    same_day = _kst(PRIOR, 20, 30)
+    bars, stats = _assemble(
+        [_bar(PRIOR, _kst(PRIOR, 20, 25))], [_official(PRIOR, same_day)]
+    )
+    assert not bars[PRIOR].settled
+    assert stats["official_rows"] == 0
+
+
+def test_the_official_close_replaces_the_stored_close_of_the_signal_session() -> None:
+    received = _kst(DAY + timedelta(days=1), 8, 40)
+    stored = _bar(DAY, _kst(DAY + timedelta(days=1), 7, 10), close="100")
+    bars, stats = _assemble([stored], [_official(DAY, received, close="104")])
+    bar = bars[DAY]
+    assert bar.close == Decimal("104")
+    assert bar.close_source == "krx_official_daily"
+    assert bar.high == Decimal("104")  # widened to include the official close
+    assert bar.low == Decimal("100")
+    assert bar.settled
+    assert bar.ingested_at == received
+    assert stats["official_close_replaced"] == 1
+
+
+def test_the_official_close_of_an_earlier_session_never_replaces_a_stored_close() -> (
+    None
+):
+    received = _kst(PRIOR + timedelta(days=1), 8, 40)
+    stored = _bar(PRIOR, _kst(PRIOR + timedelta(days=1), 7, 10), close="100")
+    bars, stats = _assemble([stored], [_official(PRIOR, received, close="104")])
+    assert bars[PRIOR].close == Decimal("100")
+    assert stats["official_close_replaced"] == 0
+
+
+def test_delisting_and_suspension_are_carried_to_the_input() -> None:
+    inputs, _ = pipeline.assemble_universe(
+        [
+            _universe("000001", delist_date=date(2026, 12, 1)),
+            _universe("000002", delist_date=date(2026, 12, 20)),
+            _universe("000003", suspended=True),
+        ],
+        [],
+        [],
+        DAY,
+    )
+    assert [(i.delisted, i.suspended) for i in inputs] == [
+        (True, False),
+        (False, False),
+        (False, True),
+    ]
+
+
+def test_coverage_counts_settled_bars_of_the_expected_symbols_only() -> None:
+    universe = [
+        _universe("000001"),
+        _universe("000002"),
+        _universe("000003", suspended=True),
+    ]
+    bars = [
+        _bar(DAY, _kst(DAY + timedelta(days=1), 7, 10), symbol="000001"),
+        _bar(DAY, _kst(DAY, 20, 25), symbol="000002"),  # same-day: unsettled
+    ]
+    inputs, _ = pipeline.assemble_universe(universe, bars, [], DAY)
+    assert pipeline.coverage(inputs, DAY) == Decimal("0.5")
+    assert pipeline.coverage([], DAY) is None
+
+
+def test_backfilled_unless_the_session_is_the_latest_settled_one() -> None:
+    assert not pipeline.is_backfilled(date(2026, 12, 8), date(2026, 12, 9))
+    assert pipeline.is_backfilled(date(2026, 12, 7), date(2026, 12, 9))
+    # Monday morning: the previous session is Friday.
+    assert not pipeline.is_backfilled(date(2026, 12, 4), date(2026, 12, 7))
+
+
+def test_the_session_window_covers_the_deepest_anchor() -> None:
+    assert pipeline.required_sessions() == 253
+    window = pipeline.session_window(date(2026, 12, 7))
+    assert len(window) == 253
+    assert window[-1] == date(2026, 12, 7)
+    assert datetime(2026, 1, 1, tzinfo=UTC) < datetime(2027, 1, 1, tzinfo=UTC)
