@@ -528,6 +528,23 @@
       ],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "HK-8616",
+      "title": "퀀터스 월별 고PER 전략의 국내 시점 자료 재현",
+      "tracker": "HK-8616",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8616-factor-builder.json",
+      "manifest_sha256": "d31ffe530165424ca81433b7fc1811b506e9e7cec4bf7867ad82b499c9f870bb",
+      "previous_manifest_sha256": [
+        "1fbd05f751593e0f9f443e8b8142eaf5260e854e480f1bd6bef2aba8f96f28ac"
+      ],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }

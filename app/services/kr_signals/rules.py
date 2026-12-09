@@ -56,6 +56,7 @@ class Bar:
     settled: bool = True
     close_source: str = "kr_candles_1d"
     received_at: datetime | None = None
+    official_close_conflict: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,8 @@ def window_problem(
         return "unsettled_bar"
     for day in needed:
         bar = bars[day]
+        if bar.official_close_conflict:
+            return "official_close_conflict"
         if (
             bar.close <= 0
             or bar.high <= 0
@@ -356,7 +359,12 @@ def compute_session(
     receipts: list[datetime] = []
     for inp in universe:
         today = inp.bars.get(day)
-        if today is not None and today.settled and today.received_at is not None:
+        if (
+            today is not None
+            and today.settled
+            and not today.official_close_conflict
+            and today.received_at is not None
+        ):
             receipts.append(today.received_at)
         for signal, evaluate in (
             (HIGH52, evaluate_high52),
