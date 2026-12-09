@@ -1,0 +1,83 @@
+from decimal import Decimal as D
+
+from research.upbit_data_recon import recon as R
+
+
+def test_runs_and_missing_spans():
+    assert R.runs([5, 6, 7, 10, 12, 13]) == [
+        R.Span(5, 7),
+        R.Span(10, 10),
+        R.Span(12, 13),
+    ]
+    assert R.missing_spans(range(0, 10), [0, 1, 4, 5, 9]) == [
+        R.Span(2, 3),
+        R.Span(6, 8),
+    ]
+    assert R.Span(2, 4).minutes == 3
+
+
+def test_split_at_boundary():
+    assert R.split_at(R.Span(5, 9), 7) == (R.Span(5, 6), R.Span(7, 9))
+    assert R.split_at(R.Span(5, 9), 5) == (None, R.Span(5, 9))
+    assert R.split_at(R.Span(5, 9), 10) == (R.Span(5, 9), None)
+
+
+def test_restarts_pair_gap_with_next_connect():
+    ev = [(600, "gap", "reader stopped"), (900, "connected", ""), (60, "connected", "")]
+    assert R.restarts(ev, cutoff=999) == [R.Restart(10, 15, "reader stopped")]
+    # a gap with no later connect lasts until the cutoff
+    assert R.restarts([(600, "gap", "x")], cutoff=999) == [R.Restart(10, 999, "x")]
+
+
+def test_recording_span_reasons():
+    stops = [R.Restart(100, 110, "reader stopped")]
+    parts = R.explain_recording_span(
+        R.Span(50, 120), started=80, cutoff=500, stops=stops
+    )
+    assert [(p.first, p.last, r) for p, r, _ in parts] == [
+        (50, 79, R.NOT_COLLECTED),
+        (80, 120, R.FEED_GAP),
+    ]
+    far = R.explain_recording_span(
+        R.Span(300, 305), started=80, cutoff=500, stops=stops
+    )
+    assert far[0][1] == R.UNEXPLAINED
+    none = R.explain_recording_span(R.Span(1, 2), started=None, cutoff=500, stops=stops)
+    assert none[0][1] == R.NO_RECORDING
+
+
+def test_store_span_reasons():
+    parts = R.explain_store_span(R.Span(1, 10), started=6)
+    assert [(p.first, p.last, r) for p, r, _ in parts] == [
+        (1, 5, R.NOT_COLLECTED),
+        (6, 10, R.UNEXPLAINED),
+    ]
+
+
+def _c(o, h, lo, c, v):
+    return (D(o), D(h), D(lo), D(c), D(v))
+
+
+def test_compare_and_aggregate():
+    a = {0: _c(10, 12, 9, 11, 1), 1: _c(11, 13, 10, 12, 2), 2: _c(12, 12, 8, 9, 3)}
+    b = {0: _c(10, 12, 9, 11, 1), 1: _c(11, 13, 10, 12, "2.1"), 5: _c(1, 1, 1, 1, 1)}
+    got = R.compare_candles(a, b)
+    assert (
+        got["common_minutes"] == 2
+        and got["volume_mismatch"] == 1
+        and got["close_mismatch"] == 0
+    )
+    assert R.aggregate(a, 15) == {0: _c(10, 13, 8, 9, 6)}
+
+
+def test_rest_minute_and_candle():
+    row = {
+        "candle_date_time_utc": "2026-12-08T00:00:00",
+        "opening_price": "64251000.0",
+        "high_price": "64993000.0",
+        "low_price": "62510000.0",
+        "trade_price": "63791000.0",
+        "candle_acc_trade_volume": "2449.54481819",
+    }
+    assert R.rest_minute(row) * 60 == 1796688000
+    assert R.candle_from_rest(row)[3] == D("63791000.0")
