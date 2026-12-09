@@ -37,6 +37,7 @@ UNDETERMINABLE_REASONS: tuple[str, ...] = (
     "insufficient_history",
     "missing_session_bar",
     "unsettled_bar",
+    "official_close_conflict",
     "invalid_bar",
     "halted_suspect",
     "trading_suspended",
