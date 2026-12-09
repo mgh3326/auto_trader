@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-8612",
-  "version": 1,
+  "version": 2,
   "title": "퀀터스 국내주식 공개 신호 사건연구",
   "status": "draft",
   "question": "퀀터스 공개 신호가 발표 후 KRX 보통 주식 유니버스 대비 비용 차감 초과수익을 보였는가?",
@@ -11,12 +11,13 @@
   "hashes": {
     "dataset_manifest": {
       "pending": "원본과 시점별 유니버스·거래일·확정 종가·기업행사 입력을 확보하면 기록한다."
-    }
+    },
+    "quantus_archive_sha256": "39b0595df1b3c47d9efe03695d1979041d068c42d920a711046a9d71f73d7eb7"
   },
   "features": [
     {
       "name": "badges_and_rs",
-      "available_at": "타임존이 명시된 빌드 시각. 미상 시 D+1 KST 일자 종료 후 첫 정규장 종가를 사용한다.",
+      "available_at": "개별 다이제스트와 연결된 타임존 명시 빌드 시각. 빌드 시각 미상 시 D+1과 다이제스트 날짜 중 늦은 KST 날짜가 끝난 뒤 첫 정규장 종가. 역산본은 검증된 공개 시각이 없으면 제외하고 계수한다.",
       "source": "Quantus 2026-04-28~2026-12-09 공개 다이제스트."
     }
   ],

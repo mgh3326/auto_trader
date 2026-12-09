@@ -1,10 +1,13 @@
 """Offline calculation over normalized Quantus signals and settled XKRX data."""
 
+import gzip
+import json
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from math import isfinite
+from pathlib import Path
 from random import Random
 from statistics import mean, median, quantiles
 from zoneinfo import ZoneInfo
@@ -21,6 +24,7 @@ class Signal:
     built_at: datetime | None
     badges: tuple[str, ...]
     rs: float | None
+    digest_date: date | None = None
 
 
 @dataclass(frozen=True)
@@ -46,11 +50,47 @@ class Summary:
     interval: tuple[float, float] | None
 
 
+def read_signals(
+    path: Path, published_by_digest: dict[date, datetime]
+) -> tuple[list[Signal], int]:
+    """Load KR rows and count reconstructed rows with no verified build time."""
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        digests = json.load(stream)["digests"]
+    signals = []
+    excluded_backfilled = 0
+    for day, digest in sorted(digests.items()):
+        digest_date = date.fromisoformat(day)
+        built_at = published_by_digest.get(digest_date)
+        for row in digest["rows"]:
+            if row["country"] != "KR":
+                continue
+            if digest.get("backfilled") and built_at is None:
+                excluded_backfilled += 1
+                continue
+            signals.append(
+                Signal(
+                    symbol=row["code"],
+                    close_date=date.fromisoformat(digest["close_dates"]["KR"]),
+                    built_at=built_at,
+                    badges=tuple(row["badges"]),
+                    rs=row["rs"],
+                    digest_date=digest_date,
+                )
+            )
+    return signals, excluded_backfilled
+
+
 def entry_index(signal: Signal, session_closes: list[datetime]) -> int:
     available_at = signal.built_at
     if available_at is None:
         available_at = datetime.combine(
-            signal.close_date + timedelta(days=2), time.min, KST
+            max(
+                signal.close_date + timedelta(days=1),
+                signal.digest_date or signal.close_date,
+            )
+            + timedelta(days=1),
+            time.min,
+            KST,
         )
     if available_at.utcoffset() is None:
         raise ValueError("publication time must include an offset")

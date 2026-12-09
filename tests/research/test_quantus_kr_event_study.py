@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, datetime
 
 import pytest
@@ -22,6 +23,8 @@ def test_entry_is_strictly_after_publication():
     assert entry_index(signal("A", close(8).replace(hour=12)), sessions) == 0
     assert entry_index(signal("A", close(8)), sessions) == 1
     assert entry_index(signal("A", None), sessions) == 1
+    late_digest = replace(signal("A", None), digest_date=date(2026, 12, 9))
+    assert entry_index(late_digest, sessions) == 2
 
 
 def test_missing_bar_is_unmeasured():
