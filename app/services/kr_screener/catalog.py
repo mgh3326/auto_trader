@@ -26,6 +26,11 @@ _XBRL = f"{_DART}.raw_payload.income_statement"
 
 
 METRICS: dict[str, Metric] = {
+    "technical_rating": Metric(
+        "available",
+        "research.technical_rating.rating_all",
+        "정산 일봉의 MA·오실레이터 평균 [-1, 1].",
+    ),
     "country": Metric("available", _UNIVERSE, "KR 활성 STOCK 모집단."),
     "exchange": Metric("available", f"{_UNIVERSE}.exchange", "KOSPI 또는 KOSDAQ."),
     "sector": Metric(

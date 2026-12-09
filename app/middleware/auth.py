@@ -415,6 +415,7 @@ class AuthMiddleware:
         is_scoring_detail = is_scoring_run or scoring_path in (
             f"{scoring_base}/plan-outcomes",
             "/trading/api/kr-market-temperature",
+            "/trading/api/technical-rating",
             "/trading/api/kr-swing/signals",
             "/trading/api/kr-screener/presets",
             "/trading/api/kr-screener/runs",
