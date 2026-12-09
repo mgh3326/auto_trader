@@ -485,6 +485,24 @@
           "report_sha256": "24de89668fe38f671188730a837d63c3d85c2780ec43f96d61bf1e460985a7d0"
         }
       ]
+    },
+    {
+      "id": "HK-8612",
+      "title": "퀀터스 국내주식 공개 신호 사건연구",
+      "tracker": "hk-8612",
+      "markets": [
+        "kr"
+      ],
+      "status": "draft",
+      "registered_at": "2026-12-09",
+      "manifest": "research/experiments/manifests/hk-8612-quantus-kr-signals.json",
+      "manifest_sha256": "52b82807135c1546657f30cdb1b4b2976b320b7c50bb86060c244d308c7350bf",
+      "previous_manifest_sha256": [
+        "3f08415401ee96206fa30a877962b08bc6bd3303868789193eb16046121512d4",
+        "de750d8d3fe24c5642a8ed57abe667bf31d00060006e1e50eb669d6602397bb1"
+      ],
+      "k": 0,
+      "test_looks": []
     }
   ]
 }

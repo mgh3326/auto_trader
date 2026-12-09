@@ -16,9 +16,11 @@ from app.services.level_plan_mock_executor.constants import (
     ENTRY_STYLES,
     FULL_SCORE,
     MOCK_VENUES,
+    PLAN_MARKET_KR,
     PLAN_MARKET_US,
     PRICE_ONLY,
     VENUE_BINANCE_SPOT_DEMO,
+    VENUE_KIS_MOCK,
 )
 from app.services.level_plan_mock_executor.core import ORDER_STYLE_RULE
 from app.services.level_plan_mock_executor.journal import is_executor_leg
@@ -219,7 +221,7 @@ def _entry_ab(groups, *, start, end, rate) -> dict:
 
 
 def summarize(rows, *, venue: str, start: datetime, end: datetime) -> dict:
-    market = PLAN_MARKET_US
+    market = PLAN_MARKET_KR if venue == VENUE_KIS_MOCK else PLAN_MARKET_US
     rate = leg_cost(market)
     groups = defaultdict(list)
     for row in rows:
