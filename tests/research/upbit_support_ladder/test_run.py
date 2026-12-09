@@ -114,3 +114,16 @@ def test_bootstrap_is_seeded_and_paired():
     b = bootstrap_diff(x, y)
     assert a == b
     assert a["lo"] > 0 and a["mean"] == pytest.approx(0.4)
+
+
+def test_the_window_results_are_json_serialisable_for_the_one_test_look():
+    """The sealed run writes ``canonical(results)``; a key type that fails there would burn the look."""
+
+    import json
+
+    from research.upbit_support_ladder.run import canonical, strip
+
+    prep = _prep(_crash_series())
+    out = strip(window_results(prep, *WINDOW))
+    assert json.loads(canonical(out))["counts"]["events"] == out["counts"]["events"]
+    assert all(isinstance(k, str) for k in out["counts"]["skipped"])

@@ -109,7 +109,7 @@ def counts(prep: Prepared, start_iso: str, end_iso: str) -> dict[str, Any]:
         "events_by_market_regime": {m: dict(c) for m, c in by_market.items()},
         "events_by_regime": dict(Counter(e.regime for e in events)),
         "n_supports": dict(Counter(e.n for e in events)),
-        "skipped": dict(Counter((s.regime, s.reason) for s in skips).items()),
+        "skipped": dict(Counter(f"{s.regime}/{s.reason}" for s in skips)),
         "clusters": len(clusters),
         "clusters_by_regime": dict(Counter(c.regime for c in clusters)),
         "cluster_sizes": dict(Counter(len(c.markets) for c in clusters)),
