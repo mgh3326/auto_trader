@@ -16,7 +16,7 @@
 | 쓴 것 | 내용 |
 |---|---|
 | 공개 REST 봉 | Upbit `KRW-BTC` 1분봉 2160개·15분봉 144개(2026-12-05 12:00 ~ 12-07 00:00 KST), Binance `BTCUSDT` 1분봉 2160개(교차 확인용). 인증 없는 GET만, 경로 허용 목록(`fetch.py::ENDPOINTS`). 조회 2026-12-09T05:05:23Z. sha256 앞 16자: Upbit 1m `99dc97fd21b7e237`, 15m `d93884ec301bd008`, Binance `1eac3818e015fd33` |
-| AT 저장 행 | pi DB 읽기 전용(`BEGIN READ ONLY`, SELECT 한 문장씩, `stored.py`의 쿼리 목록): 레벨 플랜 47행(12-03~12-07 저장분), 점수 회차 24개, 호가 스냅샷(hk 7356) 288개, 보유 관측 26개, 공지 0, 주문 원장 1·제안 1, 1분봉 2,160개. 파일 sha256 앞 16자 `063e6a81d0ea4ffd` |
+| AT 저장 행 | pi DB 읽기 전용(`BEGIN READ ONLY`, SELECT 한 문장씩, `stored.py`의 쿼리 목록): 레벨 플랜 47행(12-03~12-07 저장분), 점수 회차 24개, 호가 스냅샷(hk 7356) 288개, 보유 관측 26개, 공지 0, 주문 원장 1·제안 1, 1분봉 2,160개. 파일 sha256 앞 16자 `e1b5a67e1c8e650f`(제안 쿼리는 rung 자체의 `created_at`·`updated_at` 도 내보낸다) |
 | 비봉인 녹화 | pi `/var/lib/fillwire-rec/recordings/upbit/<UTC 날짜>/KRW-BTC.jsonl.gz`, **2026-11-16..11-24만** 사본(아래 표). hk 6024 탐색 창 11-17..11-23과 그 앞뒤 상태용 하루씩이다 |
 | 비봉인 1분봉 | 같은 공개 REST, 2026-11-17 00:00 KST ~ 11-26 09:00 KST 13,500개(체결 후 수익·낙폭 계산) |
 
@@ -236,7 +236,7 @@
 uv run python -m research.btc_1205_replay.cli table   --out "$OUT"
 uv run python -m research.btc_1205_replay.cli fills   --out "$OUT" --rec-root "$OUT/recordings" --life-s 3600  --step-s 900
 uv run python -m research.btc_1205_replay.cli fills   --out "$OUT" --rec-root "$OUT/recordings" --life-s 21600 --step-s 3600
-uv run python -m research.btc_1205_replay.cli options --out "$OUT" --fills-json "$OUT/fills_life3600_step900.json"
+uv run python -m research.btc_1205_replay.cli options --out "$OUT" --rec-root "$OUT/recordings"   # KRW-BTC.upbit_1m.unsealed.json(fetch-unsealed-bars)도 $OUT 에 필요; 전환율은 이 명령이 가드 재생으로 직접 측정(약 10분)
 # 시험
 AUTO_TRADER_TEST_DATABASE_URL=postgresql+asyncpg://nobody:x@127.0.0.1:1/test_db uv run pytest tests/research/btc_1205_replay -q
 ```
