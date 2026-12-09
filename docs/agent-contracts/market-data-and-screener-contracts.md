@@ -3770,7 +3770,7 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 
 ## KR 프리셋 스크리너 (hk 8614)
 
-- `app/services/kr_screener/catalog.py`의 지표 118개와 v1 프리셋 18개를 사용한다. 정의와 출처는 [지표 매핑](../research/8614-quantus-metric-map.md)에 있다. KR 캡처 요청 기준 시가총액 내림차순이고 동률은 종목 코드 오름차순이다.
+- `app/services/kr_screener/catalog.py`의 지표 119개와 v1 프리셋 18개를 사용한다. 정의와 출처는 [지표 매핑](../research/8614-quantus-metric-map.md)에 있다. KR 캡처 요청 기준 시가총액 내림차순이고 동률은 종목 코드 오름차순이다.
 - `python -m scripts.kr_screener run --preset P|--all --date YYYY-MM-DD [--commit]`은 기본 드라이런이다. 확정된 KRX 세션을 선택하며 기본 가용 시각 컷오프는 실행 시각과 다음 KRX 개장 시각 중 이른 쪽이다. `--cutoff`로 해당 세션 종가 확정 이후부터 현재까지의 timezone-aware 시각을 명시할 수 있다. 데이터는 요청 세션 이후의 관측일이나 컷오프 이상인 가용 시각이면 제외한다. 수정 가능한 표는 최초 수신과 마지막 쓰기의 최댓값을 사용한다.
 - 모집단은 컷오프 전에 알려진 `kr_symbol_universe` 현재 행의 활성 KOSPI·KOSDAQ `STOCK`이며 상장·상폐 날짜를 확인한다. 이 표에 이력이 없으므로 컷오프 전부터 존재하던 행을 컷오프 이후 덮어썼거나 적격 행이 없으면 `universe_coverage_unavailable`로 평가를 보류한다. 평가에는 정산된 KRX 일봉, 공식 KRX 일자 자료, 네이버 밸류에이션·수급, FnGuide 연간 ROE 대체값과 DART 공시 재무 스냅샷을 사용한다. 빠진 세션을 건너뛰어 기술지표 기간을 채우지 않는다. 컷오프 이후 일봉이 정정된 경우 첫 정정의 이전 값과 쓰기 시각으로 이미 정산된 봉만 복원한다.
 - 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
@@ -3778,3 +3778,10 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
 - `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
+
+## 확정 일봉 기술 등급 (hk 8628)
+
+- `technical-rating/v1`은 최대 400개의 연속 확정 거래일의 저장 OHLCV에서 MA 15개와 오실레이터 11개를 평가한다. 성분별 투표와 결측 사유를 보존한다. 그룹에 결측이 있으면 그룹 점수와 All을 비워 둔다. All은 두 그룹 점수의 평균이다. 산식, 기준 및 검증은 [기술 등급 검증](../research/8628-technical-rating.md)에 있다.
+- `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KRX 일봉 중 KST 세션일이 지난 뒤 적재된 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이다. 배치 기록은 별도 예약 없이 실행한다.
+- `research.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
+- `GET /trading/api/technical-rating?market=kr|us&date=YYYY-MM-DD[&symbol=CODE]`는 현재 정의 버전의 저장 보고서를 반환한다. 기존 `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token`을 DB 의존성보다 먼저 확인한다. KR 스크리너의 `technical_rating` 지표는 해당 세션의 KRX All 값이며, 입력과 계산이 모두 스크리너 컷오프보다 앞선 기록만 읽는다.

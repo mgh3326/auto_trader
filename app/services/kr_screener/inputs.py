@@ -16,6 +16,7 @@ from app.services.market_events.session_calendar import (
     regular_session_bounds,
     trading_sessions_in_range,
 )
+from app.services.technical_rating import DEFINITION_VERSION as TECHNICAL_RATING_VERSION
 
 from .catalog import METRICS, Preset, Value
 from .financials import financial_metrics, fnguide_annual_roe, ratio
@@ -124,6 +125,14 @@ _BARS = text("""
     WHERE GREATEST(first_received_at, written_at) < :cutoff
       AND (written_at AT TIME ZONE 'Asia/Seoul')::date > (time AT TIME ZONE 'Asia/Seoul')::date
     ORDER BY symbol, time
+""")
+_TECHNICAL_RATING = text("""
+    SELECT symbol, rating_all, computed_at AS known_at
+    FROM research.technical_rating
+    WHERE market = 'kr' AND listing = 'KRX' AND session_date = :day
+      AND definition_version = :rating_version AND computed_at < :cutoff
+      AND input_basis_at < :cutoff AND symbol = ANY(:symbols)
+      AND rating_all IS NOT NULL
 """)
 _VALUATION_METRICS = {"per", "pbr", "roe", "dividend_yield", "per_rev"}
 _OFFICIAL_METRICS = {"market_cap", "price", "amount", "shares", "turnover"}
@@ -260,6 +269,13 @@ async def load_inputs(
             universe[symbol].update(values)
         if "rs_rank" in bar_keys:
             add_rs_rank(universe)
+
+    if "technical_rating" in metric_keys:
+        params["rating_version"] = TECHNICAL_RATING_VERSION
+        for row in await read("technical_rating", _TECHNICAL_RATING):
+            universe[row["symbol"]]["technical_rating"] = Decimal(
+                str(row["rating_all"])
+            )
 
     if metric_keys & _VALUATION_METRICS:
         for row in await read("market_valuation_snapshots", _VALUATION):

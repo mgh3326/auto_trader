@@ -10,7 +10,8 @@ from app.services.kr_screener.inputs import session_cutoff
 
 
 def test_catalog_and_evaluation():
-    assert len(METRICS) == 118
+    assert len(METRICS) == 119
+    assert METRICS["technical_rating"].status == "available"
     assert len(PRESETS) == 18
     preset = PRESETS["low_per_high_roe"]
     rows = {
