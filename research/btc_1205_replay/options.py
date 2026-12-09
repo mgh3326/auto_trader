@@ -238,6 +238,15 @@ def limit_fill_at(tr: Tranche, reading: str) -> datetime | None:
     return tr.reach_at
 
 
+def _entered(fill: tuple, end: datetime, closed_by: datetime) -> bool:
+    """Entry known at the exit: a taker at its decision time, a limit only once the candle
+    that crossed it had closed."""
+    at, _, _, tr = fill
+    if tr.kind == "taker":
+        return at <= end
+    return at + timedelta(minutes=1) <= closed_by
+
+
 def evaluate(
     option: str,
     tranches: list[Tranche],
@@ -307,8 +316,15 @@ def evaluate(
             continue
         exit_px = exit_bar.close * (1 - slip)
         # only tranches bought by the exit time are sold; later ones are pending at this horizon
-        held = [f for f in fills if f[0] <= end]
-        pending = sum((n for a, _, n, _ in fills if a > end), Decimal(0))
+        # a limit crossing is dated by its candle's open, and the crossing may come late in
+        # that candle: it counts only if the candle had closed by the exit, like the exit price
+        closed_by = end.replace(second=0, microsecond=0)
+
+        flags = [_entered(f, end, closed_by) for f in fills]
+        held = [f for f, ok in zip(fills, flags, strict=True) if ok]
+        pending = sum(
+            (f[2] for f, ok in zip(fills, flags, strict=True) if not ok), Decimal(0)
+        )
         held_notional = sum((n for _, _, n, _ in held), Decimal(0))
         pnl = Decimal(0)
         for _, px, notional, _ in held:

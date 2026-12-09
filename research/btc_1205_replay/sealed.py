@@ -13,13 +13,24 @@ to it.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
+import os
+import stat
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from research.upbit_book_replay.records import Event, day_path, day_range, iter_market
+from research.upbit_book_replay.records import (
+    NS,
+    Event,
+    RecordError,
+    day_path,
+    day_range,
+    decode_line,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = REPO_ROOT / "research/experiments/registry.json"
@@ -46,45 +57,88 @@ def assert_unsealed(days: list[date]) -> None:
         )
 
 
-def verify_recorder_files(root: Path, market: str, days: list[date]) -> None:
-    """Refuse linked or out-of-root recorder files before any is opened.
+def _verified_bytes(root: Path, market: str, day: date) -> tuple[Path, bytes] | None:
+    """Bytes of the approved recorder file of ``day``, read once from one verified handle.
 
-    ``records.day_path`` follows symlinks, so an exploration-window path could
-    otherwise lead to a sealed recording while the day labels still look unsealed.
-    Every file that would be opened must be a regular file reached through real
-    directories only, resolve inside ``root``, and sit in its own requested day's
-    folder under ``upbit/``.
-    """
+    The path must be reached through real directories only and sit in its own day's folder
+    under ``root/upbit``. The file is opened with ``O_NOFOLLOW`` and the *handle* is checked
+    (regular file, a single hard link) before a byte is read, so a link swapped in after the
+    path check, or a hard link to another recording, is refused. Replay and hashing both use
+    these bytes; the file is never opened again."""
+    p = day_path(root, day, market)
+    if p is None:
+        return None
     real_root = Path(root).resolve()
-    for d in days:
-        p = day_path(root, d, market)
-        if p is None:
-            continue
-        probe = Path(root)
-        for part in p.relative_to(root).parts:
-            probe = probe / part
-            if probe.is_symlink():
-                raise SealedWindowError(
-                    f"recorder path contains a symlink, refusing before any open: {probe}"
-                )
-        resolved = p.resolve()
-        if (
-            real_root not in resolved.parents
-            or resolved.parent != real_root / "upbit" / d.isoformat()
-        ):
+    probe = Path(root)
+    for part in p.relative_to(root).parts:
+        probe = probe / part
+        if probe.is_symlink():
             raise SealedWindowError(
-                f"recorder file for {d.isoformat()} resolves outside its day folder: {p}"
+                f"recorder path contains a symlink, refusing before any open: {probe}"
             )
+    resolved = p.resolve()
+    if (
+        real_root not in resolved.parents
+        or resolved.parent != real_root / "upbit" / day.isoformat()
+    ):
+        raise SealedWindowError(
+            f"recorder file for {day.isoformat()} resolves outside its day folder: {p}"
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:  # a link swapped in after the check fails here
+        raise SealedWindowError(
+            f"recorder file cannot be opened safely: {p}: {exc}"
+        ) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise SealedWindowError(
+                f"recorder file is not a regular single-link file (hard link?): {p}"
+            )
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            data = fh.read()
+    finally:
+        os.close(fd)
+    return p, data
 
 
 def guarded_iter_market(
-    root: Path, market: str, days: list[date], missing: list[str]
+    root: Path,
+    market: str,
+    days: list[date],
+    missing: list[str],
+    hashes: dict[str, str] | None = None,
 ) -> Iterator[Event]:
-    """``records.iter_market`` that refuses a sealed day, and any linked or
-    out-of-place recorder file, before the first file is opened."""
+    """Events of ``market`` over ``days`` in file order (same gap rule as
+    ``records.iter_market``), refusing a sealed day before any file is opened and reading
+    each file once from a verified handle. ``hashes`` receives the sha256 of exactly the
+    bytes decoded."""
     assert_unsealed(days)
-    verify_recorder_files(root, market, days)
-    yield from iter_market(root, market, days, missing)
+    for d in days:
+        got = _verified_bytes(root, market, d)
+        if got is None:
+            missing.append(d.isoformat())
+            start = int(datetime(d.year, d.month, d.day, tzinfo=UTC).timestamp()) * NS
+            yield Event("gap", market, start, reason="missing_file")
+            continue
+        path, data = got
+        if hashes is not None:
+            hashes[d.isoformat()] = hashlib.sha256(data).hexdigest()
+        stream = (
+            gzip.GzipFile(fileobj=io.BytesIO(data))
+            if path.name.endswith(".gz")
+            else io.BytesIO(data)
+        )
+        with stream as fh:
+            for n, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                try:
+                    yield decode_line(line)
+                except RecordError as exc:
+                    raise RecordError(f"{path} line {n}: {exc}") from exc
 
 
 def unsealed_days(first: date, last: date) -> list[date]:

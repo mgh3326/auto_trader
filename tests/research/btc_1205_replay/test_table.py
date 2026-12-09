@@ -300,3 +300,29 @@ def test_mutable_order_state_is_unknown_when_the_row_changed_after_the_time() ->
     assert early[0]["status"] == "accepted" and early[0]["filled_qty"].startswith(
         "UNKNOWN"
     )
+
+
+def test_a_rung_updated_after_the_time_is_unknown_even_if_the_group_row_is_older() -> (
+    None
+):
+    at = T.parse_ts("2026-12-05T12:00:00+00:00")
+    prop = {
+        "id": 3,
+        "created_at": "2026-12-05T11:00:00+00:00",
+        "updated_at": "2026-12-05T11:30:00+00:00",  # group row last written before at
+        "lifecycle_state": "submitted",
+        "rung_state": "partially_filled",
+        "thesis": "t",
+        "rung_created_at": "2026-12-05T11:00:00+00:00",
+        "rung_updated_at": "2026-12-05T13:00:00+00:00",  # rung moved after at
+    }
+    (out,) = T.orders_view([], [prop], at)
+    assert out["lifecycle_state"] == "submitted"
+    assert out["rung_state"].startswith("UNKNOWN")
+    early = dict(
+        prop, rung_updated_at="2026-12-05T11:10:00+00:00", rung_state="resting"
+    )
+    assert T.orders_view([], [early], at)[0]["rung_state"] == "resting"
+    # an export without the rung's own timestamp cannot establish its state
+    legacy = {k: v for k, v in prop.items() if not k.startswith("rung_")}
+    assert T.orders_view([], [legacy], at)[0]["rung_state"].startswith("UNKNOWN")

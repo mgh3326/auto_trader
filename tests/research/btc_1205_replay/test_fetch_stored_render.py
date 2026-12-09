@@ -175,62 +175,54 @@ def test_repro_tables_render_the_sparse_rows_the_builder_emits() -> None:
     assert "UNKNOWN" in "\n".join(R.repro_tables(rows).values())
 
 
-def _fills_file(tmp_path, **over):
-    import hashlib as h
-    import json as j
-
+def test_conversions_pool_the_through_reaches_at_25bp_and_beyond() -> None:
     from research.btc_1205_replay import cli as C
 
-    payload = {
-        "data_kind": "unsealed_recordings",
-        "meta": {
-            "days_read": ["2026-11-16", "2026-11-17"],
-            "recording_sha256": {"2026-11-16": "a" * 64, "2026-11-17": "b" * 64},
-        },
-        "taker_half_spread_bp_median": "1.05",
-        "rows": [
-            {"dist_bp": 25, "n_reach_through": 10, "mean_fraction_given_through": 1.0}
-        ],
-    }
-    payload.update(over)
-    payload["integrity_sha256"] = C._integrity(payload)
-    del h
-    path = tmp_path / "f.json"
-    path.write_text(j.dumps(payload))
-    return C, path
+    rows = [
+        {"dist_bp": 0, "n_reach_through": 100, "mean_fraction_given_through": 0.1},
+        {"dist_bp": 25, "n_reach_through": 10, "mean_fraction_given_through": 1.0},
+        {"dist_bp": 50, "n_reach_through": 10, "mean_fraction_given_through": 0.5},
+        {"dist_bp": 100, "n_reach_through": 0, "mean_fraction_given_through": 0.0},
+    ]
+    conv = C.conversions_from_rows(rows)
+    assert conv == {"through": Decimal("0.75"), "touch": Decimal(0)}
+    with pytest.raises(ValueError, match="no through reach"):
+        C.conversions_from_rows([])
 
 
-def test_conversions_accept_only_a_verified_unsealed_fills_run(tmp_path) -> None:
-    C, path = _fills_file(tmp_path)
-    conv, slip, source = C.conversions(path)
-    assert source == "unsealed_recordings" and conv["through"] == Decimal(1)
-    # a figure edited after the run no longer matches its digest
-    edited = json.loads(path.read_text())
-    edited["rows"][0]["mean_fraction_given_through"] = 0.5
-    path.write_text(json.dumps(edited))
-    with pytest.raises(ValueError, match="integrity"):
-        C.conversions(path)
-
-
-def test_a_fills_file_that_read_a_sealed_day_is_refused_even_with_a_valid_digest(
+def test_options_needs_a_guarded_replay_or_an_explicitly_synthetic_file(
     tmp_path,
 ) -> None:
+    from research.btc_1205_replay import cli as C
+
+    f = tmp_path / "fills.json"
+    f.write_text(
+        json.dumps(
+            {
+                "taker_half_spread_bp_median": "1",
+                "rows": [
+                    {
+                        "dist_bp": 25,
+                        "n_reach_through": 1,
+                        "mean_fraction_given_through": 1,
+                    }
+                ],
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="rec-root"):  # a file alone is never accepted
+        C.cmd_options(tmp_path, fills_json=f)
+    conv, slip = C.conversions_from_file(f)
+    assert conv["through"] == Decimal(1) and slip == Decimal("0.0001")
+
+
+def test_conversions_from_replay_read_only_unsealed_days_and_report_their_hashes(
+    tmp_path,
+) -> None:
+    from research.btc_1205_replay import cli as C
     from research.btc_1205_replay import sealed
 
-    C, path = _fills_file(
-        tmp_path,
-        meta={
-            "days_read": ["2026-11-29", "2026-12-05"],
-            "recording_sha256": {"2026-11-29": "a" * 64, "2026-12-05": "b" * 64},
-        },
-    )
-    with pytest.raises(sealed.SealedWindowError):
-        C.conversions(path)
-
-
-def test_a_foreign_conversions_file_is_refused_or_labelled_synthetic(tmp_path) -> None:
-    C, path = _fills_file(tmp_path, data_kind="whatever")
-    with pytest.raises(ValueError, match="unsealed recordings"):
-        C.conversions(path)
-    _, _, source = C.conversions(path, synthetic=True)
-    assert source == "synthetic"
+    # an empty exploration root: every day is a gap, so there is nothing to convert
+    with pytest.raises(ValueError, match="no through reach|nothing"):
+        C.conversions_from_replay(tmp_path, [])
+    del sealed

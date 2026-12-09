@@ -113,7 +113,8 @@ QUERIES: dict[str, str] = {
     "proposals": f"""
         SELECT p.id, p.proposal_id, p.created_at, p.updated_at, p.side, p.lifecycle_state,
                p.void_reason, p.thesis, r.rung_index, r.quantity, r.limit_price,
-               r.state AS rung_state, r.void_reason AS rung_void_reason
+               r.state AS rung_state, r.void_reason AS rung_void_reason,
+               r.created_at AS rung_created_at, r.updated_at AS rung_updated_at
         FROM review.order_proposals p
         LEFT JOIN review.order_proposal_rungs r ON r.proposal_pk = p.id
         WHERE p.market = 'crypto' AND p.account_mode = 'upbit'

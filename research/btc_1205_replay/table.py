@@ -317,14 +317,19 @@ def orders_view(ledger: list[dict], proposals: list[dict], at: datetime) -> list
         if parse_ts(row["created_at"]) > at:
             continue
         known = _state_as_of(row.get("updated_at"), at)
+        # the rung moves on its own clock: the group row can stay older than the rung
+        rung_known = _state_as_of(row.get("rung_updated_at"), at)
         late = unknown("제안 행이 이 시각 이후 갱신됨(이력 없음)")
+        rung_late = unknown(
+            "rung 행이 이 시각 이후 갱신됐거나 갱신 시각 없음(이력 없음)"
+        )
         out.append(
             {
                 "kind": "order_proposal",
                 "id": row["id"],
                 "created_kst": kst_text(parse_ts(row["created_at"])),
                 "lifecycle_state": row["lifecycle_state"] if known else late,
-                "rung_state": row["rung_state"] if known else late,
+                "rung_state": row["rung_state"] if rung_known else rung_late,
                 "thesis": row["thesis"],
             }
         )

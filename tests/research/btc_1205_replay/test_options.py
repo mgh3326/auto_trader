@@ -251,3 +251,52 @@ def test_a_later_strict_crossing_is_not_hidden_by_an_earlier_touch() -> None:
     assert O.limit_fill_at(tr, "reach_full") == bars[0].open_utc
     assert O.limit_fill_at(tr, "through_only") == bars[1].open_utc
     assert O.limit_fill_at(tr, "measured") == bars[1].open_utc
+
+
+def test_a_limit_crossing_in_the_candle_that_opens_at_the_exit_is_still_pending() -> (
+    None
+):
+    bars = flat_1m(O.T0, 3, "100")
+    first = O.Tranche(
+        "a",
+        O.BUDGET / 2,
+        "limit",
+        level=Decimal("100"),
+        reach="through",
+        reach_at=O.T0.astimezone(UTC),
+        touch_at=O.T0.astimezone(UTC),
+        through_at=O.T0.astimezone(UTC),
+    )
+    # opens exactly at the 1h exit time: its crossing may come after the exit is priced
+    edge_at = (O.T0 + timedelta(hours=1)).astimezone(UTC)
+    edge = O.Tranche(
+        "b",
+        O.BUDGET / 2,
+        "limit",
+        level=Decimal("100"),
+        reach="through",
+        reach_at=edge_at,
+        touch_at=edge_at,
+        through_at=edge_at,
+    )
+    ev = O.evaluate(
+        "x", [first, edge], bars, "reach_full", {}, Decimal(0), horizons_h=(1,)
+    )
+    assert ev["h1"]["held_notional"] == str(O.BUDGET / 2)
+    assert ev["h1"]["pending_after_exit_notional"] == str(O.BUDGET / 2)
+    # one minute earlier it had closed by the exit and counts
+    before = (O.T0 + timedelta(minutes=59)).astimezone(UTC)
+    ok = O.Tranche(
+        "c",
+        O.BUDGET / 2,
+        "limit",
+        level=Decimal("100"),
+        reach="through",
+        reach_at=before,
+        touch_at=before,
+        through_at=before,
+    )
+    ev = O.evaluate(
+        "x", [first, ok], bars, "reach_full", {}, Decimal(0), horizons_h=(1,)
+    )
+    assert ev["h1"]["held_notional"] == str(O.BUDGET)

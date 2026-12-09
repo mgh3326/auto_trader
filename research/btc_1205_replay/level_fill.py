@@ -19,7 +19,6 @@ hk 6024's sealed window can never be opened.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -31,7 +30,7 @@ from statistics import median
 from research.btc_1205_replay.fetch import Bar
 from research.btc_1205_replay.sealed import guarded_iter_market, unsealed_days
 from research.upbit_book_replay import replay as frozen
-from research.upbit_book_replay.records import NS, Book, Trade, day_path
+from research.upbit_book_replay.records import NS, Book, Trade
 from research.upbit_book_replay.replay import Episode, MarketReplay, Order
 from research.upbit_book_replay.ticks import tick_at
 
@@ -210,16 +209,6 @@ def decision_grid(first: date, last: date, step_s: int) -> list[int]:
     return list(range(start, end, step_s * NS))
 
 
-def recording_hashes(root: Path, market: str, days: list[date]) -> dict[str, str]:
-    """sha256 of each (already approved, unsealed) recorder file the run read."""
-    out = {}
-    for d in days:
-        p = day_path(root, d, market)
-        if p is not None:
-            out[d.isoformat()] = hashlib.sha256(p.read_bytes()).hexdigest()
-    return out
-
-
 def run(
     rec_root: Path,
     *,
@@ -232,15 +221,16 @@ def run(
     """Replay [first_day, last_day] decisions; reads the day before and after as state."""
     days = unsealed_days(first_day - timedelta(days=1), last_day + timedelta(days=1))
     missing: list[str] = []
+    hashes: dict[str, str] = {}
     with order_life(life_s):
         replay = LevelReplay(market, decision_grid(first_day, last_day, step_s))
-        for ev in guarded_iter_market(rec_root, market, days, missing):
+        for ev in guarded_iter_market(rec_root, market, days, missing, hashes):
             replay.feed(ev)
         replay.finish()
     meta = {
         "market": market,
         "days_read": [d.isoformat() for d in days],
-        "recording_sha256": recording_hashes(rec_root, market, days),
+        "recording_sha256": hashes,
         "missing_days": missing,
         "life_s": life_s,
         "step_s": step_s,

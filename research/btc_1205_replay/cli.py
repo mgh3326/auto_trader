@@ -12,7 +12,6 @@ database or to the hk 6024 registry.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from datetime import UTC, date, datetime
@@ -59,7 +58,6 @@ def cmd_fills(out: Path, rec_root: Path, life_s: int, step_s: int) -> None:
         "rows": rows,
         "taker_benchmark": bench,
     }
-    payload["integrity_sha256"] = _integrity(payload)
     name = f"fills_life{life_s}_step{step_s}.json"
     (out / name).write_text(json.dumps(payload, indent=1, default=str))
     print(name, json.dumps({"episodes": len(results)}))
@@ -96,59 +94,73 @@ def cmd_table(out: Path) -> None:
     print("table.json", len(rows))
 
 
-def _integrity(payload: dict) -> str:
-    """sha256 over the figures a conversion is read from, bound to the files they came from."""
-    body = {
-        k: payload[k]
-        for k in ("data_kind", "meta", "taker_half_spread_bp_median", "rows")
-    }
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def conversions(
-    fills_json: Path, *, synthetic: bool = False
-) -> tuple[dict[str, Decimal], Decimal, str]:
-    """Fill fractions of a reach from a fills run: ``through`` pooled over distances
+def conversions_from_rows(rows: list[dict]) -> dict[str, Decimal]:
+    """Fill fractions of a reach from aggregate rows: ``through`` pooled over distances
     >= 25 bp (where the order is not at the touch); ``touch`` is 0 because hk 6024's
-    queue rule gives a limit below the displayed depth no queue fill.
+    queue rule gives a limit below the displayed depth no queue fill."""
+    use = [r for r in rows if r["dist_bp"] >= 25 and r["n_reach_through"]]
+    n = sum(r["n_reach_through"] for r in use)
+    if not n:
+        raise ValueError("no through reach in the replay: nothing to convert")
+    frac = sum(r["n_reach_through"] * r["mean_fraction_given_through"] for r in use) / n
+    return {"through": Decimal(str(round(frac, 6))), "touch": Decimal(0)}
 
-    The file must be the output of ``fills`` over unsealed days: ``data_kind`` is
-    ``unsealed_recordings``, every day read is unsealed and has a recorded file hash, and
-    the integrity digest matches. Anything else is refused unless the caller passes
-    ``synthetic=True``, in which case the returned source label is ``synthetic``."""
+
+def conversions_from_replay(
+    rec_root: Path, bars: list, *, life_s: int = 3600, step_s: int = 900
+) -> tuple[dict[str, Decimal], Decimal, dict]:
+    """Conversions measured by the guarded replay in this call (unsealed days only, each
+    recording opened once from a verified handle, hashes of the bytes replayed returned)."""
+    results, meta = L.run(
+        rec_root,
+        first_day=date(2026, 11, 17),
+        last_day=date(2026, 11, 23),
+        life_s=life_s,
+        step_s=step_s,
+    )
+    slip = L.taker_half_spread_bp(results)
+    rows = L.aggregate(results, bars, life_s=life_s, slip_bp=slip)
+    prov = {
+        "days_read": meta["days_read"],
+        "missing_days": meta["missing_days"],
+        "recording_sha256": meta["recording_sha256"],
+        "life_s": life_s,
+        "step_s": step_s,
+    }
+    return conversions_from_rows(rows), slip / 10000, prov
+
+
+def conversions_from_file(fills_json: Path) -> tuple[dict[str, Decimal], Decimal]:
+    """Conversions typed in or copied from a fills file. Nothing here proves where the
+    figures came from, so callers must label the result ``synthetic``."""
     d = json.loads(fills_json.read_text())
-    if synthetic:
-        source = "synthetic"
-    else:
-        if d.get("data_kind") != "unsealed_recordings":
-            raise ValueError("fills file is not marked as an unsealed recordings run")
-        days = d["meta"]["days_read"]
-        sealed.assert_unsealed([date.fromisoformat(x) for x in days])
-        hashed = d["meta"].get("recording_sha256") or {}
-        if not hashed or set(hashed) - set(days):
-            raise ValueError(
-                "fills file lacks hashes of the unsealed recordings it read"
-            )
-        if d.get("integrity_sha256") != _integrity(d):
-            raise ValueError("fills file does not match its integrity digest")
-        source = "unsealed_recordings"
-    rows = [r for r in d["rows"] if r["dist_bp"] >= 25 and r["n_reach_through"]]
-    n = sum(r["n_reach_through"] for r in rows)
-    frac = (
-        sum(r["n_reach_through"] * r["mean_fraction_given_through"] for r in rows) / n
-    )
-    return (
-        {"through": Decimal(str(round(frac, 6))), "touch": Decimal(0)},
-        Decimal(d["taker_half_spread_bp_median"]) / 10000,
-        source,
-    )
+    return conversions_from_rows(d["rows"]), Decimal(
+        d["taker_half_spread_bp_median"]
+    ) / Decimal(10000)
 
 
-def cmd_options(out: Path, fills_json: Path, *, synthetic: bool = False) -> None:
+def cmd_options(
+    out: Path,
+    *,
+    rec_root: Path | None = None,
+    fills_json: Path | None = None,
+    synthetic: bool = False,
+) -> None:
+    if rec_root is None and not (fills_json is not None and synthetic):
+        raise ValueError(
+            "options needs --rec-root (measured by a guarded replay) or "
+            "--fills-json with --synthetic-conversions"
+        )
     b1 = _load_bars(out / "KRW-BTC.upbit_1m.json")
     b15 = _load_bars(out / "KRW-BTC.upbit_15m.json")
-    conv, slip, source = conversions(fills_json, synthetic=synthetic)
+    if rec_root is not None:
+        conv, slip, prov = conversions_from_replay(
+            rec_root, _load_bars(out / "KRW-BTC.upbit_1m.unsealed.json")
+        )
+        source = "unsealed_recordings (guarded replay run by this command)"
+    elif fills_json is not None and synthetic:
+        (conv, slip), prov = conversions_from_file(fills_json), None
+        source = "synthetic"
     rr = O.recovery_and_retest(b15)
     levels = O.ladder_levels(b15)
     report = {
@@ -165,6 +177,7 @@ def cmd_options(out: Path, fills_json: Path, *, synthetic: bool = False) -> None
         },
         "conversions": {k: str(v) for k, v in conv.items()},
         "conversions_source": source,
+        "conversions_provenance": prov,
         "slippage_each_taker_leg_bp": str(slip * 10000),
         "results": [],
     }
@@ -210,11 +223,12 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--out", type=Path, required=True)
     c = sub.add_parser("options")
     c.add_argument("--out", type=Path, required=True)
-    c.add_argument("--fills-json", type=Path, required=True)
+    c.add_argument("--rec-root", type=Path)
+    c.add_argument("--fills-json", type=Path)
     c.add_argument(
         "--synthetic-conversions",
         action="store_true",
-        help="the fills file is synthetic, not an unsealed recordings run; labelled so",
+        help="--fills-json holds synthetic/unverified figures; the report labels them so",
     )
     args = ap.parse_args(argv)
     repo = Path(__file__).resolve().parents[2]
@@ -228,7 +242,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "table":
             cmd_table(args.out)
         elif args.cmd == "options":
-            cmd_options(args.out, args.fills_json, synthetic=args.synthetic_conversions)
+            cmd_options(
+                args.out,
+                rec_root=args.rec_root,
+                fills_json=args.fills_json,
+                synthetic=args.synthetic_conversions,
+            )
         elif args.cmd == "fills":
             cmd_fills(args.out, args.rec_root, args.life_s, args.step_s)
     except sealed.SealedWindowError as exc:
