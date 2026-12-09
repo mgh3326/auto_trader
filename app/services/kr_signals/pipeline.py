@@ -7,9 +7,9 @@ print, never a settled close). A bar written on its own session day is still
 accepted when the KRX official daily row for that session, received after the
 session, carries the same close and volume (hk 8568 reconciliation); otherwise it
 stays unsettled and the symbol is undeterminable (``unsettled_bar``). For
-the settled signal-session bar, valid KRX official OHLC takes precedence when
-its open matches the stored open, as in hk 8568 reconciliation. Historical bars
-retain the stored price basis.
+each settled bar, valid KRX official OHLC takes precedence when its open
+matches the stored open, as in hk 8568 reconciliation. A positive official close
+that disagrees on that same basis without coherent OHLC makes the bar unusable.
 
 The run is refused as ``collection_incomplete`` when too few symbols have a
 settled bar for the session, so a partial collection never fixes first-capture
@@ -197,6 +197,7 @@ def assemble_universe(
         "official_rows": len(official),
         "official_close_replaced": 0,
         "official_ohlc_replaced": 0,
+        "official_close_conflicts": 0,
         "settled_via_official": 0,
     }
     series: dict[str, dict[date, rules.Bar]] = defaultdict(dict)
@@ -211,6 +212,7 @@ def assemble_universe(
         receipt = row.first_received_at or ingested
         settled = ingested is not None and _kst_date(ingested) > session
         source = "kr_candles_1d"
+        close_conflict = False
         evidence = official.get((row.symbol, session))
         if evidence is not None:
             received = evidence.received_at
@@ -219,13 +221,21 @@ def assemble_universe(
                 stats["settled_via_official"] += 1
                 ingested = received if ingested is None else max(ingested, received)
                 receipt = received if receipt is None else max(receipt, received)
-            if session == day and settled:
+            if settled:
                 prices = evidence.compatible_prices(opening)
                 if prices is not None and prices != (high, low, close):
                     stats["official_close_replaced"] += prices[2] != close
                     stats["official_ohlc_replaced"] += 1
                     high, low, close = prices
                     source = "krx_official_daily"
+                elif (
+                    prices is None
+                    and evidence.opening == opening
+                    and 0 < evidence.close != close
+                ):
+                    close_conflict = True
+                    stats["official_close_conflicts"] += 1
+                if source == "krx_official_daily" or close_conflict:
                     ingested = received if ingested is None else max(ingested, received)
                     receipt = received if receipt is None else max(receipt, received)
         series[row.symbol][session] = rules.Bar(
@@ -239,6 +249,7 @@ def assemble_universe(
             settled=settled,
             close_source=source,
             received_at=receipt,
+            official_close_conflict=close_conflict,
         )
     inputs: list[rules.SymbolInput] = []
     for row in universe_rows:

@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from app.services.kr_signals import pipeline, rules
-from app.services.kr_signals.definitions import DEFINITIONS_V1, HIGH52
+from app.services.kr_signals.definitions import DEFINITIONS_V1, HIGH52, VOL
 
 pytestmark = pytest.mark.unit
 
@@ -159,13 +159,23 @@ def test_official_ohlc_removes_an_unconfirmed_stored_breakout(stored_close) -> N
     )
 
 
-def test_invalid_official_ohlc_keeps_the_settled_stored_bar() -> None:
+@pytest.mark.parametrize("official_high", [None, "98"])
+def test_conflicting_official_close_with_invalid_ohlc_is_undeterminable(
+    official_high,
+) -> None:
     received = _kst(DAY + timedelta(days=1), 8, 40)
-    stored = _bar(DAY, received)
-    official = _official(DAY, received, close="104", high="102")
-    bars, _ = _assemble([stored], [official])
-    assert bars[DAY].close == Decimal("100")
-    assert bars[DAY].close_source == "kr_candles_1d"
+    sessions = pipeline.session_window(DAY)
+    stored = [_bar(day, received) for day in sessions]
+    stored[-1].open, stored[-1].low = "99", "98"
+    official = _official(DAY, received, close="90", opening="99")
+    official.high_price = official_high
+    inputs, stats = pipeline.assemble_universe([_universe()], stored, [official], DAY)
+    result = rules.compute_session(inputs, sessions, DEFINITIONS_V1)
+    assert not result.events
+    for signal, reasons in result.undeterminable.items():
+        assert reasons["official_close_conflict"] == ["005930"]
+        assert result.counts[signal]["undeterminable"]["official_close_conflict"] == 1
+    assert stats["official_close_conflicts"] == 1
 
 
 def test_a_split_adjusted_backfill_keeps_its_settled_price_basis() -> None:
@@ -181,20 +191,38 @@ def test_a_split_adjusted_backfill_keeps_its_settled_price_basis() -> None:
     assert stats["official_close_replaced"] == 0
 
 
-def test_historical_bars_retain_the_stored_price_basis() -> None:
-    received = _kst(PRIOR + timedelta(days=1), 8, 40)
-    stored = _bar(PRIOR, _kst(PRIOR + timedelta(days=1), 7, 10), close="100")
-    bars, stats = _assemble([stored], [_official(PRIOR, received, close="104")])
-    assert bars[PRIOR].close == Decimal("100")
-    assert bars[PRIOR].received_at == stored.first_received_at
-    assert stats["official_close_replaced"] == 0
-
-
-def test_an_official_close_cannot_settle_a_different_same_day_bar() -> None:
+@pytest.mark.parametrize(
+    ("opening", "expected_high", "high52_stage", "vol_stage"),
+    [("105", "112", None, "surge"), ("50", "106", "breakout", "breakout")],
+)
+def test_breakouts_compare_against_compatible_official_history(
+    opening, expected_high, high52_stage, vol_stage
+) -> None:
     received = _kst(DAY + timedelta(days=1), 8, 40)
-    stored = _bar(DAY, _kst(DAY, 20, 25), close="100")
-    bars, stats = _assemble([stored], [_official(DAY, received, close="104")])
-    assert not bars[DAY].settled
+    sessions = pipeline.session_window(DAY)
+    stored = [_bar(day, received, close="106") for day in sessions]
+    stored[-2] = _bar(PRIOR, received, close="105")
+    stored[-1].volume = "2000"
+    official = [
+        _official(PRIOR, received, opening=opening, close="105", high="112"),
+        _official(DAY, received, opening="106", close="106", high="107"),
+    ]
+    inputs, _ = pipeline.assemble_universe([_universe()], stored, official, DAY)
+    high52 = rules.evaluate_high52(inputs[0], sessions, DEFINITIONS_V1[HIGH52])
+    vol = rules.evaluate_vol(inputs[0], sessions, DEFINITIONS_V1[VOL])
+    assert high52.stage == high52_stage
+    assert vol.stage == vol_stage
+    assert vol.values is not None
+    assert vol.values["prior_high"] == expected_high
+
+
+@pytest.mark.parametrize("bar_day", [PRIOR, DAY])
+def test_an_official_close_cannot_settle_a_different_same_day_bar(bar_day) -> None:
+    received = _kst(bar_day + timedelta(days=1), 8, 40)
+    stored = _bar(bar_day, _kst(bar_day, 20, 25), close="100")
+    bars, stats = _assemble([stored], [_official(bar_day, received, close="104")])
+    assert not bars[bar_day].settled
+    assert bars[bar_day].high == Decimal("100")
     assert stats["official_close_replaced"] == 0
 
 
