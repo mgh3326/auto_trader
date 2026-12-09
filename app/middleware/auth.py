@@ -414,6 +414,7 @@ class AuthMiddleware:
         # KR swing (hk 8231) and KR screener (hk 8614) share this read gate.
         is_scoring_detail = is_scoring_run or scoring_path in (
             f"{scoring_base}/plan-outcomes",
+            "/trading/api/kr-market-temperature",
             "/trading/api/kr-swing/signals",
             "/trading/api/kr-screener/presets",
             "/trading/api/kr-screener/runs",

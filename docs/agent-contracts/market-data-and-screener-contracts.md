@@ -134,7 +134,7 @@ hk 6786은 투자자 행을 `(market, trade_date, investor_code)` 첫 관측으�
 - **아직 공개되지 않은 날**: HTTP 200에 `OutBlock_1`이 빈 배열이면 `not_published_yet`이다(예: 2026-11-27 06:40 KST에 basDd 20261126을 요청했을 때). 거래 없음이 아니다. 그 실행은 아무것도 쓰지 않고 종료 코드 4를 낸다. 시장 하나라도 빈 목록이면 실행 전체가 쓰지 않는다.
 - **0거래일 행은 정상 데이터다**: 2026-11-25에 KOSPI 935행 중 26행, KOSDAQ 1837행 중 87행이 `ACC_TRDVOL = 0`이었다. 그 행의 `TDD_OPNPRC`·`TDD_HGPRC`·`TDD_LWPRC`는 거래소가 보고한 0이고 `TDD_CLSPRC`는 전일 종가다. 0 거래량은 증거일 뿐 거래정지가 아니다.
 - **숫자와 NULL**: 쉼표를 제거한 정확한 `Decimal` 문자열만 쓴다. 필드가 없으면 `missing`, 빈 값·`-`이면 `empty`, 해석 불가이면 `unparsable`, 음수이면 `negative`로 NULL을 두고 `field_reasons`에 사유를 남긴다. 0으로 채우지 않는다. 행 수준 거부(`bas_dd_missing`·`bas_dd_mismatch`·`symbol_not_short_code`·`duplicate_symbol`)는 건수만 보고하고 저장하지 않는다. 시장의 행이 있었는데 하나도 통과하지 못하면(`all_rows_rejected`) 그 실행은 아무것도 쓰지 않고 종료 코드 1로 실패한다(hk 6925). 이 실행의 시장별 라벨은 all-rejected 시장이 `failed`, 빈 `OutBlock_1` 시장이 `not_published_yet`, 나머지가 `ok`다(hk 7059). 빈 `OutBlock_1`만 종료 코드 4 `not_published_yet`이다.
-- **거래 없음 사실 (증거이지 거래정지 확인이 아니다)**: `full_day_zero_volume`은 `ACC_TRDVOL == 0`일 때 참이고, 거래량이 NULL이면 NULL이다. `read_zero_volume_fact(session, symbol=, session_date=)`는 상태(`full_day_zero_volume`·`traded`·`unknown`), 기준 날짜, 출처, 최초 수신 시각을 돌려주며 `is_halt_confirmation`은 항상 false다. 행이 없으면 `unknown`이다. `halted_suspect`(ROB-1236)의 거래정지 판정은 이 테이블을 읽지 않는다. KR 프리셋 스크리너(hk 8614)는 시세·거래량 입력으로 이 표를 읽는다. 일봉 동기화는 hk 8568의 가격 대조에만 읽는다.
+- **거래 없음 사실 (증거이지 거래정지 확인이 아니다)**: `full_day_zero_volume`은 `ACC_TRDVOL == 0`일 때 참이고, 거래량이 NULL이면 NULL이다. `read_zero_volume_fact(session, symbol=, session_date=)`는 상태(`full_day_zero_volume`·`traded`·`unknown`), 기준 날짜, 출처, 최초 수신 시각을 돌려주며 `is_halt_confirmation`은 항상 false다. 행이 없으면 `unknown`이다. `halted_suspect`(ROB-1236)의 판정과 스크리너는 이 테이블을 읽지 않는다. 일봉 동기화는 hk 8568의 가격 대조에만 읽는다.
 - **쓰기 규율**: 유일한 writer는 `app/services/krx_official_daily/store.py`이고 `ON CONFLICT (symbol, session_date) DO NOTHING`만 쓴다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부하는 트리거가 있다(하드룰 18: `at_app`에는 조건부 `SELECT, INSERT`). downgrade는 행이 하나라도 있으면 거부한다.
 - **목록 완전성 증거 (hk 8270)**: `public.krx_official_daily_market_completions`는 세션 날짜·시장별로 수집기가 받은 행 수와 거부 행 수를 append-only로 기록한다. 수집기는 KST 세션 다음 날 이후 응답의 행과 증거를 같은 트랜잭션에 쓴다. 행이 일부 거부된 시장도 증거를 남기되 `rejected_count > 0`이면 해당 시장 목록은 불완전하다. swing readiness는 같은 세션 날짜에 KOSPI와 KOSDAQ 각각 `row_count > 0` 및 `rejected_count = 0`인 증거가 있을 때만 공식 행 부재를 no-bar로 인정한다. `--market` 단독 실행은 그 시장 증거만 남기므로 양 시장 증거가 없으면 readiness가 거부한다. 증거 표는 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부하며 `at_app`에는 조건부 `SELECT, INSERT`만 준다. downgrade는 증거 행이 있으면 거부한다(마이그레이션 `20261203_hk8270_krx_completeness`). 과거 공식 종목 행을 증거로 소급 승격하지 않는다.
 - **종료 코드**: 0 = 성공, 1 = 조회·해석 실패(네트워크·리다이렉트·형식 오류 포함), 2 = 키 없음 또는 `Unauthorized Key`(401), 3 = `Unauthorized API Call`(401, 키는 유효하나 서비스 미승인), 4 = 아직 공개되지 않음(빈 `OutBlock_1`, 쓰기 없음). 공식 행 저장 뒤 일봉 대조가 실패해도 1이며, 저장된 공식 행은 남고 재실행이 대조를 다시 한다(hk 8568). 한 시장이라도 실패하거나 빈 목록이면 그 실행은 아무것도 쓰지 않는다.
@@ -3732,13 +3732,38 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 테이블별 수신 행 수의 합이며 공용 테이블의 다른 작성자가 포함될 수 있다.
 입력 위치·보존 기간·측정량이 미확인이면 null과 사유를 반환하며 파일은 조회하지 않는다.
 
-## KR 프리셋 스크리너 (hk 8614)
+### KR 시장 온도 (hk 8611)
 
-- `app/services/kr_screener/catalog.py`의 지표 118개와 v1 프리셋 18개를 사용한다. 정의와 출처는 [지표 매핑](../research/8614-quantus-metric-map.md)에 있다. KR 캡처 요청 기준 시가총액 내림차순이고 동률은 종목 코드 오름차순이다.
-- `python -m scripts.kr_screener run --preset P|--all --date YYYY-MM-DD [--commit]`은 기본 드라이런이다. 확정된 KRX 세션을 선택하며 기본 가용 시각 컷오프는 실행 시각과 다음 KRX 개장 시각 중 이른 쪽이다. `--cutoff`로 해당 세션 종가 확정 이후부터 현재까지의 timezone-aware 시각을 명시할 수 있다. 데이터는 요청 세션 이후의 관측일이나 컷오프 이상인 가용 시각이면 제외한다. 수정 가능한 표는 최초 수신과 마지막 쓰기의 최댓값을 사용한다.
-- 모집단은 컷오프 전에 알려진 `kr_symbol_universe` 현재 행의 활성 KOSPI·KOSDAQ `STOCK`이며 상장·상폐 날짜를 확인한다. 이 표에 이력이 없으므로 컷오프 전부터 존재하던 행을 컷오프 이후 덮어썼거나 적격 행이 없으면 `universe_coverage_unavailable`로 평가를 보류한다. 평가에는 정산된 KRX 일봉, 공식 KRX 일자 자료, 네이버 밸류에이션·수급, FnGuide 연간 ROE 대체값과 DART 공시 재무 스냅샷을 사용한다. 빠진 세션을 건너뛰어 기술지표 기간을 채우지 않는다. 컷오프 이후 일봉이 정정된 경우 첫 정정의 이전 값과 쓰기 시각으로 이미 정산된 봉만 복원한다.
-- 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
-- 프리셋에 전역 `unavailable` 지표가 있으면 `not_computable`과 지표 목록을 기록한다. `partial`은 출처·기간 차이를 문구로 표시하며 관측값으로 평가한다. 종목의 관측값 하나라도 조건을 위반하면 해당 값과 조건을 남긴다. 위반 없이 필요한 값이 부족하면 `not_computable`이며 지표별 사유를 집계한다. 사유 건수에는 한 종목이 여러 번 포함될 수 있다.
-- `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
-- `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
-- `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
+- 세션일이 KST 오늘보다 앞선 KRX 정착 일봉만 사용한다. 유니버스는 계산 시점
+  `public.kr_symbol_universe`의 활성 KOSPI·KOSDAQ `STOCK`이다. 과거일의 유니버스도 계산
+  시점 기준이므로 상장폐지 이력이 복원되지는 않는다. KRX 봉의 마지막 적재일이 세션일
+  이후여야 한다. 입력 조회 시점에 수신된 동일 종목·시장·세션의 공식 OHLC가 모두 양수이고
+  저장 시가와 공식 시가가 일치하면 공식 고가·종가를 우선한다(hk 8568/7624). 분봉과 NXT 봉은 사용하지 않는다.
+- 장기·단기는 해당 세션 종가가 각각 마지막 200·20 세션 단순평균보다 높은 비율이고,
+  상승은 직전 정규 세션 종가보다 높은 비율이다. 신고가 근접은 마지막 52주
+  (`session_date - 52주` 초과, 세션일 이하)의 일중 최고가 × 0.95 이상인 종가의 비율이다.
+  순과열은 공통 `technical_math.calculate_rsi_series`의 Wilder RSI(14)가 70 이상인
+  비율에서 30 이하인 비율을 뺀 포인트다. RSI는 연속 정착 종가 15개 이상으로 평가하고
+  최대 250개에서 평활화한다. 지표마다 `counts`에 `checked`와 발생한 `excluded` 사유별
+  건수를 제공한다. 평가 종목이 0인 지표와 그때의 합성값은 NULL이다.
+- `kr-market-temperature/v1` 합성값은 네 비율과 `50 + 순과열`의 산술평균이며
+  `composite_basis="inferred_equal_weight"`다. 입력 관측 시각 `input_basis_at`은
+  가격과 유니버스를 함께 읽은 SQL 문 시작 시각이며 `computed_at`은 계산 완료 시각이다.
+- `research.kr_market_temperature`의 (세션일, 정의 버전)은 유일하며 재실행은 기존 행을
+  유지한다. UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT,
+  `at_factortrail_reader`는 해당 표에만 조건부 SELECT를 부여한다. 행이 있으면
+  다운그레이드를 거부한다.
+- `python -m scripts.kr_market_temperature --date YYYY-MM-DD [--commit]`은 기본 드라이런이다.
+  날짜를 생략하면 직전 거래일을 선택하며, 직전 거래일보다 이전을 계산하면
+  `backfilled=true`다. `--commit`은 정착 봉이 하나 이상 있고 활성 종목 전부에 해당 세션의
+  정착 봉 또는 결손 근거(세션일까지 상장폐지, 두 시장의 공식 수집 완료 후 목록 부재 또는
+  거래량 0)가 있을 때만 쓴다. 해당 세션에 공식 양수 거래량이 있으면 정착 봉이 필요하다.
+  근거 없는 결손이 있으면 `collection_incomplete`로 종료한다. `--commit`은 입력을 읽기 전에
+  동일 세션·정의 버전 기록을 확인한다. 중복 응답에는 상태와 세션일·정의 버전만 들어간다.
+  `deploy/dagu/at-kr-market-temperature/`는 미등록 평일 07:30 KST 사본이다. 실패 시
+  10분 간격으로 최대 20회 재시도해 10:30 공식 수집의 종료 시각을 포함한다. 공식 봉이 미수신이면 같은 세션의 정착 KRX 봉을 쓰며
+  기존 행은 보존한다.
+- `GET /trading/api/kr-market-temperature?from=YYYY-MM-DD&to=YYYY-MM-DD`는 양 끝 날짜를
+  포함하며 세션일·정의 버전 순서로 `sessions`를 반환한다. `kr-swing`과 같은
+  `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token` 게이트가 DB 의존성보다
+  먼저 실행된다. 두 날짜가 필요하며 역순이면 422다.
