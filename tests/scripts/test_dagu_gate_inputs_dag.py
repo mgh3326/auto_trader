@@ -36,7 +36,7 @@ G_INPUTS = {
 }
 
 COMMAND_RE = re.compile(
-    r"docker run --rm --network host --workdir /app --env-file /root/at-secrets/\.env\.api "
+    r"docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/\.env\.api "
     r"-e '(CRYPTO_INSIGHT_PROVIDERS_JSON=\[[^']*\])' "
     r'"\$\(cat /root/at-run/deployed-digest\)" /app/\.venv/bin/python '
     r"-m scripts\.build_crypto_insight_snapshots"

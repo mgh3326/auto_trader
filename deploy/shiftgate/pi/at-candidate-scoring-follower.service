@@ -7,7 +7,7 @@ Requires=docker.service
 
 [Service]
 EnvironmentFile=/root/at-run/candidate-scoring-follower.env
-ExecStart=/usr/bin/docker run --rm --name at-candidate-scoring-follower --network host --no-healthcheck --env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler --mount type=bind,src=/etc/machine-id,dst=/etc/machine-id,readonly ${AT_SCORING_IMAGE} /app/.venv/bin/python -m scripts.candidate_scoring_follower kr us upbit binance
+ExecStart=/usr/bin/docker run --rm --init --name at-candidate-scoring-follower --network host --no-healthcheck --env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler --mount type=bind,src=/etc/machine-id,dst=/etc/machine-id,readonly ${AT_SCORING_IMAGE} /app/.venv/bin/python -m scripts.candidate_scoring_follower kr us upbit binance
 ExecStop=/usr/bin/docker stop -t 60 at-candidate-scoring-follower
 TimeoutStopSec=70
 Restart=on-failure

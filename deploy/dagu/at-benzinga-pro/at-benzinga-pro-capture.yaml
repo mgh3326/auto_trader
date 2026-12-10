@@ -19,7 +19,7 @@ steps:
       tmp=$(mktemp)
       uv run python -m scripts.benzinga_pro_capture --emit > "$tmp" || rc=$?
       if [ "$rc" -eq 0 ] && [ -s "$tmp" ]; then
-        ssh pi 'sudo docker run --rm -i --network host --workdir /app --env-file /root/at-secrets/.env.api "$(sudo cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.benzinga_pro_capture --post-stdin' < "$tmp" || rc=$?
+        ssh pi 'sudo docker run --rm --init -i --network host --workdir /app --env-file /root/at-secrets/.env.api "$(sudo cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.benzinga_pro_capture --post-stdin' < "$tmp" || rc=$?
       fi
       rm -f "$tmp"
       exit "$rc"

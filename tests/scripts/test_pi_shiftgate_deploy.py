@@ -229,9 +229,7 @@ def test_at_api_command_matches_at_swap() -> None:
     assert [a.replace("{port}", "8000") for a in svc["args"]] == AT_SWAP_API_COMMAND
     # 앱 호스트는 바인드 호스트와 같고, HAProxy 바인드 포트가 at-swap 의 포트다.
     assert svc["binds"] == ["127.0.0.1:8000"] and port != 8000
-    assert (
-        "run_args" not in svc and "env" not in svc
-    )  # at-swap 의 at-api 는 -e/-v 가 없다
+    assert "env" not in svc  # at-swap 의 at-api 는 -e 가 없다
 
 
 def test_at_mcp_env_volumes_and_command_match_at_swap() -> None:
@@ -251,7 +249,7 @@ def test_at_mcp_env_volumes_and_command_match_at_swap() -> None:
     # 색 전개({color})는 at-swap 의 고정 이름 pi 와 같은 모양이어야 한다.
     assert {k: v.replace("{color}", "pi") for k, v in env.items()} == expected
     assert env["MCP_PROFILE"] == "default" and env["MCP_PROFILE"].strip()  # #1189
-    assert svc["run_args"] == AT_SWAP_MCP_VOLUMES
+    assert svc["run_args"] == ["--init", *AT_SWAP_MCP_VOLUMES]
     assert svc["args"] == AT_SWAP_MCP_COMMAND
     ports = svc["ports"]
     assert bind_port not in (ports["blue"], ports["green"])
@@ -374,7 +372,7 @@ def test_swap_runs_exactly_the_at_swap_arguments(host: dict) -> None:
     runs = [line for line in docker_log(host) if line.startswith("run ")]
     for name, command in AT_SWAP_SINGLETON_COMMANDS.items():
         expected = (
-            f"run -d --name {name} --restart unless-stopped --network host "
+            f"run -d --init --name {name} --restart unless-stopped --network host "
             f"--env-file {AT_SWAP_ENV_FILES[0]} --env-file {AT_SWAP_ENV_FILES[1]} {PINNED} {command}"
         )
         assert expected in runs
@@ -1543,6 +1541,48 @@ def test_scripts_are_valid_bash_and_executable() -> None:
         assert script.stat().st_mode & stat.S_IXUSR
         assert subprocess.run(["bash", "-n", str(script)], check=False).returncode == 0
         assert script.read_text().startswith("#!/usr/bin/env bash\n")
+
+
+def test_container_launches_use_docker_init() -> None:
+    paths = [*PI.glob("*.sh"), *PI.glob("*.service")]
+    paths += [
+        path
+        for path in (REPO / "deploy" / "dagu").rglob("*")
+        if path.suffix in {".sh", ".yaml", ".yml"}
+    ]
+    # These strings report a failed launch. They do not launch containers.
+    diagnostics = {
+        "printf 'docker run failed for",
+        'fail "docker run $RUNNER"',
+        'fail "docker run $WATCHER"',
+    }
+    # No container launches in these deployment files are exempt.
+    allowlist: set[str] = set()
+    missing = []
+    docker_run = re.compile(r"\bdocker\s+(?:container\s+)?(?:run|create)\b")
+    # Keep --init before options that take a value and before the image.
+    init_option = re.compile(r"(?:\s+-[\w-]+)*\s+--init(?=\s|$)")
+    for path in sorted(paths):
+        source = path.read_text().replace("\\\n", " ")
+        for number, line in enumerate(source.splitlines(), 1):
+            if line.lstrip().startswith("#") or any(
+                text in line for text in diagnostics
+            ):
+                continue
+            for match in docker_run.finditer(line):
+                location = f"{path.relative_to(REPO)}:{number}"
+                if location not in allowlist and not init_option.match(
+                    line[match.end() :]
+                ):
+                    missing.append(location)
+
+    assert not missing, f"Docker launches missing --init: {', '.join(missing)}"
+
+
+@pytest.mark.parametrize("path", [SERVICES, CUTOVER])
+def test_shiftgate_creates_both_colors_with_docker_init(path: Path) -> None:
+    for svc in load(path)["services"]:
+        assert "--init" in svc.get("run_args", []), svc["name"]
 
 
 # --- (d)/(e) 런북: 명령 플래그가 스크립트와 일치한다 ----------------------------------------------
