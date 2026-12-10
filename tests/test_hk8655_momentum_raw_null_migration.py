@@ -23,7 +23,7 @@ def _module():
 def test_revision_chains_after_the_previous_head_and_stays_on_one_line() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
     assert (
-        directory.get_revision(REVISION).down_revision == "20261209_hk8628_tech_rating"
+        directory.get_revision(REVISION).down_revision == "20261210_hk8654_fnguide_trim"
     )
     heads = directory.get_heads()
     assert len(heads) == 1
