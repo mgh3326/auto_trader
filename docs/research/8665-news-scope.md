@@ -118,7 +118,7 @@ Toss AI [S15]:
 | R14 | 방향 입력 — `app/services/candidate_scoring/event_direction.py:74` | `toss_ai_signals`(symbol, base_date, signal_direction, observed_at, first_received_at, ingested_at). **뉴스는 안 읽음** | 컷오프 | 있음 |
 | R15 | MCP `get_toss_ai_signals` — `app/services/toss_ai_signals/reader.py:75` | 신호 + 중첩 뉴스(id, source, agency, title, time), 키워드·`reasoning_description` | 최근 수신순 | 있음 |
 
-읽음 횟수의 대부분은 소비자가 아니라 **쓰는 쪽의 중복 확인**이다. 같은 11.5시간에 `news_articles`를 url로 찾는 조회가 10종 질의, 호출 합계 5,916회·실행시간 합계 약 743초이고 소비자 질의는 질의 종류마다 2–25회다 [S16]. `news_articles`는 `seq_scan` 351,209회, 읽은 튜플 11,813,397,283개(약 118억)다 [S8](구간 unknown). 이 문제의 수정은 hk 8664 소관이라 여기서 다루지 않는다.
+읽음 횟수의 대부분은 소비자가 아니라 **쓰는 쪽의 중복 확인**이다. 같은 11.5시간에 `news_articles`를 url로 찾는 조회가 10종 질의, 호출 합계 5,916회·실행시간 합계 약 743초이고 소비자 질의는 질의 종류마다 2–25회다 [S16]. `news_articles`는 `seq_scan` 351,209회, 읽은 튜플 11,813,397,283개(약 118억)다 [S8](구간 unknown). 이 문제의 수정은 hk 8664 소관이라 여기서 다루지 않는다(문서 작성 중 `auto_trader@3f3fc5aed`로 병합).
 
 **종합.** 기사 행의 쓰임은 셋이다. (a) **시각 증거** — 이 기사가 언제 발행되고 우리가 언제 처음 받았는지(R1·R4·R5·R6). (b) **종목 연결** — 어느 종목에 pending/confirmed/excluded로 묶였는지(R1·R5·R7·R10). (c) **표시용 헤드라인** — 제목·url·출처(R7–R11). 본문과 키워드는 쓰이지 않는다. 방향·중요도는 어떤 표에도 없다(R2·R5).
 
@@ -178,7 +178,7 @@ AT 밖의 서비스이므로 화면 구조만 비교한다. 값은 참조 repo �
 | 대상 | 결정 | 이유 | 크기 효과 |
 |---|---|---|---|
 | `news_articles.keywords` + GIN `ix_news_articles_keywords` | **drop 인덱스, 열은 새 행에 쓰지 않음** | 값이 있는 행은 전부 종료 피드. 조회(`keyword` 필터, `llm_news_service.py:256`)는 현역 피드에 맞는 값이 없어 결과가 항상 비어 있고 인덱스 조회 0회 [S7][S9] | −43 MB (인덱스) |
-| `ix_news_articles_url` | **drop** | `uq_news_article_url`과 같은 열의 btree. 둘 다 조회 0회이지만 유일성은 `uq_`가 맡는다 [S7]. hk 8664가 url 중복 조회를 고치므로 그 PR이 어떤 인덱스를 만들지 확인한 뒤 진행 | −14 MB |
+| `ix_news_articles_url` | **drop** | `uq_news_article_url`과 같은 열의 btree. 둘 다 조회 0회이지만 유일성은 `uq_`가 맡는다 [S7]. hk 8664(`auto_trader@3f3fc5aed`, 이 문서를 쓰는 중 main에 병합됨)는 `ix_news_articles_url_c`(`url COLLATE "C"`, `alembic/versions/20261211_hk8664_news_url_c_index.py`)를 **추가**했다. 이 인덱스와 `uq_news_article_url`은 남기고 기본 정렬의 `ix_news_articles_url`만 지운다. 새 인덱스의 크기는 측정 전(측정 시점 DB에 적용되었는지 unknown)이다 | −14 MB (새 인덱스 크기만큼 일부 상쇄될 수 있음) |
 | 그 밖의 `news_articles` 인덱스 | keep | `uq_news_article_url`(7,943회)·`pk`(4,150,489회)는 사용됨 [S7]. `stock_symbol`·`user_id`·`feed_source`·`market` 인덱스는 합계 3.5 MB라 효과가 작아 이번 범위 밖 | — |
 | `article_content`, `author`, `source_document_ids`, `user_id`, `is_analyzed` 열 | trim(새 행에 안 씀). 열 삭제는 마지막 | 전부 NULL/false [S10] | 0 (NULL은 용량이 없다) |
 | `symbol_news_relevance` | **keep + trim** | 기사와 같은 보존 창 + 판정된 연결 보호. `hints`(0.43 MB)·`reason`(0.47 MB)는 판정기가 쓴 것이라 보존 대상 | 5.2 MB → 약 1.5–2 MB (행 비례 추정) |
@@ -216,11 +216,11 @@ Toss AI: 두 표 합계 5.4 MB가 10일 동안 쌓였다(2026-12-01~12-10) [S1][
 
 ## 4. 티켓 (한 PR에 하나, 가치/노력 순)
 
-등급·티어는 제안이다. 설계 세션이 확정한다. 기본 가정: 모든 삭제는 `scripts/prune_nonprice_history.py`의 허용 목록 방식(미리보기 기본, `--commit`만 쓰기)을 따르고 스케줄을 등록하지 않는다(하드룰 6). 의존성: T1은 hk 8664와 인덱스를 맞춘다.
+등급·티어는 제안이다. 설계 세션이 확정한다. 기본 가정: 모든 삭제는 `scripts/prune_nonprice_history.py`의 허용 목록 방식(미리보기 기본, `--commit`만 쓰기)을 따르고 스케줄을 등록하지 않는다(하드룰 6). 의존성: T1은 병합된 hk 8664의 인덱스(`ix_news_articles_url_c`)를 남긴다.
 
 | # | 제목 | 내용 | 효과 | 등급/티어 |
 |---|---|---|---|---|
-| T1 | 미사용 인덱스 2개 제거 | `ix_news_articles_keywords`(GIN)·`ix_news_articles_url` 삭제 마이그레이션. 삭제 직전에 `pg_stat_user_indexes`를 다시 읽고 hk 8664의 url 조회 수정과 충돌이 없는지 확인. 되돌림 = `CREATE INDEX`(사본 SQL을 PR 본문에 남김) | −57 MB, 데이터 삭제 없음, 위험 최소 | B / T2 (마이그레이션은 `deploy_approval` 대상 `docs/agent-contracts/developer-reference-contracts.md`) |
+| T1 | 미사용 인덱스 2개 제거 | `ix_news_articles_keywords`(GIN)·`ix_news_articles_url` 삭제 마이그레이션. 삭제 직전에 `pg_stat_user_indexes`를 다시 읽어 `ix_news_articles_url`의 조회가 여전히 0회인지, 병합된 hk 8664의 `ix_news_articles_url_c`가 쓰이는지 확인. `ix_news_articles_url_c`·`uq_news_article_url`은 건드리지 않는다. 되돌림 = `CREATE INDEX`(사본 SQL을 PR 본문에 남김) | −57 MB, 데이터 삭제 없음, 위험 최소 | B / T2 (마이그레이션은 `deploy_approval` 대상 `docs/agent-contracts/developer-reference-contracts.md`) |
 | T2 | 수집 종료 피드 삭제 | `scripts/prune_nonprice_history.py`에서 `http_naver_stock_aggregate`·`research_on_demand_*`·`rss_*`를 삭제 목록으로 옮기고, 의존 행(`symbol_news_relevance`·`news_article_related_symbols`·`news_analysis_results`)을 같은 배치에서 지운다. **`http_naver_stock_aggregate`는 hk 5751이 운영자 결정으로 남긴 보류 피드** → 운영자 결정 hk를 PR 본문에 인용해야 한다 | 기사 36,014행(69.5%, 행 바이트 23.0 MB), 연결 약 13.2k행 | B / T2 (운영 DB 삭제 도구 변경) |
 | T3 | 공간 회수 | T1·T2 뒤 `news_articles`·`news_article_related_symbols`·`symbol_news_relevance`를 `pg_repack`(없으면 `VACUUM FULL`)로 다시 쓰는 운영자 절차 문서와 사전 확인(락 시간 예측). 코드 변경 없음 | 힙 68 MB → 약 4.5–9 MB(§3.4 추정; 삭제만으로는 줄지 않는다) | C / T1 (런북) |
 | T4 | 보존 정책 | 기사 30일(`mainnews` 90일), `confirmed`/`excluded` 연결이 있는 기사 보호, `news_ingestion_runs` 시장별 최신 1행 + 30일. 위 CLI의 새 모드로 구현하고 미등록 Dagu 사본만 둔다. 결정이 필요한 숫자: `mainnews` 90일 vs 30일 | 정상 상태 용량을 26–39 MB로 묶음(§3.4) | B / T2 |
@@ -245,7 +245,7 @@ Toss AI: 두 표 합계 5.4 MB가 10일 동안 쌓였다(2026-12-01~12-10) [S1][
 noticed but not touched:
 - `symbol_news_relevance` pending 연결 15,109행이 판정되지 않고 늘고 있다 [S11][S18]. T8의 결정이 없으면 계속 쌓인다.
 - 점수 `news_direction` 요인은 구조적으로 값이 없다(R2). 가중치 설정만 남아 있다.
-- `ix_news_articles_url`이 `uq_news_article_url`과 같은 열이다. hk 8664의 url 조회 수정(`LIKE` 접두 조회로 보이는 질의 [S16])이 어떤 인덱스를 필요로 하는지에 따라 T1의 범위가 바뀐다.
+- `ix_news_articles_url`이 `uq_news_article_url`과 같은 열이다. 병합된 hk 8664는 `LIKE` 접두 조회([S16])를 위해 별도의 `ix_news_articles_url_c`를 만들었으므로 T1은 그것을 지우지 않는다. 이 문서의 인덱스 크기·추정은 그 마이그레이션 적용 전 값이다.
 - `news_ingestion_runs`는 뉴스 인제스터의 HTTP 경로(`app/services/llm_news_service.py:362`)가 쓰며 2026-09-30 이후 호출이 없다. 경로 자체의 정리는 이 조사 범위 밖이다.
 
 ---
