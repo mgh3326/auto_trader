@@ -106,7 +106,9 @@ def _seed_us_day(conn, day: dt.date, rng: random.Random, start_id: int) -> int:
             for session in SESSIONS[:2]:
                 for side in SIDES:
                     for symbol in rng.sample(symbols, 3):
-                        order_type = "excluded" if (symbol == "ZZZZ" and run % 7 == 0) else side
+                        order_type = (
+                            "excluded" if (symbol == "ZZZZ" and run % 7 == 0) else side
+                        )
                         conn.execute(
                             text(
                                 f"""INSERT INTO {TABLE} (id, market, trading_date,
@@ -123,7 +125,9 @@ def _seed_us_day(conn, day: dt.date, rng: random.Random, start_id: int) -> int:
                                 "fr": snapshot_at + lag,
                                 "src": source,
                                 "surface": f"us:{source}:{session}:{side}",
-                                "mt": "US" if source != "kis_overseas_ranking" else "NAS",
+                                "mt": "US"
+                                if source != "kis_overseas_ranking"
+                                else "NAS",
                                 "ot": order_type,
                                 "rank": rng.randint(1, 30),
                                 "sym": symbol,
@@ -135,7 +139,9 @@ def _seed_us_day(conn, day: dt.date, rng: random.Random, start_id: int) -> int:
     return next_id
 
 
-def _seed_other(conn, day: dt.date, market: str, rng: random.Random, start_id: int) -> int:
+def _seed_other(
+    conn, day: dt.date, market: str, rng: random.Random, start_id: int
+) -> int:
     next_id = start_id
     for run in range(10):
         for symbol in ("AAA", "BBB", "CCC"):
@@ -202,7 +208,13 @@ def first_captures(rows: list[dict[str, Any]], day: str) -> dict[str, tuple]:
     ):
         out.setdefault(
             row["symbol"],
-            (row["snapshot_at"], row["surface"], row["rank"], row["change_rate"], row["trade_value"]),
+            (
+                row["snapshot_at"],
+                row["surface"],
+                row["rank"],
+                row["change_rate"],
+                row["trade_value"],
+            ),
         )
     return out
 
@@ -270,7 +282,9 @@ async def test_retention_leaves_recent_days_and_kr_rows_untouched(seeded) -> Non
     await _commit(seeded)
     assert _rows(seeded, keep) == before
     # A US row exactly at the cutoff is kept too: only earlier days are thinned.
-    assert all(d["trading_date"] < CUTOFF.isoformat() for d in (await _preview_days(seeded)))
+    assert all(
+        d["trading_date"] < CUTOFF.isoformat() for d in (await _preview_days(seeded))
+    )
 
 
 async def _preview_days(engine) -> list[dict[str, Any]]:

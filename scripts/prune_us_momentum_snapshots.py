@@ -66,7 +66,9 @@ def _parser() -> argparse.ArgumentParser:
         default=retention.MIN_KEEP_DAYS,
         help=f"US days newer than this are untouched (minimum {retention.MIN_KEEP_DAYS})",
     )
-    parser.add_argument("--commit", action="store_true", help="delete (default: preview)")
+    parser.add_argument(
+        "--commit", action="store_true", help="delete (default: preview)"
+    )
     return parser
 
 

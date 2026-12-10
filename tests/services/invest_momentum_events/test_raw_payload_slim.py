@@ -83,7 +83,10 @@ def test_slim_stores_null_when_nothing_is_kept(raw: dict[str, Any] | None) -> No
 async def test_insert_momentum_does_not_store_the_provider_row() -> None:
     session = _CapturingSession()
     repo = InvestMomentumEventSnapshotsRepository(session)  # type: ignore[arg-type]
-    big = {"row": {"symbol": "NVDA", "payload": "x" * 5000}, "trade_value_basis": "provider"}
+    big = {
+        "row": {"symbol": "NVDA", "payload": "x" * 5000},
+        "trade_value_basis": "provider",
+    }
     assert await repo.insert_momentum(_payload(big)) is True
     assert _stored_raw(session) == {"trade_value_basis": "provider"}
 
@@ -93,7 +96,11 @@ async def test_insert_momentum_stores_null_for_a_kr_row_with_a_raw_payload() -> 
     session = _CapturingSession()
     repo = InvestMomentumEventSnapshotsRepository(session)  # type: ignore[arg-type]
     kr = _payload(
-        {"stck_shrn_iscd": "005930", "hts_avls": "4200000", "hts_avls_unit_krw": "100000000"},
+        {
+            "stck_shrn_iscd": "005930",
+            "hts_avls": "4200000",
+            "hts_avls_unit_krw": "100000000",
+        },
         source="kis_domestic_ranking",
         surface="stock:kis_domestic_ranking:NXT:nxt_pre:ALL:up",
     )

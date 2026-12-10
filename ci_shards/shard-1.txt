@@ -157,6 +157,7 @@ tests/scripts/test_dagu_naver_disclosures_dag.py
 tests/scripts/test_dagu_rsi_5m_dag.py
 tests/scripts/test_dagu_session_minutes_dags.py
 tests/scripts/test_dagu_upbit_squeeze_shadow.py
+tests/scripts/test_dagu_us_momentum_retention.py
 tests/scripts/test_diagnose_investment_reports.py
 tests/scripts/test_dockerfile_api_ships_websocket_monitor.py
 tests/scripts/test_execution_intent_upbit_resolve.py
@@ -179,6 +180,7 @@ tests/scripts/test_pi_shiftgate_image_prune.py
 tests/scripts/test_pi_trend_pair_swap.py
 tests/scripts/test_pilot_level_plan_cli.py
 tests/scripts/test_post_watch_triage_reply.py
+tests/scripts/test_prune_us_momentum_snapshots_cli.py
 tests/scripts/test_retro_candidates_day.py
 tests/scripts/test_rob837_reconcile_upbit_proposal.py
 tests/scripts/test_upbit_krw_shadow_runbook.py
@@ -282,6 +284,9 @@ tests/services/invalid_sample_eligibility/test_pnl_eligibility_wiring.py
 tests/services/invalid_sample_eligibility/test_static_boundaries.py
 tests/services/invest_momentum_events/test_intraday.py
 tests/services/invest_momentum_events/test_intraday_db.py
+tests/services/invest_momentum_events/test_raw_payload_slim.py
+tests/services/invest_momentum_events/test_retention.py
+tests/services/invest_momentum_events/test_retention_db.py
 tests/services/invest_momentum_events/test_us_intraday.py
 tests/services/invest_momentum_events/test_us_intraday_db.py
 tests/services/invest_view_model/buy_plan/test_computation.py
@@ -549,6 +554,7 @@ tests/test_hk7868_holdings_check_fix_db.py
 tests/test_hk7901_kr_rsi_5m_migration_db.py
 tests/test_hk8203_mover_grants_migration.py
 tests/test_hk8411_kis_mock_venue_migration.py
+tests/test_hk8655_momentum_raw_null_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py
