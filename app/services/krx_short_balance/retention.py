@@ -90,7 +90,7 @@ async def guard_is_enabled(conn: AsyncConnection) -> bool:
     state = (
         await conn.execute(
             sa.text(
-                "SELECT tgenabled FROM pg_trigger "
+                "SELECT tgenabled::text FROM pg_trigger "
                 "WHERE tgrelid = 'public.kr_krx_short_balance_daily'::regclass "
                 "AND tgname = :name AND NOT tgisinternal"
             ),

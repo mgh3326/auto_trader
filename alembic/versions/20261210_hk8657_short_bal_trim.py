@@ -89,7 +89,7 @@ def _check_shape(conn: sa.Connection) -> None:
     states = dict(
         conn.execute(
             sa.text(
-                "SELECT tgname, tgenabled FROM pg_trigger "
+                "SELECT tgname, tgenabled::text FROM pg_trigger "
                 "WHERE tgrelid = 'public.kr_krx_short_balance_daily'::regclass "
                 "AND NOT tgisinternal"
             )

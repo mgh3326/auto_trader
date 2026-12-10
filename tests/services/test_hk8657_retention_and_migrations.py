@@ -39,6 +39,13 @@ NEWS, NEWS_SRC = _load("20261210_hk8657_news_rxn_purge")
 
 
 # --------------------------------------------------------------------------- fakes
+def _tgenabled(text: str, state):
+    """asyncpg decodes the internal "char" type of pg_trigger.tgenabled as bytes."""
+    if state is None or "tgenabled::text" in text:
+        return state
+    return state.encode()
+
+
 class _Result:
     def __init__(self, rows):
         self._rows = list(rows)
@@ -149,8 +156,8 @@ def _short_conn(distinct_dates: list[date], *, row_guard="O", truncate_guard="O"
             return [(c,) for c in SHORT._EXPECTED_COLUMNS]
         if "FROM pg_trigger" in text:
             return [
-                (SHORT._ROW_GUARD, row_guard),
-                (SHORT._TRUNCATE_GUARD, truncate_guard),
+                (SHORT._ROW_GUARD, _tgenabled(text, row_guard)),
+                (SHORT._TRUNCATE_GUARD, _tgenabled(text, truncate_guard)),
             ]
         if "OFFSET" in text:
             ordered = sorted(distinct_dates, reverse=True)
@@ -242,7 +249,7 @@ class _AsyncConn:
         params = params or {}
         self.statements.append(text)
         if "FROM pg_trigger" in text:
-            return _Result([(self.guard,)])
+            return _Result([(_tgenabled(text, self.guard),)])
         if "OFFSET" in text:
             ordered = sorted(self.dates, reverse=True)
             offset = params["offset"]
@@ -455,8 +462,8 @@ def _news_conn(*, revision_guard="O", truncate_guard="O", foreign=0, pointed=0):
             return [(c,) for c in NEWS._EXPECTED_COLUMNS[table]]
         if "FROM pg_trigger" in text:
             return [
-                (NEWS._REVISION_GUARD, revision_guard),
-                (NEWS._REVISION_TRUNCATE_GUARD, truncate_guard),
+                (NEWS._REVISION_GUARD, _tgenabled(text, revision_guard)),
+                (NEWS._REVISION_TRUNCATE_GUARD, _tgenabled(text, truncate_guard)),
             ]
         if "source <> :source" in text:
             return [(foreign,)]
@@ -608,3 +615,21 @@ def test_the_opt_in_exclusion_still_hides_the_retired_category() -> None:
 def test_sqlalchemy_text_is_importable_for_the_fakes() -> None:
     # The fakes stringify sa.text() objects; guard against a silent API change.
     assert str(sa.text("SELECT 1")) == "SELECT 1"
+
+
+@pytest.mark.parametrize("source", [SHORT_SRC, NEWS_SRC])
+def test_trigger_state_is_read_as_text_not_the_internal_char_type(source: str) -> None:
+    assert "tgenabled::text" in source
+    assert (
+        "tgenabled FROM" not in source
+        and "tgenabled "
+        not in source.replace("tgenabled::text", "")
+        .split("def _check_shape")[1]
+        .split("def ")[0]
+    )
+
+
+def test_retention_reads_the_guard_state_as_text() -> None:
+    import inspect
+
+    assert "tgenabled::text" in inspect.getsource(retention.guard_is_enabled)
