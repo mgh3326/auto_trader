@@ -1107,6 +1107,7 @@ async def test_url_prefix_condition_matches_like_startswith_semantics(
         f"{base}x%y",
         f"{base}xzy",
     ]
+    stamp = datetime(2026, 12, 10, tzinfo=UTC).replace(tzinfo=None)
     for url in urls:
         db_session.add(
             NewsArticle(
@@ -1115,7 +1116,8 @@ async def test_url_prefix_condition_matches_like_startswith_semantics(
                 source="s",
                 market="kr",
                 feed_source="f",
-                scraped_at=datetime(2026, 12, 10, tzinfo=UTC).replace(tzinfo=None),
+                scraped_at=stamp,
+                created_at=stamp,
             )
         )
     await db_session.flush()
