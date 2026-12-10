@@ -168,3 +168,30 @@ async def test_trim_deletes_unread_cells_and_unchanged_finance_days(db_session) 
     )
     assert sorted(again) == sorted([ids[0], ids[2], ids[4], consensus.id, invest.id])
     await _clean(db_session)
+
+
+async def test_a_rerun_removes_orphan_finance_snapshots_left_by_an_interrupted_run(
+    db_session,
+) -> None:
+    """hk 8658: values gone, snapshot left (the old two-statement phase B)."""
+    await _clean(db_session)
+    migration = _migration()
+    keep = await _add_finance_day(db_session, "724911", DAY1, "10")
+    orphan = _snapshot("724911", "Finance", DAY1 + timedelta(days=1), raw={"c": 1})
+    db_session.add(orphan)
+    await db_session.commit()
+
+    await db_session.run_sync(lambda s: migration._trim(s.connection()))
+    await db_session.commit()
+
+    left = (
+        (
+            await db_session.execute(
+                select(FnguideSnapshot.id).where(FnguideSnapshot.symbol == "724911")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert left == [keep]
+    await _clean(db_session)
