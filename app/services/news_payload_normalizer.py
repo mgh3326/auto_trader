@@ -120,10 +120,8 @@ def _article_values_from_ingestor_payload(article_data: Any) -> dict[str, Any]:
     return {
         "url": article_data.url.strip(),
         "title": article_data.title.strip(),
-        "article_content": article_data.content,
         "summary": article_data.summary,
         "source": article_data.source,
-        "author": article_data.author,
         "stock_symbol": article_data.stock_symbol,
         "stock_name": article_data.stock_name,
         "article_published_at": to_kst_naive(published) if published else None,
@@ -133,11 +131,9 @@ def _article_values_from_ingestor_payload(article_data: Any) -> dict[str, Any]:
         "published_precision": raw_precision
         or ("second" if published is not None else None),
         "provider_article_id": getattr(article_data, "provider_article_id", None),
-        "source_document_ids": extract_source_document_ids(raw),
         "first_received_at": datetime.now(UTC),
         "market": article_data.market,
         "feed_source": article_data.feed_source,
-        "keywords": article_data.keywords,
         "scraped_at": now_kst_naive(),
         "created_at": now_kst_naive(),
     }

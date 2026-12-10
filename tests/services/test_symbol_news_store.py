@@ -96,7 +96,6 @@ async def test_collector_reuses_existing_mobile_url_row_for_canonical_dedupe() -
                     None,
                     None,
                     None,
-                    None,
                 )
             ]
 
@@ -158,13 +157,12 @@ async def test_collector_enriches_legacy_provider_url_row_publication_fields() -
                 if statement.table.name == "news_articles":
                     article_inserts += 1
                 return Result()
-            if len(statement.selected_columns) == 11:
+            if len(statement.selected_columns) == 10:
                 return Result(
                     [
                         (
                             88,
                             existing_url,
-                            None,
                             None,
                             None,
                             None,
@@ -228,7 +226,6 @@ async def test_mainnews_precision_upgrade_promotes_feed_source() -> None:
                     "minute",
                     "+09:00",
                     None,
-                    None,
                     "삼성전자 기사",
                     "연합뉴스",
                     None,
@@ -286,7 +283,6 @@ async def test_collector_metadata_enrichment_keeps_publication_tuple_and_revisio
                     "2026-11-25 10:00:00",
                     datetime(2026, 11, 25, 1, 0, tzinfo=UTC),
                     "second",
-                    None,
                     None,
                     None,
                     "unchanged title",
@@ -1138,3 +1134,69 @@ async def test_url_prefix_condition_matches_like_startswith_semantics(
     assert base in await lookup(base)
     assert await lookup(f"{base}x%") == {f"{base}x%y"}
     assert await lookup(f"{base}a_") == {f"{base}a_c"}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_feed_upsert_does_not_write_unused_news_columns() -> None:
+    """hk 8669: new news rows must not carry the columns nothing reads."""
+    insert_params: list[dict[str, object]] = []
+    update_params: list[dict[str, object]] = []
+    unused_columns = (
+        "source_document_ids",
+        "is_analyzed",
+        "article_content",
+        "author",
+        "keywords",
+        "user_id",
+    )
+
+    class Result:
+        rowcount = 1
+
+        def __init__(self, rows=()):
+            self._rows = rows
+
+        def all(self):
+            return list(self._rows)
+
+    class Session:
+        async def execute(self, statement):
+            if (
+                isinstance(statement, Insert)
+                and statement.table.name == "news_articles"
+            ):
+                insert_params.append(
+                    statement.compile(dialect=postgresql.dialect()).params
+                )
+                return Result([(123, True)])
+            if isinstance(statement, Update):
+                update_params.append(
+                    statement.compile(dialect=postgresql.dialect()).params
+                )
+                return Result()
+            return Result([])
+
+        async def commit(self):
+            return None
+
+    item = FeedArticleInput(
+        url="https://n.news.naver.com/mnews/article/001/0009999",
+        title="삼성전자 신규 기사",
+        source="연합뉴스",
+        published_at=datetime(2026, 12, 10, 9, 0, tzinfo=UTC),
+        provider_article_id="001:0009999",
+    )
+    await symbol_news_store.upsert_feed_articles(
+        Session(),
+        "kr",
+        "005930",
+        [item],
+        feed_source=symbol_news_store.KR_FEED_SOURCE,
+    )
+
+    assert insert_params, "expected one news_articles insert"
+    for params in (*insert_params, *update_params):
+        for key in params:
+            for column in unused_columns:
+                assert not key.startswith(column), key

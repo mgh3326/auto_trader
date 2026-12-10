@@ -41,7 +41,6 @@ async def analyze_news_article(
         article = await create_news_article(
             title=request.title,
             url=request.url,
-            content=request.content,
             source=request.source,
             stock_symbol=request.stock_symbol,
             stock_name=request.stock_name,

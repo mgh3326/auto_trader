@@ -42,7 +42,7 @@ def _unique_payload(run_uuid: str) -> dict:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_tvscreener_bulk_ingest_with_content_persists_article_content(
+async def test_tvscreener_bulk_ingest_with_content_does_not_persist_article_content(
     db_session,
 ):
     run_uuid = f"test-rob-162-content-roundtrip-{uuid4().hex}"
@@ -62,8 +62,8 @@ async def test_tvscreener_bulk_ingest_with_content_persists_article_content(
     result = await db_session.execute(
         select(NewsArticle.article_content).where(NewsArticle.url == target_url)
     )
-    article_content = result.scalar_one()
-    assert article_content == ("Quality-gated body text from tvscreener enrichment.")
+    # hk 8669: the write path no longer stores body text (column stays NULL).
+    assert result.scalar_one() is None
 
 
 @pytest.mark.integration
@@ -273,5 +273,5 @@ async def test_bulk_ingest_folds_repeated_url_to_later_richer_article(db_session
     ).scalar_one()
     assert stored.title == later_article["title"]
     assert stored.summary == later_article["summary"]
-    assert stored.article_content == later_article["content"]
+    assert stored.article_content is None  # hk 8669: body is not written
     assert stored.revised_at is not None

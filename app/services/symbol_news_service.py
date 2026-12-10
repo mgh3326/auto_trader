@@ -395,12 +395,8 @@ async def _persist_and_load(
     try:
         async with AsyncSessionLocal() as db:
             if fetched:
-                from app.services.news_payload_normalizer import (
-                    extract_source_document_ids,
-                )
 
                 def to_feed_input(article: SymbolNewsArticle) -> FeedArticleInput:
-                    source_item = article.provider_metadata.get("source_item") or {}
                     publication = _article_publication(article, market)
                     published_at = publication["published_at"]
                     return FeedArticleInput(
@@ -412,7 +408,6 @@ async def _persist_and_load(
                         if published_at is not None
                         else "unparseable",
                         provider_article_id=article.external_article_id,
-                        source_document_ids=extract_source_document_ids(source_item),
                         **publication,
                     )
 

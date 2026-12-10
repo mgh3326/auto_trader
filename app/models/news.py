@@ -76,7 +76,8 @@ class NewsArticle(Base):
     is_analyzed: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
-        default=False,
+        # No Python-side default (hk 8669): writers omit the column and the
+        # server default ``false`` applies, so inserts stop writing it.
         server_default=sa.text("false"),
         comment="LLM 분석 완료 여부",
     )
