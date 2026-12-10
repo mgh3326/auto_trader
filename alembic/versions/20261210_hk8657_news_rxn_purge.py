@@ -25,8 +25,10 @@ Batches run in autocommit over id windows, so each holds its locks for one batch
 (``lock_timeout`` 5s). Other categories and sources are never selected.
 
 Refuses (raises, nothing deleted) when a table, a column or the revision guard is not the
-expected shape, when a ``news_reaction`` event has a source other than ``benzinga`` or a
-market other than ``us``, or when ``market_event_sources`` (append-only, no cascade)
+expected shape, when a ``news_reaction`` event, revision or ingestion partition (each
+checked on its own: revisions and partitions have no foreign key to the events) has a
+source other than ``benzinga`` or a market other than ``us``; every delete also carries
+the ``benzinga``/``us`` predicates, or when ``market_event_sources`` (append-only, no cascade)
 holds a row that points at one of these events. Re-running is safe: once nothing is left
 it does nothing.
 
@@ -99,18 +101,25 @@ def _check_shape(conn: sa.Connection) -> None:
                 f"hk 8657 refuses: trigger {name} is missing or not enabled "
                 f"(found {states.get(name)!r})"
             )
-    foreign = conn.execute(
-        sa.text(
-            "SELECT count(*) FROM public.market_events WHERE category = :category "
-            "AND (source <> :source OR market <> :market)"
-        ),
-        {"category": _CATEGORY, "source": _SOURCE, "market": _MARKET},
-    ).scalar_one()
-    if foreign:
-        raise RuntimeError(
-            f"hk 8657 refuses: {foreign} {_CATEGORY} events have a source or market "
-            f"other than {_SOURCE}/{_MARKET}"
-        )
+    for table in (
+        "market_events",
+        "market_event_revisions",
+        "market_event_ingestion_partitions",
+    ):
+        # Revisions and partitions carry source and market themselves and have no foreign
+        # key to market_events, so each table is checked on its own.
+        foreign = conn.execute(
+            sa.text(
+                f"SELECT count(*) FROM public.{table} WHERE category = :category "
+                "AND (source <> :source OR market <> :market)"
+            ),
+            {"category": _CATEGORY, "source": _SOURCE, "market": _MARKET},
+        ).scalar_one()
+        if foreign:
+            raise RuntimeError(
+                f"hk 8657 refuses: {foreign} {_CATEGORY} rows in {table} have a source "
+                f"or market other than {_SOURCE}/{_MARKET}"
+            )
     pointed = conn.execute(
         sa.text(
             "SELECT count(*) FROM public.market_event_sources AS s "
@@ -147,7 +156,8 @@ def _delete_revisions(conn: sa.Connection) -> None:
                 "ALTER TABLE public.market_event_revisions "
                 f"DISABLE TRIGGER {_REVISION_GUARD}; "
                 "DELETE FROM public.market_event_revisions "
-                f"WHERE category = '{_CATEGORY}' "
+                f"WHERE category = '{_CATEGORY}' AND source = '{_SOURCE}' "
+                f"AND market = '{_MARKET}' "
                 f"AND id >= {int(low)} AND id < {int(high)}; "
                 "ALTER TABLE public.market_event_revisions "
                 f"ENABLE TRIGGER {_REVISION_GUARD}; "
@@ -158,11 +168,18 @@ def _delete_revisions(conn: sa.Connection) -> None:
 
 def _delete_values_and_events(conn: sa.Connection) -> None:
     for low, high in _id_windows(conn, "market_events"):
-        params = {"category": _CATEGORY, "low": low, "high": high}
+        params = {
+            "category": _CATEGORY,
+            "source": _SOURCE,
+            "market": _MARKET,
+            "low": low,
+            "high": high,
+        }
         conn.execute(
             sa.text(
                 "DELETE FROM public.market_event_values WHERE event_id IN ("
                 "SELECT id FROM public.market_events WHERE category = :category "
+                "AND source = :source AND market = :market "
                 "AND id >= :low AND id < :high)"
             ),
             params,
@@ -170,6 +187,7 @@ def _delete_values_and_events(conn: sa.Connection) -> None:
         conn.execute(
             sa.text(
                 "DELETE FROM public.market_events WHERE category = :category "
+                "AND source = :source AND market = :market "
                 "AND id >= :low AND id < :high"
             ),
             params,
@@ -180,9 +198,9 @@ def _delete_partitions(conn: sa.Connection) -> None:
     conn.execute(
         sa.text(
             "DELETE FROM public.market_event_ingestion_partitions "
-            "WHERE category = :category"
+            "WHERE category = :category AND source = :source AND market = :market"
         ),
-        {"category": _CATEGORY},
+        {"category": _CATEGORY, "source": _SOURCE, "market": _MARKET},
     )
 
 

@@ -476,7 +476,11 @@ def test_toss_drop_executes_caggs_then_table_when_the_checks_pass(monkeypatch) -
 
 
 # ---------------------------------------------------------- news_reaction purge
-def _news_conn(*, revision_guard="O", truncate_guard="O", foreign=0, pointed=0):
+def _news_conn(
+    *, revision_guard="O", truncate_guard="O", foreign=0, pointed=0, foreign_in=None
+):
+    """``foreign`` counts every table; ``foreign_in`` limits it to one table name."""
+
     def answer(text: str, params: dict):
         if "information_schema.columns" in text:
             table = params["table"]
@@ -487,7 +491,9 @@ def _news_conn(*, revision_guard="O", truncate_guard="O", foreign=0, pointed=0):
                 (NEWS._REVISION_TRUNCATE_GUARD, _tgenabled(text, truncate_guard)),
             ]
         if "source <> :source" in text:
-            return [(foreign,)]
+            if foreign_in is None or f"public.{foreign_in} " in text:
+                return [(foreign,)]
+            return [(0,)]
         if "market_event_sources" in text and "count(*)" in text:
             return [(pointed,)]
         if "min(id), max(id)" in text:
@@ -558,6 +564,15 @@ def test_news_purge_scope_is_the_category_and_the_guard_is_off_only_in_a_do_bloc
         ({"revision_guard": "D"}, "not enabled"),
         ({"truncate_guard": None}, "missing or not enabled"),
         ({"foreign": 2}, "source or market"),
+        (
+            {"foreign": 1, "foreign_in": "market_event_revisions"},
+            "market_event_revisions",
+        ),
+        (
+            {"foreign": 1, "foreign_in": "market_event_ingestion_partitions"},
+            "market_event_ingestion_partitions",
+        ),
+        ({"foreign": 1, "foreign_in": "market_events"}, "market_events"),
         ({"pointed": 5}, "market_event_sources"),
     ],
 )
@@ -568,6 +583,30 @@ def test_news_purge_refuses_an_unexpected_shape_before_deleting(
     with pytest.raises(RuntimeError, match=message):
         NEWS._purge(conn)
     assert not any("DELETE FROM" in s for s in conn.statements)
+
+
+def test_every_news_delete_carries_the_source_and_market_predicates() -> None:
+    conn = _news_conn()
+    NEWS._purge(conn)
+    deletes = [s for s in conn.statements if "DELETE FROM" in s]
+    assert deletes
+    for statement in deletes:
+        if statement.startswith("DO $retention$"):
+            assert "source = 'benzinga'" in statement and "market = 'us'" in statement
+        elif "market_event_values" in statement:
+            # the values are selected through their events, which carry the predicates
+            assert "source = :source AND market = :market" in statement
+        else:
+            assert "source = :source" in statement and "market = :market" in statement
+
+
+def test_toss_backup_instructions_do_not_rely_on_a_bare_pg_dump_of_the_hypertable() -> (
+    None
+):
+    assert "omits the chunks" in TOSS_SRC
+    assert "SELECT * FROM research.kr_candles_1m_toss" in TOSS_SRC
+    assert "pg_dump -s -t" in TOSS_SRC
+    assert "create_hypertable" in TOSS_SRC
 
 
 def test_news_purge_never_selects_other_categories() -> None:

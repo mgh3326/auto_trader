@@ -1025,7 +1025,7 @@ hk:doc `strategy-lab/2026-09-29/krx-aftermarket-vs-nxt`(8157, 더구루 2026-09-
   `scripts/backfill_kr_candles_1m_toss.py`, 런북 `docs/runbooks/kr-candles-1m-toss-collector.md`,
   스테이징 적재기 `research/toss_phase2/load.py`와 각 테스트. 표 `research.kr_candles_1m_toss`와 연속 집계
   `research.kr_candles_{5m,15m,30m,1h}_toss`는 마이그레이션 `20261210_hk8657_toss_1m_drop`이 지운다.
-- 🔴 **적용 전 설계 세션이 `pg_dump -t research.kr_candles_1m_toss`를 `/srv/at/dumps`에 뜬다.** 마이그레이션은
+- 🔴 **적용 전 설계 세션이 `/srv/at/dumps`에 백업한다. 표는 TimescaleDB 하이퍼테이블이라 `pg_dump -t`만으로는 행이 든 청크가 빠지므로 백업이 아니다: 스키마 덤프(`pg_dump -s -t ...`)와 행 내보내기(`\copy (SELECT * FROM research.kr_candles_1m_toss) TO ... CSV`)를 함께 뜨고 내보낸 행 수를 `count(*)`(2026-12-10 기준 1,171,860)와 대조하거나 TimescaleDB 인지 DB 백업을 쓴다.** 마이그레이션은
   `retrieved_at`이 2026-10-01 00:00 UTC 이후인 행이 하나라도 있으면(살아 있는 writer) 거부한다. downgrade는 표를 되살리지 않고 경고만 남긴다(덤프에서 복원).
 - **유지됨**: `TossReadClient.minute_candles`/`collect_minute_candles`(미국 데이마켓 분봉 수집이 쓴다, hk 6322),
   `research/toss_phase2/{collect,contract,read}.py`(스테이징 파일 수집·읽기, DB 접근 없음).

@@ -19,8 +19,16 @@ a newer row means a writer is still alive. A database where the table is already
 left as it is. ``DROP`` without ``CASCADE`` also refuses when anything unexpected depends
 on the table.
 
-BEFORE APPLYING: the design session must ``pg_dump`` the table to ``/srv/at/dumps``
-(``pg_dump -t research.kr_candles_1m_toss``); this migration cannot restore it.
+BEFORE APPLYING: the design session must back the table up to ``/srv/at/dumps``. The table
+is a TimescaleDB hypertable: ``pg_dump -t research.kr_candles_1m_toss`` selects only the
+empty parent and omits the chunks that hold the rows, so it is NOT a backup. Take a schema
+dump (``pg_dump -s -t research.kr_candles_1m_toss``) plus a row export
+(``\\copy (SELECT * FROM research.kr_candles_1m_toss) TO
+'/srv/at/dumps/kr_candles_1m_toss.csv' CSV``), and check that the export has as many rows
+as ``SELECT count(*) FROM research.kr_candles_1m_toss`` (1,171,860 on 2026-12-10). To
+restore, recreate the table from the schema dump, ``create_hypertable`` it, and ``\\copy``
+the rows back (or use a TimescaleDB-aware database backup instead). This migration cannot
+restore anything.
 
 Disk space: the drop returns the table's files (about 315 MiB) to the filesystem at
 commit; no ``VACUUM FULL`` is needed for it.
@@ -132,7 +140,8 @@ def downgrade() -> None:
     # empty database, where the older ``20260804_toss_phase2`` downgrade drops with IF
     # EXISTS. The table is NOT recreated here.
     logging.getLogger("alembic.runtime.migration").warning(
-        "hk 8657 downgrade: research.%s and its rows are not restored; restore the "
-        "table from the pg_dump taken before the upgrade if it is needed",
+        "hk 8657 downgrade: research.%s and its rows are not restored; recreate it "
+        "from the schema dump, make it a hypertable and \\copy the rows back from the "
+        "export taken before the upgrade (a plain pg_dump -t omits the chunk rows)",
         _TABLE,
     )
