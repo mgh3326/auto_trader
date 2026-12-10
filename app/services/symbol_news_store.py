@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, literal_column, or_, select, update
+from sqlalchemy import and_, case, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -125,6 +125,37 @@ class StoredSymbolNews:
     source_document_ids: dict[str, list[str]] | None = None
 
 
+def url_prefix_condition(prefix: str) -> Any:
+    """Indexable ``url`` prefix test (``startswith`` without LIKE).
+
+    ``LIKE $1 || '%'`` cannot use a btree under a non-C collation and a bound
+    pattern is unusable in a generic plan, so the lookup scanned the table.
+    Under the C collation (byte order == code point order for UTF-8) the rows
+    that start with ``prefix`` are exactly ``prefix <= url < successor(prefix)``;
+    ``ix_news_articles_url_c`` serves that range for custom and generic plans.
+    No wildcard exists, so ``%``/``_`` in the prefix stay literal.
+    """
+    url_c = NewsArticle.url.collate("C")
+    upper = _prefix_upper_bound(prefix)
+    if upper is None:
+        return url_c >= prefix
+    return and_(url_c >= prefix, url_c < upper)
+
+
+def _prefix_upper_bound(prefix: str) -> str | None:
+    """Smallest string greater than every string starting with ``prefix``."""
+    chars = list(prefix)
+    while chars:
+        code = ord(chars[-1]) + 1
+        if code == 0xD800:  # skip the surrogate block, not encodable
+            code = 0xE000
+        if code <= 0x10FFFF:
+            chars[-1] = chr(code)
+            return "".join(chars)
+        chars.pop()
+    return None
+
+
 def _utcnow() -> datetime:
     # Convention in this repo: naive UTC for DB storage to avoid asyncpg DataError
     return datetime.now(tz=UTC).replace(tzinfo=None)
@@ -213,7 +244,7 @@ async def _upsert_feed_articles(
                 candidate_prefixes.update({canonical, mobile_url})
         lookup_conditions = [NewsArticle.url.in_(candidate_urls)]
         lookup_conditions.extend(
-            NewsArticle.url.startswith(prefix) for prefix in candidate_prefixes
+            url_prefix_condition(prefix) for prefix in candidate_prefixes
         )
         prior_rows = await db.execute(
             select(
@@ -456,7 +487,7 @@ async def _upsert_feed_articles(
         candidate_urls.update(item.url for item in items)
         lookup_conditions = [NewsArticle.url.in_(candidate_urls)]
         lookup_conditions.extend(
-            NewsArticle.url.startswith(prefix) for prefix in candidate_prefixes
+            url_prefix_condition(prefix) for prefix in candidate_prefixes
         )
         id_rows = await db.execute(
             select(NewsArticle.id, NewsArticle.url).where(or_(*lookup_conditions))

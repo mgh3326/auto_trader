@@ -34,6 +34,7 @@ class NewsArticle(Base):
         Index("ix_news_articles_keywords", "keywords", postgresql_using="gin"),
         Index("ix_news_articles_published_feed", "article_published_at", "feed_source"),
         Index("ix_news_articles_market_published", "market", "article_published_at"),
+        Index("ix_news_articles_url_c", sa.text('url COLLATE "C"')),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
