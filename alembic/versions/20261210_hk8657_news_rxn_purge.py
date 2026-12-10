@@ -111,7 +111,7 @@ def _check_shape(conn: sa.Connection) -> None:
         foreign = conn.execute(
             sa.text(
                 f"SELECT count(*) FROM public.{table} WHERE category = :category "
-                "AND (source <> :source OR market <> :market)"
+                "AND (source IS DISTINCT FROM :source OR market IS DISTINCT FROM :market)"
             ),
             {"category": _CATEGORY, "source": _SOURCE, "market": _MARKET},
         ).scalar_one()
@@ -138,9 +138,10 @@ def _check_shape(conn: sa.Connection) -> None:
 def _id_windows(conn: sa.Connection, table: str) -> list[tuple[int, int]]:
     low, high = conn.execute(
         sa.text(
-            f"SELECT min(id), max(id) FROM public.{table} WHERE category = :category"
+            f"SELECT min(id), max(id) FROM public.{table} WHERE category = :category "
+            "AND source = :source AND market = :market"
         ),
-        {"category": _CATEGORY},
+        {"category": _CATEGORY, "source": _SOURCE, "market": _MARKET},
     ).one()
     if low is None:
         return []
@@ -212,8 +213,11 @@ def _verify(conn: sa.Connection) -> None:
         "market_event_ingestion_partitions",
     ):
         left = conn.execute(
-            sa.text(f"SELECT count(*) FROM public.{table} WHERE category = :category"),
-            {"category": _CATEGORY},
+            sa.text(
+                f"SELECT count(*) FROM public.{table} WHERE category = :category "
+                "AND source = :source AND market = :market"
+            ),
+            {"category": _CATEGORY, "source": _SOURCE, "market": _MARKET},
         ).scalar_one()
         if left:
             raise RuntimeError(f"hk 8657: {left} {_CATEGORY} rows remain in {table}")

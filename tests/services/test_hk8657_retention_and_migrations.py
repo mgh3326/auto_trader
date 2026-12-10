@@ -490,7 +490,7 @@ def _news_conn(
                 (NEWS._REVISION_GUARD, _tgenabled(text, revision_guard)),
                 (NEWS._REVISION_TRUNCATE_GUARD, _tgenabled(text, truncate_guard)),
             ]
-        if "source <> :source" in text:
+        if "source IS DISTINCT FROM :source" in text:
             if foreign_in is None or f"public.{foreign_in} " in text:
                 return [(foreign,)]
             return [(0,)]
@@ -604,18 +604,18 @@ def test_toss_backup_instructions_do_not_rely_on_a_bare_pg_dump_of_the_hypertabl
     None
 ):
     assert "omits the chunks" in TOSS_SRC
-    assert "SELECT * FROM research.kr_candles_1m_toss" in TOSS_SRC
-    assert "pg_dump -s -t" in TOSS_SRC
     assert "create_hypertable" in TOSS_SRC
 
 
 def test_news_purge_never_selects_other_categories() -> None:
     assert NEWS._CATEGORY == "news_reaction"
     for table in ("market_event_revisions", "market_events"):
-        # id windows are computed over the target category only
+        # id windows are computed over the approved category, source and market only
         conn = _news_conn()
         NEWS._id_windows(conn, table)
-        assert "WHERE category = :category" in conn.statements[-1]
+        sql = conn.statements[-1]
+        assert "WHERE category = :category" in sql
+        assert "source = :source AND market = :market" in sql
 
 
 # ------------------------------------------------------------- no leftover callers
@@ -693,3 +693,61 @@ def test_retention_reads_the_guard_state_as_text() -> None:
     import inspect
 
     assert "tgenabled::text" in inspect.getsource(retention.guard_is_enabled)
+
+
+def test_toss_drop_takes_the_exclusive_lock_before_the_cutoff_check_and_keeps_it(
+    monkeypatch,
+) -> None:
+    conn = _toss_conn()
+    executed: list[str] = []
+    monkeypatch.setattr(TOSS.op, "get_bind", lambda: conn)
+    monkeypatch.setattr(TOSS.op, "execute", lambda sql: executed.append(str(sql)))
+    monkeypatch.setattr(
+        TOSS.op, "get_context", lambda: type("C", (), {"as_sql": False})()
+    )
+    TOSS.upgrade()
+    sql = conn.statements
+    lock_timeout = next(i for i, s in enumerate(sql) if "SET LOCAL lock_timeout" in s)
+    lock = next(i for i, s in enumerate(sql) if "ACCESS EXCLUSIVE MODE" in s)
+    cutoff = next(i for i, s in enumerate(sql) if "retrieved_at >=" in s)
+    assert lock_timeout < lock < cutoff
+    assert "LOCK TABLE research.kr_candles_1m_toss IN ACCESS EXCLUSIVE" in sql[lock]
+    assert "ONLY" not in sql[lock]  # the chunks are locked too
+    # the drops come after the check, on the same connection/transaction
+    assert executed[-1] == "DROP TABLE research.kr_candles_1m_toss"
+
+
+def test_toss_drop_does_not_drop_when_the_lock_cannot_be_taken(monkeypatch) -> None:
+    class _Lock(FakeConn):
+        def execute(self, statement, params=None):
+            if "ACCESS EXCLUSIVE" in str(statement):
+                raise RuntimeError("lock timeout")
+            return super().execute(statement, params)
+
+    conn = _Lock(_toss_conn().answer)
+    executed: list[str] = []
+    monkeypatch.setattr(TOSS.op, "get_bind", lambda: conn)
+    monkeypatch.setattr(TOSS.op, "execute", lambda sql: executed.append(str(sql)))
+    monkeypatch.setattr(
+        TOSS.op, "get_context", lambda: type("C", (), {"as_sql": False})()
+    )
+    with pytest.raises(RuntimeError, match="lock timeout"):
+        TOSS.upgrade()
+    assert executed == []
+
+
+def test_toss_restore_procedure_is_one_documented_sequence() -> None:
+    for needle in (
+        "BACKUP AND RESTORE",
+        "pg_dump --schema-only --table=research.kr_candles_1m_toss",
+        "REPEATABLE READ",
+        "ts_insert_blocker",
+        "create_hypertable",
+        "chunk_time_interval",
+        "INTERVAL '7 days'",
+        "CAGG_SPECS",
+        "rehearses the restore",
+    ):
+        assert needle in TOSS_SRC, needle
+    # the downgrade warning points at that procedure instead of repeating a variant
+    assert "BACKUP AND RESTORE procedure" in TOSS_SRC.split("def downgrade")[1]
