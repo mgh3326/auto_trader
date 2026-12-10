@@ -54,17 +54,16 @@ _TVSCREENER_FEED_SOURCES_BY_MARKET: dict[str, tuple[str, ...]] = {
     "crypto": ("http_tvscreener_news_crypto",),
 }
 
+# Columns the write paths no longer set (hk 8669): author, article_content,
+# keywords, source_document_ids, is_analyzed, user_id. Rows keep the NULL /
+# server default for them; readers already handle that.
 _ARTICLE_MERGE_FIELDS = (
     "title",
     "source",
-    "author",
-    "article_content",
     "summary",
     "stock_symbol",
     "stock_name",
-    "keywords",
     "provider_article_id",
-    "source_document_ids",
 )
 _ARTICLE_PUBLICATION_FIELDS = (
     "article_published_at",
@@ -77,8 +76,6 @@ _ARTICLE_PUBLICATION_FIELDS = (
 _ARTICLE_REVISION_FIELDS = (
     "title",
     "source",
-    "author",
-    "article_content",
     "summary",
     "stock_symbol",
     "stock_name",
@@ -124,30 +121,24 @@ def _merge_batch_article_values(
 async def create_news_article(
     title: str,
     url: str,
-    content: str | None = None,
     source: str | None = None,
-    author: str | None = None,
     stock_symbol: str | None = None,
     stock_name: str | None = None,
     published_at: datetime | None = None,
     market: str = "kr",
     feed_source: str | None = None,
-    keywords: list[str] | None = None,
     summary: str | None = None,
 ) -> NewsArticle:
     article = NewsArticle(
         url=url,
         title=title,
-        article_content=content,
         summary=summary,
         source=source,
-        author=author,
         stock_symbol=stock_symbol,
         stock_name=stock_name,
         article_published_at=to_kst_naive(published_at) if published_at else None,
         market=market,
         feed_source=feed_source,
-        keywords=keywords,
         scraped_at=now_kst_naive(),
         created_at=now_kst_naive(),
     )
@@ -191,10 +182,8 @@ async def bulk_create_news_articles(
             article = NewsArticle(
                 url=url,
                 title=article_data.title.strip(),
-                article_content=article_data.content,
                 summary=article_data.summary,
                 source=article_data.source,
-                author=article_data.author,
                 stock_symbol=article_data.stock_symbol,
                 stock_name=article_data.stock_name,
                 article_published_at=to_kst_naive(article_data.published_at)
@@ -202,7 +191,6 @@ async def bulk_create_news_articles(
                 else None,
                 market=article_data.market,
                 feed_source=article_data.feed_source,
-                keywords=article_data.keywords,
                 scraped_at=now_kst_naive(),
                 created_at=now_kst_naive(),
             )

@@ -439,16 +439,21 @@ class TestArticleValuesFromIngestorPayload:
         assert values["title"] == "Test Title"
         assert values["market"] == "kr"
         assert values["feed_source"] == "browser_naver_mainnews"
-        assert values["article_content"] == "body text"
+        # hk 8669: the write path no longer stores these columns.
+        for column in (
+            "article_content",
+            "author",
+            "keywords",
+            "source_document_ids",
+            "is_analyzed",
+            "user_id",
+        ):
+            assert column not in values
         assert values["source"] == "연합뉴스"
         assert values["published_at_raw"] == "2026-05-09T10:00:00+00:00"
         assert values["published_offset"] == "+00:00"
         assert values["published_precision"] == "second"
         assert values["provider_article_id"] == "provider-1"
-        assert values["source_document_ids"] == {
-            "rcept_no": ["20260509000001"],
-            "ir_id": ["ir-2", "ir-3"],
-        }
         assert values["first_received_at"].tzinfo is UTC
 
     def test_legacy_publication_time_uses_normalized_utc_and_raw_precision(self):

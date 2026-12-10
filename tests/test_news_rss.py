@@ -261,7 +261,7 @@ class TestCreateNewsArticle:
     """Test create_news_article with new RSS fields."""
 
     @pytest.mark.asyncio
-    async def test_create_with_feed_source_and_keywords(self):
+    async def test_create_with_feed_source_does_not_write_keywords(self):
         from app.services.llm_news_service import create_news_article
 
         mock_db = AsyncMock()
@@ -284,16 +284,16 @@ class TestCreateNewsArticle:
             await create_news_article(
                 title="Test RSS",
                 url="https://example.com/rss1",
-                content=None,
                 source="매일경제",
                 feed_source="mk_stock",
-                keywords=["반도체", "AI"],
             )
 
             assert added_article is not None
             assert added_article.feed_source == "mk_stock"
-            assert added_article.keywords == ["반도체", "AI"]
+            # hk 8669: keywords / body / author are no longer written.
+            assert added_article.keywords is None
             assert added_article.article_content is None
+            assert added_article.author is None
 
     @pytest.mark.asyncio
     async def test_create_without_content(self):
@@ -320,7 +320,6 @@ class TestCreateNewsArticle:
             await create_news_article(
                 title="No Content",
                 url="https://example.com/rss2",
-                content=None,
             )
             assert added_article.article_content is None
 
