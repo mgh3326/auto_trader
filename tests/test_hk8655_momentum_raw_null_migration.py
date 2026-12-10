@@ -8,7 +8,7 @@ from alembic.script import ScriptDirectory
 from scripts.export_market_data_schema import ROOT
 
 pytestmark = pytest.mark.unit
-REVISION = "20261210_hk8655_momentum_raw_null"
+REVISION = "20261210_hk8655_momentum_raw"
 MIGRATION = ROOT / "alembic/versions/20261210_hk8655_momentum_raw_null.py"
 
 
@@ -65,3 +65,9 @@ def test_downgrade_restores_nothing() -> None:
     module = _module()
     assert module.downgrade() is None
     assert "cannot be restored" in (module.downgrade.__doc__ or "")
+
+
+def test_revision_id_fits_the_alembic_version_column() -> None:
+    # alembic_version.version_num is VARCHAR(32); a longer id fails every upgrade.
+    assert len(REVISION) <= 32
+    assert _module().revision == REVISION

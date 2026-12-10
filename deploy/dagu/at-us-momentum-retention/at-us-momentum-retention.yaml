@@ -1,7 +1,7 @@
 # US 급등·급락 관측 보관 정리 (hk 8655). Dagu 복사본이며 저장소가 등록하지 않는다. 등록과 첫 실행은 설계 세션이 한다.
 # 매일 11:10 KST(US 정규·애프터 마감 뒤, 미국 프리장 시작 전)에 US trading_date 가 7일보다 오래된 invest_momentum_event_snapshots 행을
 # (symbol, session, side) 그룹마다 first_captures·us_mover_causes·session_observation 이 읽는 행만 남기고 지운다. KR 행과 최근 7일은 건드리지 않는다.
-# 같은 날을 다시 돌려도 더 지우는 행이 없다. 첫 실행 전에 raw_payload 정리 마이그레이션(20261210_hk8655_momentum_raw_null)이 적용돼 있어야 한다.
+# 같은 날을 다시 돌려도 더 지우는 행이 없다. 첫 실행 전에 raw_payload 정리 마이그레이션(20261210_hk8655_momentum_raw)이 적용돼 있어야 한다.
 description: "Thin US intraday mover snapshots older than 7 days to the rows the readers need"
 schedule: "CRON_TZ=Asia/Seoul 10 11 * * *"
 max_active_runs: 1

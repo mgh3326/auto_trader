@@ -60,7 +60,7 @@ uv run python -m scripts.us_intraday_movers [--dry-run]
 
 ## 6-1. 저장 크기와 오래된 US 행 정리 (hk 8655)
 
-순서(설계 세션): ① 새 이미지 배포(작성자가 `raw_payload` 를 `trade_value_basis` 만 남기고 줄임) → ② `alembic upgrade head`(`20261210_hk8655_momentum_raw_null`, 기존 행 UPDATE, 약 126만 행을 id 20,000개씩 자기 트랜잭션으로, 되돌림 없음) → ③ 미리보기 `python -m scripts.prune_us_momentum_snapshots --database-url-env DATABASE_URL`(거래일별 `total`/`deletable` 확인) → ④ `--commit` → ⑤ 공간 회수(`VACUUM FULL public.invest_momentum_event_snapshots` 는 표를 잠그므로 장외, 또는 pg_repack). ⑥ 정리를 매일 돌리려면 `deploy/dagu/at-us-momentum-retention/` 를 등록한다. 마이그레이션과 정리는 UPDATE/DELETE 만 하고 DDL 이 없다. 이전 코드는 `raw_payload` 를 쓰지 않는 독자뿐이라 롤백해도 안전하다.
+순서(설계 세션): ① 새 이미지 배포(작성자가 `raw_payload` 를 `trade_value_basis` 만 남기고 줄임) → ② `alembic upgrade head`(`20261210_hk8655_momentum_raw`, 기존 행 UPDATE, 약 126만 행을 id 20,000개씩 자기 트랜잭션으로, 되돌림 없음) → ③ 미리보기 `python -m scripts.prune_us_momentum_snapshots --database-url-env DATABASE_URL`(거래일별 `total`/`deletable` 확인) → ④ `--commit` → ⑤ 공간 회수(`VACUUM FULL public.invest_momentum_event_snapshots` 는 표를 잠그므로 장외, 또는 pg_repack). ⑥ 정리를 매일 돌리려면 `deploy/dagu/at-us-momentum-retention/` 를 등록한다. 마이그레이션과 정리는 UPDATE/DELETE 만 하고 DDL 이 없다. 이전 코드는 `raw_payload` 를 쓰지 않는 독자뿐이라 롤백해도 안전하다.
 
 ## 7. 범위 밖
 
