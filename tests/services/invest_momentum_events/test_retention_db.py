@@ -210,7 +210,7 @@ async def test_the_cleanup_migration_slims_existing_rows_in_place(db_session) ->
     from scripts.export_market_data_schema import ROOT
 
     spec = importlib.util.spec_from_file_location(
-        "hk8655", ROOT / "alembic/versions/20261210_hk8655_momentum_raw_null.py"
+        "hk8655", ROOT / "alembic/versions/20261210_hk8655_momentum_raw.py"
     )
     assert spec and spec.loader
     migration = importlib.util.module_from_spec(spec)
