@@ -176,6 +176,8 @@ docker rm at-api at-mcp
 
 순서: 호스트 잠금 → 게이트 → `at-api` → `at-mcp` → 싱글턴(`at-upbit-ws`) → 세 컴포넌트 digest 재확인 → `deployed-digest` 갱신(모두 확인된 뒤 한 번, 모든 파일 작업을 확인). 다른 배포·롤백이 돌고 있으면 exit 75 로 끝난다(잠금은 `/root/at-run/shiftgate-deploy.lock`, 죽은 소유자의 잠금은 자동으로 치운다). 대기 시간은 `at-api` 드레인 최대 120초, `at-mcp` 드레인 최대 300초(서비스 잠금을 잡고 CLI 를 막는다)다.
 
+**PID 1 (hk 8660).** Shiftgate의 API·MCP 색상 컨테이너와 Upbit WS, trend 러너·감시자는 생성 시 `--init`을 받아 Docker init이 종료된 고아 프로세스를 회수한다. API 헬스체크는 curl을 셸 없이 직접 실행한다. 이미 생성된 컨테이너에는 재시작으로 이 플래그가 적용되지 않으므로 새 배포 명세를 설치한 뒤 한 번 교체해야 한다. 실행 중인 API·MCP·WS와 trend 쌍은 새 digest로 배포할 때 교체된다. 같은 digest로 유지하는 컨테이너나 별도 systemd 후보 점수 follower는 각 서비스의 운영 절차에 따라 한 번 재생성한다. Dagu 일회성 컨테이너는 갱신한 DAG로 다음번 실행할 때 적용된다.
+
 단계가 실패하면 거기서 멈추고 `shiftgate status` 와 컨테이너 표를 출력하며 `deployed-digest` 는 그대로다. **같은 명령을 다시 실행하면 이어진다**: 이미 그 digest 인 서비스·싱글턴은 건너뛰므로 보관된 이전 색 컨테이너와 `deployed-digest.previous` 가 보존되고(shiftgate 는 같은 digest 라도 비활성 색을 지우고 다시 만들기 때문에 건너뛰지 않으면 롤백 대상을 잃는다), 모두 확인된 뒤에만 마커가 갱신된다. 이미 전부 그 digest 이고 마커도 같으면 아무것도 하지 않는다. exit 3 이면 `shiftgate recover <service>` 를 먼저 한다(§5). `--allow-unverified REASON` 은 CI 증거만 면제하는 기록되는 우회이며 이미지 digest 고정은 그대로다:
 
 `AT_DESKTOP_SSH_HOST`를 설정하면 전진 배포가 Pi의 `deployed-digest`를 옮긴 직후 같은 digest를 SSH로 데스크톱에 전달한다. 완료된 `--rollback`도 Pi 마커를 옮긴 다음 동기화한다. SSH 단계는 최대 300초이며, 데스크톱은 먼저 digest 이미지를 pull하고 `~/at-run/deployed-digest`를 임시 파일에서 원자적으로 교체한다. 동기화 실패는 `desktop: <reason>`과 `/root/at-run/desktop-sync-status.json`(또는 `AT_RUN_DIR` 아래)의 digest, `ok`/`failed`, UTC 시각에 남지만 Pi 배포 성공이나 롤백을 실패로 바꾸지 않는다. 호스트 변수가 없으면 SSH를 호출하지 않으며, 실패한 경우 기존 데스크톱 타이머가 계속 대체 수단이다.
@@ -218,6 +220,12 @@ gh workflow run promote-deploy.yml --ref main -f promote_sha="<40자 SHA>" -f ap
 ```
 
 승인은 **범위 보류만** 면제한다. CI·main 조상·이미지 확인은 다시 한다. `approval_ref` 가 있는 실행은 GitHub Environment `at-deploy-approval` 에 묶인 `promote-approved` 잡에서만 돈다 — 그 Environment 에 **required reviewers(사람)를 설정해야** 승인이 GitHub 에서 강제된다(1회성 설정, 설계 세션/운영자가 저장소 설정에서 만든다. 만들지 않으면 보호 없는 Environment 가 자동 생성되므로 승인 승격을 쓰기 전에 반드시 확인한다). 스크립트는 이 잡 밖의 `approval_ref` 를 거부한다. `promote-approved` 는 자동 promote 와 **다른 concurrency 그룹**(후보 SHA 별)이라 다음 main push 의 promote 가 대기 중인 승인 실행을 취소하지 못한다. 리뷰어 대기 중인 실행은 승인하거나 거절해 끝낸다. 두 잡이 동시에 돌 수 있으므로 스크립트는 태그를 옮기기 직전에 `deploy` 태그를 다시 읽어 검토 때와 달라졌으면 옮기지 않고 실패한다(태그를 되감지 않는다 — 다시 실행하면 된다). `approval_ref` 문자열 자체는 요약에 기록될 뿐 Actions 가 hk 에서 검증하지는 못한다. 이미 배포 중 커밋의 조상인 SHA 를 승인 승격하면 실패로 끝난다(승인이 적용되지 않았다는 뜻). hk 쪽 자동 재승격(답이 A 면 dispatch)은 후속 작업이다. 마이그레이션은 이 경로가 적용하지 않는다 — `deploy.sh` 에 마이그레이션 단계가 없다. 새 스키마를 기대하는 이미지가 설치되기 전에 운영자가 pi 의 기존 절차(백업·`alembic upgrade`)로 **먼저** 적용한 뒤 승인 승격을 한다.
+
+백업 후, `IMAGE`를 배포 후보의 `image@sha256:…` 참조로 설정하고 다음과 같이 일회성 마이그레이션 컨테이너를 실행한다.
+
+```bash
+docker run --rm --init --network host --workdir /app --env-file /srv/at/secrets/.env.api "${IMAGE:?candidate image digest required}" /app/.venv/bin/alembic upgrade head
+```
 
 **첫 승격(부트스트랩)** — `deploy` 태그가 아직 없으므로 승격은 보류된다. 지금 pi 에 배포된 SHA(`deployed-digest` 의 이미지 SHA)를 위 명령으로 승인 승격하면 태그가 그 digest 를 가리키고 follow.sh 는 아무것도 하지 않는다(같은 digest).
 

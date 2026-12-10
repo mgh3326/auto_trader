@@ -68,7 +68,7 @@ select_client() {
   [[ "$client_pref" != host ]] || die "PG_BACKUP_CLIENT=host but pg_dump/pg_dumpall are unavailable"
   command -v docker >/dev/null 2>&1 || die "pg_dump/pg_dumpall unavailable and docker fallback is unavailable"
   client_mode="docker-${PG_BACKUP_IMAGE}"
-  client_prefix=(docker run --rm --network host)
+  client_prefix=(docker run --rm --init --network host)
   local env_name
   for env_name in PGHOST PGPORT PGUSER PGPASSWORD PGPASSFILE PGSSLMODE PGCONNECT_TIMEOUT; do
     if [[ -n "${!env_name:-}" ]]; then

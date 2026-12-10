@@ -26,13 +26,13 @@ worker_selector:
 dotenv: /root/at-secrets/.env.dagu-at-batch
 steps:
   - name: sync-kr
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.sync_toss_symbol_master --market kr --all --commit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.sync_toss_symbol_master --market kr --all --commit
     timeout_sec: 700
     retry_policy:
       limit: 1
       interval_sec: 60
   - name: sync-us
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.sync_toss_symbol_master --market us --all --commit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.sync_toss_symbol_master --market us --all --commit
     timeout_sec: 700
     retry_policy:
       limit: 1

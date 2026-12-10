@@ -34,7 +34,7 @@ ACCOUNT_VALUE_STEM = "at-account-value-snapshot"
 ACCOUNT_VALUE_PING = "AT_BATCH_PING_URL_ACCOUNT_VALUE_SNAPSHOT"
 
 DOCKER = (
-    "docker run --rm --network host --workdir /app "
+    "docker run --rm --init --network host --workdir /app "
     "--env-file /root/at-secrets/.env.api "
     '"$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m '
 )
@@ -418,7 +418,7 @@ def test_commands_are_the_allowlisted_container_form_and_nothing_else(stem):
     for step in steps:
         command = step["command"]
         assert re.fullmatch(
-            r"docker run --rm --network host --workdir /app --env-file /root/at-secrets/\.env\.api \"\$\(cat /root/at-run/deployed-digest\)\" /app/\.venv/bin/python -m scripts\.[a-z0-9_]+( .*)?",
+            r"docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/\.env\.api \"\$\(cat /root/at-run/deployed-digest\)\" /app/\.venv/bin/python -m scripts\.[a-z0-9_]+( .*)?",
             command,
         )
         module = re.search(r"-m (scripts\.[a-z0-9_]+)", command).group(1)

@@ -27,7 +27,7 @@ worker_selector:
 dotenv: /root/at-secrets/.env.dagu-at-batch
 steps:
   - name: kr-disclosures
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.ingest_market_events --source dart --category disclosure --market kr --from-date $(TZ=Asia/Seoul date +%F) --to-date $(TZ=Asia/Seoul date +%F)
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.ingest_market_events --source dart --category disclosure --market kr --from-date $(TZ=Asia/Seoul date +%F) --to-date $(TZ=Asia/Seoul date +%F)
     timeout_sec: 900
     retry_policy:
       limit: 1

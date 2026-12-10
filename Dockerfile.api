@@ -120,7 +120,7 @@ ENV PATH="/app/.venv/bin:$PATH"
 
 # 헬스체크 (curl 사용으로 Python subprocess 오버헤드 제거)
 HEALTHCHECK --interval=30s --timeout=3s --retries=5 \
-    CMD curl -f http://localhost:8000/healthz || exit 1
+    CMD ["curl", "-f", "http://localhost:8000/healthz"]
 
 EXPOSE 8000
 

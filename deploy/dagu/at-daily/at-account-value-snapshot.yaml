@@ -38,19 +38,19 @@ worker_selector:
 dotenv: /root/at-secrets/.env.dagu-at-batch
 steps:
   - name: kis
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account kis --commit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account kis --commit
     timeout_sec: 600
     retry_policy:
       limit: 1
       interval_sec: 60
   - name: toss
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account toss --commit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account toss --commit
     timeout_sec: 600
     retry_policy:
       limit: 1
       interval_sec: 60
   - name: upbit
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account upbit --commit
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.account_value_snapshot --account upbit --commit
     timeout_sec: 600
     retry_policy:
       limit: 1

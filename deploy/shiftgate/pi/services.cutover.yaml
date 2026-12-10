@@ -37,6 +37,7 @@ services:
     network: host
     # 두 번째 파일이 이긴다 (at-swap 과 같은 순서).
     env_files: [/srv/at/secrets/.env.api, /srv/at/secrets/.env.scheduler]
+    run_args: ["--init"]
     args: ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "{port}"]
     health: {http: /healthz, timeout: 180s, interval: 2s}
     check: {inter: 5s, fall: 2, rise: 1}
@@ -58,7 +59,7 @@ services:
       AUTO_TRADER_COLOR: "{color}"
       MCP_HEARTBEAT_PATH: /var/run/auto-trader/mcp-heartbeat/mcp-{color}.json
     # -v/-e 중 -e 는 env 블록으로 옮겼다. 볼륨 둘은 run_args (-v 는 금지 플래그가 아니다).
-    run_args: ["-v", "/root/at-run/mcp-heartbeat:/var/run/auto-trader/mcp-heartbeat", "-v", "/etc/machine-id:/etc/machine-id:ro"]
+    run_args: ["--init", "-v", "/root/at-run/mcp-heartbeat:/var/run/auto-trader/mcp-heartbeat", "-v", "/etc/machine-id:/etc/machine-id:ro"]
     args: ["python", "-m", "app.mcp_server.main"]
     # 인증 없는 GET /health (app/mcp_server/lifecycle.py): DB·Redis 를 건드리지 않는 이벤트 루프 생존 확인.
     # /mcp 는 토큰이 필요하므로 헬스 경로로 쓸 수 없다. POST 가 필요한 MCP 스트림은 HAProxy 가 점검하지 않는다.

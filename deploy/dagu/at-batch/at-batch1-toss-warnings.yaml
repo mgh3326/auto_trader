@@ -26,7 +26,7 @@ worker_selector:
 dotenv: /root/at-secrets/.env.dagu-at-batch
 steps:
   - name: sync
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.sync_toss_warnings
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.sync_toss_warnings
     timeout_sec: 3600
     retry_policy:
       limit: 1

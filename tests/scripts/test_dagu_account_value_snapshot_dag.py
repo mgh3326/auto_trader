@@ -27,7 +27,7 @@ RUNBOOK = ROOT / "docs/runbooks/account-value-snapshot-daily.md"
 DECISION = "decision/2026-11-11/factortrail-p1"
 
 DOCKER = (
-    "docker run --rm --network host --workdir /app "
+    "docker run --rm --init --network host --workdir /app "
     "--env-file /root/at-secrets/.env.api "
     '"$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m '
 )
@@ -108,7 +108,7 @@ def test_exactly_three_account_steps_with_the_allowlisted_command():
     for step in steps:
         command = step["command"]
         assert re.fullmatch(
-            r"docker run --rm --network host --workdir /app --env-file /root/at-secrets/\.env\.api \"\$\(cat /root/at-run/deployed-digest\)\" /app/\.venv/bin/python -m scripts\.[a-z0-9_]+ --account (kis|toss|upbit) --commit",
+            r"docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/\.env\.api \"\$\(cat /root/at-run/deployed-digest\)\" /app/\.venv/bin/python -m scripts\.[a-z0-9_]+ --account (kis|toss|upbit) --commit",
             command,
         ), command
         for forbidden in (

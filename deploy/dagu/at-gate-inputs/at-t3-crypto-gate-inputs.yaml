@@ -26,7 +26,7 @@ worker_selector:
 dotenv: /root/at-secrets/.env.dagu-at-batch
 steps:
   - name: build
-    command: docker run --rm --network host --workdir /app --env-file /root/at-secrets/.env.api -e 'CRYPTO_INSIGHT_PROVIDERS_JSON=["alternative_me","coingecko","binance","defillama","tradingview","upbit_binance","binance_settlement"]' "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.build_crypto_insight_snapshots
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api -e 'CRYPTO_INSIGHT_PROVIDERS_JSON=["alternative_me","coingecko","binance","defillama","tradingview","upbit_binance","binance_settlement"]' "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.build_crypto_insight_snapshots
     timeout_sec: 3600
     retry_policy:
       limit: 1

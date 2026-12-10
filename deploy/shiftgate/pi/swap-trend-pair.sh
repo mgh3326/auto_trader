@@ -78,7 +78,7 @@ done
 # 자동 재시작 정책은 없다(운영자 결정 decision/2026-11-29/at-deploy-grant-and-7185 항목 1): 호스트가 재부팅되면
 # 쌍은 다음 배포나 수동 시작 전까지 내려가 있다.
 runner_run() {
-  docker run -d --name "$RUNNER" --network host \
+  docker run -d --init --name "$RUNNER" --network host \
     --user appuser --workdir /app \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
     "${TREND_RUNNER_ENV[@]}" \
@@ -86,7 +86,7 @@ runner_run() {
 }
 
 watcher_run() {
-  docker run -d --name "$WATCHER" --network host \
+  docker run -d --init --name "$WATCHER" --network host \
     --user appuser --workdir /app \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
     -e BINANCE_TREND_ALERT_ENABLED=true \
@@ -96,7 +96,7 @@ watcher_run() {
 # 계정 truth gate(읽기 전용, 운영자 항목 2): 새 이미지에서 일회용 컨테이너로 같은 env 파일과 러너 플래그를 쓴다.
 # 종료 코드 0 만 PASS 다. 그 밖(2 = FAIL, 시작 실패, 크래시)은 모두 실패로 보고 새 러너를 띄우지 않는다.
 truth_gate_run() {
-  docker run --rm --name "$TRUTH_GATE" --network host \
+  docker run --rm --init --name "$TRUTH_GATE" --network host \
     --user appuser --workdir /app \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
     "${TREND_RUNNER_ENV[@]}" \

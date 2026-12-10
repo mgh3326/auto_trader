@@ -99,7 +99,7 @@ start_new() {
   local name="$1"
   local -a cmd
   read -r -a cmd <<<"$(run_command "$name")"
-  docker run -d --name "$name" --restart unless-stopped --network host \
+  docker run -d --init --name "$name" --restart unless-stopped --network host \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
     "$IMAGE" "${cmd[@]}" >/dev/null
 }
