@@ -7,7 +7,7 @@
 1. **뉴스 본문은 어디에도 필요 없다.** `news_articles.article_content`는 51,791행 전부 NULL이고 `author`·`source_document_ids`·`user_id`·`is_analyzed`도 전부 비어 있다 [S10]. `article_content`를 읽는 곳은 보드 피드의 tvscreener 행 발췌(`auto_trader@57e0589da app/services/invest_view_model/feed_news_service.py:111`) 하나뿐이고 그 값도 전부 NULL이다(§1.5).
 2. **저장 용량의 대부분은 읽는 곳이 없는 것이다.** `news_articles` 156 MB(힙 68 + 인덱스 88) [S2] 중 인덱스 `ix_news_articles_keywords`(43 MB, 조회 0회)와 `ix_news_articles_url`(14 MB, `uq_news_article_url`과 같은 열, 조회 0회)이 57 MB다 [S7]. 행 기준으로는 수집이 이미 끝난 피드(`http_naver_stock_aggregate`·`research_on_demand_*`·`rss_*`)가 36,014행(69.5%)이고 행 바이트의 79%다 [S3][S4].
 3. **현재 살아 있는 뉴스 소비는 "판정 없는 연결"뿐이다.** `symbol_news_relevance`는 15,109행이 `pending`이고 마지막 판정은 2026-09-01이다 [S11]. 점수의 `news_direction` 요인은 `news_analysis_results`(0행, 쓰는 코드 없음)와 inner join이라 구조적으로 값이 나오지 않는다(§1.5 R2). 일일 계획·점수·회고가 쓰는 것은 기사의 제목이 아니라 **발행·최초 수신 시각과 연결 상태**다(R1·R4·R5·R6).
-4. **기준 서비스(Toss·TradingView)는 둘 다 "종목에 묶인 짧고 최근인 헤드라인 목록"이다.** Toss AI 신호는 신호 하나에 뉴스 평균 7.8건(중앙 6, 최대 27)을 근거로 붙이고 90%가 신호 10시간 이내 기사다 [S15]. TradingView 종목 뉴스 페이지는 헤드라인과 출처만 16건 보인다 [R-TV]. 둘 다 본문·감성 점수를 AT처럼 저장·표시하지 않는다. Quantus와 Toss 상세 화면의 뉴스 칸은 **unknown (aside pending)** 이다.
+4. **기준 서비스 셋은 "종목에 묶인, 몇 주 깊이의, 라벨 없는 헤드라인 목록"이다.** Quantus는 언론 뉴스가 아예 없고 DART 공시 20건(약 9일)과 공시 AI 요약뿐이다. Toss 종목 뉴스는 무한 스크롤로 약 9일, TradingView 종목 뉴스는 30건 노출에 약 24일 깊이다. 세 곳 뉴스 목록 모두 감성·중요도가 없고 유사 기사를 합치지 않으며 폴링 없이 열 때 읽는다 `[A-8665]`. 방향은 Toss AI 신호(별도 상품, 신호당 근거 뉴스 평균 7.8건)에만 있다 [S15]. 그래서 AT의 방향 0건은 뉴스 목록 기준의 격차가 아니고, 30일 보존은 세 서비스의 목록 깊이(9~24일)를 덮는다.
 5. **제안(§3·§4):** 기사는 "시각이 증명된 헤드라인 포인터"(제목·url·출처·발행/수신 시각·연결)만 남기고, 종목 범위는 보유·워치·점수 후보·최초 포착으로 한정하며, 보존은 30일(KR 시장 전체 `mainnews`만 90일, 판정이 있는 연결은 보호)로 한다. 세 단계(인덱스 2개 제거 → 수집 종료 피드 삭제 → 보존 정책)를 모두 하고 힙을 다시 쓰면 `news_articles`는 156 MB에서 오늘 데이터 기준 약 10–15 MB로 줄 것으로 추정한다(§3.4, 방법·가정 명시).
 
 ## 근거 표기
@@ -16,7 +16,7 @@
 - DB: pi 운영 DB 읽기 전용 SELECT. 실행 시각은 2026-12-10 19:16–19:36 UTC(= 12-11 04:16–04:36 KST). SQL 원문과 ID는 부록 A. `[S#]`가 그 ID다.
 - 참조 repo: `finance-ref-analysis@619a3dd` (`~/work/finance-ref-analysis-ro`). `[R-…]` 태그는 부록 B.
 - 읽음 횟수: `pg_stat_statements`는 `stats_reset = 2026-12-10 08:03:17 UTC`부터라 약 11.5시간 분량이다 [S16]. `pg_stat_user_tables`/`pg_stat_user_indexes`의 누적치(seq_scan·idx_scan)는 `pg_stat_database.stats_reset`이 NULL이라 **누적 구간이 unknown**이다 [S8].
-- 측정 못 한 칸은 `unknown`이라 쓴다. m1 aside 측정은 끝나지 않았다(hk 8665 댓글 49248). 그 칸은 `unknown (aside pending)`이다.
+- m1 aside 측정(2026-12-11 04:00–04:40 KST)은 hk 8665 댓글 49256에 올라왔고 §2에 반영했다 `[A-8665]`. 이 문서의 초판(PR #3054)은 그 측정 전이라 해당 칸이 `unknown (aside pending)`이었다. 측정하지 못한 칸은 `unknown`이라 쓴다.
 
 ---
 
@@ -126,34 +126,46 @@ Toss AI [S15]:
 
 ## 2. 벤치마크: 기준 서비스가 보여주는 뉴스
 
-AT 밖의 서비스이므로 화면 구조만 비교한다. 값은 참조 repo 캡처(2026-11-20)와 AT가 Toss에서 받아 저장한 신호로 채웠다. 채우지 못한 칸은 `unknown (aside pending)`이다.
+화면 값은 m1 aside 측정(2026-12-11 04:00–04:40 KST, 읽기 전용, 기준 종목 A005930 삼성전자, hk 8665 댓글 49256)이다 `[A-8665]`. 한 시점·한 종목의 관측이라 일반화하지 않는다. Toss AI 신호 근거 뉴스는 AT가 저장한 값이다 [S15]. 참조 repo의 2026-11-20 캡처는 보조로만 쓴다.
 
-| 항목 | Quantus | Toss (증권) | TradingView |
-|---|---|---|---|
-| 종목별 뉴스 | unknown (aside pending). 참조 repo에 Quantus 뉴스 자료 없음 `[R-NONE]` | 종목 상세에 "뉴스·공시" 탭이 있음 `[R-TOSS-TAB]`. 탭 안 목록 건수·창은 로그인 전 캡처라 unknown (aside pending) | `/symbols/KRX-005930/news/`에 헤드라인 **16건**(Hankyung 13 + Reuters 3) + "계속 읽기" `[R-TV]` |
-| 시장 전체 뉴스 | unknown (aside pending) | 홈에 "뉴스" 탭 `[R-TOSS-HOME]` | 홈·시장 화면 있음, 건수 unknown |
-| 출처 | unknown (aside pending) | 기사 출처: Tipranks, Benzinga, Reuters, 뉴스핌, MT Newswires, 뉴스1, 연합뉴스, 이투데이 등(AI 신호 근거 뉴스 6,893건 기준 상위) [S15] | Hankyung·Reuters(캡처한 한 페이지) `[R-TV]` |
-| 종목과 묶임 | unknown (aside pending) | 신호 하나 = 종목 하나. 신호마다 근거 뉴스 목록 [S15] | 종목 페이지 단위 |
-| 한 목록의 건수 | unknown (aside pending) | 신호당 평균 7.8, 중앙 6, 최대 27 (879 신호) [S15] | 16 `[R-TV]` |
-| 시간 창 | unknown (aside pending) | 뉴스 발행 → 신호 관측 간격 P10 0.7시간 · 중앙 4.1시간 · P90 9.9시간 [S15] | 텍스트 추출에 시각이 없어 unknown |
-| 방향·중요도 | unknown (aside pending) | **있음**: 신호 방향 +1/−1(916행 모두), 카테고리·투자유형 [S15]. 종목 상세의 AI 요약("왜 떨어졌을까?") `[R-FM]` | **없음**: 헤드라인만, 감성 없음 `[R-COV]` |
-| 신선도 | unknown (aside pending) | AT가 15분마다(`7,22,37,52분`) 캡처한 신호: 기준일 9개(2026-11-30~12-10), 916건 [S15] | 20분 지연 시세 화면, 뉴스 시각 unknown `[R-TV]` |
-| 본문 | unknown (aside pending) | 신호에는 `reasoning_description`(짧음) + 뉴스 제목·출처·시각. 본문 없음 [S15] | 본문 없음(헤드라인) `[R-TV]` |
+### 2.1 화면에서 측정한 뉴스
 
-주의:
-- Toss 열은 **AT 캡처가 받은 API 값**이다. 화면에 보이는 목록과 같다고 증명하지 못했다.
-- TradingView 열은 한 시점의 한 종목(삼성전자)이다. 건수·시각의 일반화는 하지 않는다.
-- Naver 증권(참조용): 뉴스·공시 탭이 있고 카테고리별 실시간이며 감성 점수는 없다 `[R-COV]`.
+| 항목 | Quantus (`quantus.kr`) | Toss 종목 뉴스 (`/stocks/A005930/news`) | Toss 피드 뉴스 (`/feed/news`) | TradingView 종목 뉴스 | TradingView `/news/` |
+|---|---|---|---|---|---|
+| 위치 | **언론 뉴스 피드 없음.** 종목 `공시` 탭과 시장 "오늘의 공시" 스캐너만. `/news` 계열 URL은 404 | 종목 페이지 "뉴스·공시" → 뉴스/공시 | 홈 `피드` → 뉴스 탭(보유주식·관심주식·주요·최신·급상승) | 종목 페이지 "뉴스" 탭 | 마켓 홈 뉴스(마켓/기업 활동/상위 제공업체) |
+| 초기 개수·페이징 | 종목 공시 20건 고정(페이징 없음). 스캐너 300건 1일치 단일 렌더 | 첫 화면 9행, API 1페이지 20건. **무한 스크롤**(스크롤마다 20건). 정렬 최신순/관련도순 | 10건/페이지, 숫자 페이저. 주요 50건·최신 20·급상승 20 | 30건 노출 + "뉴스 플로우 더보기"(전체를 한 번에 받아 가상 스크롤) | 14/15/9건 + "계속 읽기" → **정확히 30행**, 페이징 없음 |
+| 시간 범위 | 종목 2026-12-01~12-09(약 9일, "전체 이력 아님"). 스캐너 12-10 하루 | 최신 21분 전 → 약 9일(12월 2일)까지 계속 로드, 끝 표시 없음. 관련도순은 약 800건(12/04까지) | 주요 50분~12시간, 최신 18분~3시간, 급상승 2~20시간 | 행마다 상대시간. 플로우 바닥 11/16까지 약 24일 | **타임스탬프 없음**(기사 나이 판별 불가) |
+| 출처 | DART 전자공시 원문 링크(언론사 없음) | 머니투데이·파이낸셜뉴스·이데일리·뉴스1·뉴스핌·조선비즈·연합뉴스 등 11곳(언론사명 + 상대시간) | 위 계열 + 아시아경제·연합인포맥스·벤징가 등 | Reuters·Hankyung·TradingView·CoinNess(상세에 Refinitiv) | TradingView(자체 목표가 기사 다수)·Reuters·CoinNess |
+| 종목 연결 | 페이지가 종목 스코프(API `stock_code`). 스캐너는 종목명 컬럼 | 페이지가 종목 스코프 + API `stockCodes`(최대 20여 개)·`stockInfo`로 태그 | 기사마다 종목 태그 1~2개 + 실시간 등락률. **주요뉴스 탭은 태그 없음** | 행마다 관련 종목 아이콘, 패널에 티커+등락률 | 목록에는 없음(상세에서 티커) |
+| 라벨(감성·중요도·AI) | 감성·중요도 없음. **공시 AI 요약**(무료 하루 5건·계정 15건, "일부 내용이 빠질 수 있다" 캡션), 카테고리 칩(지분·계약·기타) | 목록에 감성·중요도·AI 요약 없음(`newsType` NORMAL/BREAKING_STOCK, 메타 라벨 빈 배열). AI 요약은 홈 순위표 컬럼에만 | 없음 | 없음(간혹 토픽 태그 "인수합병") | 없음 |
+| 갱신 | SSR, 폴링 없음(시세 20초만). 목록 API는 `cache-control: public` | **폴링 없음**(45초 유휴 동안 호출 3건 그대로). 20건 = 105 KB decoded / 29 KB transfer | 탭 전환 시 1회, 폴링 없음 | SSR, XHR 없음 | SSR, 폴링 없음 |
+| 중복 병합 | 없음(rcept_no 단위) | 목록에서 병합 안 함. API `relatedNews`(17~20건)로 유사기사 묶음을 따로 제공하나 목록에 미적용 | 관측 안 됨 | 안 함(같은 시황을 Reuters·Hankyung 각각) | 안 함(보일러플레이트 15건 연속) |
 
-### 2.1 "의미 있는 뉴스"의 기준(위에서 뽑은 것)
+### 2.2 Toss AI 신호가 붙이는 근거 뉴스 (AT 저장분)
+
+화면의 뉴스 탭과 다른 상품이다(신호 하나에 방향 +1/−1을 붙이고 근거 뉴스를 단다). 값은 AT가 15분마다(`7,22,37,52분`) 캡처해 저장한 것이다 [S15].
+
+| 항목 | 값 |
+|---|---|
+| 건수 | 신호당 평균 7.8, 중앙 6, 최대 27 (879 신호) |
+| 시간 | 뉴스 발행 → 신호 관측 간격 P10 0.7시간 · 중앙 4.1시간 · P90 9.9시간 |
+| 방향·중요도 | **있음**: 신호 방향 +1/−1(916행 모두), 카테고리·투자유형. 뉴스 자체에는 라벨 없음 |
+| 출처 | Tipranks, Benzinga, Reuters, 뉴스핌, MT Newswires, 뉴스1, 연합뉴스, 이투데이 등(6,893건 기준 상위) |
+| 본문 | 없음(제목·출처·시각) + 신호의 짧은 `reasoning_description` |
+
+보조(참조 repo 2026-11-20 캡처): TradingView 종목 뉴스 텍스트 추출은 헤드라인 16건(Hankyung 13·Reuters 3)이었고 aside는 30건 노출이었다. 두 값이 다른 이유(캡처 범위 또는 시점)는 unknown이다. 이 문서는 aside 값을 쓴다 `[R-TV]`. Naver 증권은 뉴스·공시 탭이 카테고리별 실시간이고 감성 점수가 없다 `[R-COV]`.
+
+### 2.3 "의미 있는 뉴스"의 기준(위에서 뽑은 것)
 
 | ID | 기준 | 벤치마크 근거 | AT 현재 |
 |---|---|---|---|
-| M1 | **종목에 묶여 있다** — 보유·워치·점수 후보·최초 포착 종목의 기사만 | Toss·TV 모두 종목 단위 목록 | `naver_item_news`는 충족(30일간 62종목 [S18]). `finnhub_company_news`는 `get_news` 호출 종목만. `mainnews`는 시장 전체(종목 연결 57%) [S13] |
-| M2 | **최근이다** — 목록 하나가 작고 최신이다 | Toss 신호당 6건·90%가 10시간 이내, TV 16건 | AT 소비자의 최장 창은 7일(R1)·며칠(R5)·24시간(R8). 보존은 무제한 |
-| M3 | **방향이나 중요도가 붙어야 신호다** | Toss만 방향을 붙인다 | **0건**(판정기 2026-09-01 중단, R2) → 저장된 기사는 신호가 아니라 "증거 후보" |
-| M4 | **시각이 증명된다** — 발행 시각과 최초 수신 시각 | (두 서비스 모두 unknown) | R1·R4–R6이 소비하는 유일한 기사 속성. `first_received_at`이 있는 행: `mainnews` 1,675/1,675, `naver_item_news` 4,713/9,692, `finnhub_company_news` 221/3,527, `finnhub_general_news` 250/883 [S6b]. 없는 행은 R1·R2·R4의 `first_received_at < 컷오프` 조건에서 빠진다 |
-| M5 | **본문이 없다** — 헤드라인·출처·url | Toss·TV 모두 본문 없음 | 본문 NULL 100% [S10] |
+| M1 | **종목에 묶여 있다** — 보유·워치·점수 후보·최초 포착 종목의 기사만 | 세 서비스의 종목 화면은 모두 종목 스코프. 시장 전체 목록은 Toss 피드(태그 있음, 주요뉴스는 없음)와 TV `/news/`(종목 연결 없음)뿐 | `naver_item_news`는 충족(30일간 62종목 [S18]). `finnhub_company_news`는 `get_news` 호출 종목만. `mainnews`는 시장 전체(종목 연결 57%) [S13] |
+| M2 | **창이 몇 주 안이다** — 종목 목록의 깊이가 일(日) 단위다 | Quantus 약 9일(공시 20건), Toss 약 9일+(무한 스크롤, 관련도순 800건), TV 약 24일(30건 노출) | AT 소비자의 최장 창은 7일(R1)·며칠(R5)·24시간(R8). 보존은 무제한. **30일 보존은 세 서비스의 종목 목록 깊이(9~24일)를 덮는다** |
+| M3 | **뉴스 목록에는 방향·중요도가 없다** — 방향은 별도 신호 상품에만 | 세 서비스 뉴스 목록 모두 감성·중요도 없음. 방향은 Toss AI 신호(+1/−1)에만, Quantus는 공시 AI 요약 | **0건**(판정기 2026-09-01 중단, R2). 뉴스 목록 기준으로는 격차가 아니다. 방향 입력은 `toss_ai_signals`(R14)가 이미 맡는다 |
+| M4 | **시각이 보인다** — 상대시간 또는 일자 | Toss·TV 종목 목록은 상대시간(오래되면 절대). Quantus는 공시 일자. TV `/news/`는 시각 없음 | R1·R4–R6이 소비하는 유일한 기사 속성. `first_received_at`이 있는 행: `mainnews` 1,675/1,675, `naver_item_news` 4,713/9,692, `finnhub_company_news` 221/3,527, `finnhub_general_news` 250/883 [S6b]. 없는 행은 R1·R2·R4의 `first_received_at < 컷오프` 조건에서 빠진다 |
+| M5 | **본문이 없다** — 헤드라인·출처·url | Toss·TV 목록은 헤드라인과 출처. Quantus는 원문 링크 + 자동 요약(횟수 제한) | 본문 NULL 100% [S10] |
+| M6 | **유사 기사를 저장 단계에서 합치지 않는다** — 중복 제거는 url 단위 | 세 곳 모두 목록에서 병합 안 함(Toss만 API에 `relatedNews` 묶음 제공) | url 단위 dedupe(`uq_news_article_url`). 이벤트 키 병합(`news_event_key`)은 읽는 쪽 계산 |
+| M7 | **요청 시 읽는다** — 폴링 없음 | 다섯 화면 모두 폴링 없이 화면을 열 때 로드 | `get_news`는 요청 시 제공자를 읽는다(R7). 5분마다 도는 상시 수집(`at-kr-news-timing`)의 정당화는 **발행·최초 수신 시각 증거(M4)** 뿐이다 |
 
 ---
 
@@ -227,7 +239,7 @@ Toss AI: 두 표 합계 5.4 MB가 10일 동안 쌓였다(2026-12-01~12-10) [S1][
 | T5 | Toss AI 페이로드 미저장 | `app/services/toss_ai_signals/parsing.py:242-243`의 `issue_payload`·`related_payload`를 새 행에 NULL로 저장(열은 유지, 마이그레이션 없음). 기존 행은 건드리지 않는다(삽입 전용 표) | 연 약 −67 MB(1.84 MB ÷ 10일 × 365, 추정) | C / T2 |
 | T6 | 새 행 열 정리 | 새 기사에 `article_content`·`author`·`keywords`·`source_document_ids`·`user_id`·`is_analyzed`를 쓰지 않는 쓰기 경로 정리(`app/services/symbol_news_store.py`, `kr_news_collector`). 열 삭제 마이그레이션은 포함하지 않음 | 용량 변화 없음(NULL). 읽는 쪽 혼란 제거 | C / T2 |
 | T7 | `toss_ai_signal_news` 정규화 | `news_id` 1행 + 신호 연결을 id만으로. `get_toss_ai_signals` 응답 모양은 유지 | 현재 약 −1.8 MB, 연 약 −68 MB(0.26 MB/일 × 중복률 71.7%, 추정) | B / T2 (표 추가형 마이그레이션 + 읽기 변경) |
-| T8 | `news_direction` 운명 결정 | 판정기(`hermes-news-relevance`)를 되살려 방향을 쓰게 할지, 요인을 `config/candidate_scoring_v1.toml:48`에서 빼고 `non_price.py:45`의 `_NEWS`를 지울지. **앱 안에 LLM을 넣지 않는다**(하드룰 1: 판정은 out-of-process). 이 결정이 M3(방향) 기준의 유무를 정한다 | 코드/정책 정합성. 용량 효과 없음 | A / T1 (결정 hk), 이후 구현은 별도 |
+| T8 | `news_direction` 운명 결정 | 판정기(`hermes-news-relevance`)를 되살려 방향을 쓰게 할지, 요인을 `config/candidate_scoring_v1.toml:48`에서 빼고 `non_price.py:45`의 `_NEWS`를 지울지. **앱 안에 LLM을 넣지 않는다**(하드룰 1: 판정은 out-of-process). 세 벤치마크 뉴스 목록 모두 방향이 없어(M3) 우선순위는 낮고, 방향 입력은 `toss_ai_signals`가 이미 맡는다 | 코드/정책 정합성. 용량 효과 없음 | A / T1 (결정 hk), 이후 구현은 별도 |
 
 권장 순서: **T1 → T2(결정 후) → T3 → T4 → T5 → T6 → T7**, T8은 병행해 결정만 받는다.
 
@@ -235,7 +247,7 @@ Toss AI: 두 표 합계 5.4 MB가 10일 동안 쌓였다(2026-12-01~12-10) [S1][
 
 ## 5. unknown과 확인하지 못한 것
 
-- Quantus의 뉴스 화면(건수·창·방향·신선도)과 Toss 종목 상세 "뉴스·공시" 탭의 목록은 **unknown (aside pending)**. m1 aside 측정이 끝나지 않았다(hk 8665 댓글 49248). 측정이 오면 §2 표의 칸을 갱신하고 §2.1을 다시 본다.
+- aside 측정(`[A-8665]`)은 삼성전자 한 종목·약 40분 관측이다. 종목·시간대에 따른 건수·깊이 차이, 로그인 여부에 따른 차이, 서비스 서버의 실제 보관 기간은 **unknown**. TradingView 종목 뉴스의 16건(참조 repo 캡처) 대 30건(aside) 차이의 이유도 unknown이다.
 - MCP·보드 소비자 호출 빈도(R7–R10, R15): `collection_usage` Redis 표지를 읽지 않았다 → **unknown**. 11.5시간 `pg_stat_statements`에서 `get_news` 저장본 읽기는 25회였다 [S16].
 - `news_articles` 힙이 행 바이트의 2.3배인 원인 [S20].
 - `pg_stat_user_tables`·`pg_stat_user_indexes` 누적 구간 [S8].
@@ -356,8 +368,5 @@ SELECT extname FROM pg_extension WHERE extname ~ 'pgstattuple';  -- 없음
 `finance-ref-analysis@619a3dd` (`~/work/finance-ref-analysis-ro`).
 
 - `[R-TV]` `extracted/tradingview-sections.json:53-58` — `symbol_samsung_news`(url `/symbols/KRX-005930/news/`, 캡처 `scraped_at` 2026-11-20 14:00 KST, 파일 `:3`). 헤드라인 16건: Hankyung 13·Reuters 3, 말미 "계속 읽기". 시각·감성 없음.
-- `[R-TOSS-TAB]` `extracted/tossinvest-sections.json:45` — 종목 상세 탭 `["차트·호가","종목정보","뉴스·공시","거래현황","커뮤니티","패널 편집"]`(`scraped_at` 2026-11-20 13:50 KST).
-- `[R-TOSS-HOME]` `extracted/tossinvest-sections.json:15` — 홈 "추천 / 뉴스" 탭.
-- `[R-FM]` `comparison/feature-matrix.md:76-82` — 뉴스 피드(Toss 종목별, Naver 카테고리별 실시간, TradingView 멀티 소스), AI 요약(Toss "왜 떨어졌을까?").
 - `[R-COV]` `comparison/data-coverage.md:130-137` — 뉴스 분류(Toss Basic, Naver 상세 "특징주·공시·해외 등", TradingView 헤드라인만), 감성(Toss AI 요약, Naver 없음, TradingView 없음).
-- `[R-NONE]` 참조 repo 전체에서 `quantus` 문자열 검색 결과 0건(`grep -rIli quantus`). AT의 `docs/research/8600-kr-signals-vs-quantus.md`·`8612`·`8614`도 뉴스 항목이 없다(`grep -n -i -E "뉴스|news"` 0건).
+- `[A-8665]` hk 8665 댓글 49256(작성 mac-personal, 2026-12-11 04:00–04:40 KST, m1 aside 측정, 읽기 전용, 세션 s5EVjIQovTUscMWV). §2.1의 모든 화면 값의 출처. 원문은 hk 댓글에 있다.
