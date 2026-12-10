@@ -575,6 +575,7 @@ tests/test_hk8027_level_plan_funding_migration.py
 tests/test_hk8034_flow_confirm_migration.py
 tests/test_hk8035_kr_program_trading_migration.py
 tests/test_hk8221_strategy_approval_migration.py
+tests/test_hk8664_news_url_c_index_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py
 tests/test_invest_calendar_weekly_summary_router.py

@@ -1087,3 +1087,45 @@ async def test_identical_judgment_preserves_receipt_timestamp(monkeypatch) -> No
     )
     assert (link.judged_at, link.updated_at) == (old, old)
     db.flush.assert_not_awaited()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_url_prefix_condition_matches_like_startswith_semantics(
+    db_session,
+) -> None:
+    """hk 8664: C-collation range returns what ``startswith`` returned."""
+    base = f"https://x/hk8664-{uuid.uuid4()}"
+    urls = [
+        base,  # exact
+        f"{base}?sid=101",  # prefixed
+        f"{base}/more",
+        f"{base}%wild",  # literal % after the prefix
+        f"{base}a_c",
+        f"{base}abc",
+        f"{base[:-1]}Z",  # sibling that merely sorts nearby
+        f"{base}x%y",
+        f"{base}xzy",
+    ]
+    for url in urls:
+        db_session.add(
+            NewsArticle(url=url, title="t", source="s", market="kr", feed_source="f")
+        )
+    await db_session.flush()
+
+    async def lookup(prefix: str) -> set[str]:
+        rows = await db_session.execute(
+            select(NewsArticle.url).where(
+                symbol_news_store.url_prefix_condition(prefix),
+                NewsArticle.url.like(f"{base[:-1]}%"),
+            )
+        )
+        return {row[0] for row in rows}
+
+    for prefix in (base, f"{base}a_", f"{base}x%", f"{base}%", f"{base}?"):
+        expected = {url for url in urls if url.startswith(prefix)}
+        assert await lookup(prefix) == expected, prefix
+    # exact URL still matches itself, and `%`/`_` are not wildcards
+    assert base in await lookup(base)
+    assert await lookup(f"{base}x%") == {f"{base}x%y"}
+    assert await lookup(f"{base}a_") == {f"{base}a_c"}
