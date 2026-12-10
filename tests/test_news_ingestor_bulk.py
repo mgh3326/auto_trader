@@ -88,7 +88,8 @@ def test_duplicate_article_values_keep_later_content_and_revision_time():
     merged = _merge_batch_article_values(first, later)
 
     assert merged["title"] == "Revised title"
-    assert merged["article_content"] == "Later body"
+    # hk 8669: article_content is no longer folded from later payloads.
+    assert merged.get("article_content") is None
     assert merged["summary"] == "Later summary"
     assert merged["first_received_at"] == first_received
     assert merged["revised_at"] == later_received

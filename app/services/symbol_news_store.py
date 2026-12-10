@@ -93,7 +93,6 @@ class FeedArticleInput:
     published_at_reason: str | None = None
     published_offset: str | None = None
     provider_article_id: str | None = None
-    source_document_ids: dict[str, list[str]] | None = None
 
 
 @dataclass(frozen=True)
@@ -255,7 +254,6 @@ async def _upsert_feed_articles(
                 NewsArticle.published_precision,
                 NewsArticle.published_offset,
                 NewsArticle.provider_article_id,
-                NewsArticle.source_document_ids,
                 NewsArticle.title,
                 NewsArticle.source,
                 NewsArticle.summary,
@@ -271,7 +269,6 @@ async def _upsert_feed_articles(
                 precision,
                 offset,
                 provider_id,
-                source_document_ids,
                 title,
                 source,
                 summary,
@@ -289,7 +286,6 @@ async def _upsert_feed_articles(
                     "published_precision": precision,
                     "published_offset": offset,
                     "provider_article_id": provider_id,
-                    "source_document_ids": source_document_ids,
                     "title": title,
                     "source": source,
                     "summary": summary,
@@ -351,8 +347,6 @@ async def _upsert_feed_articles(
                     values["published_offset"] = item.published_offset
             if item.provider_article_id is not None:
                 values["provider_article_id"] = item.provider_article_id
-            if item.source_document_ids:
-                values["source_document_ids"] = item.source_document_ids
             changed_values = {
                 name: value
                 for name, value in values.items()
@@ -429,9 +423,7 @@ async def _upsert_feed_articles(
             "published_precision": item.published_precision,
             "published_at_reason": item.published_at_reason,
             "provider_article_id": item.provider_article_id,
-            "source_document_ids": item.source_document_ids,
             "first_received_at": now_aware,
-            "is_analyzed": False,
             "scraped_at": now,
             "created_at": now,
             "updated_at": now,
@@ -449,9 +441,6 @@ async def _upsert_feed_articles(
             **publication_update_values(excluded),
             "provider_article_id": func.coalesce(
                 excluded.provider_article_id, NewsArticle.provider_article_id
-            ),
-            "source_document_ids": func.coalesce(
-                excluded.source_document_ids, NewsArticle.source_document_ids
             ),
         }
         changed = [
