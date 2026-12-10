@@ -31,7 +31,6 @@ class NewsArticle(Base):
 
     __table_args__ = (
         UniqueConstraint("url", name="uq_news_article_url"),
-        Index("ix_news_articles_keywords", "keywords", postgresql_using="gin"),
         Index("ix_news_articles_published_feed", "article_published_at", "feed_source"),
         Index("ix_news_articles_market_published", "market", "article_published_at"),
         Index("ix_news_articles_url_c", sa.text('url COLLATE "C"')),
@@ -40,7 +39,7 @@ class NewsArticle(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
 
     url: Mapped[str] = mapped_column(
-        String(2048), nullable=False, index=True, comment="뉴스 기사 URL"
+        String(2048), nullable=False, comment="뉴스 기사 URL"
     )
     title: Mapped[str] = mapped_column(String(500), nullable=False, comment="뉴스 제목")
     source: Mapped[str | None] = mapped_column(

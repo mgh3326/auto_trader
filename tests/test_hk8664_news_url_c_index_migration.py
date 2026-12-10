@@ -78,7 +78,9 @@ def test_single_head_chain() -> None:
         if "revision" in values:
             revisions[values["revision"][0]] = set(values.get("down_revision", []))
     parents = set().union(*revisions.values())
-    assert [r for r in revisions if r not in parents] == [MIGRATION.revision]
+    # Later migrations may sit on top of this one (hk 8667), so only require a
+    # single head chain and this revision's own parent.
+    assert len([r for r in revisions if r not in parents]) == 1
     assert revisions[MIGRATION.revision] == {"20261210_hk8657_news_rxn_purge"}
 
 
