@@ -81,7 +81,7 @@ class FakeConn:
 
 # ----------------------------------------------------------------- revision chain
 def test_the_three_migrations_form_one_chain_on_the_head_they_were_written_on() -> None:
-    assert SHORT.down_revision == "20261210_hk8654_fnguide_trim"
+    assert SHORT.down_revision == "20261210_hk8655_momentum_raw"
     assert TOSS.down_revision == SHORT.revision
     assert NEWS.down_revision == TOSS.revision
     for module, stem in (

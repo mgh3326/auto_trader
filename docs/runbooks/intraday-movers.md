@@ -54,9 +54,13 @@ uv run python -m scripts.us_intraday_movers [--dry-run]
 - `session` 은 `us_pre`(04:00–09:30 ET)·`us_regular`·`us_post`(마감–20:00 ET)이고 XNYS 휴장일·창 밖은 `outside_session` 이다.
 - 출력 JSON 은 KR 과 같은 모양에 `sources`(소스별 리더 유무)와 면별 `source_updated_at`(Alpaca 가 목록을 계산한 시각)이 더해진다. 🔴 Alpaca movers 는 **개장 전에는 전일 목록**을 준다 — `source_updated_at` 으로 구분하고 프리마켓 움직임으로 읽지 않는다.
 - 행의 `asset_type` 은 `us_symbol_universe` 에서 유도한다(`common_stock`/`etf`/`leveraged_etf`/`right_or_warrant`/`unknown`). 마스터에 없는 종목은 `unknown`+`field_reasons.asset_type=not_in_symbol_universe` 다.
-- `trade_value`(달러 거래대금)는 제공자 값이 없으면 같은 행의 `price × volume` 이고 `raw_payload.trade_value_basis=price_times_volume` 로 표시한다. 둘 중 하나가 없으면 NULL + `field_reasons`.
+- `trade_value`(달러 거래대금)는 제공자 값이 없으면 같은 행의 `price × volume` 이고 `raw_payload.trade_value_basis=price_times_volume` 로 표시한다(hk 8655 이후 `raw_payload` 에는 이 키만 남고 제공자 원문은 저장하지 않는다). 둘 중 하나가 없으면 NULL + `field_reasons`.
 - US 최초 포착 종목은 `scripts.collect_session_minutes --market us` 의 `intraday_movers` 단계가 받는다. 오늘 분봉이 없는 새 종목은 `keyb` 커서로 04:00 ET 까지 최대 8페이지를 더 읽는다(`backfill_pages`).
 - DAG 사본 `deploy/dagu/at-intraday-movers/at-us-intraday-movers.yaml`(월–금 04:00–20:10 ET 5분). 등록은 1–3 과 마이그레이션 `20261125_hk6510_us_movers`(+`_val`) 적용 뒤 설계 세션이 한다.
+
+## 6-1. 저장 크기와 오래된 US 행 정리 (hk 8655)
+
+순서(설계 세션): ① 새 이미지 배포(작성자가 `raw_payload` 를 `trade_value_basis` 만 남기고 줄임) → ② `alembic upgrade head`(`20261210_hk8655_momentum_raw`, 기존 행 UPDATE, 약 126만 행을 id 20,000개씩 자기 트랜잭션으로, 되돌림 없음) → ③ 미리보기 `python -m scripts.prune_us_momentum_snapshots --database-url-env DATABASE_URL`(거래일별 `total`/`deletable` 확인) → ④ `--commit` → ⑤ 공간 회수(`VACUUM FULL public.invest_momentum_event_snapshots` 는 표를 잠그므로 장외, 또는 pg_repack). ⑥ 정리를 매일 돌리려면 `deploy/dagu/at-us-momentum-retention/` 를 등록한다. 마이그레이션과 정리는 UPDATE/DELETE 만 하고 DDL 이 없다. 이전 코드는 `raw_payload` 를 쓰지 않는 독자뿐이라 롤백해도 안전하다.
 
 ## 7. 범위 밖
 

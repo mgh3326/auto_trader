@@ -247,7 +247,9 @@ async def test_capture_replay_and_excluded_rows(capture, monkeypatch):
     excluded = db.movers[down, at, "AFL"]
     assert excluded["order_type"] == "excluded"
     assert excluded["change_rate"] is None
-    assert excluded["raw_payload"]["excluded_reason"] == "no_session_price"
+    # hk 8655: the provider row is no longer stored; the reason lives in field_reasons.
+    assert excluded["field_reasons"] == {"change_rate": "no_session_price"}
+    assert excluded["raw_payload"] is None
     event = db.events["benzinga_pro", "test-news-1"]
     assert event["first_received_at"] == at
     assert event["raw_payload_json"] == {"symbols": ["AREC", "BRK.B"]}

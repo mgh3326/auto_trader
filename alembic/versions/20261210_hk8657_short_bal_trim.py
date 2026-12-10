@@ -1,7 +1,7 @@
 """Trim the KRX short-balance table to its newest 252 trade dates (hk 8657).
 
 Revision ID: 20261210_hk8657_short_bal_trim
-Revises: 20261210_hk8654_fnguide_trim
+Revises: 20261210_hk8655_momentum_raw
 Create Date: 2026-12-10
 
 Decision ``decision/2026-12-10/at-retire-three-datasets``. Data only: no object is
@@ -41,7 +41,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "20261210_hk8657_short_bal_trim"
-down_revision: str | Sequence[str] | None = "20261210_hk8654_fnguide_trim"
+down_revision: str | Sequence[str] | None = "20261210_hk8655_momentum_raw"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
