@@ -425,7 +425,7 @@ set-difference upsert하고 DB 상태로 응답한다 (excluded만 제외, pendi
 
 - **`late_causes`는 retro 전용 개수다**: 행의 `cause_state`와 `causes[]`를 바꾸지 않고, `attributed`로 옮기지 않으며, 점수 산정 입력으로 읽히지 않는다(`late_causes` 이름은 `app/`·`research/`·`scripts/`의 다른 Python 파일에 나타나지 않으며 `test_late_causes_is_read_by_no_scoring_or_research_code`가 고정한다). 늦은 원인이 나중에 저장되면 같은 `as_of` 질의의 `data`는 `late_causes`를 제외하고 바이트 동일해야 한다(`test_a_late_cause_stored_later_changes_only_late_causes`).
 - **페이징**: 기본 컷오프(생성 시각)는 한 목록 안에서 고정된다. 커서는 첫 페이지의 컷오프를 담으며(`o<offset>a<마이크로초>-<digest>`), 다른 `as_of`와 함께 보낸 커서는 422다(`test_default_cutoff_pages_through_the_whole_listing`, `test_a_cursor_with_another_cutoff_is_refused`).
-- **`news_reaction` (NewsQuantified 반응 값)**: 이 트리에서는 읽지 않는다(hk 7188 진행 중). 그 PR이 읽을 때는 창이 `as_of` 이전에 끝나고 값이 `as_of`까지 처음 관측된 경우에만 값을 쓰며, 아니면 닫힌 사유와 함께 뺀다.
+- **`news_reaction` (NewsQuantified 반응 값)**: 이 트리에서는 읽지 않는다. 수집과 그 행은 hk 8657에서 은퇴·삭제했다(시장 데이터 계약의 같은 제목 절).
 - **`cause_state`(닫힌 4개, 이 순서로 판정)**: `attributed` — `as_of`까지 수신되고 캡처 **이전**에 받은 원인이 있다. `unknown` — 원인 읽기가 실패했거나, 창 안의 원인이 놓이거나 수신 시각이 확인되지 않거나 `as_of` 뒤에 다시 쓰여 연결을 증명할 수 없어 귀속을 증명할 수 없다(이미 `attributed`인 행은 그렇지 않다). `received_after_capture` — 캡처 뒤에 받은 원인만 있다. `none_received` — `as_of`까지 받은 창 안의 원인이 없다. 각 원인에는 `received_before_capture`(수신 시각과 캡처 시각 비교)가 있다.
 - **`options[]`**: 질의 날짜의 `option_activity` 행만(자기 문장, `event_date = 질의 날짜`, 자기 상한 5,000) 중 `as_of`까지 수신되고 `as_of` 뒤에 다시 쓰이지 않은 것의 저장 필드(범주, 참조, 날짜, 발행 시각·정밀도, 최초 수신). 원문 페이로드와 옵션 값 행은 없다. 뒤에 다시 쓰인 옵션은 빠지고 `source.options`로 표시한다.
 - **잘못된 입력**: `as_of`가 형식은 맞지만 실재하지 않는 시각(예: 2월 30일)이면 422다. 커서의 컷오프가 생성 시각보다 늦거나 범위를 벗어나면 422다. 읽기 행 수가 그룹·원인·개정 상한에 닿으면 `total=null`이다.

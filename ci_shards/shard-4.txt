@@ -115,7 +115,6 @@ tests/scripts/b0x/kr/test_no_live_kis_order_imports.py
 tests/scripts/b0x/kr/test_submission_ast_guard.py
 tests/scripts/b0x/test_contract_stamp.py
 tests/scripts/b0x/us/test_run_b0x_us_cycle_cli.py
-tests/scripts/test_backfill_kr_candles_1m_toss.py
 tests/scripts/test_binance_p4_reconcile_report.py
 tests/scripts/test_compare_go_py_minutes.py
 tests/scripts/test_dagu_binance_usdm_quote_compare.py
@@ -509,7 +508,6 @@ tests/test_auth_security.py
 tests/test_auth_web_router.py
 tests/test_auto_execute_guard.py
 tests/test_benzinga_calendars_cli.py
-tests/test_benzinga_news_quantified_cli.py
 tests/test_build_financial_fundamentals_cli.py
 tests/test_catalyst_query_service.py
 tests/test_cio_quality_gate_e2e.py

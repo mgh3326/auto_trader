@@ -279,32 +279,12 @@ def test_symbol_universe_lists_only_symbol_partitions(tmp_path: Path) -> None:
     assert symbol_universe(tmp_path) == ["000660", "005930"]
 
 
-def test_contract_constants_are_shared_with_collector_and_loader() -> None:
-    from research.toss_phase2 import collect, load
+def test_contract_constants_are_shared_with_the_collector() -> None:
+    from research.toss_phase2 import collect
 
-    for module in (collect, load):
-        assert module.STAGING_CONTRACT == contract_module.STAGING_CONTRACT
-        assert module.SOURCE == contract_module.SOURCE
-        assert module.VALUE_SEMANTICS == contract_module.VALUE_SEMANTICS
-    assert load.REQUIRED_COLUMNS == contract_module.REQUIRED_COLUMNS
-    assert load.NULLABLE_COLUMNS == contract_module.NULLABLE_COLUMNS
-    assert load.VALID_SESSION_SEGMENTS == contract_module.VALID_SESSION_SEGMENTS
-
-
-def test_loader_wraps_contract_errors_as_validation_errors(tmp_path: Path) -> None:
-    from research.toss_phase2 import load
-
-    _write_manifest(tmp_path)
-    bad = _row(end_kst=_kst("2026-08-03", "09:01"))
-    bad["value"] = 1.0
-    table = pa.Table.from_pylist([bad])
-    with pytest.raises(load.StagingValidationError, match="synthetic_value_mismatch"):
-        load._validate_batch(
-            table.to_batches()[0],
-            symbol=SYMBOL,
-            batch_id=BATCH_ID,
-            path=tmp_path / "part-test.parquet",
-        )
+    assert collect.STAGING_CONTRACT == contract_module.STAGING_CONTRACT
+    assert collect.SOURCE == contract_module.SOURCE
+    assert collect.VALUE_SEMANTICS == contract_module.VALUE_SEMANTICS
 
 
 def test_end_utc_alone_filters_rows(tmp_path: Path) -> None:

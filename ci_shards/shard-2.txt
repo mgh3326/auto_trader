@@ -164,7 +164,6 @@ tests/scripts/test_collect_krx_short_daily_cli.py
 tests/scripts/test_dagu_at_batch_dags.py
 tests/scripts/test_dagu_benzinga_calendars_dags.py
 tests/scripts/test_dagu_benzinga_call_summaries_dag.py
-tests/scripts/test_dagu_benzinga_news_quantified_dags.py
 tests/scripts/test_dagu_benzinga_pro_dag.py
 tests/scripts/test_dagu_benzinga_short_interest_dag.py
 tests/scripts/test_dagu_daily_candles_and_night_sweep_dags.py

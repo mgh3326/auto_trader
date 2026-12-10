@@ -88,8 +88,8 @@ ASSET_TYPES: Final = frozenset(
 )
 #: How far before the session start a cause may have been published.
 CAUSE_LOOKBACK: Final = timedelta(hours=12)
-#: (source, category) pairs that count as causes. A NewsQuantified category is
-#: not listed: its name is not in this tree (hk 7188 in flight).
+#: (source, category) pairs that count as causes. The retired NewsQuantified
+#: category (``news_reaction``, hk 8657) is not listed.
 CAUSE_PAIRS: Final = (
     ("benzinga", "wiim"),
     ("benzinga_pro", "breaking_news"),

@@ -511,7 +511,6 @@ collectors:
       - {"name": "public.market_event_ingestion_partitions", "timestamp": "created_at"}
     consumers:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/data_gaps.py:669"}
-      - {"kind": "retro", "evidence_path": "app/services/benzinga_news_quantified/ingestion.py:243"}
   - job: at-benzinga-news-quantified-premarket.yaml
     run_host: "oci"
     relocation: "retired"
@@ -532,7 +531,6 @@ collectors:
       - {"name": "public.market_event_ingestion_partitions", "timestamp": "created_at"}
     consumers:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/data_gaps.py:669"}
-      - {"kind": "retro", "evidence_path": "app/services/benzinga_news_quantified/ingestion.py:243"}
   - job: at-benzinga-short-interest.yaml
     run_host: "oci"
     relocation: "retired"
