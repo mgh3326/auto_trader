@@ -189,8 +189,6 @@ tests/services/benzinga_calendars/test_benzinga_calendars.py
 tests/services/benzinga_calendars/test_call_summary.py
 tests/services/benzinga_calendars/test_ingestion_db.py
 tests/services/benzinga_calendars/test_short_interest_collector.py
-tests/services/benzinga_news_quantified/test_ingestion_db.py
-tests/services/benzinga_news_quantified/test_news_quantified.py
 tests/services/brokers/binance/demo/test_credential_identity.py
 tests/services/brokers/binance/demo/test_ledger_durable_claim.py
 tests/services/brokers/binance/demo/test_ledger_service.py
@@ -439,7 +437,6 @@ tests/services/research/test_rob974_h6a_reason_taxonomy.py
 tests/services/research/test_rob984_cp5_postaudit.py
 tests/services/research/test_strategy_learning_event_service.py
 tests/services/research_candles/test_promotion.py
-tests/services/research_candles/test_toss_minute_collector.py
 tests/services/retro_v1/test_data_gaps_sources.py
 tests/services/retro_v1/test_manual_paper_orders.py
 tests/services/retro_v1/test_metrics.py

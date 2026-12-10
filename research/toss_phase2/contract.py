@@ -1,9 +1,9 @@
 """The frozen physical contract of the Toss Phase-2 staging corpus.
 
-This module is the single definition of what a staged page may contain.  The
-fail-closed loader (``research.toss_phase2.load``) and the offline reader
-(``research.toss_phase2.read``) both use it, so a reader can never accept a
-page the loader would reject.
+This module is the single definition of what a staged page may contain, shared by
+the collector (``research.toss_phase2.collect``) and the offline reader
+(``research.toss_phase2.read``).  (The staging-to-database loader was removed with the
+dataset in hk 8657.)
 
 It imports only :mod:`pyarrow` and the standard library: no database driver,
 no HTTP client and no repository ``app`` module.

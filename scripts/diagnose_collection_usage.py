@@ -46,13 +46,6 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
         "gap_interval": "5 minutes",
         "where": "bucket_start >= (CAST(:start_day AS timestamp) AT TIME ZONE 'Asia/Seoul') AND bucket_start < (CAST(:end_day AS timestamp) AT TIME ZONE 'Asia/Seoul')",
     },
-    "research.kr_candles_1m_toss": {
-        "day": "session_date_kst",
-        "symbol": "symbol",
-        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time_utc + interval '1 minute' END",
-        "bar_time": "time_utc",
-        "partition": "session_segment",
-    },
     "research.toss_investor_ranking_snapshots": {
         "day": "(ranked_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,

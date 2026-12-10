@@ -67,7 +67,7 @@ is that `volume`/`value` are not share volume for many symbol-days before
 daily volume).
 
 `contract.py` is the single definition of the frozen page/row contract (the
-loader imports its constants and delegates `_validate_batch`). `read.py` is the
+collector imports its constants). `read.py` is the
 offline reader: it validates every page, derives `bar_start_utc = time_utc −
 1 minute`, sorts by bar start, and supports `padding="drop"|"keep"|"only"`,
 single-session reads, and metadata-cursor page pruning. It never opens a

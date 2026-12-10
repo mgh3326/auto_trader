@@ -39,8 +39,8 @@ CATEGORIES: frozenset[str] = frozenset(
         "analyst_insight",
         "breaking_news",
         # hk 7188: one news item with the price reaction measured around it
-        # (Benzinga NewsQuantified). Named for what the row holds, not for the
-        # provider product; distinct from breaking_news and wiim.
+        # (Benzinga NewsQuantified). Retired in hk 8657: the collector and its rows
+        # are gone; the name stays so the opt-in exclusion below keeps hiding it.
         "news_reaction",
         # hk 7920: Benzinga earnings-call transcript summaries
         # (GET /api/v1/transcripts/summaries). Named for what the row holds;

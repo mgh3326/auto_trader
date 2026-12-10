@@ -145,7 +145,8 @@ The following windows include the start and exclude the end.
   18:00–06:00 `FUT_NIGHT` when the night starts on an XKRX trading date.
   The night session belongs to the next XKRX trading day within ten calendar
   days. Otherwise use `UNKNOWN` and NULL session date.
-- **Toss KR combined corpus** stays in `research.kr_candles_1m_toss` with
+- **Toss KR combined corpus** (retired in hk 8657: the table and its writers were
+  dropped; this paragraph and the `tables.json` snapshot keep the historical shape) was kept in `research.kr_candles_1m_toss` with
   `source = 'TOSS'`. This historical product uses the provider's bar-end
   timestamp as `time_utc`, one minute later than bar start. Match its
   mature-session cutoff (20:10 KST) and labels on that timestamp. 08:00 to before

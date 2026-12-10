@@ -27,7 +27,7 @@
 - 정지 종목 오염 차단 — halted_suspect (ROB-1236)
 - analyze quick fast projection (ROB-1311)
 - get_ohlcv end_date 컷오프 (hk 6030)
-- KR 1분봉 이벤트 수집기 — Toss → research.kr_candles_1m_toss (#1086)
+- KR 1분봉 이벤트 수집기 — Toss → research.kr_candles_1m_toss (#1086) — 은퇴 (hk 8657)
 - KR foreign net-flow ranking unit + provisional source (#1029)
 - KRX 애프터마켓 세션×거래소 적격 (#925)
 - crypto-universe-v1 — 상폐 포함 PIT 유니버스·일봉 재구축 (ROB-1432)
@@ -85,6 +85,8 @@
 - **읽기**: 소비자는 `app/services/krx_short_balance/reader.py::read_visible_balance(session, symbol, decision_time)`만 쓴다. `available_at <= decision_time` 조건은 SQL 문장 안에 있고, `decision_time`은 시간대가 있어야 한다. 보이는 행이 없으면 `None`이며 0으로 채우지 않는다. 결과는 보이는 행 중 가장 최근 거래일 하나다.
 - **쓰기 규율**: 유일한 writer는 `app/services/krx_short_balance/store.py`(`ON CONFLICT DO NOTHING`)다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. `at_app`에는 조건부 SELECT·INSERT만 준다(하드룰 18). downgrade는 행이 있으면 거부한다.
 - **경계**: 가져오기 패키지와 CLI는 브로커·주문·승인·MCP·라우터·태스크 모듈을 import하지 않는다(`tests/services/test_krx_short_balance_static_guard.py`). 스케줄 등록은 없고, 전략·점수 입력으로 연결하지 않았다. 운영 추출 실행은 머지 뒤 설계 세션이 pi에서 한다.
+
+- **보관 252세션 (hk 8657, 운영자 결정 `decision/2026-12-10/at-retire-three-datasets`)**: 표는 서로 다른 `trade_date` 최신 252개만 보관한다. 마이그레이션 `20261210_hk8657_short_bal_trim`이 252번째 최신 거래일보다 오래된 거래일의 행을 자동커밋 배치(거래일 20개씩)로 지우고, 이후는 수동 CLI `scripts/prune_krx_short_balance.py`(기본 드라이런 = SELECT만 하고 보존 기준일·지울 거래일·행 수를 센다, `--commit`이 지운다, 표 소유자 DSN을 `--database-url-env`로 받는다)가 그 기준을 유지한다. 지울 때만 배치마다 `DO` 블록 하나가 행 단위 insert-only 트리거 `trg_kr_krx_short_balance_daily_insert_only`를 끄고 그 거래일을 지운 뒤 다시 켠다(한 문장이라 실패하면 트리거 상태도 함께 롤백된다). TRUNCATE 트리거는 건드리지 않는다. 트리거·열이 기대한 모양이 아니면 거부한다. downgrade는 경고만 남기는 no-op이다(지운 행은 복구하지 않는다. 실DB 체인 테스트가 빈 DB에서 전 리비전을 내려가므로 거부하지 않는다). Dagu 사본 `deploy/dagu/at-krx-short-balance-retention/`은 미등록이다. 🔴 252세션보다 오래된 추출본을 가져오기(`import_krx_short_balance.py --commit`)로 다시 넣으면 그 행이 다시 생기므로 CLI를 한 번 더 돌린다.
 
 ### KR 시장-wide 일일 맥락 — breadth·투자자별 순매수·예수금/신용잔고 (hk 6786)
 
@@ -177,7 +179,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - 🔴 **완전성은 적용 범위(coverage)로 판정한다**: 스크래핑 결과가 그날의 공식 접수번호 전부를 포함하지 않으면 보강은 `None`이고, 그날 파티션은 `pending`(`receipt_time_unavailable`)으로 남아 다음 실행이 다시 읽는다. 스크래핑 실패도 같다. 공식 행은 날짜 정밀도로 저장된다(fail-open, 버리지 않는다).
 - 🔴 **페이지 수는 서버가 선언한 건수로 판정한다 (hk 7434)**: `search.ax` 첫 페이지 헤더의 건수(`txtCB`, 예: `2,118건`)를 읽고 그 수만큼 모을 때까지 다음 페이지를 읽는다. 선언 건수 전에 '검색된 자료가 없습니다' 조각이나 읽기 실패가 오면 그 페이지를 `DART_SCRAPE_PAGE_ATTEMPTS`회 재시도하고, 그래도 안 되면 읽기 실패로 둔다 — 과거 `list_date_ex`는 중간 페이지의 일시적 빈 응답을 목록 끝으로 읽어 스크래핑을 잘랐고, 그 잘린 결과가 coverage 판정을 영구히 실패시켰다. `SCRAPE_CEILING_PAGES = 99`는 방어용 상한일 뿐 기대 페이지 수가 아니다. 첫 페이지의 빈 응답은 정상적인 0건 날이다.
 - 🔴 **백필 예산은 DART HTTP 시도를 센다**: `--max-calls`는 목록 페이지 요청뿐 아니라 각 시도(020 재시도 포함)를 센다. `dart_capital._request`가 시도마다 훅을 부르고, 그 훅이 예산을 차감한다. 예산이 다 떨어지면 그 날은 `failed`로 남고(성공 처리하지 않는다) 실행은 `call_budget_exhausted`로 멈춘다. 다음 실행이 그 날을 다시 읽는다.
-- 🔴 **알려진 한계**: 백필로 쓴 과거 행은 날짜 정밀도다. 매일 실행이 그 날을 다시 보강하기 전까지 시각이 없고, 분 정밀도 트리거(`dart_minute_trigger`)는 그 공시를 `receipt_time_unknown`으로 보고한다.
+- 🔴 **알려진 한계**: 백필로 쓴 과거 행은 날짜 정밀도다. 매일 실행이 그 날을 다시 보강하기 전까지 시각이 없고, 분 정밀도 트리거(`dart_minute_trigger`, hk 8657에서 제거됨)는 그 공시를 `receipt_time_unknown`으로 보고했다.
 - 종목: 공식 행의 `stock_code`(6자리, 영문 포함 KRX 단축코드 포함)가 심볼이다. 없으면(비상장) hk 4591 registry 규칙을 따른다. `corp_code`는 심볼이 되지 않는다.
 - 정정 묶음 `group_key`: `dart:<corp_code 또는 심볼>:<보고서명 base>`. base는 선행 정정 태그(`[기재정정]`·`[첨부정정]`·`[첨부추가]`·`[변경등록]`·`[연장결정]`·`[발행조건확정]`·`[정정명령부과]`·`[정정제출요구]`)를 뗀 뒤 공백을 모두 뺀 것이다. 원본과 그 정정들은 같은 키다. 같은 회사가 같은 제목으로 낸 독립 공시도 같은 키를 받는다. 이 키는 제목 기준 묶음이며 정정 관계의 증명이 아니다. 접수번호 행은 각자 따로 남는다.
 - 식별: 접수번호(`rcept_no`, 14자리)가 DART 행의 식별자다. `report_nm` 분류가 바뀌어도 같은 접수번호의 행은 하나이고, 저장소는 그 행의 `category`·`market`만 옮긴다(`MarketEventsRepository._align_dart_identity`). 같은 접수번호의 행이 둘 이상 있으면 `DartIdentityConflict`로 그 날을 실패시키고, 어떤 행도 합치거나 지우지 않는다.
@@ -530,99 +532,24 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   revision), `tests/scripts/test_collect_benzinga_short_interest_cli.py`(게이트·드라이런 DB 무접근·키 실패·exit 코드·정적 경계),
   `tests/scripts/test_dagu_benzinga_short_interest_dag.py`. 픽스처 `tests/fixtures/benzinga_short_interest/synthetic_rows.json`은 합성이다.
 
-### Benzinga NewsQuantified 뉴스 가격 반응 (hk 7188)
+### Benzinga NewsQuantified 뉴스 가격 반응 (hk 7188) — 은퇴 (hk 8657)
 
-뉴스 1건 × 종목 1개의 게시·수신 시각과 30초~120분 가격 반응을 `market_events` 에 둔다. 주문·계좌·원장·승인·MCP
-경로와 스케줄러 연결은 없다.
+운영자 결정 `decision/2026-12-10/at-retire-three-datasets`로 이 수집을 은퇴했다. 읽는 코드가 없었고
+(`news_reaction`은 이름을 지정해야만 돌려주는 opt-in 범주였다) 마지막 쓰기는 2026-12-03이었다. 다시 만들려면
+새 결정이 필요하다.
 
-- **표면**: `app/services/benzinga_news_quantified/`(`client`·`normalizer`·`ingestion`), 수동 CLI
-  `scripts/ingest_benzinga_news_quantified.py`. 쓰기는 `MarketEventsRepository` 하나뿐이다. 마이그레이션 없음.
-- **게이트**: 캘린더와 같은 `BENZINGA_CALENDARS_ENABLED` 가 정확히 `"true"`. 꺼져 있으면 네트워크·DB·키 읽기 전에
-  exit 2. 기본은 dry-run(네트워크·DB·키 읽기 0, 창 계획만 출력), `--commit` 만 읽고 쓴다.
-- **엔드포인트**: `GET /api/v2/newsquantified`
-  ([API](https://docs.benzinga.com/api-reference/newsquantified-api/get-newsquantified-data.md),
-  [개요](https://docs.benzinga.com/api-reference/newsquantified-api/overview.md), 2026-11-29 확인). 파라미터는
-  `page`(0부터)·`pagesize`(기본·최대 1000, 최신순)·`symbols`(콤마)·`date`/`date_from`/`date_to`·`updated_since`
-  (UTC Unix 초, 사용하지 않음). **필수 파라미터가 없어** `--symbols` 를 생략하면 심볼 필터 없는 조회다
-  ([unverified] 실호출). 문서는 키를 `Authorization` 헤더로 적지만 레포의 실측 사실(hk 6513: query `token` 만,
-  헤더는 401)을 따른다([unverified] 이 엔드포인트).
-- **페이지·완전성**: 문서에 종료 표지가 없다. 빈 200 배열 또는 문서화된 404 `no_data_found` 로만 끝난다. 페이지
-  상한(`--max-pages`, 기본 100)에 닿았는데 마지막 페이지가 비어 있지 않으면 실패다. 200 객체 본문(`ok=false`·
-  `errors` 포함)과 객체가 아닌 행(문서의 400 예시 `["Bad Request"]`)은 계약 오류다. 응답 문자열에 키가 되돌아오면
-  저장 전에 지운다.
-- **행 정체성**: `source="benzinga"`, `market="us"`, `category="news_reaction"`, `source_event_id` =
-  `benzinga:news_reaction:<ResourceID, 없으면 _id>:<종목>`. 카테고리 이름은 행이 담는 것(뉴스와 그 가격 반응)을
-  말하고 제공자 상품명은 쓰지 않는다(`source` 가 이미 말한다). `breaking_news`·`wiim` 과 다르다. 심볼은
-  `to_db_symbol`. 거래소 접두(`TSX:RY`)·`$` 티커는 범위 밖(`out_of_scope`), 식별·날짜 불가는 `rejected` 로 센다.
-  행이 있는데 저장할 수 있는 것이 하나도 없으면 실패(`unparseable`)다.
-- 🔴 **시각은 관측에 근거한 UTC 다 — 문서화되지 않았다** (설계 결정, hk 7188, 2026-11-29). 문서는
-  `PUBt`/`RECt` 의 시간대를 적지 않는다. 근거: 8종목 1000행(11-06~11-27, 전부 EST)에서 `NewsSess=Main` 391행의
-  `PUBt` 가 모두 14:30–21:00 UTC 였고 `PUBt == RECt` 였다. 오프셋 없는 값은 UTC 로 읽고 payload
-  `_auto_trader.*.basis` 에 `UTC by observation (NewsSess vs XNYS session), not documented` 를 남긴다.
-  `provider_created_at` = PUBt(aware UTC), `provider_created_raw` = PUBt 원문, RECt 는 원문과 UTC 값을 payload
-  (`RECt`, `_auto_trader.receive_time`)에 둔다. `first_received_at` 은 우리 최초 insert 시각이다. 값 자체에
-  오프셋이 있으면 그 오프셋을 쓴다(`offset stated in the value`).
-- 🔴 **페이지 검사**: 페이지마다, US 심볼의 `NewsSess=Main`(대소문자 무시) 행의 오프셋 없는 `PUBt` 를 UTC 로 읽은
-  값이 그 ET 날짜의 표준 정규장 시간대 **09:30–16:00 America/New_York**(양끝 포함, 서머타임 반영) 안이어야 한다.
-  **조기 폐장일에도 16:00 ET 까지다** — 제공자는 그날도 16:00 ET 까지 `Main` 으로 표지한다(2026-11-27 실측, 폐장
-  13:00 ET, `Main` 행이 18시·20시 UTC). 전일 휴장·주말에는 `Main` 행을 기대하지 않는다(그날의 다른 세션 행은
-  판정하지 않는다). 하나라도 밖이면(휴장·주말의 `Main` 행, 달력 미상 포함) 그 페이지의 모든 행은
-  `provider_created_at` null, 시각 사유 `timezone_check_failed`,
-  `_auto_trader.timezone_check="failed"` 이고 경고 로그와 CLI `timezone_check`(EST/EDT 별 검사 수·밖의 수)에
-  보고한다. `Main` 행이 없는 페이지는 반증이 없으므로 통과다. 같은 레코드를 나중에 통과 페이지에서 읽으면 revision
-  으로 채우고, 이미 채운 레코드를 실패 페이지가 같은 내용으로 다시 읽으면 아무것도 쓰지 않는다. 내용이 바뀐 실패
-  페이지의 읽기는 시각을 null 로 쓴다(revision 로그에 이전 판본이 남는다). EDT(2026-11-01 이전)에서
-  13:30–20:00 UTC 확인은 실호출 백필의 `timezone_check.main_rows.EDT` 로 한다([unverified] 이 PR).
-- **event_date**: 게시 시각의 US/Eastern 날짜(`event_date_basis="eastern_publish_instant"`). 시각이 null 이면
-  `PUBt` 에 적힌 날짜(`publish_raw_date`), 그것도 없으면 `Date` 필드(`provider_date_field`).
-- **값**: `market_event_values` 18개(`period` 없음) — `reaction_30s/1m/5m/10m/30m/60m/90m/120m`(`%`),
-  `pre_vwap`·`post_vwap`·`main_vwap`·`all_vwap`·`eod_vwap`·`prev_close`·`day_open`·`eod_close`·`spy_close`
-  (`USD/share`), `volume_ratio`(`ratio`). 정확한 십진 문자열은 `value_details.actual`(공용 `Numeric(28,8)` 열은
-  반올림한다), 읽을 수 없으면 `actual` null + `reason` ∈ `field_absent|empty|not_numeric|out_of_range`. 0 으로
-  채우지 않는다. `NewsSess`·`Topics`·`AnalystAction*`·`EPS*` 등 나머지 필드는 길이를 제한한 payload 에 남는다.
-- 🔴 **반응 값은 두 조건을 모두 지난 뒤에만 읽는다**: 30초~120분 반응은 그 창이 끝났고 우리가 그 값을 실제로 본 뒤에만
-  쓸 수 있다. **전략·점수 입력은 `publish_instant + window` 이전에도, 그 값의 관측 시각 이전에도 반응을 읽지 않는다.**
-  `publish_instant`(`provider_created_at`)가 null 이면 창의 끝을 증명할 수 없으므로 쓰지 않는다. 관측 시각은 값마다
-  `value_details.first_observed_at`(UTC ISO) — **지금 값**을 처음 본 읽기의 시각이다. 나중에 채워지거나 바뀐 값은 그
-  나중 읽기의 revision(`observed_at`)과 같은 시각을 갖고 `first_received_at` 으로 앞당기지 않는다. 그대로인 값은 뒤의
-  revision 을 지나도 시각을 유지하고, null 값에는 시각이 없다. 각 판본의 시각은 revision payload
-  `_auto_trader.value_first_observed_at` 에 남는다. 같은 규칙이 VWAP·종가·거래량 비율에도 적용된다(장중·마감 뒤에
-  정해지는 값이다). 백필로 처음 본 과거 값의 관측 시각은 백필 시각이다.
-- **revision**: 제공자 레코드의 canonical hash 가 최신 revision 과 같으면 event·값·revision 쓰기 0, 다르면
-  revision 1행을 더하고 `replace_values=True` 로 현재 행을 갱신한다. 더 오래된 관측은 최신 revision 을 덮지 않는다.
-  writer 전체에 advisory lock 하나를 트랜잭션마다 잡고 200행씩 커밋한다(중단되면 그대로 다시 실행한다). 한 조회에서
-  같은 정체성이 두 번 오면 `created`·hash 순으로 결정적으로 하나를 고르고 `duplicate_conflicts` 로 센다.
-- **파티션** `(benzinga, news_reaction, us, event_date)`: 필터 없는 조회가 그 날짜에 1행 이상 저장하면
-  `succeeded`. 필터 없는 조회가 그 날짜에 0행이면 완료로 주장하지 않는다(요금제 이력 밖일 수 있다). 그 날짜의
-  이전 실패 파티션(`failed`·`pending`·`running`·`partial`)은 삭제해 뒤의 전체 읽기가 실패를 대체하게 한다
-  (hk 7194). 새 `pending` 행은 만들지 않는다(과거 날짜의 `pending` 은 영구 stuck 으로 보인다). `succeeded` 는
-  그대로 둔다. `--symbols` 조회(부분집합)는 성공이든 실패든 파티션 상태를 쓰지 않는다: 완료된 날을 깨지 않고,
-  실패한 날을 완료로 올리지도 않는다. 실패는 v2 닫힌 코드
-  (`timeout|transport|quota|http_4xx|http_5xx|bad_response|unparseable`) 또는 `storage_error:<클래스>`.
-  `succeeded` 파티션도 매 실행 다시 읽는다(`--force` 없음 — 반응 값이 시간이 지나며 채워진다).
-- **CLI**: `--date` 또는 `--from-date/--to-date`(기본 ET 오늘, 하루 단위 창), `--backfill-days N`(`--to-date` 에서
-  끝나는 N일을 최신부터 7일 창으로. 필터 없는 조회는 가장 최신 창보다 오래된 창이 처음 0행이면 `empty_window` 로
-  멈춘다. `--symbols` 백필은 조용한 주가 요금제 이력의 끝이 아니므로 N일을 전부 돈다. 실패하면 `failed`, 소진하면
-  `days_exhausted`. `oldest_date_reached` 보고), `--symbols`, `--max-pages`, `--commit`.
-- **DAG 사본**: `deploy/dagu/at-benzinga-news-quantified/`(캘린더와 같은 주기: 장전 07:30 ET, 장중 30분). 장전은
-  ET 3일 전~오늘을 다시 읽어 늦게 채워지는 반응 값을 revision 으로 받는다. **미등록**이며 `EXPECTED_SOURCES` 에
-  넣지 않았다.
-- 🔴 **opt-in 카테고리** (`taxonomy.OPT_IN_CATEGORIES = {"news_reaction"}`): 카테고리를 지정하지 않은 리더는 이 행을
-  읽지 않는다. 적용한 리더: ① `MarketEventsQueryService` 의 목록 조회(`/trading/api/market-events/today`·`/range`,
-  /invest 캘린더, discover 캘린더, 리포트 market 스냅샷 collector — `category=news_reaction` 을 지정하면 돌려준다.
-  값 조회는 event id 10,000개씩 나눠 asyncpg 인자 상한 32,767 아래다), ② retro/v1 `retro_symbol_events` 의 사건
-  읽기와 `collection` 파티션 투영(`collection.partition_statements`, 운영자 `--show-collection` 읽기 공유), ③ spike
-  attribution 의 `market_events` 증거 읽기. 새 카테고리 없는 리더는 같은 상수로 제외한다. hk 7194 로 추가:
-  ④ freshness 의 일별 상태(`get_per_day_states`)와 커버리지 매트릭스(파티션 행과 `totalEvents`), invest 캘린더
-  표면(`_calendar_surfaces`) — 명시 요청은 각 리더의 `include_opt_in=True`, ⑤ retro/v1 `data_gaps` 의
-  market_events 투영(`news_reaction` 행은 항목도 공백 판정도 만들지 않는다).
-- **포함하는 곳**(hk 7194): freshness `compute()` 의 `(source, category, market)` 행은 `news_reaction` 을
-  포함한다(운영 관측 뷰라서 그 행의 수와 상태가 보인다). 그 행은 위 ⑤ 에서 `data_gaps` 항목이 되지 않는다.
-- **범위 밖**: 점수화(hk 7189), MCP, 주문, 스케줄 등록.
-- **테스트**: `tests/services/benzinga_news_quantified/`(문서 예시 픽스처·EST/EDT 경계 합성 픽스처, 페이지·검사·
-  idempotency·revision·redaction; DB 왕복 `test_ingestion_db.py` 는 CI), `tests/test_benzinga_news_quantified_cli.py`,
-  `tests/scripts/test_dagu_benzinga_news_quantified_dags.py`, `tests/services/market_events/test_opt_in_categories.py`
-  (opt-in 제외·값 조회 인자 상한).
+- **제거됨**: `app/services/benzinga_news_quantified/`, `scripts/ingest_benzinga_news_quantified.py`,
+  `deploy/dagu/at-benzinga-news-quantified/`(미등록 사본)와 각 테스트·픽스처.
+- **데이터**: 마이그레이션 `20261210_hk8657_news_rxn_purge`가 `category='news_reaction'`인
+  `market_event_revisions`(append-only 행 트리거는 배치마다 한 `DO` 블록 안에서만 껐다 켠다)·`market_event_values`·
+  `market_events`·`market_event_ingestion_partitions` 행을 id 창 단위 자동커밋 배치로 지운다. 다른 범주·출처는
+  고르지 않는다. 범주의 출처·시장이 `benzinga`/`us`가 아니거나 `market_event_sources`(append-only, cascade 없음)가
+  그 이벤트를 가리키면 아무것도 지우지 않고 거부한다. downgrade는 경고만 남기는 no-op이며 지운 행은 복구하지 않는다.
+- **유지됨**: opt-in 분리 장치(`taxonomy.OPT_IN_CATEGORIES`와 그것을 읽는 리더들 — `MarketEventsQueryService`,
+  freshness·coverage, retro/v1 `retro_symbol_events`·`data_gaps`, spike attribution, 수집 범위 읽기)는 그대로다.
+  `news_reaction` 범주 이름도 `taxonomy.CATEGORIES`에 남겨 두므로 이 범주 행이 다시 생기면 같은 규칙으로 가려진다.
+  `us_mover_causes`는 이 범주를 읽지 않는다.
+- 공간은 `VACUUM`으로 재사용되며 파일을 줄이려면 `VACUUM FULL`/`pg_repack`이 필요하다.
 
 ### 공식 이벤트 공통 형식 v2 (hk 6406, 설계 §2)
 
@@ -1089,29 +1016,21 @@ hk:doc `strategy-lab/2026-09-29/krx-aftermarket-vs-nxt`(8157, 더구루 2026-09-
   시리즈(`investor_flow_snapshots` 18:10 KST job, `get_intraday_investor_flow` confirmed 블록)에서 읽는다.
 - 순위 정렬은 `FID_DIV_CLS_CODE="0"`(수량정렬)이다 — 금액 기준 순위(Toss 등)와 순서가 다를 수 있다.
 
-### KR 1분봉 이벤트 수집기 — Toss → research.kr_candles_1m_toss (#1086)
+### KR 1분봉 이벤트 수집기 — Toss → research.kr_candles_1m_toss (#1086) — 은퇴 (hk 8657)
 
-#1054 대상 유형 DART 공시(공급계약 의무·자율, 자사주 직접취득·신탁체결, 잠정실적,
-유상증자 — r3 `cohort_of` 이식)가 들어오면 해당 종목의 D0(공시일 이후 첫 KRX 세션)·D+1
-1분봉을 Toss `GET /api/v1/candles`(1m, `MARKET_DATA_CHART`)로 받아 저장한다.
+운영자 결정 `decision/2026-12-10/at-retire-three-datasets`(근거: `docs/research/8652-data-needs-inventory.md`)로
+이 수집 경로를 은퇴했다. 읽는 앱 코드가 없었고 쓰기는 2026-09-30에 멈춰 있었다. 다시 만들려면 새 결정이 필요하다.
 
-- **클라이언트**: `TossReadClient.minute_candles`/`collect_minute_candles` (strict DTO
-  `parse_minute_candle_page`; 기존 loose `candles` 는 불변). 커서는 spec 상 `before`/`nextBefore`
-  뿐(after 없음), non-advancing·충돌 중복 = `TossResponseContractError`, 페이지 상한 =
-  `TossPaginationCapExceeded`
-- **수집기/트리거**: `app/services/research_candles/{toss_minute_collector,dart_minute_trigger}.py`
-- **CLI**: `scripts/backfill_kr_candles_1m_toss.py` (dry-run 기본, `--commit` 시 INSERT 권한 사전확인)
-- **런북**: `docs/runbooks/kr-candles-1m-toss-collector.md`
-
-🔴 **대상 테이블은 `research.kr_candles_1m_toss`** — Toss 는 KRX+NXT 합산 상품이라
-venue 키를 가진 `research.kr_candles_1m` 에 쓰지 않는다. KIS 폴백 없음(`source='TOSS'` CHECK),
-Toss 무응답은 gap 기록(JSONL, 침묵 skip 금지).
-🔴 **`time_utc` = Toss 봉 종료시각(raw)**. 봉은 `[timestamp-1분, timestamp)`. 시작시각 라벨을
-쓰는 연구(#1054 N4 `bar_start >= rcept_dt + 6분`)는 반드시
-`time_utc - interval '1 minute' AS bar_start` 로 읽는다. `session_segment` 는 Phase-2 와 같은
-KST 시각 라벨(venue 아님). 가격은 `adjusted=false`. 쓰기는 `ON CONFLICT DO NOTHING`(기존 행 우선,
-불일치는 `existing_conflict` 로 보고만).
-🔴 **스케줄 등록 없음.** 배선(hk 1084 Q-122=A)은 머지 후 desk 가 등록한다(런북 §5).
+- **제거됨**: `app/services/research_candles/{toss_minute_collector,dart_minute_trigger}.py`,
+  `scripts/backfill_kr_candles_1m_toss.py`, 런북 `docs/runbooks/kr-candles-1m-toss-collector.md`,
+  스테이징 적재기 `research/toss_phase2/load.py`와 각 테스트. 표 `research.kr_candles_1m_toss`와 연속 집계
+  `research.kr_candles_{5m,15m,30m,1h}_toss`는 마이그레이션 `20261210_hk8657_toss_1m_drop`이 지운다.
+- 🔴 **적용 전 설계 세션이 `/srv/at/dumps`에 백업하고 복원을 리허설한다(절차의 정본은 마이그레이션 `20261210_hk8657_toss_1m_drop`의 `BACKUP AND RESTORE`).** 표는 TimescaleDB 하이퍼테이블이라 `pg_dump -t`만으로는 행이 든 청크가 빠져 백업이 아니다. 쓰기 경로를 멈추고 비운 뒤 ① `pg_dump --schema-only --table=...` ② 한 `REPEATABLE READ` 트랜잭션에서 명시 컬럼 목록의 `\copy (SELECT ...) TO ... CSV`와 같은 스냅샷의 `count(*)` 기록(2026-12-10 기준 1,171,860) ③ 격리된 TimescaleDB에서 스키마 복원 → `DROP TRIGGER IF EXISTS ts_insert_blocker`(2.23 미만 덤프에 들어 있어 `create_hypertable`이 중단된다) → `create_hypertable('time_utc', 7일 청크)` → 같은 컬럼 목록으로 `\copy` 적재 → 복원 `count(*)` 일치 확인 → 연속 집계 4개를 `20260804_toss_phase2`의 `CAGG_SPECS`로 재생성 확인 ④ 산출물 위치와 리허설 증거를 hk에 기록한 뒤 적용한다. 마이그레이션은 컷오프 확인 전에 `lock_timeout` 5초로 표에 `ACCESS EXCLUSIVE` 잠금을 잡아 드롭까지 유지한다.
+  마이그레이션은 `retrieved_at`이 2026-10-01 00:00 UTC 이후인 행이 하나라도 있으면(살아 있는 writer) 거부한다. downgrade는 표를 되살리지 않고 경고만 남긴다(위 절차로 복원).
+- **유지됨**: `TossReadClient.minute_candles`/`collect_minute_candles`(미국 데이마켓 분봉 수집이 쓴다, hk 6322),
+  `research/toss_phase2/{collect,contract,read}.py`(스테이징 파일 수집·읽기, DB 접근 없음).
+- 🔴 **마켓 데이터 v1 스냅샷 `contracts/market-data/v1/tables.json`은 고정 검토 시점(hk 7543)에서 마이그레이션으로 만든
+  산출물이라 이 표를 아직 담고 있다.** 스냅샷을 다시 만드는 일은 Fillwire 쪽 합의가 필요한 별도 작업이다.
 
 ### crypto-universe-v1 — 상폐 포함 PIT 유니버스·일봉 재구축 (ROB-1432)
 

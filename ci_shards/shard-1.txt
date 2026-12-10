@@ -97,7 +97,6 @@ tests/research/test_kr_backfill_collector_exit_codes.py
 tests/research/test_kr_backfill_fetch_window.py
 tests/research/test_kr_backfill_kiwoom_payload.py
 tests/research/toss_phase2/test_collect.py
-tests/research/toss_phase2/test_load.py
 tests/research/toss_phase2/test_toss_phase2_reader.py
 tests/research/trade_retro/test_positions.py
 tests/research/tradingview/test_compare_exports.py
@@ -407,7 +406,6 @@ tests/services/research/test_research_db_write_guard.py
 tests/services/research/test_rob944_campaign_controller.py
 tests/services/research/test_rob974_r2_launcher.py
 tests/services/research/test_rob984_cp8_actual_integration.py
-tests/services/research_candles/test_dart_minute_trigger.py
 tests/services/research_candles/test_futures_listing.py
 tests/services/research_candles/test_futures_minutes_collector.py
 tests/services/research_candles/test_futures_minutes_db.py
@@ -447,6 +445,7 @@ tests/services/test_alpaca_paper_market_evidence.py
 tests/services/test_analyst_consensus_snapshot_builder.py
 tests/services/test_autonomous_order_alerts.py
 tests/services/test_decision_history.py
+tests/services/test_hk8657_retention_and_migrations.py
 tests/services/test_kis_mock_preopen_approval_bridge.py
 tests/services/test_kis_p2_active.py
 tests/services/test_kis_us_inference_expiry.py
