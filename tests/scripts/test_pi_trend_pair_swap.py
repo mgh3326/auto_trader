@@ -32,7 +32,7 @@ READY_WATCHER = '{"runner_seen": true, "verdict": "ok"}'
 BLOCKED_RUNNER = '{"event": "blocked", "error_class": "RuntimeError"}'
 
 RUNNER_RUN = (
-    f"run -d --name {RUNNER} --network host "
+    f"run -d --init --name {RUNNER} --network host "
     "--user appuser --workdir /app "
     "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
     "-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true "
@@ -40,7 +40,7 @@ RUNNER_RUN = (
     f"{PINNED} python -m scripts.binance_trend_demo --loop --confirm-demo"
 )
 WATCHER_RUN = (
-    f"run -d --name {WATCHER} --network host "
+    f"run -d --init --name {WATCHER} --network host "
     "--user appuser --workdir /app "
     "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
     "-e BINANCE_TREND_ALERT_ENABLED=true "
@@ -49,7 +49,7 @@ WATCHER_RUN = (
 )
 RUNNER_STOP = f"stop -t 60 {RUNNER}"
 TRUTH_GATE_RUN = (
-    "run --rm --name at-trend-truth-gate --network host "
+    "run --rm --init --name at-trend-truth-gate --network host "
     "--user appuser --workdir /app "
     "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
     "-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true "
