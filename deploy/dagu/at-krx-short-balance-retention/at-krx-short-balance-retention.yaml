@@ -1,0 +1,21 @@
+# KRX 공매도 잔고 252세션 보관 유지의 Dagu 복사본이며 저장소가 등록하지 않는다.
+# 매주 일요일 04:10 KST에 최신 252개 거래일 밖의 행을 지운다. 테이블 소유자 DSN이 필요하다(at_app은 삭제 권한이 없다): 운영자가 AT_RETENTION_DATABASE_URL을 담은 /root/at-secrets/.env.retention을 만든다. 등록은 운영자 몫이다.
+description: "Trim kr_krx_short_balance_daily to the newest 252 trade dates (manual retention lever)"
+schedule:
+  - "CRON_TZ=Asia/Seoul 10 4 * * 0"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: prune
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.retention "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.prune_krx_short_balance --database-url-env AT_RETENTION_DATABASE_URL --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 1800
+handler_on:
+  success:
+    command: 'logger -t at-dagu-krx-short-balance-retention "dag=at-krx-short-balance-retention status=success"'
+  failure:
+    command: 'logger -t at-dagu-krx-short-balance-retention "dag=at-krx-short-balance-retention status=failure"'
