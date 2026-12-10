@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from app.services.fnguide_consensus.kept_items import is_kept
 from app.services.fnguide_consensus.parser import (
-    RAW_EMBEDDED_MAX_BYTES,
     PageRejected,
     classify_page,
     parse_charts,
@@ -79,8 +79,8 @@ def test_724902_has_a_reason_and_no_fabricated_consensus_rows() -> None:
     assert parsed.reason == "all_consensus_values_null"
     assert not any(v.section == "consensus" for v in parsed.values)
     assert all(v.item_name != "목표주가" for v in parsed.values)
-    # The chart values that do exist on the page are still recorded.
-    assert parsed.value_count > 0
+    # The chart values that do exist are not read by anything, so none is stored.
+    assert parsed.value_count == 0
     assert parsed.skipped_items > 0
 
 
@@ -100,15 +100,15 @@ def test_reports_are_deduplicated_with_date_and_broker() -> None:
 def test_invest_chart_rows_keep_qualifiers_and_strip_thousands_separators() -> None:
     parsed = parse_fixture("724900_invest.html", symbol="724900", page="Invest")
 
-    stock_high = _values(parsed, "invStockIndex", "주가", "ETC=최고|ROW=1|SEQ=1")
-    assert stock_high["VAL1"].item_qualifier == "ETC=최고|ROW=1|SEQ=1"
-    assert stock_high["VAL1"].value_text == "12345"
-    assert stock_high["VAL1"].column_label == "2024/12"
-    assert stock_high["VAL1"].unit == "(원)"
+    eps = _values(parsed, "invValueIndex", "EPS", "GRP_CD=3")
+    assert eps["VAL1"].item_qualifier == "GRP_CD=3"
+    assert eps["VAL1"].value_text == "1234"
+    assert eps["VAL1"].column_label == "2024/12"
+    assert eps["VAL1"].unit == "(원)"
 
-    retained = _values(parsed, "invDividend", "이익유보율")
-    assert retained["VAL1"].value_text == "321.50"
-    assert retained["VAL1"].column_label == "2024/12"
+    dps = _values(parsed, "invDividend", "DPS")
+    assert dps["VAL1"].value_text == "1250"
+    assert dps["VAL1"].column_label == "2024/12"
 
 
 @pytest.mark.parametrize(
@@ -175,11 +175,20 @@ def test_string_values_with_brackets_do_not_break_matching() -> None:
     assert charts["z"].data == [{"NAME": "x[y]", "VAL1": "5"}]
 
 
-def test_oversized_raw_embedded_is_dropped_with_a_reason() -> None:
-    padding = "a" * (RAW_EMBEDDED_MAX_BYTES + 10)
+def test_raw_embedded_is_never_stored() -> None:
+    for name, page in (
+        ("724900_consensus.html", "Consensus"),
+        ("724900_invest.html", "Invest"),
+    ):
+        parsed = parse_fixture(name, symbol="724900", page=page)
+        assert parsed.raw_embedded is None
+        assert parsed.raw_reason == "not_stored"
+
+
+def test_page_with_values_but_none_kept_is_no_values_with_a_reason() -> None:
     html = (
         "<html><head><title>테스트(724900) | Invest</title></head><body>"
-        f'<script>w: {{"header":[{{"ID":"VAL1","NM":"{padding}"}}],'
+        '<script>w: {"header":[{"ID":"VAL1","NM":"a"}],'
         '"data":[{"NAME":"n","VAL1":"1"}]}</script></body></html>'
     )
     parsed = parse_page(
@@ -190,18 +199,16 @@ def test_oversized_raw_embedded_is_dropped_with_a_reason() -> None:
         fetched_at=FETCHED,
         source_url="https://wcomp.fnguide.com/x",
     )
-    assert parsed.raw_embedded is None
-    assert parsed.raw_reason == "over_bound"
-    assert parsed.value_count == 1
+    assert parsed.status == "no_values"
+    assert parsed.reason == "no_kept_items"
+    assert parsed.value_count == 0
 
 
-def test_fixture_raw_embedded_is_stored_within_bound() -> None:
-    parsed = parse_fixture("724900_consensus.html", symbol="724900")
-    assert parsed.raw_embedded is not None
-    assert parsed.raw_reason is None
-    assert set(parsed.raw_embedded["charts"]) == {
-        "perforTrend",
-        "perforTrendChart",
-        "cnsTrendChart",
-        "cnsTrend",
-    }
+def test_only_kept_cells_are_stored_from_the_invest_fixture() -> None:
+    parsed = parse_fixture("724900_invest.html", symbol="724900", page="Invest")
+    assert parsed.value_count > 0
+    assert all(is_kept(v.section, v.item_name) for v in parsed.values)
+    # Not read by any reader: the stock-price and retained-earnings rows are dropped.
+    assert not _values(parsed, "invStockIndex", "주가", "ETC=최고|ROW=1|SEQ=1")
+    assert not _values(parsed, "invDividend", "이익유보율")
+    assert {v.item_name for v in parsed.values} == {"EPS", "DPS"}
