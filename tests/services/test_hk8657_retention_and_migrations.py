@@ -99,6 +99,10 @@ def test_the_three_migrations_form_one_chain_on_the_head_they_were_written_on() 
                 rf"""down_revision[^=]*=\s*["']{mine}["']""", p.read_text("utf-8")
             )
         ]
+        # hk 8664 is the one later migration allowed to build on this chain.
+        successors = [
+            name for name in successors if name != "20261211_hk8664_news_url_c_index.py"
+        ]
         assert successors == [], "the chain is no longer a head; re-check its base"
 
 

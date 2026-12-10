@@ -1109,7 +1109,14 @@ async def test_url_prefix_condition_matches_like_startswith_semantics(
     ]
     for url in urls:
         db_session.add(
-            NewsArticle(url=url, title="t", source="s", market="kr", feed_source="f")
+            NewsArticle(
+                url=url,
+                title="t",
+                source="s",
+                market="kr",
+                feed_source="f",
+                scraped_at=datetime(2026, 12, 10, tzinfo=UTC).replace(tzinfo=None),
+            )
         )
     await db_session.flush()
 
