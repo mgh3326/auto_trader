@@ -120,10 +120,18 @@ def invest() -> str:
             "VAL1": "12,345",
         }
     ]
-    dividend = [{"NAME": "이익유보율", "VAL1": "321.50"}]
+    value_index = [
+        {"NAME": "EPS", "GRP_CD": "3", "UNIT": "(원)", "VAL1": "1,234"},
+    ]
+    dividend = [
+        {"NAME": "이익유보율", "VAL1": "321.50"},
+        {"NAME": "DPS", "VAL1": "1,250"},
+    ]
     body = (
         "invStockIndex: "
         + chart(stock, [{"ID": "VAL1", "NM": "2024/12", "DIGIT": 0}])
+        + "; invValueIndex: "
+        + chart(value_index, [{"ID": "VAL1", "NM": "2024/12", "DIGIT": 0}])
         + "; invDividend: "
         + chart(dividend, [{"ID": "VAL1", "NM": "2024/12", "DIGIT": 2}])
     )

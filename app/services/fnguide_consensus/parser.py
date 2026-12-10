@@ -8,6 +8,9 @@ order), flat consensus objects ``{"ACC_NM": ...}`` and report objects
 emitted as exact decimal strings after validation. Anything else stays NULL with
 a closed reason, never 0.
 
+Only the cells a reader asks for are kept (``kept_items``, hk 8654); the embedded
+JSON itself is not stored, so ``raw_reason`` is always ``not_stored``.
+
 Ported from ``finance-ref-analysis/tools/fnguide_extract.py`` (string-aware
 bracket matching), tightened so a header and its data must be adjacent members
 of the same object.
@@ -22,11 +25,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-PAGES: tuple[str, ...] = ("Consensus", "Invest", "Finance")
+from app.services.fnguide_consensus.kept_items import (
+    NO_KEPT_ITEMS,
+    RAW_NOT_STORED,
+    is_kept,
+)
 
-#: Serialized raw-embedded bound per snapshot. Above it the raw JSON is dropped
-#: and ``raw_reason='over_bound'`` is recorded; the normalized cells still land.
-RAW_EMBEDDED_MAX_BYTES = 131_072
+PAGES: tuple[str, ...] = ("Consensus", "Invest", "Finance")
 
 _TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
 _NAME_RE = re.compile(r"(.+?)\(([0-9]{6})\)")
@@ -380,11 +385,15 @@ def parse_page(
     charts, unparsed = parse_charts(text)
     skipped = 0
     duplicates = 0
+    dropped = 0
     values: list[ValueRow] = []
     seen: set[tuple[str, str, str, str, str]] = set()
 
     def add(row: ValueRow) -> None:
-        nonlocal duplicates
+        nonlocal duplicates, dropped
+        if not is_kept(row.section, row.item_name):
+            dropped += 1
+            return
         key = (
             row.section,
             row.item_name,
@@ -510,22 +519,12 @@ def parse_page(
         status, reason = "parsed", coverage
     elif coverage is not None:
         status, reason = "no_values", coverage
+    elif dropped:
+        status, reason = "no_values", NO_KEPT_ITEMS
     elif not charts and not consensus_rows:
         status, reason = "no_values", "no_embedded_blocks"
     else:
         status, reason = "no_values", "no_values_present"
-
-    raw_embedded: dict[str, Any] | None = {
-        "charts": {k: {"header": c.header, "data": c.data} for k, c in charts.items()}
-    }
-    serialized = json.dumps(raw_embedded, ensure_ascii=False, separators=(",", ":"))
-    raw_reason: str | None = None
-    if len(serialized.encode("utf-8")) > RAW_EMBEDDED_MAX_BYTES:
-        raw_embedded = None
-        raw_reason = "over_bound"
-    elif not charts:
-        raw_embedded = None
-        raw_reason = "no_embedded_blocks"
 
     return ParsedPage(
         symbol=symbol,
@@ -540,8 +539,8 @@ def parse_page(
         headers={k: c.header for k, c in charts.items()},
         values=values,
         reports=reports,
-        raw_embedded=raw_embedded,
-        raw_reason=raw_reason,
+        raw_embedded=None,
+        raw_reason=RAW_NOT_STORED,
         skipped_items=skipped,
         unparsed_blocks=unparsed,
         duplicate_keys=duplicates,

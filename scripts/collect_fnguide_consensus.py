@@ -15,6 +15,8 @@ Default universe is active KR stocks on KOSPI/KOSDAQ (``kr_symbol_universe``,
 ``security_type='STOCK'``). ``--symbols`` skips the database entirely, so a dry run
 with explicit symbols needs no DB. ``--dry-run`` (default) fetches and parses only.
 ``--commit`` writes one transaction per page; a same-day rerun writes zero rows.
+Only the cells a reader asks for are stored, and a Finance page equal to the latest
+stored snapshot is not stored again (hk 8654).
 
 Output: one JSON object on stdout (per-page status, reason, counts; failures by
 closed kind and HTTP status only, no response bodies). Each page is committed as
@@ -157,6 +159,7 @@ def build_page_sink(
                     "symbol": parsed.symbol,
                     "page": parsed.page,
                     "inserted": outcome.inserted,
+                    "skipped_unchanged": outcome.skipped_unchanged,
                     "value_rows_written": outcome.value_rows,
                     "report_rows_written": outcome.report_rows,
                     "attempts": attempt,
@@ -265,6 +268,9 @@ async def _run(args: argparse.Namespace) -> int:
             "value_rows": sum(s["value_rows"] for s in collected.summaries),
             "report_rows": sum(s["report_rows"] for s in collected.summaries),
             "failed_pages": len(collected.failures),
+            "unchanged_skipped_pages": sum(
+                1 for w in written if w.get("skipped_unchanged")
+            ),
         },
     }
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
