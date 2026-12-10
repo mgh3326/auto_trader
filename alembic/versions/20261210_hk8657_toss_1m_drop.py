@@ -25,11 +25,15 @@ BEFORE APPLYING: the design session must ``pg_dump`` the table to ``/srv/at/dump
 Disk space: the drop returns the table's files (about 315 MiB) to the filesystem at
 commit; no ``VACUUM FULL`` is needed for it.
 
-Downgrade refuses: the rows are gone. Restore the table from the dump if it is needed.
+Downgrade does nothing but log a warning: the rows are gone and the older
+``20260804_toss_phase2`` downgrade tolerates the absent table. Restore the table from the
+dump if it is needed.
 """
 
 # expand-contract: contract-step 8657
+import logging
 from collections.abc import Sequence
+from datetime import datetime
 
 import sqlalchemy as sa
 
@@ -95,10 +99,9 @@ def _check_shape(conn: sa.Connection) -> None:
         )
     newer = conn.execute(
         sa.text(
-            f"SELECT count(*) FROM research.{_TABLE} "
-            "WHERE retrieved_at >= CAST(:cutoff AS timestamptz)"
+            f"SELECT count(*) FROM research.{_TABLE} WHERE retrieved_at >= :cutoff"
         ),
-        {"cutoff": _LAST_WRITE_BEFORE},
+        {"cutoff": datetime.fromisoformat(_LAST_WRITE_BEFORE)},
     ).scalar_one()
     if newer:
         raise RuntimeError(
@@ -125,7 +128,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError(
-        f"refusing to downgrade hk 8657: research.{_TABLE} and its rows are gone; "
-        "restore it from the pg_dump taken before the upgrade"
+    # Not a refusal: the chain tests (and any rehearsal) walk every revision down on an
+    # empty database, where the older ``20260804_toss_phase2`` downgrade drops with IF
+    # EXISTS. The table is NOT recreated here.
+    logging.getLogger("alembic.runtime.migration").warning(
+        "hk 8657 downgrade: research.%s and its rows are not restored; restore the "
+        "table from the pg_dump taken before the upgrade if it is needed",
+        _TABLE,
     )

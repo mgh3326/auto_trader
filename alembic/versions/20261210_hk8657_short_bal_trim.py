@@ -26,11 +26,13 @@ Disk space: deleted rows become dead tuples. The design session runs
 ``pg_repack``) only if the file must shrink (about 383 MiB of the 596 MiB table); this
 migration does not take that lock.
 
-Downgrade refuses: the deleted rows cannot be restored from the database. The operator
+Downgrade does nothing but log a warning: the deleted rows cannot be restored from the
+database (the chain tests walk every revision down on an empty database). The operator
 extract they came from lives outside git (``scripts/import_krx_short_balance.py``).
 """
 
 # expand-contract: contract-step 8657
+import logging
 from collections.abc import Sequence
 from datetime import date
 
@@ -163,7 +165,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError(
-        "refusing to downgrade hk 8657: the deleted kr_krx_short_balance_daily rows "
-        "are not recoverable from the database"
+    # Not a refusal: the chain tests (and any rehearsal) walk every revision down on an
+    # empty database. Nothing is restored.
+    logging.getLogger("alembic.runtime.migration").warning(
+        "hk 8657 downgrade: the deleted kr_krx_short_balance_daily rows are not restored; re-import the operator extract (scripts/import_krx_short_balance.py) if they are needed"
     )

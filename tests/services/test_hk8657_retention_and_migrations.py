@@ -103,18 +103,39 @@ def test_the_three_migrations_form_one_chain_on_the_head_they_were_written_on() 
 
 
 @pytest.mark.parametrize("source", [SHORT_SRC, TOSS_SRC, NEWS_SRC])
-def test_each_migration_carries_the_contract_marker_and_refuses_to_downgrade(
-    source: str,
-) -> None:
+def test_each_migration_carries_the_contract_marker(source: str) -> None:
     assert re.search(r"^# expand-contract: contract-step 8657$", source, re.M)
-    assert re.search(r"def downgrade\(\) -> None:\n    raise RuntimeError\(", source)
-    assert "refusing to downgrade hk 8657" in source
 
 
 @pytest.mark.parametrize("module", [SHORT, TOSS, NEWS])
-def test_downgrade_raises_with_a_message(module) -> None:
-    with pytest.raises(RuntimeError, match="refusing to downgrade hk 8657"):
+def test_downgrade_restores_nothing_and_warns_instead_of_failing(
+    module, caplog
+) -> None:
+    # The real-PostgreSQL chain tests walk every revision down on an empty database, so a
+    # refusal would break them. The downgrade must be a loud no-op, not a silent one.
+    with caplog.at_level("WARNING", logger="alembic.runtime.migration"):
         module.downgrade()
+    assert any("hk 8657 downgrade" in r.getMessage() for r in caplog.records)
+    assert "raise" not in module.downgrade.__code__.co_names
+
+
+def test_toss_cutoff_is_bound_as_a_datetime_not_a_string() -> None:
+    # asyncpg rejects a str for a timestamptz parameter (found by the CI chain tests).
+    seen: dict = {}
+
+    def answer(text: str, params: dict):
+        if "information_schema.columns" in text:
+            return [(c,) for c in TOSS._EXPECTED_COLUMNS]
+        if "retrieved_at >=" in text:
+            seen.update(params)
+            return [(0,)]
+        return []
+
+    TOSS._check_shape(FakeConn(answer))
+    from datetime import datetime
+
+    assert isinstance(seen["cutoff"], datetime) and seen["cutoff"].tzinfo is not None
+    assert seen["cutoff"].isoformat() == "2026-10-01T00:00:00+00:00"
 
 
 @pytest.mark.parametrize("source", [SHORT_SRC, NEWS_SRC])

@@ -86,7 +86,7 @@
 - **쓰기 규율**: 유일한 writer는 `app/services/krx_short_balance/store.py`(`ON CONFLICT DO NOTHING`)다. 테이블은 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. `at_app`에는 조건부 SELECT·INSERT만 준다(하드룰 18). downgrade는 행이 있으면 거부한다.
 - **경계**: 가져오기 패키지와 CLI는 브로커·주문·승인·MCP·라우터·태스크 모듈을 import하지 않는다(`tests/services/test_krx_short_balance_static_guard.py`). 스케줄 등록은 없고, 전략·점수 입력으로 연결하지 않았다. 운영 추출 실행은 머지 뒤 설계 세션이 pi에서 한다.
 
-- **보관 252세션 (hk 8657, 운영자 결정 `decision/2026-12-10/at-retire-three-datasets`)**: 표는 서로 다른 `trade_date` 최신 252개만 보관한다. 마이그레이션 `20261210_hk8657_short_bal_trim`이 252번째 최신 거래일보다 오래된 거래일의 행을 자동커밋 배치(거래일 20개씩)로 지우고, 이후는 수동 CLI `scripts/prune_krx_short_balance.py`(기본 드라이런 = SELECT만 하고 보존 기준일·지울 거래일·행 수를 센다, `--commit`이 지운다, 표 소유자 DSN을 `--database-url-env`로 받는다)가 그 기준을 유지한다. 지울 때만 배치마다 `DO` 블록 하나가 행 단위 insert-only 트리거 `trg_kr_krx_short_balance_daily_insert_only`를 끄고 그 거래일을 지운 뒤 다시 켠다(한 문장이라 실패하면 트리거 상태도 함께 롤백된다). TRUNCATE 트리거는 건드리지 않는다. 트리거·열이 기대한 모양이 아니면 거부하고 downgrade는 거부한다. Dagu 사본 `deploy/dagu/at-krx-short-balance-retention/`은 미등록이다. 🔴 252세션보다 오래된 추출본을 가져오기(`import_krx_short_balance.py --commit`)로 다시 넣으면 그 행이 다시 생기므로 CLI를 한 번 더 돌린다.
+- **보관 252세션 (hk 8657, 운영자 결정 `decision/2026-12-10/at-retire-three-datasets`)**: 표는 서로 다른 `trade_date` 최신 252개만 보관한다. 마이그레이션 `20261210_hk8657_short_bal_trim`이 252번째 최신 거래일보다 오래된 거래일의 행을 자동커밋 배치(거래일 20개씩)로 지우고, 이후는 수동 CLI `scripts/prune_krx_short_balance.py`(기본 드라이런 = SELECT만 하고 보존 기준일·지울 거래일·행 수를 센다, `--commit`이 지운다, 표 소유자 DSN을 `--database-url-env`로 받는다)가 그 기준을 유지한다. 지울 때만 배치마다 `DO` 블록 하나가 행 단위 insert-only 트리거 `trg_kr_krx_short_balance_daily_insert_only`를 끄고 그 거래일을 지운 뒤 다시 켠다(한 문장이라 실패하면 트리거 상태도 함께 롤백된다). TRUNCATE 트리거는 건드리지 않는다. 트리거·열이 기대한 모양이 아니면 거부한다. downgrade는 경고만 남기는 no-op이다(지운 행은 복구하지 않는다. 실DB 체인 테스트가 빈 DB에서 전 리비전을 내려가므로 거부하지 않는다). Dagu 사본 `deploy/dagu/at-krx-short-balance-retention/`은 미등록이다. 🔴 252세션보다 오래된 추출본을 가져오기(`import_krx_short_balance.py --commit`)로 다시 넣으면 그 행이 다시 생기므로 CLI를 한 번 더 돌린다.
 
 ### KR 시장-wide 일일 맥락 — breadth·투자자별 순매수·예수금/신용잔고 (hk 6786)
 
@@ -544,7 +544,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   `market_event_revisions`(append-only 행 트리거는 배치마다 한 `DO` 블록 안에서만 껐다 켠다)·`market_event_values`·
   `market_events`·`market_event_ingestion_partitions` 행을 id 창 단위 자동커밋 배치로 지운다. 다른 범주·출처는
   고르지 않는다. 범주의 출처·시장이 `benzinga`/`us`가 아니거나 `market_event_sources`(append-only, cascade 없음)가
-  그 이벤트를 가리키면 아무것도 지우지 않고 거부하며 downgrade도 거부한다. 지운 행은 복구하지 않는다.
+  그 이벤트를 가리키면 아무것도 지우지 않고 거부한다. downgrade는 경고만 남기는 no-op이며 지운 행은 복구하지 않는다.
 - **유지됨**: opt-in 분리 장치(`taxonomy.OPT_IN_CATEGORIES`와 그것을 읽는 리더들 — `MarketEventsQueryService`,
   freshness·coverage, retro/v1 `retro_symbol_events`·`data_gaps`, spike attribution, 수집 범위 읽기)는 그대로다.
   `news_reaction` 범주 이름도 `taxonomy.CATEGORIES`에 남겨 두므로 이 범주 행이 다시 생기면 같은 규칙으로 가려진다.
@@ -1026,7 +1026,7 @@ hk:doc `strategy-lab/2026-09-29/krx-aftermarket-vs-nxt`(8157, 더구루 2026-09-
   스테이징 적재기 `research/toss_phase2/load.py`와 각 테스트. 표 `research.kr_candles_1m_toss`와 연속 집계
   `research.kr_candles_{5m,15m,30m,1h}_toss`는 마이그레이션 `20261210_hk8657_toss_1m_drop`이 지운다.
 - 🔴 **적용 전 설계 세션이 `pg_dump -t research.kr_candles_1m_toss`를 `/srv/at/dumps`에 뜬다.** 마이그레이션은
-  `retrieved_at`이 2026-10-01 00:00 UTC 이후인 행이 하나라도 있으면(살아 있는 writer) 거부하고, downgrade는 거부한다.
+  `retrieved_at`이 2026-10-01 00:00 UTC 이후인 행이 하나라도 있으면(살아 있는 writer) 거부한다. downgrade는 표를 되살리지 않고 경고만 남긴다(덤프에서 복원).
 - **유지됨**: `TossReadClient.minute_candles`/`collect_minute_candles`(미국 데이마켓 분봉 수집이 쓴다, hk 6322),
   `research/toss_phase2/{collect,contract,read}.py`(스테이징 파일 수집·읽기, DB 접근 없음).
 - 🔴 **마켓 데이터 v1 스냅샷 `contracts/market-data/v1/tables.json`은 고정 검토 시점(hk 7543)에서 마이그레이션으로 만든

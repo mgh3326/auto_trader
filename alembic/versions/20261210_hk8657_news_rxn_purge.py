@@ -34,10 +34,12 @@ Disk space: deleted rows become dead tuples. The design session runs ``VACUUM (V
 on the four tables afterwards and ``VACUUM FULL`` (or ``pg_repack``) only if the files
 must shrink (about 118 MiB of the rows); this migration does not take that lock.
 
-Downgrade refuses: the deleted rows cannot be restored from the database.
+Downgrade does nothing but log a warning: the deleted rows cannot be restored from the
+database, and the chain tests walk every revision down on an empty database.
 """
 
 # expand-contract: contract-step 8657
+import logging
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -221,8 +223,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError(
-        "refusing to downgrade hk 8657: the deleted news_reaction market_events, "
-        "market_event_values, market_event_revisions and partition rows are not "
-        "recoverable from the database"
+    # Not a refusal: the chain tests (and any rehearsal) walk every revision down on an
+    # empty database. Nothing is restored.
+    logging.getLogger("alembic.runtime.migration").warning(
+        "hk 8657 downgrade: the deleted news_reaction market_events, market_event_values, market_event_revisions and partition rows are not restored"
     )

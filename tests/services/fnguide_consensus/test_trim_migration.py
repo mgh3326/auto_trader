@@ -53,7 +53,10 @@ def test_revises_the_head_it_was_written_on() -> None:
             p.read_text(encoding="utf-8"),
         )
     ]
-    assert others == [], "this migration is no longer the head; re-check its base"
+    # hk 8657 chains its retirement migrations right after this one.
+    assert [p.name for p in others] == ["20261210_hk8657_short_bal_trim.py"], (
+        "this migration is no longer the head; re-check its base"
+    )
 
 
 def test_carries_the_contract_marker_for_the_data_deletes() -> None:
