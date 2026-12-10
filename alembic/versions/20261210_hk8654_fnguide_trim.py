@@ -12,10 +12,13 @@ reader asks for (``app/services/fnguide_consensus/kept_items.py``) and does not 
 Finance page equal to the latest stored one. This migration brings the rows already
 stored to the same state, in three resumable phases, each in autocommit batches:
 
+0. delete orphan Finance snapshots (status ``parsed`` with no value row) left by an
+   interrupted earlier run, before anything else is deleted;
 A. delete ``fnguide_values`` rows outside the kept list (keyed by id windows);
-B. delete the Finance snapshots (with their values) whose status, reason and kept
-   cells equal the previous Finance snapshot of the same symbol, so the first
-   observation of every value run stays (per symbol batches);
+B. delete the Finance snapshots whose status, reason and kept cells equal the previous
+   Finance snapshot of the same symbol, so the first observation of every value run
+   stays (per symbol batches). A snapshot and its values go in ONE statement, so no
+   point between batches shows a snapshot without its values;
 C. NULL ``raw_embedded`` (``raw_reason='not_stored'``) of Consensus snapshots.
 
 ``raw_embedded`` of Finance and Invest snapshots is left as it is on purpose. The
@@ -26,7 +29,15 @@ disappears with phase B; Invest raw JSON (about 68 MiB at the time of writing) s
 
 Refuses (raises, nothing deleted) when the tables or columns are not the expected
 shape, when a page outside the three known appears, or when a Finance snapshot is
-referenced by ``fnguide_reports``. Re-running after an interruption is safe.
+referenced by ``fnguide_reports``. It also refuses offline (``--sql``) mode: the
+batches depend on what the database holds, so no static script can stand in for it.
+Re-running after an interruption is safe: phase 0 removes any orphan an earlier
+(pre-atomic) run left, and every later phase is idempotent.
+
+Phase 0 limit: a Finance snapshot that is ``parsed`` but holds no value row cannot be
+told apart from an orphan, so a (degenerate) one whose cells were all outside the kept
+list and already deleted by an earlier run of phase A is removed too. A snapshot
+trimmed to zero cells by phase A of THIS run is not touched (phase 0 runs first).
 
 Disk space: deleted rows become dead tuples. The design session runs
 ``VACUUM (VERBOSE) public.fnguide_values, public.fnguide_snapshots`` afterwards to
@@ -37,7 +48,7 @@ Downgrade is a no-op: the deleted rows are not recoverable and are not needed by
 reader (the unchanged Finance days resolve to the first observation of their run).
 """
 
-# expand-contract: contract-step 8654
+# expand-contract: contract-step 8658
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -158,6 +169,22 @@ _SIGNATURE = """
     WHERE s.page = ANY(:pages) AND s.symbol = ANY(:symbols)
 """
 
+# Finance snapshots that claim values (status 'parsed', value_count > 0) but have none.
+_ORPHAN_SNAPSHOTS = (
+    "DELETE FROM public.fnguide_snapshots AS s "
+    "WHERE s.page = ANY(:pages) AND s.status = 'parsed' AND s.value_count > 0 "
+    "AND s.id >= :low AND s.id < :high "
+    "AND NOT EXISTS (SELECT 1 FROM public.fnguide_values AS v "
+    "WHERE v.snapshot_id = s.id)"
+)
+
+# One statement: the values and their snapshots are deleted together or not at all.
+_DELETE_SNAPSHOTS_WITH_VALUES = (
+    "WITH gone AS ("
+    "    DELETE FROM public.fnguide_values WHERE snapshot_id = ANY(:ids)"
+    ") DELETE FROM public.fnguide_snapshots WHERE id = ANY(:ids)"
+)
+
 _UNCHANGED_IDS = (
     "SELECT id FROM ("
     "    SELECT id, sig = lag(sig) OVER ("
@@ -269,13 +296,15 @@ def _delete_unchanged_snapshots(conn: sa.Connection) -> None:
         ]
         if not ids:
             continue
+        conn.execute(sa.text(_DELETE_SNAPSHOTS_WITH_VALUES), {"ids": ids})
+
+
+def _delete_orphan_finance_snapshots(conn: sa.Connection) -> None:
+    """Remove snapshots an interrupted earlier run left without their values."""
+    statement = sa.text(_ORPHAN_SNAPSHOTS)
+    for low, high in _id_windows(conn, "fnguide_snapshots"):
         conn.execute(
-            sa.text("DELETE FROM public.fnguide_values WHERE snapshot_id = ANY(:ids)"),
-            {"ids": ids},
-        )
-        conn.execute(
-            sa.text("DELETE FROM public.fnguide_snapshots WHERE id = ANY(:ids)"),
-            {"ids": ids},
+            statement, {"pages": _SKIP_UNCHANGED_PAGES, "low": low, "high": high}
         )
 
 
@@ -305,6 +334,7 @@ def _trim(conn: sa.Connection) -> None:
     _check_shape(conn)
     conn.execute(sa.text("SET lock_timeout = '5s'"))
     try:
+        _delete_orphan_finance_snapshots(conn)
         _delete_values_outside_kept_list(conn)
         _delete_unchanged_snapshots(conn)
         _null_consensus_raw(conn)
@@ -316,8 +346,12 @@ def _trim(conn: sa.Connection) -> None:
 def upgrade() -> None:
     migration = op.get_context()
     if migration.as_sql:
-        # A data migration with batches that depend on what the database holds.
-        return
+        # The batches depend on what the database holds; a silent no-op would let an
+        # operator believe the trim was applied.
+        raise RuntimeError(
+            "hk 8654 refuses offline (--sql) mode: this data migration must run "
+            "against the database (alembic upgrade head)"
+        )
     with migration.autocommit_block():
         _trim(op.get_bind())
 
