@@ -194,6 +194,23 @@ def test_build_signal_materializes_row_and_dedupes_news() -> None:
     assert [item["news_id"] for item in news] == ["n1"]
 
 
+def test_raw_issue_and_related_payloads_are_not_kept() -> None:
+    """hk 8668: no reader uses the raw payloads, so the parsed row carries None.
+
+    Every other field of the same captured fixture is unchanged.
+    """
+    parsed = p.parse_capture_line(_line("detail", _detail_body(), trace_id="trace-1"))
+    signal, news = _materialize(parsed["signals"][0])
+    assert signal["issue_payload"] is None
+    assert signal["related_payload"] is None
+    assert signal["symbol"] == "005930"
+    assert signal["signal_id"] == "sig-1"
+    assert signal["signal_direction"] == "1"
+    assert signal["profit_loss_rate"] == Decimal("0.025")
+    assert signal["keywords"] == ["반도체", "HBM"]
+    assert [item["news_id"] for item in news] == ["n1"]
+
+
 def test_non_text_provider_values_are_dropped_not_stored() -> None:
     body = _detail_body()
     body["result"]["signalId"] = 12345

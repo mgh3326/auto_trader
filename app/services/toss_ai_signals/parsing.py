@@ -213,7 +213,6 @@ def _detail_entry(body: dict[str, Any]) -> dict[str, Any]:
     reasoning = _as_dict(body.get("reasoning"))
     issue = _as_dict(reasoning.get("issue"))
     description = _as_dict(reasoning.get("description"))
-    related = _as_dict(body.get("relatedReasoning"))
     return {
         "trace_id": _text_or_none(body.get("traceId") or body.get("trace_id")),
         "signal_id": _text_or_none(body.get("signalId") or body.get("signal_id")),
@@ -239,8 +238,6 @@ def _detail_entry(body: dict[str, Any]) -> dict[str, Any]:
             )
         ),
         "keywords": reasoning.get("keywords"),
-        "issue_payload": issue,
-        "related_payload": related,
         "news": _as_dict(reasoning.get("news")).get("data"),
     }
 
@@ -369,8 +366,10 @@ def build_signal(
             (detail or {}).get("reasoning_description")
         ),
         "keywords": keywords,
-        "issue_payload": (detail or {}).get("issue_payload") or {},
-        "related_payload": (detail or {}).get("related_payload") or {},
+        # Raw issue/related payloads are not stored (hk 8668): no reader uses
+        # them. Columns stay NOT NULL, so the store writes ``{}`` (see store).
+        "issue_payload": None,
+        "related_payload": None,
         "first_received_at": received_at,
         "source": SOURCE,
     }
