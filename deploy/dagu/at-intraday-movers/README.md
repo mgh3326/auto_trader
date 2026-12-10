@@ -16,3 +16,4 @@
 - US DAG 은 Alpaca paper-data 키(`ALPACA_DATA_API_KEY_ID`/`ALPACA_DATA_API_SECRET_KEY`)와 KIS 키를 `.env.api` 에서 읽는다. 키 값은 출력하지 않는다.
 - `host: pi` 워커, 배포 이미지 digest, `/root/at-secrets/.env.api` 는 at-session-minutes 와 같은 패턴이다.
 - 운영 절차는 `docs/runbooks/intraday-movers.md`.
+- 오래된 US 행 정리 DAG 사본은 `deploy/dagu/at-us-momentum-retention/` 에 따로 있다(hk 8655, 같은 방식으로 등록하지 않는다).
