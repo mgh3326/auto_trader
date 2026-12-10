@@ -26,6 +26,25 @@ from app.services.invest_momentum_events.models import (
 NON_CANDIDATE_ORDER_TYPES: tuple[str, ...] = ("down",)
 
 
+#: The only ``raw_payload`` key a ranking row still stores (hk 8655): how
+#: ``trade_value`` was obtained. It describes a stored column; the provider
+#: response itself is not kept.
+KEPT_RAW_PAYLOAD_KEYS: tuple[str, ...] = ("trade_value_basis",)
+
+
+def slim_raw_payload(raw: dict | None) -> dict | None:
+    """Reduce a provider payload to what a ranking row keeps (hk 8655).
+
+    The raw provider response was stored on every row (~575 MiB compressed) and no
+    reader uses it. Only the ``trade_value`` provenance survives; anything else
+    becomes ``NULL`` (never an empty object).
+    """
+    if not raw:
+        return None
+    kept = {key: raw[key] for key in KEPT_RAW_PAYLOAD_KEYS if raw.get(key)}
+    return kept or None
+
+
 @dataclass(frozen=True)
 class MomentumCandidateSignal:
     symbol: str
@@ -62,9 +81,11 @@ class InvestMomentumEventSnapshotsRepository:
 
         Ranking snapshots are observations: re-running the same ``snapshot_at``
         must neither overwrite nor refresh a stored row. Returns ``True`` only
-        when a row was inserted.
+        when a row was inserted. ``raw_payload`` is slimmed here, the one place every
+        ranking writer passes through (hk 8655).
         """
         values = payload.model_dump()
+        values["raw_payload"] = slim_raw_payload(values["raw_payload"])
         stmt = (
             insert(InvestMomentumEventSnapshot)
             .values(**values)
