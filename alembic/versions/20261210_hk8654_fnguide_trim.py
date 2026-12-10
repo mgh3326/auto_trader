@@ -48,7 +48,7 @@ Downgrade is a no-op: the deleted rows are not recoverable and are not needed by
 reader (the unchanged Finance days resolve to the first observation of their run).
 """
 
-# expand-contract: contract-step 8654
+# expand-contract: contract-step 8658
 from collections.abc import Sequence
 
 import sqlalchemy as sa

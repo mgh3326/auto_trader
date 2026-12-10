@@ -57,7 +57,7 @@ def test_revises_the_head_it_was_written_on() -> None:
 
 
 def test_carries_the_contract_marker_for_the_data_deletes() -> None:
-    assert re.search(r"^# expand-contract: contract-step 8654$", SOURCE, re.M)
+    assert re.search(r"^# expand-contract: contract-step 8658$", SOURCE, re.M)
 
 
 def test_its_kept_list_is_a_copy_of_the_writers() -> None:
