@@ -10,11 +10,11 @@ from typing import Any
 from app.core.db import AsyncSessionLocal
 from app.core.timezone import KST
 from app.schemas.research_latest_context import ContextStatus, LatestContextPart
+from app.services.financial_data.writer import FinancialDataWriter
 from app.services.fnguide_consensus.client import FnguideClient
 from app.services.fnguide_consensus.collector import collect_pages
 from app.services.fnguide_consensus.parser import PAGES, ParsedPage
 from app.services.fnguide_consensus.query import read_latest_fundamentals
-from app.services.fnguide_consensus.writer import FnguideSnapshotWriter
 from app.services.kr_short_credit.collector import collect
 from app.services.kr_short_credit.fetch import RequestPacer
 from app.services.kr_short_credit.reader import read_latest_short_credit
@@ -40,7 +40,7 @@ async def _refresh_fundamentals(
 ) -> str | None:
     async def write(page: ParsedPage) -> None:
         async with AsyncSessionLocal.begin() as db:
-            await FnguideSnapshotWriter(db).write_page(page)
+            await FinancialDataWriter(db).write_page(page)
 
     async with FnguideClient(on_send=on_send) as client:
         result = await collect_pages(client, [symbol], pages, day, on_parsed=write)

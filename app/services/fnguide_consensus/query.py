@@ -1,12 +1,13 @@
 """Read model: one symbol's latest consensus and its revision (hk 6508). Read-only.
 
-``build_consensus_view`` is pure. ``read_latest_consensus`` only SELECTs. MCP
-exposure is a follow-up; nothing here is registered as a tool.
+``build_consensus_view`` is pure. ``read_latest_consensus`` only SELECTs, from
+``consensus_estimates`` and ``collection_observations`` (hk 8730). MCP exposure is a
+follow-up; nothing here is registered as a tool.
 
-Revision semantics. For a row the page gives its columns in the header order,
-e.g. for the consensus chart ``VAL1`` = the current value and ``VAL2``..``VAL5``
-= the value 1 month, 3 months, 6 months and 1 year earlier. Labels are the
-page's own text (``column_label``) and are not reinterpreted. ``vs_previous_day``
+Revision semantics. A consensus figure is published with its value now (``current``)
+and 1, 3 and 6 months and 1 year earlier. The view keeps the provider's column names
+for those five (``VAL1``..``VAL5``, see ``LOOKBACK_COLUMN``) and the provider's own
+label text (``source_label``), so its JSON is the one the earlier read model produced. ``vs_previous_day``
 compares ``VAL1`` with the latest earlier stored consensus snapshot and reports
 that snapshot's date, so a gap in collection stays visible. Deltas are exact
 decimal strings; percentage is derived and rounded to 4 decimal places.
@@ -23,11 +24,34 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from app.models.fnguide import FnguideSnapshot, FnguideValue
-from app.services.fnguide_consensus.kept_items import is_kept
+from app.models.financial_data import (
+    CollectionObservation,
+    ConsensusEstimate,
+    FinancialStatementValue,
+)
+from app.services.financial_data.writer import (
+    DATASET_ESTIMATES,
+    DATASET_STATEMENTS,
+    SOURCE,
+)
 
 REVISION_ITEMS: tuple[str, ...] = ("목표주가", "EPS")
+
+#: lookback -> the column name the read model has always used
+LOOKBACK_COLUMN: dict[str, str] = {
+    "current": "VAL1",
+    "1m_ago": "VAL2",
+    "3m_ago": "VAL3",
+    "6m_ago": "VAL4",
+    "1y_ago": "VAL5",
+}
+#: Finance / Invest page -> the categories of ``financial_statement_values`` it fills
+PAGE_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "Invest": ("valuation_index", "dividend", "price_range"),
+    "Finance": ("income", "balance", "cashflow"),
+}
 _VAL_RE = re.compile(r"VAL(\d+)")
 _PCT_QUANT = Decimal("0.0001")
 
@@ -185,75 +209,107 @@ def build_consensus_view(
     }
 
 
-def _to_value_meta(row: FnguideValue) -> ValueMeta:
+def _text(value: Decimal | None) -> str | None:
+    return format(value, "f") if value is not None else None
+
+
+def _to_value_meta(row: ConsensusEstimate) -> ValueMeta:
     return ValueMeta(
-        item_name=row.item_name,
+        item_name=row.metric,
         unit=row.unit,
         digit=row.digit,
-        column_key=row.column_key,
-        column_label=row.column_label,
-        value_text=row.value_text,
+        column_key=LOOKBACK_COLUMN[row.lookback],
+        column_label=row.source_label,
+        value_text=_text(row.value),
         value_reason=row.value_reason,
     )
 
 
-async def read_latest_consensus(
-    session: AsyncSession, symbol: str, *, through: date | None = None
-) -> dict[str, Any] | None:
-    """Latest stored Consensus snapshot for ``symbol`` with its revision, or None."""
-    filters = [FnguideSnapshot.symbol == symbol, FnguideSnapshot.page == "Consensus"]
-    if through is not None:
-        filters.append(FnguideSnapshot.observed_date <= through)
-    snap = (
-        await session.execute(
-            select(FnguideSnapshot)
-            .where(*filters)
-            .order_by(FnguideSnapshot.observed_date.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if snap is None:
-        return None
+def _observation_filters(page: str, symbol: str) -> list[Any]:
+    dataset = DATASET_ESTIMATES if page == "Consensus" else DATASET_STATEMENTS
+    return [
+        CollectionObservation.source == SOURCE,
+        CollectionObservation.dataset == dataset,
+        CollectionObservation.page == page,
+        CollectionObservation.symbol == symbol,
+    ]
+
+
+async def _latest_estimates(
+    session: AsyncSession,
+    symbol: str,
+    observed_date: date,
+    *,
+    metrics: Sequence[str] | None = None,
+    lookbacks: Sequence[str] | None = None,
+) -> list[ConsensusEstimate]:
+    """The latest revision of every (metric, lookback) observed on ``observed_date``."""
+    filters = [
+        ConsensusEstimate.source == SOURCE,
+        ConsensusEstimate.symbol == symbol,
+        ConsensusEstimate.observed_date == observed_date,
+    ]
+    if metrics is not None:
+        filters.append(ConsensusEstimate.metric.in_(metrics))
+    if lookbacks is not None:
+        filters.append(ConsensusEstimate.lookback.in_(lookbacks))
     rows = (
         (
             await session.execute(
-                select(FnguideValue).where(
-                    FnguideValue.snapshot_id == snap.id,
-                    FnguideValue.section == "consensus",
+                select(ConsensusEstimate)
+                .where(*filters)
+                .distinct(ConsensusEstimate.metric, ConsensusEstimate.lookback)
+                .order_by(
+                    ConsensusEstimate.metric,
+                    ConsensusEstimate.lookback,
+                    ConsensusEstimate.revision_seq.desc(),
                 )
             )
         )
         .scalars()
         .all()
     )
+    return list(rows)
+
+
+async def read_latest_consensus(
+    session: AsyncSession, symbol: str, *, through: date | None = None
+) -> dict[str, Any] | None:
+    """Latest stored Consensus observation for ``symbol`` with its revision, or None."""
+    filters = _observation_filters("Consensus", symbol)
+    if through is not None:
+        filters.append(CollectionObservation.observed_date <= through)
+    snap = (
+        await session.execute(
+            select(CollectionObservation)
+            .where(*filters)
+            .order_by(CollectionObservation.observed_date.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if snap is None:
+        return None
+    rows = await _latest_estimates(session, symbol, snap.observed_date)
     previous: PreviousDay | None = None
     prev_snap = (
         await session.execute(
-            select(FnguideSnapshot)
+            select(CollectionObservation)
             .where(
-                FnguideSnapshot.symbol == symbol,
-                FnguideSnapshot.page == "Consensus",
-                FnguideSnapshot.status == "parsed",
-                FnguideSnapshot.observed_date < snap.observed_date,
+                *_observation_filters("Consensus", symbol),
+                CollectionObservation.status == "parsed",
+                CollectionObservation.observed_date < snap.observed_date,
             )
-            .order_by(FnguideSnapshot.observed_date.desc())
+            .order_by(CollectionObservation.observed_date.desc())
             .limit(1)
         )
     ).scalar_one_or_none()
     if prev_snap is not None:
-        prev_rows = (
-            (
-                await session.execute(
-                    select(FnguideValue).where(
-                        FnguideValue.snapshot_id == prev_snap.id,
-                        FnguideValue.section == "consensus",
-                        FnguideValue.item_name.in_(REVISION_ITEMS),
-                        FnguideValue.column_key == "VAL1",
-                    )
-                )
-            )
-            .scalars()
-            .all()
+        prev_rows = await _latest_estimates(
+            session,
+            symbol,
+            prev_snap.observed_date,
+            metrics=REVISION_ITEMS,
+            lookbacks=("current",),
         )
         previous = PreviousDay(
             observed_date=prev_snap.observed_date,
@@ -271,34 +327,69 @@ async def read_latest_consensus(
     return build_consensus_view(meta, [_to_value_meta(r) for r in rows], previous)
 
 
+async def _facts_as_of(
+    session: AsyncSession, symbol: str, categories: Sequence[str], observed_date: date
+) -> list[FinancialStatementValue]:
+    """The latest revision of every fact of ``categories`` observed up to ``observed_date``."""
+    key = (
+        FinancialStatementValue.category,
+        FinancialStatementValue.account_code,
+        FinancialStatementValue.account_name,
+        FinancialStatementValue.account_group,
+        FinancialStatementValue.qualifier,
+        FinancialStatementValue.period_end,
+        FinancialStatementValue.period_scope,
+    )
+    latest = (
+        select(FinancialStatementValue)
+        .where(
+            FinancialStatementValue.source == SOURCE,
+            FinancialStatementValue.symbol == symbol,
+            FinancialStatementValue.category.in_(categories),
+            FinancialStatementValue.observed_date <= observed_date,
+        )
+        .distinct(*key)
+        .order_by(*key, FinancialStatementValue.revision_seq.desc())
+    ).subquery()
+    fact = aliased(FinancialStatementValue, latest)
+    rows = (
+        await session.scalars(
+            select(fact).order_by(
+                fact.category,
+                fact.line_seq.nulls_last(),
+                fact.account_name,
+                fact.account_code,
+                fact.account_group,
+                fact.qualifier,
+                fact.period_end,
+                fact.period_scope,
+            )
+        )
+    ).all()
+    return list(rows)
+
+
 async def read_latest_fundamentals(
     session: AsyncSession, symbol: str, through: date
 ) -> list[dict[str, Any]]:
-    """Latest kept cells per page and the existing consensus revision view."""
+    """Latest consensus view plus the Invest and Finance figures as of their observation."""
     consensus = await read_latest_consensus(session, symbol, through=through)
     items = [{"page": "Consensus", **consensus}] if consensus is not None else []
-    for page in ("Invest", "Finance"):
+    for page, categories in PAGE_CATEGORIES.items():
         snap = (
             await session.execute(
-                select(FnguideSnapshot)
+                select(CollectionObservation)
                 .where(
-                    FnguideSnapshot.symbol == symbol,
-                    FnguideSnapshot.page == page,
-                    FnguideSnapshot.observed_date <= through,
+                    *_observation_filters(page, symbol),
+                    CollectionObservation.observed_date <= through,
                 )
-                .order_by(FnguideSnapshot.observed_date.desc())
+                .order_by(CollectionObservation.observed_date.desc())
                 .limit(1)
             )
         ).scalar_one_or_none()
         if snap is None:
             continue
-        values = (
-            await session.scalars(
-                select(FnguideValue)
-                .where(FnguideValue.snapshot_id == snap.id)
-                .order_by(FnguideValue.section, FnguideValue.id)
-            )
-        ).all()
+        facts = await _facts_as_of(session, symbol, categories, snap.observed_date)
         items.append(
             {
                 "page": page,
@@ -311,15 +402,21 @@ async def read_latest_fundamentals(
                 "reason": snap.reason,
                 "items": [
                     {
-                        "section": row.section,
-                        "item": row.item_name,
-                        "item_qualifier": row.item_qualifier,
+                        "category": row.category,
+                        "account": row.account_name,
+                        "account_code": row.account_code,
+                        "account_group": row.account_group,
+                        "qualifier": row.qualifier,
+                        "period_end": row.period_end.isoformat(),
+                        "period_scope": row.period_scope,
+                        "period_label": row.period_label,
                         "unit": row.unit,
                         "digit": row.digit,
-                        **_cell(_to_value_meta(row)),
+                        "value": _text(row.value),
+                        "reason": row.value_reason,
+                        "revision_seq": row.revision_seq,
                     }
-                    for row in values
-                    if is_kept(row.section, row.item_name)
+                    for row in facts
                 ],
             }
         )
@@ -327,6 +424,8 @@ async def read_latest_fundamentals(
 
 
 __all__ = [
+    "LOOKBACK_COLUMN",
+    "PAGE_CATEGORIES",
     "REVISION_ITEMS",
     "PreviousDay",
     "SnapshotMeta",

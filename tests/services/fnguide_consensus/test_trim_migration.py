@@ -8,13 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from app.services.fnguide_consensus.kept_items import (
-    KEPT_ITEMS,
-    KEPT_WHOLE_SECTIONS,
-    RAW_NOT_STORED,
-    SKIP_UNCHANGED_PAGES,
-)
-
 pytestmark = pytest.mark.unit
 
 MIGRATION = (
@@ -49,15 +42,6 @@ def test_revises_the_head_it_was_written_on() -> None:
 
 def test_carries_the_contract_marker_for_the_data_deletes() -> None:
     assert re.search(r"^# expand-contract: contract-step 8658$", SOURCE, re.M)
-
-
-def test_its_kept_list_is_a_copy_of_the_writers() -> None:
-    assert set(MODULE._WHOLE_SECTIONS) == set(KEPT_WHOLE_SECTIONS)
-    assert {s: set(i) for s, i in MODULE._KEPT_ITEMS.items()} == {
-        s: set(i) for s, i in KEPT_ITEMS.items()
-    }
-    assert set(MODULE._SKIP_UNCHANGED_PAGES) == set(SKIP_UNCHANGED_PAGES)
-    assert MODULE._RAW_NOT_STORED == RAW_NOT_STORED
 
 
 def test_it_never_updates_finance_or_invest_snapshots() -> None:

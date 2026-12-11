@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import KST
@@ -71,75 +71,82 @@ _VALUATION = text("""
       AND snapshot_date <= :day AND GREATEST(created_at, computed_at, updated_at) < :cutoff
     ORDER BY symbol, snapshot_date DESC
 """)
-_FNGUIDE_ROE = text("""
-    WITH latest AS (
-        SELECT DISTINCT ON (symbol) id, symbol,
-               GREATEST(fetched_at, created_at) AS known_at
-        FROM public.fnguide_snapshots
-        WHERE page = 'Invest' AND symbol = ANY(:symbols)
-          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
-        ORDER BY symbol, observed_date DESC
-    )
-    SELECT s.symbol, s.known_at, v.column_label, v.item_name, v.value_text
-    FROM latest AS s
-    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
-    WHERE v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
-      AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
-      AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
-      AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
-""")
-_FNGUIDE = text("""
-    WITH observed AS MATERIALIZED (
-        SELECT id, symbol, page, observed_date, fetched_at, created_at,
-               xmin AS page_xid,
-               CASE WHEN current_setting('track_commit_timestamp') = 'on'
-                    THEN pg_xact_commit_timestamp(xmin) END AS committed_at
-        FROM public.fnguide_snapshots
-        WHERE page IN ('Finance', 'Invest') AND symbol = ANY(:symbols)
-          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
+_FACT_KEY = (
+    "symbol, category, account_code, account_name, account_group, qualifier,"
+    " period_end, period_scope"
+)
+_RECEIVED = "GREATEST(r.first_received_at, r.created_at)"
+#: A committed read also needs the row's commit time (``track_commit_timestamp``) to
+#: precede the cutoff; a backfilled row (original times, written later) is exempt.
+_KNOWN_COMMITTED = f"""CASE
+                   WHEN r.backfilled THEN {_RECEIVED}
+                   WHEN current_setting('track_commit_timestamp') = 'on'
+                       THEN GREATEST(r.first_received_at, r.created_at,
+                                     pg_xact_commit_timestamp(r.xmin))
+               END"""
+#: The latest visible revision of each fact: visible = observed on or before the
+#: session day and received and written before the cutoff (and, when committed,
+#: committed before it).
+_FACT_SQL = """
+    WITH visible AS (
+        SELECT r.*, {known} AS known_at
+        FROM public.financial_statement_values AS r
+        WHERE r.source = 'fnguide' AND r.symbol = ANY(:symbols)
+          AND r.observed_date <= :day
+          AND {received} < :cutoff
+          AND ({where})
     ), latest AS (
-        SELECT DISTINCT ON (symbol, page) id, symbol, page_xid,
-               GREATEST(fetched_at, created_at, committed_at) AS known_at
-        FROM observed
-        WHERE committed_at < :cutoff
-        ORDER BY symbol, page, observed_date DESC
+        SELECT DISTINCT ON ({key}) *
+        FROM visible
+        WHERE known_at < :cutoff
+        ORDER BY {key}, revision_seq DESC
     )
-    SELECT s.symbol, s.known_at, v.section, v.column_key, v.column_label,
-           v.item_name, v.item_qualifier, v.value_text
-    FROM latest AS s
-    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id AND v.xmin = s.page_xid
-    WHERE (v.section = 'finIncome' AND v.item_name IN (
-               '매출액(수익)', '매출총이익', '영업이익', '(지배주주지분)당기순이익',
-               '법인세비용차감전계속사업이익', '법인세비용'))
-       OR (v.section = 'finBalance' AND v.item_name IN (
-               '자산총계', '지배주주지분', '부채총계', '유동자산', '유동부채', '현금및현금성자산',
-               '단기차입금', '장기차입금', '사채', '유동성장기부채'))
-       OR (v.section = 'finCashFlow' AND v.item_name = '영업활동으로인한현금흐름')
-       OR (v.section = 'invValueIndex' AND v.item_name IN (
-               'EPS', 'EBITDA', 'EV/EBITDA', 'CAPEX', 'FCF', '매출액'))
-       OR (v.section = 'invDividend' AND v.item_name = 'DPS')
-       OR (v.section = 'invValueIndex' AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
-           AND v.item_name IN ('당기순이익(지배)', '자본총계(지배)')
-           AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
-           AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM'))
-""")
-_FNGUIDE_FINANCE = text("""
-    WITH latest AS (
-        SELECT DISTINCT ON (symbol) id, symbol,
-               GREATEST(fetched_at, created_at) AS known_at
-        FROM public.fnguide_snapshots
-        WHERE page = 'Finance' AND symbol = ANY(:symbols)
-          AND observed_date <= :day AND GREATEST(fetched_at, created_at) < :cutoff
-        ORDER BY symbol, observed_date DESC, fetched_at DESC, id DESC
+    SELECT symbol, known_at, category, account_name, account_group, period_end,
+           period_scope, value
+    FROM latest
+"""
+
+
+def _facts_sql(where: str, *, committed: bool) -> TextClause:
+    return text(
+        _FACT_SQL.format(
+            known=_KNOWN_COMMITTED if committed else _RECEIVED,
+            received=_RECEIVED,
+            where=where,
+            key=_FACT_KEY,
+        )
     )
-    SELECT s.symbol, s.known_at, v.section, v.column_label, v.item_name, v.value_text
-    FROM latest AS s
-    JOIN public.fnguide_values AS v ON v.snapshot_id = s.id
-    WHERE v.section IN ('finIncome', 'finBalance') AND v.item_name = ANY(:finance_names)
-      AND v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4')
-      AND v.column_label ~ '^[0-9]{4}/(0[1-9]|1[0-2])$'
-      AND v.column_label < to_char(CAST(:day AS date), 'YYYY/MM')
-""")
+
+
+_BEFORE_MONTH = "r.period_end < CAST(date_trunc('month', CAST(:day AS date)) AS date)"
+_FNGUIDE_ROE = _facts_sql(
+    "r.category = 'valuation_index' AND r.period_scope = 'annual'"
+    " AND r.account_name IN ('당기순이익(지배)', '자본총계(지배)')"
+    f" AND {_BEFORE_MONTH}",
+    committed=False,
+)
+_FNGUIDE = _facts_sql(
+    "(r.category = 'income' AND r.account_name IN ("
+    " '매출액(수익)', '매출총이익', '영업이익', '(지배주주지분)당기순이익',"
+    " '법인세비용차감전계속사업이익', '법인세비용'))"
+    " OR (r.category = 'balance' AND r.account_name IN ("
+    " '자산총계', '지배주주지분', '부채총계', '유동자산', '유동부채',"
+    " '현금및현금성자산', '단기차입금', '장기차입금', '사채', '유동성장기부채'))"
+    " OR (r.category = 'cashflow' AND r.account_name = '영업활동으로인한현금흐름')"
+    " OR (r.category = 'valuation_index' AND r.account_name IN ("
+    " 'EPS', 'EBITDA', 'EV/EBITDA', 'CAPEX', 'FCF', '매출액'))"
+    " OR (r.category = 'dividend' AND r.account_name = 'DPS')"
+    " OR (r.category = 'valuation_index' AND r.period_scope = 'annual'"
+    " AND r.account_name IN ('당기순이익(지배)', '자본총계(지배)')"
+    f" AND {_BEFORE_MONTH})",
+    committed=True,
+)
+_FNGUIDE_FINANCE = _facts_sql(
+    "r.category IN ('income', 'balance') AND r.period_scope = 'annual'"
+    " AND r.account_name = ANY(:finance_names)"
+    f" AND {_BEFORE_MONTH}",
+    committed=False,
+)
 _FLOW = text("""
     WITH visible AS (
         SELECT symbol, snapshot_date, close, foreign_net, institution_net, individual_net,
@@ -235,7 +242,7 @@ _FINANCIAL_METRICS = {
 _FNGUIDE_METRICS = {
     key
     for key, metric in METRICS.items()
-    if metric.status != "unavailable" and "fnguide_snapshots" in metric.source
+    if metric.status != "unavailable" and "financial_statement_values" in metric.source
 } | {"per_rev", "psr_rev", "pcr_rev", "pgpr_rev", "por_rev"}
 
 
@@ -449,7 +456,7 @@ async def load_inputs(
         if missing_roe:
             params["symbols"] = missing_roe
             annual_roe: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-            for row in await read("fnguide_snapshots", _FNGUIDE_ROE):
+            for row in await read("financial_statement_values:roe", _FNGUIDE_ROE):
                 annual_roe[row["symbol"]].append(row)
             for symbol, facts in annual_roe.items():
                 _put(universe[symbol], "roe", fnguide_annual_roe(facts))
@@ -466,7 +473,7 @@ async def load_inputs(
 
     if load_raw_fnguide:
         by_symbol: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-        for row in await read("fnguide_committed", _FNGUIDE):
+        for row in await read("financial_statement_values:committed", _FNGUIDE):
             by_symbol[row["symbol"]].append(row)
         for symbol, facts in by_symbol.items():
             values = universe[symbol]
@@ -484,8 +491,8 @@ async def load_inputs(
     if grades:
         params["finance_names"] = sorted({name for _, name in _FNGUIDE_GRADE_ACCOUNTS})
         finance: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-        for row in await read("fnguide_finance", _FNGUIDE_FINANCE):
-            if (row["section"], row["item_name"]) in _FNGUIDE_GRADE_ACCOUNTS:
+        for row in await read("financial_statement_values:finance", _FNGUIDE_FINANCE):
+            if (row["category"], row["account_name"]) in _FNGUIDE_GRADE_ACCOUNTS:
                 finance[row["symbol"]].append(row)
         # Keep fallback observations local to grades. Raw screener metrics
         # retain their own source priority.
@@ -513,12 +520,14 @@ _INPUT_FRESHNESS = text("""
         (SELECT jsonb_object_agg(page, latest)
          FROM (
              SELECT page, max(observed_date) AS latest
-             FROM public.fnguide_snapshots
-             WHERE page IN ('Finance', 'Invest') AND status = 'parsed'
+             FROM public.collection_observations
+             WHERE source = 'fnguide' AND dataset = 'financial_statements'
+               AND page IN ('Finance', 'Invest') AND status = 'parsed'
                AND observed_date <= :day
                AND GREATEST(fetched_at, created_at) < COALESCE(:cutoff, statement_timestamp())
                AND CASE
                    WHEN CAST(:cutoff AS timestamptz) IS NULL THEN true
+                   WHEN backfilled THEN true
                    WHEN current_setting('track_commit_timestamp') = 'on'
                        THEN pg_xact_commit_timestamp(xmin) < :cutoff
                    ELSE false

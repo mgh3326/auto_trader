@@ -59,7 +59,7 @@ CONSENSUS_COLUMNS: dict[str, tuple[str, str | None]] = {
     "VAL5": ("1y_ago", "1년전"),
 }
 
-_PERIOD_RE = re.compile(r"([0-9]{4})/(0[1-9]|1[0-2])(?: \([^)]*\))?")
+_PERIOD_RE = re.compile(r"([0-9]{4})/(0[1-9]|1[0-2])(?: \((?:최근분기|전년동기)\))?")
 _QUALIFIER_RE = re.compile(r"(GRP_CD|ETC|ROW|SEQ)=(.*)")
 
 

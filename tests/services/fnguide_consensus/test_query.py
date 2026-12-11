@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
@@ -123,7 +124,7 @@ def test_no_consensus_values_yields_a_reason_and_no_revision() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fundamentals_keeps_page_dates_and_existing_kept_cells(monkeypatch):
+async def test_fundamentals_lists_every_stored_figure_with_page_dates(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -133,9 +134,8 @@ async def test_fundamentals_keeps_page_dates_and_existing_kept_cells(monkeypatch
     read_consensus = AsyncMock(return_value=consensus)
     monkeypatch.setattr(query, "read_latest_consensus", read_consensus)
 
-    def snapshot(snap_id, observed_date):
+    def observation(observed_date):
         return SimpleNamespace(
-            id=snap_id,
             observed_date=observed_date,
             fetched_at=FETCHED,
             source_url="https://wcomp.fnguide.com",
@@ -144,60 +144,74 @@ async def test_fundamentals_keeps_page_dates_and_existing_kept_cells(monkeypatch
             reason=None,
         )
 
-    def cell(section, item, value, reason=None):
+    def fact(category, name, value, reason=None, line_seq=None):
         return SimpleNamespace(
-            section=section,
-            item_name=item,
-            item_qualifier="GRP_CD=3",
+            category=category,
+            account_name=name,
+            account_code="",
+            account_group="3",
+            qualifier="",
+            period_end=date(2024, 12, 31),
+            period_scope="annual",
+            period_label="2024/12",
             unit="(원)",
             digit=0,
-            column_key="VAL1",
-            column_label="2024/12",
-            value_text=value,
+            value=value,
             value_reason=reason,
+            revision_seq=2,
+            line_seq=line_seq,
         )
 
     older = date(2026, 11, 20)
     session = SimpleNamespace(
         execute=AsyncMock(
             side_effect=[
-                SimpleNamespace(scalar_one_or_none=lambda: snapshot(1, OBSERVED)),
-                SimpleNamespace(scalar_one_or_none=lambda: snapshot(2, older)),
+                SimpleNamespace(scalar_one_or_none=lambda: observation(OBSERVED)),
+                SimpleNamespace(scalar_one_or_none=lambda: observation(older)),
             ]
-        ),
-        scalars=AsyncMock(
-            side_effect=[
-                SimpleNamespace(
-                    all=lambda: [
-                        cell("invValueIndex", "EPS", "12.50"),
-                        cell("invStockIndex", "주가", "100"),
-                    ]
-                ),
-                SimpleNamespace(
-                    all=lambda: [cell("finIncome", "영업이익", None, "provider_null")]
-                ),
-            ]
-        ),
+        )
     )
+    as_of: list[tuple[tuple[str, ...], date]] = []
+
+    async def facts_as_of(_session, symbol, categories, observed_date):
+        as_of.append((tuple(categories), observed_date))
+        if "valuation_index" in categories:
+            return [
+                fact("valuation_index", "EPS", Decimal("12.50")),
+                fact("price_range", "주가", Decimal("100")),
+            ]
+        return [fact("income", "영업이익", None, "missing")]
+
+    monkeypatch.setattr(query, "_facts_as_of", facts_as_of)
     actual = await query.read_latest_fundamentals(session, "005930", OBSERVED)
     read_consensus.assert_awaited_once_with(session, "005930", through=OBSERVED)
     assert actual[0] == {"page": "Consensus", **consensus}
+    assert [page["page"] for page in actual[1:]] == ["Invest", "Finance"]
     assert [page["observed_date"] for page in actual[1:]] == [
         "2026-11-25",
         "2026-11-20",
     ]
-    assert actual[1]["items"] == [
-        {
-            "section": "invValueIndex",
-            "item": "EPS",
-            "item_qualifier": "GRP_CD=3",
-            "unit": "(원)",
-            "digit": 0,
-            "column_key": "VAL1",
-            "column_label": "2024/12",
-            "value": "12.50",
-            "reason": None,
-        }
+    # Every figure of the page is listed, including the ones no reader asks for.
+    assert [(i["category"], i["account"]) for i in actual[1]["items"]] == [
+        ("valuation_index", "EPS"),
+        ("price_range", "주가"),
     ]
+    assert actual[1]["items"][0] == {
+        "category": "valuation_index",
+        "account": "EPS",
+        "account_code": "",
+        "account_group": "3",
+        "qualifier": "",
+        "period_end": "2024-12-31",
+        "period_scope": "annual",
+        "period_label": "2024/12",
+        "unit": "(원)",
+        "digit": 0,
+        "value": "12.50",
+        "reason": None,
+        "revision_seq": 2,
+    }
     assert actual[2]["items"][0]["value"] is None
-    assert actual[2]["items"][0]["reason"] == "provider_null"
+    assert actual[2]["items"][0]["reason"] == "missing"
+    # Each page lists the facts as they stood on that page's own observation date.
+    assert [d for _, d in as_of] == [OBSERVED, older]

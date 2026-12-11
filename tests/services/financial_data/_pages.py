@@ -319,3 +319,43 @@ def consensus_page(code: str = "724900") -> str:
         },
     ]
     return html(code, "테스트종목", [chart("perforTrend", header, rows)])
+
+
+def natural_rows(legacy_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Facts (as the screener functions read them) from provider-layout cell dicts.
+
+    A test that spells a scenario in the provider's own column layout - ``section``,
+    ``column_key``, ``column_label`` - goes through the same mapping the collector uses.
+    """
+    from types import SimpleNamespace
+
+    from app.services.financial_data.facts import cells_to_facts
+
+    cells = [
+        SimpleNamespace(
+            section=row["section"],
+            item_name=row["item_name"],
+            item_code=row.get("item_code", ""),
+            item_qualifier=row.get("item_qualifier", ""),
+            column_key=row["column_key"],
+            column_label=row["column_label"],
+            value_text=row["value_text"],
+            value_reason=None if row["value_text"] is not None else "missing",
+            unit=None,
+            digit=None,
+            line_level=None,
+            parent_account_code=None,
+        )
+        for row in legacy_rows
+    ]
+    return [
+        {
+            "category": f.category,
+            "account_name": f.account_name,
+            "account_group": f.account_group,
+            "period_end": f.period_end,
+            "period_scope": f.period_scope,
+            "value": f.value,
+        }
+        for f in cells_to_facts(cells).statements
+    ]

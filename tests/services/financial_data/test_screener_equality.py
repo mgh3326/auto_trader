@@ -13,12 +13,12 @@ from decimal import Decimal
 
 import pytest
 
+from app.services.kr_screener import financials as new_financials
 from app.services.kr_screener.financials import (
     fnguide_annual_roe,
     fnguide_grade_metrics,
 )
 from app.services.kr_screener.fnguide import fnguide_metrics
-from app.services.kr_screener import financials as new_financials
 from tests.services.financial_data import _pages as pages
 from tests.services.financial_data import legacy_fnguide_oracle as legacy
 

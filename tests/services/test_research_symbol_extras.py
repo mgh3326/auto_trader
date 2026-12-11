@@ -99,7 +99,7 @@ async def test_missing_parts_fetch_only_symbol_use_writers_and_reread(monkeypatc
     )
     writer = AsyncMock(side_effect=write_page)
     monkeypatch.setattr(
-        extras, "FnguideSnapshotWriter", lambda _: SimpleNamespace(write_page=writer)
+        extras, "FinancialDataWriter", lambda _: SimpleNamespace(write_page=writer)
     )
     monkeypatch.setattr(
         extras,

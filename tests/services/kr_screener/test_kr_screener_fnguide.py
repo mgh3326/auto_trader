@@ -14,6 +14,7 @@ from app.services.kr_screener.inputs import (
     _VALUATION,
     load_inputs,
 )
+from tests.services.financial_data._pages import natural_rows
 
 
 def fact(section, item, slot, period, amount, qualifier=""):
@@ -43,7 +44,9 @@ def actuals():
 
 
 def test_contiguous_ttm_and_latest_parent_equity(actuals):
-    metrics = fnguide_metrics(actuals, date(2026, 12, 8), Decimal("30000000000"))
+    metrics = fnguide_metrics(
+        natural_rows(actuals), date(2026, 12, 8), Decimal("30000000000")
+    )
     assert metrics["net_income_abs"] == 30
     assert metrics["per"] == 10
     assert metrics["pbr"] == 2
@@ -56,9 +59,10 @@ def test_ttm_rejects_wrong_comparative_periods_and_conflicts(actuals):
     day = date(2026, 12, 8)
     for prior in ("2024/09 (전년동기)", "2025/06 (전년동기)", "2025/09(E)"):
         rows = [*actuals[:2], {**actuals[2], "column_label": prior}, *actuals[3:]]
-        assert "roe" not in fnguide_metrics(rows, day, cap)
-    conflicting = {**actuals[1], "value_text": "26"}
-    assert "per" not in fnguide_metrics([*actuals, conflicting], day, cap)
+        assert "roe" not in fnguide_metrics(natural_rows(rows), day, cap)
+    # Same account name under another account code: the provider lists two lines.
+    conflicting = {**actuals[1], "value_text": "26", "item_code": "299999"}
+    assert "per" not in fnguide_metrics(natural_rows([*actuals, conflicting]), day, cap)
 
 
 @pytest.mark.asyncio
@@ -100,7 +104,7 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
                 "dividend_yield": Decimal("0.0319"),
             }
         ],
-        _FNGUIDE: [{"symbol": "000001", **fact} for fact in actuals]
+        _FNGUIDE: [{"symbol": "000001", **fact} for fact in natural_rows(actuals)]
         if committed
         else [],
     }
@@ -109,12 +113,12 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
         async def execute(self, statement, params):
             if statement == _FNGUIDE:
                 query = str(statement)
-                assert "observed_date <= :day" in query
+                assert "r.observed_date <= :day" in query
                 assert query.index(
-                    "GREATEST(fetched_at, created_at) < :cutoff"
+                    "GREATEST(r.first_received_at, r.created_at) < :cutoff"
                 ) < query.index("ORDER BY")
-                assert "pg_xact_commit_timestamp(xmin)" in query
-                assert "WHERE committed_at < :cutoff" in query.split("ORDER BY", 1)[0]
+                assert "pg_xact_commit_timestamp(r.xmin)" in query
+                assert "WHERE known_at < :cutoff" in query.split("ORDER BY", 1)[0]
                 assert params["cutoff"] == cutoff
                 assert params["day"] == day
             if statement == _UNIVERSE_CHANGED:
@@ -125,7 +129,7 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
     assert inputs.universe["000001"]["per"] == (10 if committed else 90)
     assert inputs.universe["000001"]["roe"] == (20 if committed else 3)
     assert inputs.universe["000001"]["dividend_yield"] == Decimal("3.19")
-    assert inputs.basis.get("fnguide_committed") == (
+    assert inputs.basis.get("financial_statement_values:committed") == (
         known.isoformat() if committed else None
     )
 
@@ -138,7 +142,9 @@ def test_margins_require_period_alignment(actuals):
         fact("finIncome", "매출총이익", "VAL4", "2026/09 (최근분기)", "25"),
         fact("finIncome", "매출총이익", "VAL5", "2025/09 (전년동기)", "10"),
     ]
-    assert "gross_margin_ttm" not in fnguide_metrics(rows, date(2026, 12, 8), None)
+    assert "gross_margin_ttm" not in fnguide_metrics(
+        natural_rows(rows), date(2026, 12, 8), None
+    )
 
 
 def test_ttm_return_ratios_require_matching_balance_end(actuals):
@@ -167,7 +173,9 @@ def test_ttm_return_ratios_require_matching_balance_end(actuals):
             fact("finIncome", item, "VAL4", "2026/09 (최근분기)", current),
             fact("finIncome", item, "VAL5", "2025/09 (전년동기)", prior),
         ]
-    metrics = fnguide_metrics(rows, date(2026, 12, 8), Decimal("30000000000"))
+    metrics = fnguide_metrics(
+        natural_rows(rows), date(2026, 12, 8), Decimal("30000000000")
+    )
     assert (
         not {"roe", "roa", "gpa", "asset_turnover_ttm", "roic", "accruals"}
         & metrics.keys()
@@ -199,12 +207,19 @@ def test_dart_asset_turnover_fallback_uses_percentage_points():
     )
     assert metrics["asset_turnover"] == Decimal(100)
     fnguide = fnguide_metrics(
-        [
-            fact("finBalance", "자산총계", "VAL4", "2026/09 (최근분기)", "100"),
-            fact(
-                "invValueIndex", "매출액", "VAL5", "2026/09", "25", qualifier="GRP_CD=1"
-            ),
-        ],
+        natural_rows(
+            [
+                fact("finBalance", "자산총계", "VAL4", "2026/09 (최근분기)", "100"),
+                fact(
+                    "invValueIndex",
+                    "매출액",
+                    "VAL5",
+                    "2026/09",
+                    "25",
+                    qualifier="GRP_CD=1",
+                ),
+            ]
+        ),
         date(2026, 12, 8),
         None,
     )
@@ -235,13 +250,12 @@ async def test_grade_v1_inputs_keep_original_roe_and_valuation_basis(
         "roe": Decimal(10),
         "dividend_yield": Decimal("0.03"),
     }
-    facts = [{"symbol": "000001", **row} for row in actuals]
-    facts.append(
-        {
-            "symbol": "000001",
-            **fact("invValueIndex", "EV/EBITDA", "VAL4", "2025/12", "7"),
-        }
-    )
+    facts = [
+        {"symbol": "000001", **row}
+        for row in natural_rows(
+            [*actuals, fact("invValueIndex", "EV/EBITDA", "VAL4", "2025/12", "7")]
+        )
+    ]
     rows = {
         _UNIVERSE: [{"symbol": "000001", "exchange": "KOSPI", "sector": None}],
         _VALUATION: [valuation],
