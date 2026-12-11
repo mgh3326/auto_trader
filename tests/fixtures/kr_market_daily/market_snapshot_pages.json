@@ -1,0 +1,73 @@
+{
+  "KOSPI/1": {
+    "totalCount": 3,
+    "stocks": [
+      {
+        "itemCode": "005930",
+        "stockName": "삼성전자",
+        "stockEndType": "stock",
+        "closePriceRaw": "176800",
+        "compareToPreviousClosePriceRaw": "-10100",
+        "fluctuationsRatio": "-5.40",
+        "accumulatedTradingVolumeRaw": "14796636",
+        "accumulatedTradingValueRaw": "2620787000000",
+        "marketValueRaw": "1033622057894400",
+        "localTradedAt": "2026-12-11T16:51:00+09:00",
+        "accumulatedTradingValue": "2,620,787",
+        "accumulatedTradingValueKrwHangeul": "2조 6,208억원"
+      },
+      {
+        "itemCode": "000660",
+        "stockName": "SK하이닉스",
+        "stockEndType": "stock",
+        "closePriceRaw": "1168000",
+        "compareToPreviousClosePriceRaw": "-100000",
+        "fluctuationsRatio": "-7.89",
+        "accumulatedTradingVolumeRaw": "2854094",
+        "accumulatedTradingValueRaw": "3360492000000",
+        "marketValueRaw": "825541340624000",
+        "localTradedAt": "2026-12-11T16:50:54+09:00",
+        "accumulatedTradingValue": "3,360,492",
+        "accumulatedTradingValueKrwHangeul": "3조 3,605억원"
+      }
+    ]
+  },
+  "KOSPI/2": {
+    "totalCount": 3,
+    "stocks": [
+      {
+        "itemCode": "496020",
+        "stockName": "WON 전단채플러스액티브",
+        "stockEndType": "etf",
+        "closePriceRaw": "53020",
+        "compareToPreviousClosePriceRaw": "0",
+        "fluctuationsRatio": "0.00",
+        "accumulatedTradingVolumeRaw": "8410",
+        "accumulatedTradingValueRaw": "445000000",
+        "marketValueRaw": "900491680000",
+        "localTradedAt": "2026-12-11T16:51:17+09:00",
+        "accumulatedTradingValue": "445",
+        "accumulatedTradingValueKrwHangeul": "4.45억원"
+      }
+    ]
+  },
+  "KOSDAQ/1": {
+    "totalCount": 1,
+    "stocks": [
+      {
+        "itemCode": "108490",
+        "stockName": "로보티즈",
+        "stockEndType": "stock",
+        "closePriceRaw": "289500",
+        "compareToPreviousClosePriceRaw": "7500",
+        "fluctuationsRatio": "2.66",
+        "accumulatedTradingVolumeRaw": "414514",
+        "accumulatedTradingValueRaw": "120872000000",
+        "marketValueRaw": "4247262606000",
+        "localTradedAt": "2026-12-11T16:51:24+09:00",
+        "accumulatedTradingValue": "120,872",
+        "accumulatedTradingValueKrwHangeul": "1,209억원"
+      }
+    ]
+  }
+}

@@ -371,7 +371,10 @@ class AuthMiddleware:
                 )
             return None
 
-        if route_path.startswith(self.RESEARCH_MINUTES_INGEST_PATH_PREFIX):
+        if (
+            route_path.startswith(self.RESEARCH_MINUTES_INGEST_PATH_PREFIX)
+            or route_path.rstrip("/") == "/trading/api/market-snapshot/kr"
+        ):
             if settings.RESEARCH_MINUTES_INGEST_ENABLED is not True:
                 return JSONResponse(
                     status_code=404,

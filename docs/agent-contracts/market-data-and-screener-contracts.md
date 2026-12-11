@@ -3772,3 +3772,11 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KST 세션일이 지난 뒤 적재되고 대상 세션의 OHLC가 양수인 공식 KRX 일계와 일치하는 KRX 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이며, 계산 완료 시각은 삽입 시 DB 시계에서 얻는다. 배치 기록은 별도 예약 없이 실행한다.
 - `research.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/technical-rating?market=kr|us&date=YYYY-MM-DD[&symbol=CODE]`는 현재 정의 버전의 저장 보고서를 반환한다. 기존 `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token`을 DB 의존성보다 먼저 확인한다. KR 스크리너의 `technical_rating` 지표는 해당 세션의 KRX All 값이며, 입력과 계산이 모두 스크리너 컷오프보다 앞선 기록만 읽는다.
+
+## KR 전시장 장중 스냅샷 (hk 8724)
+
+- `GET /trading/api/market-snapshot/kr?limit=20&stored_only=false`는 기존 `RESEARCH_MINUTES_INGEST_ENABLED` 및 토큰/헤더를 쓴다. `limit`은 순위별 1–100개다. `stored_only=true`는 저장본만 읽고 없으면 404다. 발행 후 60초 미만이면 저장본을 재사용한다. 동시에 들어온 갱신 요청은 DB 트랜잭션 advisory lock 뒤에서 최신본을 다시 확인한다.
+- Naver 모바일 `marketValue/{KOSPI|KOSDAQ}` 두 시장을 100개씩 차례로 읽는다. 요청 사이 최소 1초, 고정 HTTPS 호스트, redirect 금지, JSON만 허용한다. 종목 코드는 `itemCode`이며 6자리 영숫자다. ETF·ETN도 포함한다. 시장별 `complete`·`partial`·`failed`와 건수·사유를 응답한다. 시장당 최대 40페이지·60초이며 한도에 닿으면 시장 상태에 사유를 기록하고 다음 시장을 읽는다. 중간 페이지 오류 전 수신한 정상 페이지는 보존한다. 전부 실패하면 시장 상태와 빈 순위를 반환하고 breadth는 null이다.
+- `public.kr_market_snapshots`와 `public.kr_market_snapshot_rows`를 한 트랜잭션에 추가한다. 수신 시각, 발행 시각, 출처, 종목별 Naver `localTradedAt` 및 응답의 범위를 구분한다. 원본 payload는 저장하지 않는다. 두 표는 UPDATE·DELETE·TRUNCATE를 거부하고 `at_app`에 SELECT·INSERT, `at_factortrail_reader`에 두 표의 SELECT를 조건부 부여한다.
+- 가격·가격 변화·거래대금·시가총액은 원화, 등락률은 퍼센트 포인트, 거래량은 주 또는 증권 수다. 2026-12-11 삼성전자(005930) 응답의 `accumulatedTradingValue`는 `2,620,787`이고 `accumulatedTradingValueRaw`는 `2620787000000`으로 표시값의 100만 배다. 거래대금·시가총액은 `accumulatedTradingValueRaw`와 `marketValueRaw`를 그대로 NUMERIC으로 저장한다. API 금액·비율은 십진 문자열이다.
+- breadth는 전일 대비 가격 변화 부호를 센다. 거래량 급증 배수는 종목별 공급자 거래일 직전 KRX 세션의 확정 `kr_candles_1d` 거래량으로 나눈다. 익일 수신된 KRX 공식 거래량 일치 또는 일봉 리비전의 명시적 거래량 확인 기록이 확정 증거다. 분모가 없거나 양수가 아니면 배수는 null이고 사유를 명시한다. 배수를 구한 종목을 앞에 정렬한다. 직전 거래량은 발행 시 고정하고 일봉에는 쓰지 않는다.
