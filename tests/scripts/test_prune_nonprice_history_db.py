@@ -23,7 +23,12 @@ from app.models.market_events import (
     MarketEventValue,
 )
 from app.models.market_valuation_snapshot import MarketValuationSnapshot
-from app.models.news import NewsAnalysisResult, NewsArticle, NewsArticleRelatedSymbol
+from app.models.news import (
+    NewsAnalysisResult,
+    NewsArticle,
+    NewsArticleRelatedSymbol,
+    NewsIngestionRun,
+)
 from app.models.symbol_news_relevance import SymbolNewsRelevance
 from scripts import prune_nonprice_history as prune
 from tests._run_owned_database import validate_run_owned_database_url
@@ -244,7 +249,7 @@ async def test_commit_deletes_exactly_the_targets_and_dependents_in_one_row_batc
 ) -> None:
     report = await prune.run_commit(AsyncSessionLocal, batch_size=1, scope=SCOPE)
     assert report["mode"] == "commit"
-    assert report["held_news_feeds_kept"] == ["http_naver_stock_aggregate"]
+    assert "held_news_feeds_kept" not in report
 
     # Exact counts for this run's fixture rows only (the scope excludes other rows).
     news = report["categories"]["news"]
@@ -488,3 +493,193 @@ async def test_retained_link_committed_during_the_prune_is_kept(seeded) -> None:
             )
         ).first()
         assert link is not None
+
+
+# --- retention (hk 8672) ----------------------------------------------------
+
+RET_NOW = datetime(2026, 12, 11, 3, 0, tzinfo=UTC)
+RET_SCOPE = prune.PruneScope(marker=MARK)
+RET_RUN_MARKET = f"T{MARK}"[:20]
+
+
+def _days_ago(days: int) -> datetime:
+    return RET_NOW - timedelta(days=days)
+
+
+async def _seed_retention(session) -> dict[str, object]:
+    def article(feed: str, tag: str, seen_days: int | None, created_days: int = 1):
+        return NewsArticle(
+            url=f"https://example.invalid/prune/{MARK}/ret-{tag}",
+            title=f"prune retention {tag}",
+            market="kr",
+            feed_source=feed,
+            first_received_at=None if seen_days is None else _days_ago(seen_days),
+            scraped_at=NOW_NAIVE,
+            created_at=(RET_NOW - timedelta(days=created_days)).replace(tzinfo=None),
+        )
+
+    old_general = article("naver_item_news", "old-general", 40)
+    old_pending = article("naver_item_news", "old-pending", 40)
+    old_judged = article("naver_item_news", "old-judged", 40)
+    old_mainnews_60 = article("http_naver_mstock_mainnews", "mainnews-60", 60)
+    old_mainnews_120 = article("http_naver_mstock_mainnews", "mainnews-120", 120)
+    fresh = article("naver_item_news", "fresh", 1)
+    # first_received_at NULL: the effective time is created_at read as UTC.
+    fallback = article("finnhub_company_news", "fallback", None, created_days=40)
+    session.add_all(
+        [
+            old_general,
+            old_pending,
+            old_judged,
+            old_mainnews_60,
+            old_mainnews_120,
+            fresh,
+            fallback,
+        ]
+    )
+    await session.flush()
+
+    symbol = f"R{MARK}"
+    session.add(
+        SymbolNewsRelevance(
+            article_id=old_pending.id,
+            market="kr",
+            symbol=symbol,
+            feed_source="naver_item_news",
+            first_seen_at=NOW_NAIVE,
+            status="pending",
+            created_at=NOW_NAIVE,
+            updated_at=NOW_NAIVE,
+        )
+    )
+    session.add(
+        SymbolNewsRelevance(
+            article_id=old_judged.id,
+            market="kr",
+            symbol=symbol,
+            feed_source="naver_item_news",
+            first_seen_at=NOW_NAIVE,
+            status="confirmed",
+            created_at=NOW_NAIVE,
+            updated_at=NOW_NAIVE,
+        )
+    )
+
+    # Ingestion runs for a market only this test uses. The newest run is kept even
+    # though it is older than the window; the older one is deleted.
+    older = NewsIngestionRun(
+        run_uuid=f"{MARK}-run-older",
+        market=RET_RUN_MARKET,
+        feed_set="fixture",
+        status="success",
+        created_at=(RET_NOW - timedelta(days=50)).replace(tzinfo=None),
+    )
+    newest = NewsIngestionRun(
+        run_uuid=f"{MARK}-run-newest",
+        market=RET_RUN_MARKET,
+        feed_set="fixture",
+        status="success",
+        created_at=(RET_NOW - timedelta(days=50)).replace(tzinfo=None),
+    )
+    session.add_all([older, newest])
+    await session.commit()
+    return {
+        "old_general": old_general.id,
+        "old_pending": old_pending.id,
+        "old_judged": old_judged.id,
+        "old_mainnews_60": old_mainnews_60.id,
+        "old_mainnews_120": old_mainnews_120.id,
+        "fresh": fresh.id,
+        "fallback": fallback.id,
+        "older_run": older.id,
+        "newest_run": newest.id,
+    }
+
+
+async def _cleanup_retention(session) -> None:
+    await session.execute(
+        delete(NewsIngestionRun).where(NewsIngestionRun.run_uuid.contains(MARK))
+    )
+    await session.execute(
+        delete(NewsArticle).where(
+            NewsArticle.url.like(f"https://example.invalid/prune/{MARK}/ret-%")
+        )
+    )
+    await session.commit()
+
+
+@pytest_asyncio.fixture
+async def retention_seeded():
+    async with AsyncSessionLocal() as session:
+        ids = await _seed_retention(session)
+    try:
+        yield ids
+    finally:
+        async with AsyncSessionLocal() as session:
+            await _cleanup_retention(session)
+
+
+async def test_retention_preview_counts_and_writes_nothing(retention_seeded) -> None:
+    report = await prune.run_retention_preview(AsyncSessionLocal, now=RET_NOW)
+    news = report["categories"]["news_retention"]
+    assert news["by_feed"]["naver_item_news"]["protected_judged"] >= 1
+    assert news["by_feed"]["naver_item_news"]["expired"] >= 3
+    async with AsyncSessionLocal() as session:
+        assert retention_seeded["old_general"] in await _ids(
+            session, NewsArticle, [retention_seeded["old_general"]]
+        )
+
+
+async def test_retention_commit_applies_the_protection_and_mainnews_rule(
+    retention_seeded,
+) -> None:
+    report = await prune.run_retention_commit(
+        AsyncSessionLocal, now=RET_NOW, batch_size=1, scope=RET_SCOPE
+    )
+    news = report["categories"]["news_retention"]
+    # old_general, old_pending, fallback and mainnews-120 are deleted; the judged
+    # article, mainnews-60, fresh and the newest run are not.
+    assert news["articles_deleted"] == 4
+    assert news["dependents_deleted"]["symbol_news_relevance"] == 1
+    assert report["categories"]["news_ingestion_runs"]["runs_deleted"] == 1
+
+    async with AsyncSessionLocal() as session:
+        survivors = await _ids(
+            session,
+            NewsArticle,
+            [
+                retention_seeded[key]
+                for key in (
+                    "old_general",
+                    "old_pending",
+                    "old_judged",
+                    "old_mainnews_60",
+                    "old_mainnews_120",
+                    "fresh",
+                    "fallback",
+                )
+            ],
+        )
+        assert retention_seeded["old_judged"] in survivors
+        assert retention_seeded["old_mainnews_60"] in survivors
+        assert retention_seeded["fresh"] in survivors
+        for gone in ("old_general", "old_pending", "old_mainnews_120", "fallback"):
+            assert retention_seeded[gone] not in survivors
+        runs = await _ids(
+            session,
+            NewsIngestionRun,
+            [retention_seeded["older_run"], retention_seeded["newest_run"]],
+        )
+        assert retention_seeded["newest_run"] in runs
+        assert retention_seeded["older_run"] not in runs
+
+
+async def test_retention_second_run_deletes_nothing(retention_seeded) -> None:
+    await prune.run_retention_commit(
+        AsyncSessionLocal, now=RET_NOW, batch_size=2, scope=RET_SCOPE
+    )
+    second = await prune.run_retention_commit(
+        AsyncSessionLocal, now=RET_NOW, batch_size=2, scope=RET_SCOPE
+    )
+    assert second["categories"]["news_retention"]["articles_deleted"] == 0
+    assert second["categories"]["news_ingestion_runs"]["runs_deleted"] == 0

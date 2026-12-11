@@ -1,12 +1,14 @@
-"""Operator CLI: prune retired non-price history rows (hk 5751).
+"""Operator CLI: prune retired non-price history rows (hk 5751, hk 8672).
 
 Preview by default. ``--commit`` deletes in bounded batches; every batch is its
 own transaction, the run is resumable (it walks ids forward from the last
 batch), and a second run is a no-op once nothing matches.
 
-Categories
-- ``news``: 20 retired ``news_articles.feed_source`` keys. Their dependents
-  (``symbol_news_relevance``, ``news_article_related_symbols``,
+Categories (the default mode)
+- ``news``: 22 retired ``news_articles.feed_source`` keys, including the ended
+  ``http_naver_stock_aggregate`` (operator decision dr-8670-1, hk 8670: delete,
+  no hold) and the ended ``research_on_demand_naver`` / ``research_on_demand_finnhub``.
+  Their dependents (``symbol_news_relevance``, ``news_article_related_symbols``,
   ``news_analysis_results``) are deleted first in the same batch transaction.
   The schema also declares these as ON DELETE CASCADE; the explicit delete keeps
   the counts honest and the order visible.
@@ -17,15 +19,20 @@ Categories
   ``source='toss_openapi'`` that a strictly newer Toss row of the same
   ``(market, symbol)`` supersedes. Latest row per symbol is kept.
 
-Kept, never selected: news ``naver_item_news``, ``finnhub_company_news``,
-``finnhub_general_news``, ``research_on_demand_naver``,
-``research_on_demand_finnhub``; market events ``dart`` and ``finnhub``; valuation
-``naver_finance`` and ``tvscreener`` rows.
+Retention mode (``--retention``, hk 8672): a separate, explicit mode with the
+same preview/commit contract. It runs only two categories:
+- ``news_retention``: ``news_articles`` older than 30 days by the effective
+  seen time (``first_received_at``, falling back to ``created_at`` read as UTC
+  when it is NULL). ``http_naver_mstock_mainnews`` is kept 90 days. An article
+  that has a ``symbol_news_relevance`` row with status ``confirmed`` or
+  ``excluded`` is never deleted. Pending links of a deleted article are deleted
+  with it, in the same batch transaction.
+- ``news_ingestion_runs``: rows older than 30 days by ``created_at``, except the
+  newest row of each market, which is always kept.
 
-Held feeds: ``http_naver_stock_aggregate`` is a retired feed that the spike
-attribution spec still reads as its only exact-timestamp KR evidence source.
-It is excluded from ``--commit`` unless ``--allow-held-feed`` names it
-explicitly (hk 5751 ESC, default = held).
+Kept, never selected: news ``naver_item_news``, ``finnhub_company_news``,
+``finnhub_general_news``; market events ``dart`` and ``finnhub``; valuation
+``naver_finance`` and ``tvscreener`` rows.
 
 The CLI prints counts only. It never prints URLs, titles, symbols or payloads.
 It is not scheduled. The design session runs it on the pi after deploy, then
@@ -35,6 +42,8 @@ Usage::
 
     uv run python -m scripts.prune_nonprice_history --database-url-env NAME
     uv run python -m scripts.prune_nonprice_history --database-url-env NAME --commit
+    uv run python -m scripts.prune_nonprice_history --database-url-env NAME --retention
+    uv run python -m scripts.prune_nonprice_history --database-url-env NAME --retention --commit
 
 Exit codes: 0 preview or commit finished, 1 input or database error.
 """
@@ -47,9 +56,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import sqlalchemy as sa
@@ -63,7 +72,12 @@ from app.models.market_events import (
     MarketEventValue,
 )
 from app.models.market_valuation_snapshot import MarketValuationSnapshot
-from app.models.news import NewsAnalysisResult, NewsArticle, NewsArticleRelatedSymbol
+from app.models.news import (
+    NewsAnalysisResult,
+    NewsArticle,
+    NewsArticleRelatedSymbol,
+    NewsIngestionRun,
+)
 from app.models.symbol_news_relevance import SymbolNewsRelevance
 from app.services.market_valuation_snapshots.repository import superseded_by_newer_row
 
@@ -96,15 +110,22 @@ NEWS_RETIRED_FEEDS: tuple[str, ...] = (
     "rss_fed_press",
     "rss_cnbc_finance",
     "http_tvscreener_news_kr",
+    "research_on_demand_naver",
+    "research_on_demand_finnhub",
 )
 NEWS_KEPT_FEEDS: tuple[str, ...] = (
     "naver_item_news",
     "finnhub_company_news",
     "finnhub_general_news",
-    "research_on_demand_naver",
-    "research_on_demand_finnhub",
 )
-HELD_NEWS_FEEDS: frozenset[str] = frozenset({"http_naver_stock_aggregate"})
+
+# Retention (hk 8672, operator decision dr-8670-1). Module constants on purpose:
+# the operator changes them by PR, never by environment.
+RETENTION_DAYS = 30
+MAINNEWS_FEED = "http_naver_mstock_mainnews"
+MAINNEWS_RETENTION_DAYS = 90
+# Judged links that protect an article from retention. ``pending`` is not judged.
+PROTECTED_RELEVANCE_STATUSES: tuple[str, ...] = ("confirmed", "excluded")
 
 MARKET_EVENT_RETIRED_TRIPLES: tuple[tuple[str, str, str], ...] = (
     ("tradingview", "economic", "global"),
@@ -120,6 +141,13 @@ ALL_CATEGORIES: tuple[str, ...] = (
     CATEGORY_MARKET_EVENTS,
     CATEGORY_TOSS_VALUATION,
 )
+# ``--retention`` mode only; not part of ALL_CATEGORIES (hk 8672).
+CATEGORY_NEWS_RETENTION = "news_retention"
+CATEGORY_NEWS_INGESTION_RUNS = "news_ingestion_runs"
+RETENTION_CATEGORIES: tuple[str, ...] = (
+    CATEGORY_NEWS_RETENTION,
+    CATEGORY_NEWS_INGESTION_RUNS,
+)
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -133,30 +161,10 @@ class PruneInputError(ValueError):
 # ---------------------------------------------------------------------------
 
 
-def news_feeds_to_delete(allow_held: Iterable[str] = ()) -> tuple[str, ...]:
-    """Retired news feeds in declaration order, minus held feeds not allowed.
+def news_feeds_to_delete() -> tuple[str, ...]:
+    """Every retired news feed, in declaration order (hk 8672: no held feed)."""
 
-    Unknown names in ``allow_held`` are an input error, so a typo cannot
-    silently leave a feed held.
-    """
-
-    allowed = frozenset(allow_held)
-    unknown = allowed - HELD_NEWS_FEEDS
-    if unknown:
-        raise PruneInputError(
-            "--allow-held-feed accepts only held feeds: "
-            + ", ".join(sorted(HELD_NEWS_FEEDS))
-        )
-    return tuple(
-        feed
-        for feed in NEWS_RETIRED_FEEDS
-        if feed not in HELD_NEWS_FEEDS or feed in allowed
-    )
-
-
-def held_news_feeds_not_allowed(allow_held: Iterable[str] = ()) -> tuple[str, ...]:
-    allowed = frozenset(allow_held)
-    return tuple(sorted(feed for feed in HELD_NEWS_FEEDS if feed not in allowed))
+    return tuple(NEWS_RETIRED_FEEDS)
 
 
 def assert_selection_disjoint_from_keep() -> None:
@@ -171,6 +179,8 @@ def assert_selection_disjoint_from_keep() -> None:
         raise AssertionError("duplicate retired news feed")
     if len(set(MARKET_EVENT_RETIRED_TRIPLES)) != len(MARKET_EVENT_RETIRED_TRIPLES):
         raise AssertionError("duplicate retired market event triple")
+    if MAINNEWS_FEED in NEWS_RETIRED_FEEDS:
+        raise AssertionError("the mainnews feed is kept by retention, never retired")
 
 
 assert_selection_disjoint_from_keep()
@@ -180,6 +190,37 @@ def batch_size_or_raise(value: int) -> int:
     if not 1 <= value <= MAX_BATCH_SIZE:
         raise PruneInputError(f"--batch-size must be between 1 and {MAX_BATCH_SIZE}")
     return value
+
+
+@dataclass(frozen=True)
+class RetentionCutoffs:
+    """Rows strictly older than these instants are expired.
+
+    ``general`` applies to every news article except the mainnews feed and to
+    ``news_ingestion_runs``; ``mainnews`` applies to ``http_naver_mstock_mainnews``.
+    Both are aware UTC.
+    """
+
+    general: datetime
+    mainnews: datetime
+
+    def as_report(self) -> dict[str, str]:
+        return {
+            "news_general_before": self.general.isoformat(),
+            "news_mainnews_before": self.mainnews.isoformat(),
+        }
+
+
+def retention_cutoffs(now: datetime) -> RetentionCutoffs:
+    """Cutoffs for ``now``. A naive ``now`` is refused: it has no defined zone."""
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise PruneInputError("retention needs a timezone-aware 'now'")
+    now_utc = now.astimezone(UTC)
+    return RetentionCutoffs(
+        general=now_utc - timedelta(days=RETENTION_DAYS),
+        mainnews=now_utc - timedelta(days=MAINNEWS_RETENTION_DAYS),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -358,34 +399,193 @@ def _news_step(
             if not ids:
                 # Every candidate gained a retained link; skip the batch, advance the cursor.
                 return StepResult(selected=0, deleted=0, last_id=candidate_last)
-            relevance = await session.execute(
-                delete(SymbolNewsRelevance).where(
-                    SymbolNewsRelevance.article_id.in_(ids)
-                )
-            )
-            related = await session.execute(
-                delete(NewsArticleRelatedSymbol).where(
-                    NewsArticleRelatedSymbol.article_id.in_(ids)
-                )
-            )
-            analysis = await session.execute(
-                delete(NewsAnalysisResult).where(NewsAnalysisResult.article_id.in_(ids))
-            )
-            articles = await session.execute(
-                delete(NewsArticle).where(NewsArticle.id.in_(ids))
-            )
-            deleted = articles.rowcount or 0
-            _require_all_deleted(len(ids), deleted)
+            deleted, dependents = await _delete_articles_and_dependents(session, ids)
             return StepResult(
                 selected=len(ids),
                 deleted=deleted,
                 last_id=candidate_last,
-                dependents={
-                    "symbol_news_relevance": relevance.rowcount or 0,
-                    "news_article_related_symbols": related.rowcount or 0,
-                    "news_analysis_results": analysis.rowcount or 0,
-                },
+                dependents=dependents,
             )
+
+    return step
+
+
+async def _delete_articles_and_dependents(
+    session: AsyncSession, ids: Sequence[int]
+) -> tuple[int, dict[str, int]]:
+    """Delete the dependents, then the articles, inside the caller's transaction."""
+
+    relevance = await session.execute(
+        delete(SymbolNewsRelevance).where(SymbolNewsRelevance.article_id.in_(ids))
+    )
+    related = await session.execute(
+        delete(NewsArticleRelatedSymbol).where(
+            NewsArticleRelatedSymbol.article_id.in_(ids)
+        )
+    )
+    analysis = await session.execute(
+        delete(NewsAnalysisResult).where(NewsAnalysisResult.article_id.in_(ids))
+    )
+    articles = await session.execute(delete(NewsArticle).where(NewsArticle.id.in_(ids)))
+    deleted = articles.rowcount or 0
+    _require_all_deleted(len(ids), deleted)
+    return deleted, {
+        "symbol_news_relevance": relevance.rowcount or 0,
+        "news_article_related_symbols": related.rowcount or 0,
+        "news_analysis_results": analysis.rowcount or 0,
+    }
+
+
+def _effective_seen_at() -> sa.ColumnElement[Any]:
+    """First-received time; ``created_at`` read as UTC when that is NULL (hk 8672).
+
+    Writers store ``created_at`` as naive UTC, so the fallback reads it in UTC.
+    """
+
+    return func.coalesce(
+        NewsArticle.first_received_at,
+        func.timezone("UTC", NewsArticle.created_at),
+    )
+
+
+def _retention_expired(cutoffs: RetentionCutoffs) -> sa.ColumnElement[bool]:
+    seen = _effective_seen_at()
+    return sa.or_(
+        sa.and_(NewsArticle.feed_source == MAINNEWS_FEED, seen < cutoffs.mainnews),
+        sa.and_(
+            NewsArticle.feed_source.is_distinct_from(MAINNEWS_FEED),
+            seen < cutoffs.general,
+        ),
+    )
+
+
+def _judged_link_exists() -> sa.ColumnElement[bool]:
+    """True for an article with a confirmed or excluded relevance link (hk 8672)."""
+
+    return (
+        sa.select(sa.literal(1))
+        .select_from(SymbolNewsRelevance)
+        .where(
+            SymbolNewsRelevance.article_id == NewsArticle.id,
+            SymbolNewsRelevance.status.in_(PROTECTED_RELEVANCE_STATUSES),
+        )
+        .correlate(NewsArticle)
+        .exists()
+    )
+
+
+def _retention_news_step(
+    session_factory: async_sessionmaker[AsyncSession],
+    cutoffs: RetentionCutoffs,
+    scope: PruneScope,
+) -> StepFn:
+    """Expired, unjudged articles, locked and re-checked like the feed step."""
+
+    async def step(after: int, size: int) -> StepResult:
+        async with session_factory() as session, session.begin():
+            ids = list(
+                (
+                    await session.execute(
+                        select(NewsArticle.id)
+                        .where(
+                            NewsArticle.id > after,
+                            _retention_expired(cutoffs),
+                            ~_judged_link_exists(),
+                            *_news_scope(scope),
+                        )
+                        .order_by(NewsArticle.id)
+                        .limit(size)
+                    )
+                ).scalars()
+            )
+            if not ids:
+                return StepResult(selected=0, deleted=0, last_id=None)
+            candidate_last = ids[-1]
+            # Same locking order as the feed step: lock the candidates, then re-check
+            # the judged-link predicate under the locks (a confirmed or excluded link
+            # committed before the lock is seen; one that waits fails its foreign key).
+            locked = list(
+                (
+                    await session.execute(
+                        select(NewsArticle.id)
+                        .where(NewsArticle.id.in_(ids))
+                        .order_by(NewsArticle.id)
+                        .with_for_update()
+                    )
+                ).scalars()
+            )
+            ids = list(
+                (
+                    await session.execute(
+                        select(NewsArticle.id)
+                        .where(
+                            NewsArticle.id.in_(locked),
+                            _retention_expired(cutoffs),
+                            ~_judged_link_exists(),
+                            *_news_scope(scope),
+                        )
+                        .order_by(NewsArticle.id)
+                    )
+                ).scalars()
+            )
+            if not ids:
+                return StepResult(selected=0, deleted=0, last_id=candidate_last)
+            deleted, dependents = await _delete_articles_and_dependents(session, ids)
+            return StepResult(
+                selected=len(ids),
+                deleted=deleted,
+                last_id=candidate_last,
+                dependents=dependents,
+            )
+
+    return step
+
+
+def _ingestion_scope(scope: PruneScope) -> list[sa.ColumnElement[bool]]:
+    return [NewsIngestionRun.run_uuid.contains(scope.marker)] if scope.marker else []
+
+
+def _newest_run_ids() -> sa.Select[tuple[int]]:
+    """The newest ingestion run id of every market; these rows are always kept."""
+
+    return (
+        sa.select(func.max(NewsIngestionRun.id))
+        .group_by(NewsIngestionRun.market)
+        .correlate(None)
+    )
+
+
+def _retention_runs_step(
+    session_factory: async_sessionmaker[AsyncSession],
+    cutoffs: RetentionCutoffs,
+    scope: PruneScope,
+) -> StepFn:
+    async def step(after: int, size: int) -> StepResult:
+        async with session_factory() as session, session.begin():
+            ids = list(
+                (
+                    await session.execute(
+                        select(NewsIngestionRun.id)
+                        .where(
+                            NewsIngestionRun.id > after,
+                            func.timezone("UTC", NewsIngestionRun.created_at)
+                            < cutoffs.general,
+                            NewsIngestionRun.id.not_in(_newest_run_ids()),
+                            *_ingestion_scope(scope),
+                        )
+                        .order_by(NewsIngestionRun.id)
+                        .limit(size)
+                    )
+                ).scalars()
+            )
+            if not ids:
+                return StepResult(selected=0, deleted=0, last_id=None)
+            runs = await session.execute(
+                delete(NewsIngestionRun).where(NewsIngestionRun.id.in_(ids))
+            )
+            deleted = runs.rowcount or 0
+            _require_all_deleted(len(ids), deleted)
+            return StepResult(selected=len(ids), deleted=deleted, last_id=ids[-1])
 
     return step
 
@@ -569,7 +769,76 @@ async def _news_preview(
         "matched": selected_articles,
         "by_feed": by_feed,
         "selected_feeds": list(feeds),
-        "held_not_selected": sorted(set(all_retired) - set(feeds)),
+    }
+
+
+async def _retention_news_preview(
+    session: AsyncSession, cutoffs: RetentionCutoffs
+) -> dict[str, Any]:
+    expired = _retention_expired(cutoffs)
+    judged = _judged_link_exists()
+    matched_rows = await session.execute(
+        select(NewsArticle.feed_source, func.count(NewsArticle.id))
+        .where(expired)
+        .group_by(NewsArticle.feed_source)
+    )
+    protected_rows = await session.execute(
+        select(NewsArticle.feed_source, func.count(NewsArticle.id))
+        .where(expired, judged)
+        .group_by(NewsArticle.feed_source)
+    )
+    matched = {feed or "(null)": int(n) for feed, n in matched_rows.all()}
+    protected = {feed or "(null)": int(n) for feed, n in protected_rows.all()}
+    by_feed = {
+        feed: {
+            "expired": matched[feed],
+            "protected_judged": protected.get(feed, 0),
+            "deletable": matched[feed] - protected.get(feed, 0),
+        }
+        for feed in sorted(matched)
+    }
+    deletable_ids = select(NewsArticle.id).where(expired, ~judged).subquery()
+    dependents: dict[str, int] = {}
+    for label, model in (
+        ("symbol_news_relevance", SymbolNewsRelevance),
+        ("news_article_related_symbols", NewsArticleRelatedSymbol),
+        ("news_analysis_results", NewsAnalysisResult),
+    ):
+        dependents[label] = await _scalar(
+            session,
+            select(func.count(model.id)).where(
+                model.article_id.in_(select(deletable_ids.c.id))
+            ),
+        )
+    return {
+        "deletable": sum(entry["deletable"] for entry in by_feed.values()),
+        "protected_judged": sum(
+            entry["protected_judged"] for entry in by_feed.values()
+        ),
+        "by_feed": by_feed,
+        "dependents": dependents,
+    }
+
+
+async def _retention_runs_preview(
+    session: AsyncSession, cutoffs: RetentionCutoffs
+) -> dict[str, Any]:
+    total = await _scalar(session, select(func.count(NewsIngestionRun.id)))
+    kept_newest = await _scalar(
+        session,
+        select(func.count()).select_from(_newest_run_ids().subquery()),
+    )
+    expired = await _scalar(
+        session,
+        select(func.count(NewsIngestionRun.id)).where(
+            func.timezone("UTC", NewsIngestionRun.created_at) < cutoffs.general,
+            NewsIngestionRun.id.not_in(_newest_run_ids()),
+        ),
+    )
+    return {
+        "rows_total": total,
+        "markets_kept_newest": kept_newest,
+        "deletable": expired,
     }
 
 
@@ -646,18 +915,14 @@ async def run_preview(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     only: Sequence[str] | None = None,
-    allow_held: Iterable[str] = (),
 ) -> dict[str, Any]:
     categories = _selected_categories(only)
-    feeds = news_feeds_to_delete(allow_held)
+    feeds = news_feeds_to_delete()
     report: dict[str, Any] = {"mode": "preview", "categories": {}}
     async with session_factory() as session:
         if CATEGORY_NEWS in categories:
             report["categories"][CATEGORY_NEWS] = await _news_preview(
                 session, feeds, NEWS_RETIRED_FEEDS
-            )
-            report["categories"][CATEGORY_NEWS]["held_feeds_kept"] = list(
-                held_news_feeds_not_allowed(allow_held)
             )
         if CATEGORY_MARKET_EVENTS in categories:
             report["categories"][CATEGORY_MARKET_EVENTS] = await _market_events_preview(
@@ -675,17 +940,13 @@ async def run_commit(
     *,
     batch_size: int,
     only: Sequence[str] | None = None,
-    allow_held: Iterable[str] = (),
     scope: PruneScope = PruneScope(),
 ) -> dict[str, Any]:
     categories = _selected_categories(only)
-    allowed = tuple(allow_held)
-    held_kept = held_news_feeds_not_allowed(allowed)
-    feeds = news_feeds_to_delete(allowed)
+    feeds = news_feeds_to_delete()
     report: dict[str, Any] = {
         "mode": "commit",
         "batch_size": batch_size,
-        "held_news_feeds_kept": list(held_kept) if CATEGORY_NEWS in categories else [],
         "categories": {},
     }
     if CATEGORY_NEWS in categories:
@@ -727,6 +988,63 @@ async def run_commit(
     return report
 
 
+async def run_retention_preview(
+    session_factory: async_sessionmaker[AsyncSession], *, now: datetime
+) -> dict[str, Any]:
+    """Counts the ``--retention`` commit would delete. Writes nothing."""
+
+    cutoffs = retention_cutoffs(now)
+    report: dict[str, Any] = {
+        "mode": "preview",
+        "retention": True,
+        "cutoffs": cutoffs.as_report(),
+        "categories": {},
+    }
+    async with session_factory() as session:
+        report["categories"][CATEGORY_NEWS_RETENTION] = await _retention_news_preview(
+            session, cutoffs
+        )
+        report["categories"][
+            CATEGORY_NEWS_INGESTION_RUNS
+        ] = await _retention_runs_preview(session, cutoffs)
+    return report
+
+
+async def run_retention_commit(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    now: datetime,
+    batch_size: int,
+    scope: PruneScope = PruneScope(),
+) -> dict[str, Any]:
+    """Delete expired articles and runs in bounded batches. Re-running deletes nothing."""
+
+    cutoffs = retention_cutoffs(now)
+    articles_deleted, dependents, article_batches = await run_batches(
+        _retention_news_step(session_factory, cutoffs, scope), batch_size
+    )
+    runs_deleted, _, run_batches_count = await run_batches(
+        _retention_runs_step(session_factory, cutoffs, scope), batch_size
+    )
+    return {
+        "mode": "commit",
+        "retention": True,
+        "batch_size": batch_size,
+        "cutoffs": cutoffs.as_report(),
+        "categories": {
+            CATEGORY_NEWS_RETENTION: {
+                "articles_deleted": articles_deleted,
+                "dependents_deleted": dependents,
+                "batches": article_batches,
+            },
+            CATEGORY_NEWS_INGESTION_RUNS: {
+                "runs_deleted": runs_deleted,
+                "batches": run_batches_count,
+            },
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -763,7 +1081,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Prune retired non-price history (news feeds, retired market-event "
-            "triples, superseded Toss market-cap rows). Preview unless --commit."
+            "triples, superseded Toss market-cap rows), or apply the news retention "
+            "window with --retention. Preview unless --commit."
         )
     )
     parser.add_argument(
@@ -787,16 +1106,15 @@ def _parser() -> argparse.ArgumentParser:
         "--only",
         action="append",
         choices=ALL_CATEGORIES,
-        help="Restrict to one category (repeatable)",
+        help="Restrict to one category (repeatable); not valid with --retention",
     )
     parser.add_argument(
-        "--allow-held-feed",
-        action="append",
-        default=[],
-        metavar="FEED",
+        "--retention",
+        action="store_true",
         help=(
-            "Explicitly allow a held news feed to be deleted on --commit "
-            "(held: " + ", ".join(sorted(HELD_NEWS_FEEDS)) + ")"
+            "Run the news retention window instead (articles older than "
+            f"{RETENTION_DAYS} days; mainnews {MAINNEWS_RETENTION_DAYS} days; "
+            "judged articles kept; newest ingestion run per market kept)"
         ),
     )
     return parser
@@ -806,7 +1124,8 @@ async def _main_async(args: argparse.Namespace) -> int:
     try:
         size = batch_size_or_raise(args.batch_size)
         url = _database_url(args.database_url_env)
-        news_feeds_to_delete(args.allow_held_feed)  # reject unknown allow names early
+        if args.retention and args.only:
+            raise PruneInputError("--only cannot be combined with --retention")
     except PruneInputError as exc:
         print(json.dumps({"status": "input_error", "error": str(exc)}), file=sys.stderr)
         return EXIT_ERROR
@@ -820,18 +1139,22 @@ async def _main_async(args: argparse.Namespace) -> int:
         )
         return EXIT_ERROR
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
     try:
-        if args.commit:
+        if args.retention and args.commit:
+            report = await run_retention_commit(
+                session_factory, now=now, batch_size=size
+            )
+        elif args.retention:
+            report = await run_retention_preview(session_factory, now=now)
+        elif args.commit:
             report = await run_commit(
                 session_factory,
                 batch_size=size,
                 only=args.only,
-                allow_held=args.allow_held_feed,
             )
         else:
-            report = await run_preview(
-                session_factory, only=args.only, allow_held=args.allow_held_feed
-            )
+            report = await run_preview(session_factory, only=args.only)
     except PruneInputError as exc:
         print(json.dumps({"status": "input_error", "error": str(exc)}), file=sys.stderr)
         return EXIT_ERROR
