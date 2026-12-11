@@ -267,7 +267,7 @@ async def build_snapshot(
 
 
 _INSERT = text("""
-    INSERT INTO research.kr_market_temperature (
+    INSERT INTO public.kr_market_temperature (
         session_date, long_trend, short_trend, rising_share, near_high,
         overheat_minus_oversold, counts, composite, composite_basis, definition_version,
         computed_at, input_basis_at, backfilled
@@ -285,7 +285,7 @@ async def snapshot_exists(db: AsyncSession, day: date) -> bool:
     result = await db.execute(
         text("""
             SELECT EXISTS (
-                SELECT 1 FROM research.kr_market_temperature
+                SELECT 1 FROM public.kr_market_temperature
                 WHERE session_date = :session_date AND definition_version = :definition_version
             )
         """),
@@ -309,7 +309,7 @@ async def read_snapshots(
             SELECT session_date, long_trend, short_trend, rising_share, near_high,
                    overheat_minus_oversold, counts, composite, composite_basis,
                    definition_version, computed_at, input_basis_at, backfilled
-            FROM research.kr_market_temperature
+            FROM public.kr_market_temperature
             WHERE session_date BETWEEN :start AND :end
             ORDER BY session_date, definition_version
         """),

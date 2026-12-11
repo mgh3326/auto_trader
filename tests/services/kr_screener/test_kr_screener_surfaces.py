@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
+from app.routers import kr_on_demand
 from app.routers.kr_screener import router
 from scripts.kr_screener import read_quantus_top10, read_toss_full_set
 
@@ -27,11 +28,15 @@ def screener_http(monkeypatch):
     app = FastAPI()
     app.add_middleware(AuthMiddleware)
     app.include_router(router)
+    app.include_router(kr_on_demand.router)
     queries = []
 
     class OrderedResult(list):
         def mappings(self):
             return self
+
+        def one(self):
+            return self[0]
 
         def one_or_none(self):
             return self[0] if self else None
@@ -39,9 +44,16 @@ def screener_http(monkeypatch):
     class Database:
         async def execute(self, statement, params):
             queries.append((str(statement), params))
-            if "FROM research.kr_grade_runs" in str(statement):
+            if "AS fnguide_latest_observed_date" in str(statement):
+                rows = [
+                    {
+                        "fnguide_latest_observed_date": {"Finance": "2026-12-05"},
+                        "krx_official_completion": {"kospi": "2026-12-07T09:00:00Z"},
+                    }
+                ]
+            elif "FROM public.kr_grade_runs" in str(statement):
                 rows = [{"id": "example-run", "definition_version": 1, "row_count": 1}]
-            elif "FROM research.kr_grade_rows" in str(statement):
+            elif "FROM public.kr_grade_rows" in str(statement):
                 rows = [{"symbol": "000001", "points": {"value_grade": "75"}}]
             else:
                 rows = [
@@ -100,14 +112,21 @@ async def test_authorized_reads(screener_http):
         assert response.status_code == 200
         assert response.json()["runs"][0]["rows"][0]["symbol"] == "000001"
         assert queries[0][1] == {"preset": "low_per_high_roe", "day": date(2026, 12, 7)}
-        assert (await client.post(_PREFIX + _RUNS, headers=_TOKEN)).status_code == 404
+        assert (await client.post(_PREFIX + _RUNS, headers=_TOKEN)).status_code == 422
         response = await client.get(_PREFIX + _GRADES, headers=_TOKEN)
         assert response.status_code == 200
         assert response.json()["run"]["rows"] == [
             {"symbol": "000001", "points": {"value_grade": "75"}}
         ]
-        assert queries[-1][1] == {"run_id": "example-run"}
-        assert len(queries) == 3
+        assert response.json()["input_freshness"] == {
+            "fnguide_latest_observed_date": {"Finance": "2026-12-05", "Invest": None},
+            "krx_official_completion": {
+                "kospi": "2026-12-07T09:00:00Z",
+                "kosdaq": None,
+            },
+        }
+        assert queries[-2][1] == {"run_id": "example-run"}
+        assert len(queries) == 5
 
 
 def test_original_capture_schema_and_validation(tmp_path):
@@ -315,3 +334,57 @@ def test_toss_capture_requires_complete_unique_kr_rows(tmp_path):
     path.write_text(json.dumps({"2": {**data, "rows": rows[:1]}}))
     with pytest.raises(ValueError, match="complete result set"):
         read_toss_full_set(path, "toss_2")
+
+
+def _on_demand_migration_sql(direction):
+    from runpy import run_path
+
+    path = Path(__file__).resolve().parents[3]
+    path /= "alembic/versions/20261211_hk8727_kr_on_demand.py"
+    migration = run_path(str(path))
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    sql = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": sql}
+    )
+    with Operations.context(context):
+        migration[direction]()
+    return migration, sql.getvalue()
+
+
+def test_on_demand_migration_moves_tables_and_retargets_publication_triggers():
+    migration, upgrade = _on_demand_migration_sql("upgrade")
+    _, downgrade = _on_demand_migration_sql("downgrade")
+    for table in migration["_TABLES"]:
+        assert f"ALTER TABLE research.{table} SET SCHEMA public" in upgrade
+        assert f"ALTER TABLE public.{table} SET SCHEMA research" in downgrade
+        assert f"CREATE VIEW research.{table} WITH (security_invoker = true)" in upgrade
+        assert f"DROP VIEW research.{table}" in downgrade
+    for function, table in migration["_REFERENCES"].items():
+        assert f"research.{function}()'::regprocedure" in upgrade
+        assert f"'research.{table}', 'public.{table}'" in upgrade
+        assert f"'public.{table}', 'research.{table}'" in downgrade
+    assert "TO at_factortrail_reader" in upgrade
+    assert "GRANT UPDATE (result) ON public.kr_on_demand_runs TO at_app" in upgrade
+    assert "GRANT SELECT, INSERT ON research.kr_screener_runs" in upgrade
+
+
+def test_on_demand_migration_checks_nonempty_receipts_under_lock():
+    _, downgrade = _on_demand_migration_sql("downgrade")
+    assert "DROP TABLE public.kr_on_demand_runs" in downgrade
+    lock = "LOCK TABLE public.kr_on_demand_runs IN ACCESS EXCLUSIVE MODE"
+    guard = "IF EXISTS (SELECT FROM public.kr_on_demand_runs)"
+    assert (
+        downgrade.index(lock) < downgrade.index(guard) < downgrade.index("DROP TABLE")
+    )
+
+
+def test_receipt_fnguide_freshness_requires_publication_before_cutoff():
+    from app.services.kr_screener.inputs import _INPUT_FRESHNESS
+
+    query = str(_INPUT_FRESHNESS)
+    assert "WHEN CAST(:cutoff AS timestamptz) IS NULL THEN true" in query
+    assert "THEN pg_xact_commit_timestamp(xmin) < :cutoff" in query
