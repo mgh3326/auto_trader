@@ -67,7 +67,7 @@ def _json_default(value: Any) -> str:
 
 async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str, int]:
     from app.services.daily_candles.repository import DailyCandlesRepository
-    from app.services.daily_indicators import build_daily_indicators
+    from app.services.daily_indicators import refresh_daily_indicators
 
     repository = DailyCandlesRepository(session=session)
     try:
@@ -79,7 +79,9 @@ async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str
         logger.error("daily candle reconcile failed; official rows are already stored")
         raise
     try:
-        inserted = await build_daily_indicators(session, "kr", session_date)
+        inserted = await refresh_daily_indicators(
+            session, "kr", session_date, official_session=True
+        )
         await session.commit()
     except Exception:
         logger.error(

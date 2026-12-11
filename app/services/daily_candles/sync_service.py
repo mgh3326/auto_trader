@@ -898,7 +898,7 @@ async def _build_default_service() -> DailyCandleSyncService:
 
     async def _build_indicators(market: str, symbols: list[str]) -> int:
         from app.services.daily_indicators import (
-            build_daily_indicators,
+            refresh_daily_indicators,
             settled_sessions,
         )
 
@@ -909,7 +909,7 @@ async def _build_default_service() -> DailyCandleSyncService:
         if not days:
             return 0
         try:
-            inserted = await build_daily_indicators(
+            inserted = await refresh_daily_indicators(
                 session, market, days[0], symbols=symbols, now=now
             )
             await session.commit()

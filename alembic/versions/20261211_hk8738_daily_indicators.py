@@ -3,12 +3,13 @@
 from alembic import op
 
 revision = "20261211_hk8738_daily_indicators"
-down_revision = "20261211_hk8724_market_snapshot"
+down_revision = "20261211_hk8727_kr_on_demand"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
+    # expand-contract: contract-step 8738
     op.execute("""
         CREATE TABLE public.daily_indicators (
             market text NOT NULL CHECK (market IN ('kr', 'us')),
@@ -18,6 +19,8 @@ def upgrade() -> None:
             definition_version integer NOT NULL,
             input_fingerprint text NOT NULL,
             latest_ingested_at timestamptz NOT NULL,
+            first_input_at timestamptz NOT NULL,
+            input_receipts jsonb NOT NULL,
             computed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             close double precision,
             rsi14 double precision,
@@ -44,10 +47,12 @@ def upgrade() -> None:
             )
         )
     """)
+    # expand-contract: contract-step 8738
     op.execute("""
         CREATE INDEX ix_daily_indicators_pit ON public.daily_indicators
             (market, symbol, definition_version, venue, session_date DESC, computed_at DESC)
     """)
+    # expand-contract: contract-step 8738
     op.execute("""
         CREATE FUNCTION public.reject_daily_indicators_mutation() RETURNS trigger
         LANGUAGE plpgsql AS $$
@@ -56,11 +61,13 @@ def upgrade() -> None:
         END;
         $$;
     """)
+    # expand-contract: contract-step 8738
     op.execute("""
         CREATE TRIGGER daily_indicators_append_only
         BEFORE UPDATE OR DELETE OR TRUNCATE ON public.daily_indicators
         FOR EACH STATEMENT EXECUTE FUNCTION public.reject_daily_indicators_mutation()
     """)
+    # expand-contract: contract-step 8738
     op.execute("""
         DO $$
         BEGIN
@@ -76,5 +83,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("LOCK TABLE public.daily_indicators IN ACCESS EXCLUSIVE MODE")
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM public.daily_indicators) THEN
+                RAISE EXCEPTION 'daily indicator snapshots exist';
+            END IF;
+        END;
+        $$
+    """)
     op.execute("DROP TABLE public.daily_indicators")
     op.execute("DROP FUNCTION public.reject_daily_indicators_mutation()")

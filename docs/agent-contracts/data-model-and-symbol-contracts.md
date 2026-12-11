@@ -236,3 +236,11 @@ NULL과 `missing_reasons` 코드(`insufficient_history`, `invalid_input`, `undef
 `no_volume`)로 저장한다. 기존 일봉 동기화와 공식 KRX 대사 끝에서 적재한다.
 `python -m scripts.backfill_daily_indicators --market kr --sessions 5`는 기본 읽기 전용
 미리보기이며 `--commit`을 명시하면 추가한다.
+
+KR 52주 고저와 거래량 비율은 KR 신호의 세션 배열과 공식값 대사·정착·누락 검사를
+공유한다. US는 단축장까지 반영한 정규장 마감 이후 수신한 봉만 확정 입력으로 사용한다.
+이 검사는 위 사유 외에 `missing_session_bar`, `unsettled_bar`,
+`official_close_conflict`, `invalid_bar`, `halted_suspect`를 남길 수 있다.
+동기화는 내구 개정 로그를 각 스냅샷이 본 봉 수신 시각과 대조해 이미 적재된 영향 세션도
+갱신한다. 공식 대사 실행은 해당 세션이 입력 범위에 들어가는 적재분을 함께 확인한다.
+스냅샷이 하나라도 있으면 마이그레이션 downgrade를 거부한다.

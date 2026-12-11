@@ -111,7 +111,9 @@ async def test_builder_only_inserts_new_versions_and_dry_run_stays_read_only(his
         {
             "symbol": "AAPL",
             "venue": "NASD",
-            "bars": history,
+            "bars": _observations("us", date(2026, 12, 10), history),
+            "first_input_at": datetime(2025, 12, 10, tzinfo=UTC),
+            "input_receipts": {},
             "latest_ingested_at": datetime(2026, 12, 10, 22, tzinfo=UTC),
             "input_fingerprint": "fingerprint",
         }
@@ -150,13 +152,14 @@ async def test_official_collector_builds_after_reconciliation_commit(monkeypatch
     async def commit():
         events.append("commit")
 
-    async def build(session, market, session_date):
+    async def build(session, market, session_date, *, official_session):
+        assert official_session
         assert (session, market, session_date) == (db, "kr", day)
         events.append("build")
         return 4
 
     monkeypatch.setattr(DailyCandlesRepository, "reconcile_kr_with_official", reconcile)
-    monkeypatch.setattr(daily_indicators, "build_daily_indicators", build)
+    monkeypatch.setattr(daily_indicators, "refresh_daily_indicators", build)
     db.commit.side_effect = commit
     assert await _reconcile_daily_candles(db, day) == {
         "corrected": 3,
@@ -164,3 +167,112 @@ async def test_official_collector_builds_after_reconciliation_commit(monkeypatch
         "daily_indicators_inserted": 4,
     }
     assert events == ["reconcile", "commit", "build", "commit"]
+
+
+def _observations(market, session, history):
+    from app.services.market_events.session_calendar import trading_sessions_in_range
+
+    dates = trading_sessions_in_range(market, session - timedelta(days=430), session)[
+        -len(history) :
+    ]
+    return [
+        {
+            **bar,
+            "time": f"{day}T00:00:00+00:00",
+            "ingested_at": f"{day + timedelta(days=1)}T00:00:00+00:00",
+            "first_received_at": None,
+        }
+        for day, bar in zip(dates, history, strict=True)
+    ]
+
+
+def test_kr_gap_refuses_shared_windows(history):
+    from app.services import daily_indicators as service
+
+    day = date(2026, 12, 10)
+    records = _observations("kr", day, history)
+    records.pop(-10)
+    project = getattr(service, "project_settled_indicators", None)
+    values = (
+        project("kr", "005930", day, records)
+        if project
+        else service.project_indicators(records)
+    )
+    for field in ("high52", "low52", "days_since_high52", "volume_ratio20"):
+        assert values[field] is None
+        assert values["missing_reasons"][field] == "missing_session_bar"
+
+
+def test_us_early_close_requires_post_close_observation(history):
+    from app.services import daily_indicators as service
+
+    day = date(2026, 11, 27)  # XNYS Thanksgiving Friday closes at 18:00 UTC.
+    records = _observations("us", day, history)
+    records[-1]["ingested_at"] = "2026-11-27T17:59:59+00:00"
+    project = getattr(service, "project_settled_indicators", None)
+    values = (
+        project("us", "AAPL", day, records)
+        if project
+        else service.project_indicators(records)
+    )
+    for field in ("close", "rsi14", "atr14", "sma20", "volume_ratio20"):
+        assert values[field] is None
+        assert values["missing_reasons"][field] == "unsettled_bar"
+    if project:
+        records[-1]["ingested_at"] = "2026-11-27T18:00:00+00:00"
+        assert project("us", "AAPL", day, records)["close"] == history[-1]["close"]
+
+
+def test_kr_same_day_receipt_is_unsettled(history):
+    from app.services.daily_indicators import project_settled_indicators
+
+    day = date(2026, 12, 10)
+    records = _observations("kr", day, history)
+    records[-1]["ingested_at"] = "2026-12-10T11:00:00+00:00"
+    values = project_settled_indicators("kr", "005930", day, records)
+    for field in ("close", "high52", "volume_ratio20"):
+        assert values[field] is None
+        assert values["missing_reasons"][field] == "unsettled_bar"
+
+
+@pytest.mark.asyncio
+async def test_refresh_replays_historical_revision_after_newest_session_advances(
+    monkeypatch,
+):
+    from app.services import daily_indicators as service
+
+    db = AsyncMock()
+    changed = date(2026, 12, 8)
+    newest = date(2026, 12, 10)
+    db.execute.side_effect = [None, [("AAPL", changed), ("AAPL", newest)]]
+    build = AsyncMock(return_value=1)
+    monkeypatch.setattr(service, "build_daily_indicators", build)
+    refresh = getattr(service, "refresh_daily_indicators", None)
+    if refresh:
+        await refresh(db, "us", newest, symbols=["AAPL"])
+    else:
+        await build(db, "us", newest, symbols=["AAPL"])
+    assert [call.args[2] for call in build.await_args_list] == [newest, changed]
+    query = str(db.execute.await_args.args[0])
+    assert "us_candles_1d_revisions" in query
+    assert "d.input_receipts" in query
+
+
+def test_migration_refuses_populated_downgrade_before_drop(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "alembic/versions/20261211_hk8738_daily_indicators.py"
+    )
+    spec = importlib.util.spec_from_file_location("hk8738_downgrade_check", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    issued = []
+    monkeypatch.setattr(module.op, "execute", issued.append)
+    module.downgrade()
+    assert "ACCESS EXCLUSIVE" in issued[0]
+    assert "RAISE EXCEPTION" in issued[1]
+    assert "DROP TABLE" in issued[2]
