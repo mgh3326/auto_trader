@@ -10,13 +10,17 @@ import pytest
 
 from app.services.level_plan_mock_executor import constants
 from app.services.level_plan_mock_executor.kis_adapter import (
+    BALANCE_PROOF_BASIS,
     PRIOR_DAY_INFERENCE_BASIS,
+    BalanceLine,
+    BalanceView,
     KisMockEvidencePending,
     KisMockFinalFillUnproven,
     KisMockLimitAdapter,
     KisMockOrderNotFound,
     KisMockQuoteRefused,
     MockOrderRow,
+    SymbolOrder,
     book_time,
     build_kis_mock_adapter,
     kr_tick,
@@ -1083,3 +1087,177 @@ async def test_a_cancel_is_never_sent_for_a_prior_day_order():
     venue = _prior_day_venue()
     await venue.adapter().cancel(symbol="005930", client_order_id="cid", confirm=True)
     assert venue.cancels == []
+
+
+# ----- balance proof while the VTS daily history is empty (hk 8682) ----------
+
+
+def _balance_adapter(
+    venue,
+    *,
+    lines=None,
+    complete=True,
+    orders=None,
+    history=None,
+):
+    """Adapter whose daily history is empty and whose balance is the evidence."""
+
+    async def empty_history(symbol, order):
+        return [] if history is None else history(order)
+
+    async def balance():
+        return BalanceView(complete, lines or {})
+
+    async def symbol_orders(symbol, since):
+        return orders if orders is not None else _own_orders(venue)
+
+    adapter = venue.adapter(read_daily_order=empty_history)
+    adapter._read_balance = balance
+    adapter._read_symbol_orders = symbol_orders
+    return adapter
+
+
+def _own_orders(venue):
+    return [
+        SymbolOrder(
+            order["broker_order_id"], order["side"], "accepted", order["trade_day"]
+        )
+        for order in venue.orders.values()
+    ]
+
+
+def _line(**overrides):
+    base = {
+        "held_qty": D("3"),
+        "avg_price": D("69800"),
+        "today_buy_qty": D("0"),
+        "prior_buy_qty": D("0"),
+    }
+    return BalanceLine(**(base | overrides))
+
+
+@pytest.mark.asyncio
+async def test_prior_day_buy_is_filled_by_the_balance_prior_day_buy_quantity():
+    venue = _prior_day_venue()
+    adapter = _balance_adapter(venue, lines={"005930": _line(prior_buy_qty=D("3"))})
+    evidence = await adapter.evidence(**_REQUEST)
+    assert (evidence.status, evidence.terminal, evidence.filled_qty) == (
+        "FILLED",
+        True,
+        D("3"),
+    )
+    assert evidence.price == D("69800")  # position == fill: its own average
+    assert evidence.basis == BALANCE_PROOF_BASIS
+
+
+@pytest.mark.asyncio
+async def test_balance_proof_uses_the_limit_price_when_the_position_is_larger():
+    venue = _prior_day_venue()
+    adapter = _balance_adapter(
+        venue, lines={"005930": _line(held_qty=D("9"), prior_buy_qty=D("3"))}
+    )
+    evidence = await adapter.evidence(**_REQUEST)
+    assert evidence.filled_qty == D("3")
+    assert evidence.price == D("70000")
+
+
+@pytest.mark.asyncio
+async def test_prior_day_buy_with_no_position_and_no_sells_is_expired_zero():
+    venue = _prior_day_venue()
+    evidence = await _balance_adapter(venue, lines={}).evidence(**_REQUEST)
+    assert (evidence.status, evidence.terminal, evidence.filled_qty) == (
+        "EXPIRED",
+        True,
+        D("0"),
+    )
+    assert evidence.basis == BALANCE_PROOF_BASIS
+
+
+@pytest.mark.asyncio
+async def test_same_day_buy_is_filled_by_the_balance_today_buy_quantity():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "0000000001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "accepted",
+        "filled": D("0"),
+        "trade_day": NOW.astimezone(KST).date(),
+    }
+    full = await _balance_adapter(
+        venue, lines={"005930": _line(today_buy_qty=D("3"))}
+    ).evidence(**_REQUEST)
+    assert (full.status, full.terminal, full.filled_qty) == ("FILLED", True, D("3"))
+    part = await _balance_adapter(
+        venue, lines={"005930": _line(held_qty=D("1"), today_buy_qty=D("1"))}
+    ).evidence(**_REQUEST)
+    assert (part.status, part.terminal, part.filled_qty) == (
+        "PARTIALLY_FILLED",
+        False,
+        D("1"),
+    )
+    # nothing bought yet: still a plain working order, no evidence invented
+    none = await _balance_adapter(venue, lines={}).evidence(**_REQUEST)
+    assert (none.status, none.terminal, none.basis) == ("ACCEPTED", False, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "incomplete_balance",
+        "second_order_same_day",
+        "sell_order_since",
+        "bought_more_than_ordered",
+        "older_than_previous_session",
+        "below_ledger_floor",
+        "balance_read_fails",
+    ],
+)
+async def test_balance_proof_is_refused_when_it_cannot_be_exact(case):
+    venue = _prior_day_venue(ledger_filled="2" if case == "below_ledger_floor" else "0")
+    day = venue.orders["cid"]["trade_day"]
+    lines = {
+        "005930": _line(prior_buy_qty=D("1" if case == "below_ledger_floor" else "3"))
+    }
+    orders = None
+    complete = True
+    if case == "incomplete_balance":
+        complete = False
+    elif case == "second_order_same_day":
+        orders = [
+            SymbolOrder("0000000001", "buy", "accepted", day),
+            SymbolOrder("0000000002", "buy", "accepted", day),
+        ]
+    elif case == "sell_order_since":
+        orders = [
+            SymbolOrder("0000000001", "buy", "accepted", day),
+            SymbolOrder("0000000009", "sell", "accepted", day),
+        ]
+    elif case == "bought_more_than_ordered":
+        lines = {"005930": _line(prior_buy_qty=D("4"))}
+    elif case == "older_than_previous_session":
+        venue.orders["cid"]["trade_day"] = day - timedelta(days=5)
+    adapter = _balance_adapter(venue, lines=lines, complete=complete, orders=orders)
+    if case == "balance_read_fails":
+
+        async def boom():
+            raise RuntimeError("timeout")
+
+        adapter._read_balance = boom
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_a_non_empty_history_that_does_not_match_never_falls_back_to_the_balance():
+    venue = _prior_day_venue()
+    adapter = _balance_adapter(
+        venue,
+        lines={"005930": _line(prior_buy_qty=D("3"))},
+        history=lambda order: [_history_row(order, ord_qty="4")],
+    )
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_REQUEST)
