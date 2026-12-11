@@ -53,7 +53,7 @@ def _run(fn) -> list[str]:
 
 def test_chained_after_the_current_head_and_marked_additive() -> None:
     module = _load()
-    assert module.down_revision == "20261211_hk8738_daily_indicators"
+    assert module.down_revision == "20261211_hk8731_benchmarks"
     assert len(module.revision) <= 32  # alembic_version.version_num is VARCHAR(32)
     text = MIGRATION.read_text()
     assert text.count("# expand-contract: contract-step 8730") >= len(MODELS)

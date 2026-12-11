@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "20261211_hk8730_fin_data"
-down_revision: str | Sequence[str] | None = "20261211_hk8738_daily_indicators"
+down_revision: str | Sequence[str] | None = "20261211_hk8731_benchmarks"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

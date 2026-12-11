@@ -89,10 +89,10 @@
 
 | 묶음 | 내용 |
 |---|---|
-| 8731 | 목표주가·투자의견(`analyst_target_prices`·`analyst_opinions`), `analyst_reports` 읽기 |
-| 8732 | 투자자 수급 → `investor_flow` |
-| 8733 | 공매도·대차·신용 → `short_selling`·`securities_lending`·`credit_balance` |
-| 8734 | 증시 자금 → `market_funds` |
-| 8735 | 옛 `fnguide_*` DROP (한 번 깨끗이 돈 하루 뒤) |
+| 8755 | 목표주가·투자의견(`analyst_target_prices`·`analyst_opinions`), `analyst_reports` 읽기 |
+| 8756 | 투자자 수급 → `investor_flow` |
+| 8757 | 공매도·대차·신용 → `short_selling`·`securities_lending`·`credit_balance` |
+| 8758 | 증시 자금 → `market_funds` |
+| 8759 | 옛 `fnguide_*` DROP (한 번 깨끗이 돈 하루 뒤) |
 
-(번호는 PR 본문의 실제 hk 번호로 대체된다.)
+(번호는 등록된 hk 작업이다. 8730 의 하위 작업.)
