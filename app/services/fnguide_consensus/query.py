@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.fnguide import FnguideSnapshot, FnguideValue
+from app.services.fnguide_consensus.kept_items import is_kept
 
 REVISION_ITEMS: tuple[str, ...] = ("목표주가", "EPS")
 _VAL_RE = re.compile(r"VAL(\d+)")
@@ -197,15 +198,16 @@ def _to_value_meta(row: FnguideValue) -> ValueMeta:
 
 
 async def read_latest_consensus(
-    session: AsyncSession, symbol: str
+    session: AsyncSession, symbol: str, *, through: date | None = None
 ) -> dict[str, Any] | None:
     """Latest stored Consensus snapshot for ``symbol`` with its revision, or None."""
+    filters = [FnguideSnapshot.symbol == symbol, FnguideSnapshot.page == "Consensus"]
+    if through is not None:
+        filters.append(FnguideSnapshot.observed_date <= through)
     snap = (
         await session.execute(
             select(FnguideSnapshot)
-            .where(
-                FnguideSnapshot.symbol == symbol, FnguideSnapshot.page == "Consensus"
-            )
+            .where(*filters)
             .order_by(FnguideSnapshot.observed_date.desc())
             .limit(1)
         )
@@ -269,6 +271,61 @@ async def read_latest_consensus(
     return build_consensus_view(meta, [_to_value_meta(r) for r in rows], previous)
 
 
+async def read_latest_fundamentals(
+    session: AsyncSession, symbol: str, through: date
+) -> list[dict[str, Any]]:
+    """Latest kept cells per page and the existing consensus revision view."""
+    consensus = await read_latest_consensus(session, symbol, through=through)
+    items = [{"page": "Consensus", **consensus}] if consensus is not None else []
+    for page in ("Invest", "Finance"):
+        snap = (
+            await session.execute(
+                select(FnguideSnapshot)
+                .where(
+                    FnguideSnapshot.symbol == symbol,
+                    FnguideSnapshot.page == page,
+                    FnguideSnapshot.observed_date <= through,
+                )
+                .order_by(FnguideSnapshot.observed_date.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if snap is None:
+            continue
+        values = (
+            await session.scalars(
+                select(FnguideValue)
+                .where(FnguideValue.snapshot_id == snap.id)
+                .order_by(FnguideValue.section, FnguideValue.id)
+            )
+        ).all()
+        items.append(
+            {
+                "page": page,
+                "symbol": symbol,
+                "observed_date": snap.observed_date.isoformat(),
+                "fetched_at": snap.fetched_at.isoformat(),
+                "source_url": snap.source_url,
+                "company_name": snap.company_name,
+                "status": snap.status,
+                "reason": snap.reason,
+                "items": [
+                    {
+                        "section": row.section,
+                        "item": row.item_name,
+                        "item_qualifier": row.item_qualifier,
+                        "unit": row.unit,
+                        "digit": row.digit,
+                        **_cell(_to_value_meta(row)),
+                    }
+                    for row in values
+                    if is_kept(row.section, row.item_name)
+                ],
+            }
+        )
+    return items
+
+
 __all__ = [
     "REVISION_ITEMS",
     "PreviousDay",
@@ -276,4 +333,5 @@ __all__ = [
     "ValueMeta",
     "build_consensus_view",
     "read_latest_consensus",
+    "read_latest_fundamentals",
 ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
@@ -97,3 +98,46 @@ def test_concurrency_above_two_is_a_usage_error(capsys) -> None:
 def test_dry_run_and_commit_are_mutually_exclusive(capsys) -> None:
     with pytest.raises(SystemExit):
         cli.main(["--symbols", "724900", "--dry-run", "--commit"])
+
+
+def test_commit_report_counts_existing_daily_keys_separately(
+    capsys, mock_transport, monkeypatch
+) -> None:
+    outcomes = {
+        ("724900", "Consensus"): (False, False),
+        ("724900", "Invest"): (False, False),
+        ("724901", "Consensus"): (False, True),
+    }
+
+    @asynccontextmanager
+    async def page_sink(enabled, written, _write_errors):
+        assert enabled
+
+        async def write(parsed):
+            inserted, unchanged = outcomes[(parsed.symbol, parsed.page)]
+            written.append(
+                {
+                    "symbol": parsed.symbol,
+                    "page": parsed.page,
+                    "inserted": inserted,
+                    "skipped_unchanged": unchanged,
+                }
+            )
+
+        yield write
+
+    monkeypatch.setattr(cli, "_page_sink", page_sink)
+    _, report = _run(
+        capsys,
+        [
+            "--commit",
+            "--symbols",
+            "724900,724901",
+            "--pages",
+            "Consensus,Invest",
+        ],
+    )
+
+    assert report["totals"]["existing_daily_skipped_pages"] == 2
+    assert report["totals"]["existing_daily_skipped_symbols"] == 1
+    assert report["totals"]["unchanged_skipped_pages"] == 1
