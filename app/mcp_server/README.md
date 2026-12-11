@@ -2,6 +2,15 @@
 
 MCP tools (market data, portfolio, order execution) exposed via `fastmcp`.
 
+## 한국 시장 보드 읽기
+
+`DEFAULT` 프로필은 한국 시장 보드의 시세 스냅샷, 스크리너 프리셋·실행·등급,
+시장 온도, 기술 등급, 신호, 업종 강도 MCP 도구를 제공한다. 도구는 HTTP 대신
+라우터와 같은 서비스를 호출한다. 스크리너 계산 도구는 기존 on-demand 계산만
+요청하며 주문을 내지 않는다. 가격과 금액의 `Decimal`은 정확한 문자열로 반환하고,
+알 수 없는 값은 `null`과 `unknown_reasons`에 경로별 사유를 담는다. 모든 응답에는
+`session_date`, `cutoff`, `computed_at`이 있다.
+
 ## Observability (Sentry MCP)
 - MCP tracing uses `sentry_sdk.integrations.mcp.MCPIntegration` when enabled.
 - Recommended trace filter:

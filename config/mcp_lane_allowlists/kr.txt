@@ -22,6 +22,15 @@ get_indicators	prompt
 get_investment_opinions	prompt
 get_kr_flow_signals	spec:kr-flow-signals
 get_kr_investor_rankings	spec:kr-flow-signals
+get_kr_market_snapshot	spec:kr-board-data
+get_kr_screener_presets	spec:kr-board-data
+run_kr_screener	spec:kr-board-data
+get_kr_screener_run	spec:kr-board-data
+get_kr_grades	spec:kr-board-data
+get_kr_market_temperature	spec:kr-board-data
+get_technical_rating	spec:kr-board-data
+get_kr_signals	spec:kr-board-data
+get_sector_strength	spec:kr-board-data
 get_kr_symbol_funnel	spec:kr-symbol-funnel
 get_latest_market_brief	prompt
 get_market_index	prompt
