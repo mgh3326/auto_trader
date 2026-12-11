@@ -45,6 +45,12 @@ class InvestorFlowSnapshot(Base):
             "symbol",
             "snapshot_date",
         ),
+        # hk 8674: ``max(snapshot_date) WHERE market = $1 AND snapshot_date < $2``.
+        Index(
+            "ix_investor_flow_snapshots_market_snapshot_date",
+            "market",
+            "snapshot_date",
+        ),
         Index(
             "ix_investor_flow_snapshots_market_foreign_rank",
             "market",

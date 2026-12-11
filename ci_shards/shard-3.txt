@@ -271,6 +271,7 @@ tests/services/candidate_outcomes/test_readers_db.py
 tests/services/candidate_outcomes/test_records.py
 tests/services/candidate_outcomes/test_report.py
 tests/services/candidate_outcomes/test_rules.py
+tests/services/candidate_scoring/test_receipt_scan_db.py
 tests/services/daily_candles/test_audit_no_other_consumer.py
 tests/services/daily_candles/test_crypto_venue_resolution.py
 tests/services/daily_candles/test_daily_candle_receipts_db.py
@@ -577,6 +578,7 @@ tests/test_hk8035_kr_program_trading_migration.py
 tests/test_hk8221_strategy_approval_migration.py
 tests/test_hk8664_news_url_c_index_migration.py
 tests/test_hk8667_news_idx_drop_migration.py
+tests/test_hk8674_receipt_indexes_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py
 tests/test_invest_calendar_weekly_summary_router.py

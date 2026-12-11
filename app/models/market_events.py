@@ -91,6 +91,8 @@ class MarketEvent(Base):
         Index(
             "ix_market_events_category_market_date", "category", "market", "event_date"
         ),
+        # hk 8674: candidate-scoring receipt scan filters one market by receipt time.
+        Index("ix_market_events_market_first_received", "market", "first_received_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -282,6 +284,8 @@ class MarketEventRevision(Base):
             "market",
             "source_event_id",
         ),
+        # hk 8674: candidate-scoring receipt scan filters on observation time.
+        Index("ix_market_event_revisions_observed_at", "observed_at"),
         CheckConstraint(
             "source_event_id <> ''",
             name="ck_market_event_revisions_source_event_id_not_empty",

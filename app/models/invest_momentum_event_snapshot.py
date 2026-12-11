@@ -77,6 +77,21 @@ class InvestMomentumEventSnapshot(Base):
             "market",
             "snapshot_at",
         ),
+        # hk 8674: the candidate-scoring seven-day momentum reader, answered from
+        # the index (guards and aggregate inputs are INCLUDEd).
+        Index(
+            "ix_invest_momentum_event_snapshots_market_snapshot_cover",
+            "market",
+            "snapshot_at",
+            postgresql_include=[
+                "symbol",
+                "rank",
+                "created_at",
+                "updated_at",
+                "collected_at",
+                "first_received_at",
+            ],
+        ),
         # hk 6510: ``first_captures`` reads one market's trading day by symbol.
         Index(
             "ix_invest_momentum_event_snapshots_market_date_symbol",
