@@ -79,7 +79,7 @@ class FinancialDataWriter:
     async def _history(
         self, symbol: str, categories: Sequence[str]
     ) -> dict[
-        tuple[Any, ...], list[tuple[date, int, tuple[Decimal | None, str | None]]]
+        tuple[Any, ...], list[tuple[date, int, tuple[Decimal | None, str | None], bool]]
     ]:
         """Every stored revision of each fact: (observed_date, revision_seq, state)."""
         rows = (
