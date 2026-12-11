@@ -233,7 +233,7 @@ async def _cache_first_kr(
             frame = await fetch_kr_daily_unclamped(kis=kis, code=symbol, n=count)
         except Exception:
             logger.exception("KIS fetch failed for KR symbol; returning cached rows")
-            return _rows_to_frame(cached)
+            return _frame_with_settled_candidate(cached, "kr", partition)
 
         from app.services.daily_candles.converters import frame_to_rows
         from app.services.daily_candles.kr_daily_bars import (
@@ -255,9 +255,7 @@ async def _cache_first_kr(
             await repo.upsert_rows(market=MarketKey.KR, rows=repo_rows)
             await session.commit()
         # The caller keeps the live frame, including today's unsettled bar.
-        if live_rows:
-            return _rows_to_frame(live_rows)
-        return _rows_to_frame(cached)
+        return _frame_with_settled_candidate(live_rows or cached, "kr", partition)
 
 
 async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:
@@ -302,7 +300,7 @@ async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:
             )
         except Exception:
             logger.exception("KIS fetch failed for US symbol; returning cached rows")
-            return _rows_to_frame(cached)
+            return _frame_with_settled_candidate(cached, "us", partition)
 
         from app.services.daily_candles.converters import frame_to_rows
 
@@ -342,7 +340,7 @@ async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:
         if repo_rows:
             await repo.upsert_rows(market=MarketKey.US, rows=repo_rows)
             await session.commit()
-        return _rows_to_frame(repo_rows) if repo_rows else _rows_to_frame(cached)
+        return _frame_with_settled_candidate(repo_rows or cached, "us", partition)
 
 
 async def _cache_first_crypto(
@@ -709,8 +707,9 @@ def _frame_with_settled_candidate(
     rows: list[DailyCandleRow], market: Literal["kr", "us"], venue: str
 ) -> pd.DataFrame:
     frame = _rows_to_frame(rows)
-    latest = max(row.time_utc for row in rows).astimezone(MARKETS[market][1]).date()
-    frame.attrs["daily_indicator_key"] = (market, venue, latest)
+    if rows:
+        latest = max(row.time_utc for row in rows).astimezone(MARKETS[market][1]).date()
+        frame.attrs["daily_indicator_key"] = (market, venue, latest)
     return frame
 
 

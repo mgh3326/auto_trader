@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -14,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 from sqlalchemy import bindparam, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.symbol import to_db_symbol
@@ -37,6 +39,8 @@ from app.services.technical_math import (
     indicator_input_fingerprint,
 )
 
+logger = logging.getLogger(__name__)
+
 DEFINITION_VERSION = 2
 MARKETS = {
     "kr": ("XKRX", ZoneInfo("Asia/Seoul"), "kr_candles_1d", "venue"),
@@ -47,6 +51,25 @@ INDICATOR_BARS = 250
 SMA_PERIODS = [20, 60, 120, 200]
 RETURN_PERIODS = {"1w": 5, "1m": 21, "3m": 63, "6m": 126, "1y": 252}
 KEY = "market, symbol, venue, session_date, definition_version, input_fingerprint"
+
+NUMERIC_FIELDS = (
+    "close",
+    "rsi14",
+    "sma20",
+    "sma60",
+    "sma120",
+    "sma200",
+    "high52",
+    "low52",
+    "atr14",
+    "return_1w",
+    "return_1m",
+    "return_3m",
+    "return_6m",
+    "return_1y",
+    "median_turnover20",
+    "volume_ratio20",
+)
 
 
 def project_indicators(bars: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -458,7 +481,9 @@ async def build_daily_indicators(
             }
         )
     if pending and not dry_run:
-        columns = ", ".join(pending[0])
+        columns = ", ".join(
+            f"{col}_numeric" if col in NUMERIC_FIELDS else col for col in pending[0]
+        )
         placeholders = ", ".join(
             f"CAST(:{col} AS jsonb)" if col == "missing_reasons" else f":{col}"
             for col in pending[0]
@@ -518,9 +543,14 @@ async def read_daily_indicators(
         or not is_trading_session(market, session)
     ):
         return []
+    numeric = ", ".join(f"{field}_numeric AS {field}" for field in NUMERIC_FIELDS)
     result = await db.execute(
-        text("""
-            SELECT DISTINCT ON (symbol, venue) *
+        text(f"""
+            SELECT DISTINCT ON (symbol, venue)
+                market, symbol, venue, session_date, definition_version,
+                computed_at, latest_ingested_at, input_fingerprint, bars_used,
+                days_since_high52, days_since_low52, missing_reasons,
+                rsi_input_fingerprint, atr_input_fingerprint, {numeric}
             FROM public.daily_indicators
             WHERE market = :market AND symbol IN :symbols
               AND session_date = :session AND definition_version = :version
@@ -536,3 +566,26 @@ async def read_daily_indicators(
         },
     )
     return list(result.mappings())
+
+
+async def read_optional_daily_indicators(
+    db: AsyncSession,
+    market: Market,
+    symbols: Sequence[str],
+    session: date,
+    known_at: datetime,
+) -> list[Mapping[str, Any]]:
+    """Isolate a cache failure from the caller's primary read/write transaction."""
+    if not symbols:
+        return []
+    try:
+        async with db.begin_nested():
+            return await read_daily_indicators(db, market, symbols, session, known_at)
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "daily_indicators lookup failed market=%s session=%s error=%s",
+            market,
+            session,
+            type(exc).__name__,
+        )
+        return []

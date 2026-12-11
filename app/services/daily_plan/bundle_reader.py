@@ -26,7 +26,7 @@ from app.models.market_valuation_snapshot import MarketValuationSnapshot
 from app.models.news import NewsArticle
 from app.models.screener_pick_log import ScreenerPickLog
 from app.models.symbol_news_relevance import SymbolNewsRelevance
-from app.services.daily_indicators import read_daily_indicators
+from app.services.daily_indicators import read_optional_daily_indicators
 from app.services.daily_plan.bundle_builder import (
     FLOW_SESSION_COUNT,
     RSI_BAR_COUNT,
@@ -389,7 +389,7 @@ async def _symbol_inputs(
     )
     indicators = {
         row["symbol"]: row
-        for row in await read_daily_indicators(
+        for row in await read_optional_daily_indicators(
             db, "kr", symbols, facts.previous_session, closed_at
         )
     }

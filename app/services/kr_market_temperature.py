@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import KST
 from app.services.daily_candles.kr_daily_bars import kr_daily_bar_kst_date
-from app.services.daily_indicators import read_daily_indicators
+from app.services.daily_indicators import read_optional_daily_indicators
 from app.services.market_events.session_calendar import trading_sessions_in_range
 from app.services.technical_math import (
     DEFAULT_RSI_PERIOD,
@@ -276,7 +276,7 @@ async def build_snapshot(
         return None
     indicators = {
         row["symbol"]: row
-        for row in await read_daily_indicators(
+        for row in await read_optional_daily_indicators(
             db, "kr", sorted(settled), day, input_basis_at
         )
     }

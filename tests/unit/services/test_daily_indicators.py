@@ -377,3 +377,62 @@ async def test_fingerprint_uses_explicit_official_epoch_and_calendar(monkeypatch
     assert "extract(epoch FROM o.first_received_at)" in str(stmt)
     assert "to_jsonb(o)" not in str(stmt)
     assert params["sessions"][-1] == day
+
+
+def test_numeric_migration_leaves_v1_storage_intact(monkeypatch):
+    from pathlib import Path
+    from runpy import run_path
+
+    migration = run_path(
+        str(
+            Path(__file__).resolve().parents[3]
+            / "alembic/versions/20261211_hk8739_indicator_numeric.py"
+        )
+    )
+    execute = MagicMock()
+    monkeypatch.setattr(migration["op"], "execute", execute)
+    migration["upgrade"]()
+    upgrade = "\n".join(call.args[0] for call in execute.call_args_list)
+    execute.reset_mock()
+    migration["downgrade"]()
+    downgrade = "\n".join(call.args[0] for call in execute.call_args_list)
+    assert "ADD COLUMN atr14_numeric numeric" in upgrade
+    assert "DROP COLUMN atr14_numeric" in downgrade
+    assert "ALTER COLUMN" not in upgrade + downgrade
+
+
+@pytest.mark.asyncio
+async def test_optional_indicator_lookup_rolls_back_savepoint_on_query_error(
+    monkeypatch,
+):
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.exc import OperationalError
+
+    from app.services import daily_indicators as service
+
+    rolling_back = []
+    db = MagicMock()
+
+    @asynccontextmanager
+    async def savepoint():
+        try:
+            yield
+        except OperationalError:
+            rolling_back.append(True)
+            raise
+
+    db.begin_nested.side_effect = savepoint
+    read = AsyncMock(
+        side_effect=OperationalError("SELECT", {}, RuntimeError("timeout"))
+    )
+    monkeypatch.setattr(service, "read_daily_indicators", read)
+    day = date(2026, 12, 10)
+    now = datetime(2026, 12, 11, tzinfo=UTC)
+    assert (
+        await service.read_optional_daily_indicators(db, "kr", ["005930"], day, now)
+        == []
+    )
+    assert rolling_back == [True]
+    read.assert_awaited_once_with(db, "kr", ["005930"], day, now)
+    db.rollback.assert_not_called()

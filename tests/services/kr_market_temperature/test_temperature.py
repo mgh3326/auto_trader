@@ -164,7 +164,7 @@ async def test_snapshot_uses_single_timestamp_and_excludes_same_day_receipt(
         )
     )
     read_indicators = AsyncMock(return_value=[])
-    monkeypatch.setattr(temperature, "read_daily_indicators", read_indicators)
+    monkeypatch.setattr(temperature, "read_optional_daily_indicators", read_indicators)
     result = await temperature.build_snapshot(db, DAY, backfilled=True)
     read_indicators.assert_awaited_once_with(db, "kr", ["up"], DAY, basis)
     assert result is not None
