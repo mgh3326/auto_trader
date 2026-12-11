@@ -137,7 +137,7 @@ class DailyCandleSyncService:
         close_callbacks: list[Callable[[], object]] | None = None,
         kst_today: Callable[[], date] | None = None,
         us_daily_lanes: list[UsDailyLane] | None = None,
-        indicator_builder: Callable[[str, list[str], int], Awaitable[int]]
+        indicator_builder: Callable[[str, list[str] | None, int], Awaitable[int]]
         | None = None,
     ) -> None:
         self._repository = repository
@@ -352,8 +352,9 @@ class DailyCandleSyncService:
             )
             official = await self._reconcile_kr_with_official()
             if self._indicator_builder is not None:
+                # Official reconciliation can also correct inactive symbols.
                 indicators["daily_indicators_inserted"] = await self._indicator_builder(
-                    market, [target.symbol for target in targets], horizon_bars
+                    market, None, horizon_bars
                 )
         failed_count = len(failed_symbols)
         status = (
@@ -896,7 +897,7 @@ async def _build_default_service() -> DailyCandleSyncService:
         return pairs
 
     async def _build_indicators(
-        market: str, symbols: list[str], horizon_bars: int
+        market: str, symbols: list[str] | None, horizon_bars: int
     ) -> int:
         from app.services.daily_indicators import (
             refresh_daily_indicators,

@@ -67,7 +67,7 @@ async def test_revised_input_appends_and_preserves_as_known_row(
     symbol = f"Z8738{uuid4().hex[:6].upper()}"
     bar_time = datetime(2026, 11, 20, tzinfo=UTC)
     session = bar_time.date()
-    now = datetime(2026, 11, 23, tzinfo=UTC)
+    now = datetime(2026, 11, 24, tzinfo=UTC)
     repo = DailyCandlesRepository(session=db_session)
     bar = DailyCandleRow(
         time_utc=bar_time,
