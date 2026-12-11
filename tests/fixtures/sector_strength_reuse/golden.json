@@ -1,0 +1,1231 @@
+{
+ "kr_after_settlement": {
+  "factor": {
+   "evidence": {
+    "covered_symbols": 20,
+    "first_stored_session": "2025-01-02",
+    "first_stored_session_reason": null,
+    "loaded": 20,
+    "source": "invest_sector_strength",
+    "source_reason": null,
+    "source_state": "wired",
+    "usable_before_cutoff": 20
+   },
+   "symbols": {
+    "000000": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000001": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000002": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000003": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000004": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "100000": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100001": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100002": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100003": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100004": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "200000": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200001": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200002": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200003": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200004": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "300000": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300001": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300002": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300003": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300004": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    }
+   },
+   "values": {
+    "000000": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000001": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000002": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000003": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000004": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "100000": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100001": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100002": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100003": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100004": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "200000": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200001": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200002": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200003": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200004": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "300000": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300001": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300002": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300003": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300004": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-27T20:00:00+09:00",
+      "2026-02-27T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    }
+   }
+  },
+  "snapshot": {
+   "as_of": "2026-02-27",
+   "event_at": "2026-02-27T20:00:00+09:00",
+   "first_stored_session": "2025-01-02",
+   "loaded_symbols": [
+    "000000",
+    "000001",
+    "000002",
+    "000003",
+    "000004",
+    "100000",
+    "100001",
+    "100002",
+    "100003",
+    "100004",
+    "200000",
+    "200001",
+    "200002",
+    "200003",
+    "200004",
+    "300000",
+    "300001",
+    "300002",
+    "300003",
+    "300004"
+   ],
+   "market": "kr",
+   "points": {
+    "000000": [
+     "tech",
+     "100.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "000001": [
+     "tech",
+     "100.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "000002": [
+     "tech",
+     "100.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "000003": [
+     "tech",
+     "100.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "000004": [
+     "tech",
+     "100.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "100000": [
+     "health",
+     "66.66666666666666",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "100001": [
+     "health",
+     "66.66666666666666",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "100002": [
+     "health",
+     "66.66666666666666",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "100003": [
+     "health",
+     "66.66666666666666",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "100004": [
+     "health",
+     "66.66666666666666",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "200000": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "200001": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "200002": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "200003": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "200004": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "300000": [
+     "energy",
+     "0.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "300001": [
+     "energy",
+     "0.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "300002": [
+     "energy",
+     "0.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "300003": [
+     "energy",
+     "0.0",
+     "2026-02-27T20:05:00+09:00"
+    ],
+    "300004": [
+     "energy",
+     "0.0",
+     "2026-02-27T20:05:00+09:00"
+    ]
+   },
+   "reason": null,
+   "state": "ready"
+  }
+ },
+ "kr_before_settlement": {
+  "factor": {
+   "evidence": {
+    "covered_symbols": 20,
+    "first_stored_session": "2025-01-02",
+    "first_stored_session_reason": null,
+    "loaded": 20,
+    "source": "invest_sector_strength",
+    "source_reason": null,
+    "source_state": "wired",
+    "usable_before_cutoff": 20
+   },
+   "symbols": {
+    "000000": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000001": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000002": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000003": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000004": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "100000": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100001": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100002": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100003": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100004": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "200000": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200001": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200002": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200003": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200004": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "300000": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300001": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300002": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300003": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300004": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    }
+   },
+   "values": {
+    "000000": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000001": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000002": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000003": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000004": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "100000": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100001": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100002": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100003": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100004": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "200000": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200001": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200002": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200003": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200004": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "300000": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300001": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300002": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300003": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300004": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-26T20:00:00+09:00",
+      "2026-02-26T20:05:00+09:00",
+      "invest_sector_strength:energy"
+     ]
+    }
+   }
+  },
+  "snapshot": {
+   "as_of": "2026-02-26",
+   "event_at": "2026-02-26T20:00:00+09:00",
+   "first_stored_session": "2025-01-02",
+   "loaded_symbols": [
+    "000000",
+    "000001",
+    "000002",
+    "000003",
+    "000004",
+    "100000",
+    "100001",
+    "100002",
+    "100003",
+    "100004",
+    "200000",
+    "200001",
+    "200002",
+    "200003",
+    "200004",
+    "300000",
+    "300001",
+    "300002",
+    "300003",
+    "300004"
+   ],
+   "market": "kr",
+   "points": {
+    "000000": [
+     "tech",
+     "100.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "000001": [
+     "tech",
+     "100.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "000002": [
+     "tech",
+     "100.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "000003": [
+     "tech",
+     "100.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "000004": [
+     "tech",
+     "100.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "100000": [
+     "health",
+     "66.66666666666666",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "100001": [
+     "health",
+     "66.66666666666666",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "100002": [
+     "health",
+     "66.66666666666666",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "100003": [
+     "health",
+     "66.66666666666666",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "100004": [
+     "health",
+     "66.66666666666666",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "200000": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "200001": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "200002": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "200003": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "200004": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "300000": [
+     "energy",
+     "0.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "300001": [
+     "energy",
+     "0.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "300002": [
+     "energy",
+     "0.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "300003": [
+     "energy",
+     "0.0",
+     "2026-02-26T20:05:00+09:00"
+    ],
+    "300004": [
+     "energy",
+     "0.0",
+     "2026-02-26T20:05:00+09:00"
+    ]
+   },
+   "reason": null,
+   "state": "ready"
+  }
+ },
+ "kr_gated": {
+  "factor": {
+   "evidence": {
+    "covered_symbols": 0,
+    "first_stored_session": "2025-01-02",
+    "first_stored_session_reason": null,
+    "loaded": 5,
+    "source": "invest_sector_strength",
+    "source_reason": "not_enough_mapped_sectors",
+    "source_state": "unavailable",
+    "usable_before_cutoff": 0
+   },
+   "symbols": {
+    "000000": {
+     "reason": "not_collected",
+     "source": null
+    },
+    "000001": {
+     "reason": "not_collected",
+     "source": null
+    },
+    "000002": {
+     "reason": "not_collected",
+     "source": null
+    },
+    "000003": {
+     "reason": "not_collected",
+     "source": null
+    },
+    "000004": {
+     "reason": "not_collected",
+     "source": null
+    }
+   },
+   "values": {
+    "000000": {},
+    "000001": {},
+    "000002": {},
+    "000003": {},
+    "000004": {}
+   }
+  },
+  "snapshot": {
+   "as_of": null,
+   "event_at": null,
+   "first_stored_session": "2025-01-02",
+   "loaded_symbols": [
+    "000000",
+    "000001",
+    "000002",
+    "000003",
+    "000004"
+   ],
+   "market": "kr",
+   "points": {},
+   "reason": "not_enough_mapped_sectors",
+   "state": "insufficient_sector_coverage"
+  }
+ },
+ "us_after_settlement": {
+  "factor": {
+   "evidence": {
+    "covered_symbols": 20,
+    "first_stored_session": "2025-01-02",
+    "first_stored_session_reason": null,
+    "loaded": 20,
+    "source": "invest_sector_strength",
+    "source_reason": null,
+    "source_state": "wired",
+    "usable_before_cutoff": 20
+   },
+   "symbols": {
+    "000000": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000001": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000002": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000003": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "000004": {
+     "reason": null,
+     "source": "invest_sector_strength:tech"
+    },
+    "100000": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100001": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100002": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100003": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "100004": {
+     "reason": null,
+     "source": "invest_sector_strength:health"
+    },
+    "200000": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200001": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200002": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200003": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "200004": {
+     "reason": null,
+     "source": "invest_sector_strength:finance"
+    },
+    "300000": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300001": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300002": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300003": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    },
+    "300004": {
+     "reason": null,
+     "source": "invest_sector_strength:energy"
+    }
+   },
+   "values": {
+    "000000": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000001": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000002": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000003": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "000004": {
+     "sector_strength": [
+      "100.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:tech"
+     ]
+    },
+    "100000": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100001": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100002": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100003": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "100004": {
+     "sector_strength": [
+      "66.66666666666666",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:health"
+     ]
+    },
+    "200000": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200001": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200002": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200003": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "200004": {
+     "sector_strength": [
+      "33.33333333333333",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:finance"
+     ]
+    },
+    "300000": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300001": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300002": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300003": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:energy"
+     ]
+    },
+    "300004": {
+     "sector_strength": [
+      "0.0",
+      "2026-02-13T21:00:00+00:00",
+      "2026-02-13T21:05:00+00:00",
+      "invest_sector_strength:energy"
+     ]
+    }
+   }
+  },
+  "snapshot": {
+   "as_of": "2026-02-13",
+   "event_at": "2026-02-13T21:00:00+00:00",
+   "first_stored_session": "2025-01-02",
+   "loaded_symbols": [
+    "000000",
+    "000001",
+    "000002",
+    "000003",
+    "000004",
+    "100000",
+    "100001",
+    "100002",
+    "100003",
+    "100004",
+    "200000",
+    "200001",
+    "200002",
+    "200003",
+    "200004",
+    "300000",
+    "300001",
+    "300002",
+    "300003",
+    "300004"
+   ],
+   "market": "us",
+   "points": {
+    "000000": [
+     "tech",
+     "100.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "000001": [
+     "tech",
+     "100.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "000002": [
+     "tech",
+     "100.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "000003": [
+     "tech",
+     "100.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "000004": [
+     "tech",
+     "100.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "100000": [
+     "health",
+     "66.66666666666666",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "100001": [
+     "health",
+     "66.66666666666666",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "100002": [
+     "health",
+     "66.66666666666666",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "100003": [
+     "health",
+     "66.66666666666666",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "100004": [
+     "health",
+     "66.66666666666666",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "200000": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "200001": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "200002": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "200003": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "200004": [
+     "finance",
+     "33.33333333333333",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "300000": [
+     "energy",
+     "0.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "300001": [
+     "energy",
+     "0.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "300002": [
+     "energy",
+     "0.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "300003": [
+     "energy",
+     "0.0",
+     "2026-02-13T21:05:00+00:00"
+    ],
+    "300004": [
+     "energy",
+     "0.0",
+     "2026-02-13T21:05:00+00:00"
+    ]
+   },
+   "reason": null,
+   "state": "ready"
+  }
+ }
+}
