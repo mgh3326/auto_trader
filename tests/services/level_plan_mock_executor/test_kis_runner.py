@@ -179,6 +179,51 @@ async def test_a_missing_attribution_refusal_sends_nothing_and_closes_the_leg():
     assert report["errors"] == []
 
 
+async def test_the_report_counts_preflight_refusals_per_arm(monkeypatch):
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+
+    async def ranks(_payload):
+        return {SYMBOL: 1}
+
+    monkeypatch.setattr(runner_module, "read_price_ranks", ranks)
+    full = executor(venue, recorder, batch, arm="full_score")
+    price = executor(venue, recorder, batch, arm="price_only")
+
+    async def refuse(*_args, **_kwargs):
+        return "no_authorizing_quote"
+
+    monkeypatch.setattr(full.adapter, "send_preflight", refuse)
+    report = await run_paired(full, price)
+
+    assert report["arms"]["full_score"]["preflight_refusals"] == {
+        "no_authorizing_quote": 1
+    }
+    assert report["arms"]["price_only"]["preflight_refusals"] == {}
+    assert [s["side"] for s in venue.sent] == ["buy"]  # only the price arm sent
+
+
+async def test_a_blocked_place_records_the_service_reason_on_the_rejected_leg():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.place_result = {
+        "success": False,
+        "pre_send_blocked": True,
+        "reason_codes": ["ask_above_limit"],
+        "_send_disposition": "not_created",
+    }
+    report = await executor(venue, recorder, kr_batch(kr_plan())).run()
+
+    entry = rows(recorder)[0]
+    assert entry.status == "rejected"
+    assert entry.meta["refusal"] == "place_not_created"
+    assert entry.meta["refusal_detail"] == "ask_above_limit"
+    refused = report["decisions"][0]
+    assert refused["decision"] == "pre_dispatch_refused"
+    assert refused["refusal_detail"] == "ask_above_limit"
+    assert report["preflight_refusals"] == {}  # the refusal came after the claim
+
+
 async def test_the_target_waits_for_a_proven_fill():
     venue, recorder = KisVenue(), FakeRecorder()
     venue.auto_fill = False

@@ -29,6 +29,20 @@ def kinds(decision):
     return [(type(a).__name__, a.leg) for a in decision.actions]
 
 
+def test_a_plan_cannot_ask_for_an_older_quote_than_the_send_check_accepts():
+    # hk 8683: the plan may allow 30 s, the venues' send checks never accept past
+    # the ceiling, so the decision step must not plan an entry the send refuses.
+    params = {**plan().trigger_params, "max_quote_age_seconds": "30"}
+    loose = plan(trigger_params=params)
+    episode = core.Episode(loose)
+    assert decide(episode, quote(ask="99.9", age=4)).reason == "entry"
+    stale = decide(episode, quote(ask="99.9", age=6))
+    assert kinds(stale) == [] and stale.reason == "quote_stale"
+    # a plan that asks for a fresher quote still wins
+    tight = plan(trigger_params={**params, "max_quote_age_seconds": "2"})
+    assert decide(core.Episode(tight), quote(ask="99.9", age=3)).reason == "quote_stale"
+
+
 # ----- entry ------------------------------------------------------------------
 
 

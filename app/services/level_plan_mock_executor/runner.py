@@ -205,6 +205,8 @@ class RunReport:
     entries_started: int = 0
     decisions: list[dict] = field(default_factory=list)
     errors: list[dict] = field(default_factory=list)
+    #: Typed no-POST refusals of the pre-claim send check, counted by closed reason.
+    preflight_refusals: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -214,6 +216,7 @@ class RunReport:
             "entries_started": self.entries_started,
             "decisions": self.decisions,
             "errors": self.errors,
+            "preflight_refusals": dict(sorted(self.preflight_refusals.items())),
         }
 
 
@@ -772,6 +775,8 @@ class Executor:
             return False
         refusal = await self._preflight(plan, action.side, qty, price, cid)
         if refusal is not None:
+            counts = self.report.preflight_refusals
+            counts[refusal] = counts.get(refusal, 0) + 1
             self._note(
                 plan, action.leg, "preflight_refused", **{**note, "reason": refusal}
             )
@@ -823,9 +828,21 @@ class Executor:
                         "filled_qty": "0",
                         "broker_status": "pre_dispatch_refused",
                         "refusal": str(exc)[:60],
+                        **(
+                            {"refusal_detail": detail}
+                            if (detail := getattr(exc, "detail", None))
+                            else {}
+                        ),
                     },
                 )
-                self._note(plan, action.leg, "pre_dispatch_refused", **note)
+                self._note(
+                    plan,
+                    action.leg,
+                    "pre_dispatch_refused",
+                    **note,
+                    refusal=str(exc)[:60],
+                    refusal_detail=getattr(exc, "detail", None),
+                )
                 # Cooldown: no second attempt in this run; the next scheduled run
                 # retries under a fresh indexed id (recoverable, one row per run).
                 return False
