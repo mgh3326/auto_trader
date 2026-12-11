@@ -37,6 +37,7 @@ from .financial_data import (
     AnalystReport,
     CollectionObservation,
     ConsensusEstimate,
+    FinancialStatementConfirmation,
     FinancialStatementValue,
 )
 from .financial_fundamentals_snapshot import FinancialFundamentalsSnapshot
@@ -375,6 +376,7 @@ __all__ = [
     "AnalystReport",
     "CollectionObservation",
     "ConsensusEstimate",
+    "FinancialStatementConfirmation",
     "FinancialStatementValue",
     "FnguideReport",
     "FnguideSnapshot",

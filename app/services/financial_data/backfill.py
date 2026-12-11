@@ -7,13 +7,26 @@ saw before. Snapshots are replayed oldest first per symbol, which is what makes 
 revision rule (insert only when the value changed) reproduce the history.
 
 Commit evidence. The committed screener read needs the legacy snapshot's own commit
-time and that its values were written in the same transaction. Both are proven here,
-once, from the legacy rows (``xmin`` and ``pg_xact_commit_timestamp``) and stored as
-``source_committed_at``; a snapshot whose values share its transaction and whose commit
-time is retained gets it, any other gets NULL and stays invisible to the committed read.
+time and, per value, that the value was written in the snapshot's transaction. Both are
+proven here, once, from the legacy rows (``xmin`` and ``pg_xact_commit_timestamp``): the
+snapshot's commit time goes on the observation (``source_committed_at``; NULL when the
+timestamp is not retained or not tracked, and then no fact of that page is visible to the
+committed read), and every confirmed fact records ``legacy_cell_proven`` - true only when
+every legacy value row behind it shares the snapshot's transaction. One foreign value row
+therefore costs only its own fact, not the page's other facts or the page's freshness.
 
-``missing_in_target`` counts legacy snapshots that have no observation row yet. A
-dry run that reports 0 after the last backfill is the check that the copy is complete.
+The observation also records the legacy snapshot it came from (``source_snapshot_id``).
+A dry run is the verification before promotion; it is clean only when all of these are 0:
+
+* ``missing_in_target`` - legacy snapshots with no observation row yet;
+* ``conflicting_in_target`` - an observation row exists for the page-day but was not
+  imported from this snapshot (a live claim, or an import of another snapshot);
+* ``missing_confirmations`` - mapped statement facts of an imported page that have no
+  confirmation row, and ``missing_estimates`` for consensus estimate rows.
+
+``commit_unproven`` (snapshot commit time unavailable) and ``cells_unproven`` (facts with a
+legacy value row from another transaction) are counted, not failures: those facts are
+simply not eligible for the committed read, exactly as before.
 """
 
 from __future__ import annotations
@@ -26,9 +39,13 @@ from typing import Any
 from sqlalchemy import case, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.financial_data import CollectionObservation
+from app.models.financial_data import (
+    CollectionObservation,
+    ConsensusEstimate,
+    FinancialStatementConfirmation,
+)
 from app.models.fnguide import FnguideReport, FnguideSnapshot, FnguideValue
-from app.services.financial_data.facts import cells_to_facts
+from app.services.financial_data.facts import StatementFact, cells_to_facts
 from app.services.financial_data.writer import SOURCE, FinancialDataWriter, dataset_of
 from app.services.fnguide_consensus.parser import (
     NO_MAPPED_VALUES,
@@ -44,7 +61,11 @@ class BackfillReport:
     snapshots: int = 0
     already_present: int = 0
     missing_in_target: int = 0
+    conflicting_in_target: int = 0
+    missing_confirmations: int = 0
+    missing_estimates: int = 0
     commit_unproven: int = 0
+    cells_unproven: int = 0
     cells: int = 0
     statement_facts: int = 0
     estimate_facts: int = 0
@@ -56,9 +77,20 @@ class BackfillReport:
     unplaced_skipped: int = 0
     derived_skipped: int = 0
 
+    @property
+    def verified(self) -> bool:
+        """The target holds every legacy snapshot, as itself, with its facts."""
+        return not (
+            self.missing_in_target
+            or self.conflicting_in_target
+            or self.missing_confirmations
+            or self.missing_estimates
+        )
+
     def as_dict(self) -> dict[str, Any]:
         data = dict(self.__dict__)
         data["unmapped_sections"] = dict(sorted(self.unmapped_sections.items()))
+        data["verified"] = self.verified
         return data
 
 
@@ -119,34 +151,132 @@ def _to_parsed(
     )
 
 
-async def _commit_evidence(session: AsyncSession, snapshot_id: int) -> Any:
-    """The legacy snapshot's commit time if every value shares its transaction."""
-    row = (
+async def _commit_evidence(
+    session: AsyncSession, snapshot_id: int
+) -> tuple[Any, frozenset[int]]:
+    """``(snapshot commit time, ids of legacy values from another transaction)``.
+
+    The commit time is NULL when commit timestamps are not tracked or the timestamp is no
+    longer retained; the lookup is guarded because PostgreSQL raises for an ordinary
+    transaction id when tracking is off. The foreign ids are every value row whose
+    ``xmin`` differs from the snapshot's.
+    """
+    committed_at = (
         await session.execute(
             select(
-                # The function raises for an ordinary transaction when commit
-                # timestamps are not tracked; then the evidence is simply absent.
                 case(
                     (
                         func.current_setting("track_commit_timestamp") == "on",
                         func.pg_xact_commit_timestamp(literal_column("s.xmin")),
                     ),
                     else_=None,
-                ),
-                select(func.count())
-                .select_from(FnguideValue.__table__.alias("v"))
-                .where(
-                    literal_column("v.snapshot_id") == literal_column("s.id"),
-                    literal_column("v.xmin::text") != literal_column("s.xmin::text"),
                 )
-                .scalar_subquery(),
             )
             .select_from(FnguideSnapshot.__table__.alias("s"))
             .where(literal_column("s.id") == snapshot_id)
         )
-    ).one()
-    committed_at, foreign_values = row
-    return committed_at if foreign_values == 0 else None
+    ).scalar_one_or_none()
+    foreign = (
+        await session.execute(
+            select(literal_column("v.id"))
+            .select_from(
+                FnguideValue.__table__.alias("v").join(
+                    FnguideSnapshot.__table__.alias("s"),
+                    literal_column("v.snapshot_id") == literal_column("s.id"),
+                )
+            )
+            .where(
+                literal_column("s.id") == snapshot_id,
+                literal_column("v.xmin::text") != literal_column("s.xmin::text"),
+            )
+        )
+    ).scalars()
+    return committed_at, frozenset(foreign)
+
+
+def _unproven_fact_keys(
+    values: Sequence[FnguideValue], foreign_ids: frozenset[int]
+) -> frozenset[tuple[Any, ...]]:
+    """Keys of the facts whose contributing legacy value row is from another transaction.
+
+    ``cells_to_facts`` keeps the first cell of a duplicated fact key, so that cell is the
+    one that contributes; a later duplicate does not decide the fact's proof.
+    """
+    if not foreign_ids:
+        return frozenset()
+    contributing: dict[tuple[Any, ...], int] = {}
+    for value in values:
+        for fact in _facts_of(value):
+            contributing.setdefault(fact.key, value.id)
+    return frozenset(key for key, vid in contributing.items() if vid in foreign_ids)
+
+
+def _facts_of(value: FnguideValue) -> Sequence[StatementFact]:
+    return cells_to_facts(
+        [
+            ValueRow(
+                section=value.section,
+                item_name=value.item_name,
+                item_code=value.item_code,
+                item_qualifier=value.item_qualifier,
+                column_key=value.column_key,
+                column_label=value.column_label,
+                value_text=value.value_text,
+                value_reason=value.value_reason,
+                unit=value.unit,
+                digit=value.digit,
+            )
+        ]
+    ).statements
+
+
+async def _observation_state(
+    session: AsyncSession, snapshot: FnguideSnapshot
+) -> tuple[int | None, int | None]:
+    """``(observation id, its source snapshot id)`` of the snapshot's page-day, if any."""
+    row = (
+        await session.execute(
+            select(
+                CollectionObservation.id, CollectionObservation.source_snapshot_id
+            ).where(
+                CollectionObservation.source == SOURCE,
+                CollectionObservation.dataset == dataset_of(snapshot.page),
+                CollectionObservation.page == snapshot.page,
+                CollectionObservation.symbol == snapshot.symbol,
+                CollectionObservation.observed_date == snapshot.observed_date,
+            )
+        )
+    ).first()
+    return (None, None) if row is None else (row[0], row[1])
+
+
+async def _missing_for_observation(
+    session: AsyncSession, observation_id: int, parsed: ParsedPage
+) -> tuple[int, int]:
+    """``(statement facts without a confirmation, estimates short of the expected)``."""
+    confirmations = (
+        await session.execute(
+            select(func.count())
+            .select_from(FinancialStatementConfirmation)
+            .where(FinancialStatementConfirmation.observation_id == observation_id)
+        )
+    ).scalar_one()
+    estimates = (
+        await session.execute(
+            select(func.count())
+            .select_from(ConsensusEstimate)
+            .where(
+                ConsensusEstimate.source == SOURCE,
+                ConsensusEstimate.symbol == parsed.symbol,
+                ConsensusEstimate.observed_date == parsed.observed_date,
+            )
+        )
+    ).scalar_one()
+    expected_estimates = len(parsed.estimates) if parsed.page == "Consensus" else 0
+    return (
+        max(len(parsed.statements) - confirmations, 0),
+        max(expected_estimates - estimates, 0),
+    )
 
 
 async def backfill_symbols(
@@ -190,29 +320,35 @@ async def backfill_symbols(
             report.unplaced_skipped += parsed.unplaced_skipped
             report.derived_skipped += parsed.derived_skipped
             report.unmapped_sections.update(parsed.unmapped_sections)
-            present = (
-                await session.execute(
-                    select(CollectionObservation.id).where(
-                        CollectionObservation.source == SOURCE,
-                        CollectionObservation.dataset == dataset_of(snapshot.page),
-                        CollectionObservation.page == snapshot.page,
-                        CollectionObservation.symbol == snapshot.symbol,
-                        CollectionObservation.observed_date == snapshot.observed_date,
-                    )
-                )
-            ).first()
-            if present is None:
+            observation_id, imported_from = await _observation_state(session, snapshot)
+            if observation_id is None:
                 report.missing_in_target += 1
+            elif imported_from != snapshot.id:
+                report.conflicting_in_target += 1
+            else:
+                missing_statements, missing_estimates = await _missing_for_observation(
+                    session, observation_id, parsed
+                )
+                report.missing_confirmations += missing_statements
+                report.missing_estimates += missing_estimates
             if not commit:
                 continue
-            committed_at = await _commit_evidence(session, snapshot.id)
+            if observation_id is not None and imported_from != snapshot.id:
+                # A live claim of the same page-day: never overwritten or counted as the
+                # replay. The report says so and the promotion gate holds.
+                continue
+            committed_at, foreign_ids = await _commit_evidence(session, snapshot.id)
+            unproven = _unproven_fact_keys(values, foreign_ids)
             if committed_at is None:
                 report.commit_unproven += 1
+            report.cells_unproven += len(unproven)
             outcome = await writer.write_page(
                 parsed,
                 backfilled=True,
                 created_at=snapshot.created_at,
                 source_committed_at=committed_at,
+                source_snapshot_id=snapshot.id,
+                unproven_keys=unproven,
             )
             if not outcome.inserted:
                 report.already_present += 1

@@ -721,7 +721,7 @@ collectors:
     run_host: "pi"
     relocation: "pi"
     relocation_evidence: null
-    output_location: {"tables": ["public.financial_statement_values", "public.consensus_estimates", "public.collection_observations", "public.analyst_reports"], "files": [], "reason": null}
+    output_location: {"tables": ["public.financial_statement_values", "public.financial_statement_confirmations", "public.consensus_estimates", "public.collection_observations", "public.analyst_reports"], "files": [], "reason": null}
     canonical: "db"
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -734,6 +734,7 @@ collectors:
     outputs: "fnguide_snapshots, fnguide_values, fnguide_reports"
     tables:
       - {"name": "public.financial_statement_values", "timestamp": "created_at"}
+      - {"name": "public.financial_statement_confirmations", "timestamp": "created_at"}
       - {"name": "public.consensus_estimates", "timestamp": "created_at"}
       - {"name": "public.collection_observations", "timestamp": "created_at"}
       - {"name": "public.analyst_reports", "timestamp": "created_at"}

@@ -3,10 +3,19 @@
 One page is one unit of work and the caller owns the transaction. The observation row
 (``collection_observations``) is inserted first with ``ON CONFLICT DO NOTHING``; when
 it already exists the same day's page was written and nothing else is, so a same-day
-rerun writes zero rows. Statement facts are inserted only when their value (or reason)
-differs from the revision in force on the page's own observation date, so an unchanged page adds
-the observation row and nothing more. Consensus estimates are one row per
-(metric, lookback, observation date). Broker reports are inserted once per report.
+rerun writes zero rows.
+
+Statement facts keep two kinds of rows. A *revision* (``financial_statement_values``) is
+immutable and holds a value; it is inserted only when the value (or reason) differs from
+the revision in force on the page's own observation date. A *confirmation*
+(``financial_statement_confirmations``) says that this observation saw that revision;
+it is inserted for every fact of every accepted page, the unchanged ones included,
+pointing at the revision in force. Readers choose by confirmation, so a value that was
+seen again later (day 1 = 100, day 3 = 100) stays the answer for day 3 even when a day 2
+observation with another value is imported afterwards, and the proof that makes a
+confirmation eligible (the confirming page's own commit) never depends on an older row.
+Consensus estimates are one row per (metric, lookback, observation date). Broker
+reports are inserted once per report.
 """
 
 from __future__ import annotations
@@ -25,6 +34,7 @@ from app.models.financial_data import (
     AnalystReport,
     CollectionObservation,
     ConsensusEstimate,
+    FinancialStatementConfirmation,
     FinancialStatementValue,
 )
 from app.services.financial_data.facts import EstimateFact, StatementFact
@@ -60,6 +70,8 @@ class WriteOutcome:
     statements_unchanged: int
     estimate_rows: int
     report_rows: int
+    #: confirmations written: one per statement fact of the page, changed or not
+    confirmation_rows: int = 0
 
 
 def _state(
@@ -79,19 +91,18 @@ class FinancialDataWriter:
     async def _history(
         self, symbol: str, categories: Sequence[str]
     ) -> dict[
-        tuple[Any, ...], list[tuple[date, int, tuple[Decimal | None, str | None], bool]]
+        tuple[Any, ...], list[tuple[date, int, int, tuple[Decimal | None, str | None]]]
     ]:
-        """Every stored revision of each fact: (observed_date, revision_seq, state)."""
+        """Every stored revision of each fact: (observed_date, seq, id, state)."""
         rows = (
             await self._session.execute(
                 select(
                     *_FACT_KEY,
                     FinancialStatementValue.observed_date,
                     FinancialStatementValue.revision_seq,
+                    FinancialStatementValue.id,
                     FinancialStatementValue.value,
                     FinancialStatementValue.value_reason,
-                    FinancialStatementValue.backfilled,
-                    FinancialStatementValue.source_committed_at,
                 ).where(
                     FinancialStatementValue.source == SOURCE,
                     FinancialStatementValue.symbol == symbol,
@@ -101,12 +112,8 @@ class FinancialDataWriter:
         ).all()
         history: dict[tuple[Any, ...], list[Any]] = {}
         for row in rows:
-            # A backfilled row without a proven legacy commit is invisible to the
-            # committed read; it cannot stand in for a later observation of the
-            # same value.
-            unproven = bool(row[11]) and row[12] is None
             history.setdefault(tuple(row[:7]), []).append(
-                (row[7], row[8], _state(row[9], row[10]), unproven)
+                (row[7], row[8], row[9], _state(row[10], row[11]))
             )
         return history
 
@@ -114,71 +121,104 @@ class FinancialDataWriter:
         self,
         parsed: ParsedPage,
         *,
+        observation_id: int,
         backfilled: bool,
         created_at: datetime | None,
-        source_committed_at: datetime | None,
-    ) -> tuple[int, int]:
+        unproven_keys: frozenset[tuple[Any, ...]],
+    ) -> tuple[int, int, int]:
+        """Revisions for changed facts, one confirmation for every fact.
+
+        Returns ``(revisions written, facts unchanged, confirmations written)``.
+        """
         facts: Sequence[StatementFact] = parsed.statements
         if not facts:
-            return 0, 0
+            return 0, 0, 0
         history = await self._history(
             parsed.symbol, sorted({fact.category for fact in facts})
         )
-        payload: list[dict[str, Any]] = []
-        unchanged = 0
+        revision_payload: list[dict[str, Any]] = []
+        revised: list[StatementFact] = []
+        confirmed: dict[tuple[Any, ...], int] = {}
         for fact in facts:
             revisions = history.get(fact.key, [])
             # A fact is unchanged against what was known on its own observation date,
             # not against whatever was inserted last: a backfill may add dates that
-            # precede rows a live collector already wrote. Readers pick by
-            # observation date, so the revision number only has to stay unique.
+            # precede rows a live collector already wrote. The confirmation, not the
+            # revision number, is what readers order by.
             known = [r for r in revisions if r[0] <= parsed.observed_date]
             previous = max(known, key=lambda r: (r[0], r[1]), default=None)
-            has_proof = not backfilled or source_committed_at is not None
-            if (
-                previous is not None
-                and previous[2] == _state(fact.value, fact.value_reason)
-                and not (previous[3] and has_proof)
+            if previous is not None and previous[3] == _state(
+                fact.value, fact.value_reason
             ):
-                unchanged += 1
+                confirmed[fact.key] = previous[2]
                 continue
-            row: dict[str, Any] = {
-                "source": SOURCE,
-                "market": "kr",
-                "symbol": parsed.symbol,
-                "category": fact.category,
-                "account_code": fact.account_code,
-                "account_name": fact.account_name,
-                "account_group": fact.account_group,
-                "qualifier": fact.qualifier,
-                "period_end": fact.period_end,
-                "period_scope": fact.period_scope,
-                "period_label": fact.period_label,
-                "value": fact.value,
-                "value_reason": fact.value_reason,
-                "unit": fact.unit,
-                "digit": fact.digit,
-                "line_level": fact.line_level,
-                "parent_account_code": fact.parent_account_code,
-                "line_seq": fact.line_seq,
-                "revision_seq": max((r[1] for r in revisions), default=0) + 1,
-                "observed_date": parsed.observed_date,
-                "first_received_at": parsed.fetched_at,
-                "backfilled": backfilled,
-                "source_committed_at": source_committed_at,
-            }
-            if created_at is not None:
-                row["created_at"] = created_at
-            payload.append(row)
-        for start in range(0, len(payload), _CHUNK):
-            await self._session.execute(
+            revision_payload.append(
+                {
+                    "source": SOURCE,
+                    "market": "kr",
+                    "symbol": parsed.symbol,
+                    "category": fact.category,
+                    "account_code": fact.account_code,
+                    "account_name": fact.account_name,
+                    "account_group": fact.account_group,
+                    "qualifier": fact.qualifier,
+                    "period_end": fact.period_end,
+                    "period_scope": fact.period_scope,
+                    "period_label": fact.period_label,
+                    "value": fact.value,
+                    "value_reason": fact.value_reason,
+                    "unit": fact.unit,
+                    "digit": fact.digit,
+                    "line_level": fact.line_level,
+                    "parent_account_code": fact.parent_account_code,
+                    "line_seq": fact.line_seq,
+                    "revision_seq": max((r[1] for r in revisions), default=0) + 1,
+                    "observed_date": parsed.observed_date,
+                    "first_received_at": parsed.fetched_at,
+                    "backfilled": backfilled,
+                    **({"created_at": created_at} if created_at is not None else {}),
+                }
+            )
+            revised.append(fact)
+        # No ON CONFLICT: the symbol lock makes the next revision number safe, so a
+        # collision is a bug, and a dropped fact would leave the page claimed with a
+        # hole in it. The unique violation aborts the page transaction instead.
+        by_key = {fact.key: fact for fact in revised}
+        for start in range(0, len(revision_payload), _CHUNK):
+            inserted = await self._session.execute(
                 pg_insert(FinancialStatementValue)
-                .values(payload[start : start + _CHUNK])
-                .on_conflict_do_nothing(
-                    constraint="uq_financial_statement_values_fact_revision"
+                .values(revision_payload[start : start + _CHUNK])
+                .returning(FinancialStatementValue.id, *_FACT_KEY)
+            )
+            for row in inserted.all():
+                key = tuple(row[1:8])
+                if key not in by_key:
+                    raise RuntimeError("inserted revision does not match a page fact")
+                confirmed[key] = row[0]
+        if set(confirmed) != {fact.key for fact in facts}:
+            raise RuntimeError("a page fact has no revision to confirm")
+        confirmation_payload = [
+            {
+                "observation_id": observation_id,
+                "value_id": confirmed[fact.key],
+                "legacy_cell_proven": (fact.key not in unproven_keys)
+                if backfilled
+                else None,
+                **({"created_at": created_at} if created_at is not None else {}),
+            }
+            for fact in facts
+        ]
+        for start in range(0, len(confirmation_payload), _CHUNK):
+            await self._session.execute(
+                pg_insert(FinancialStatementConfirmation).values(
+                    confirmation_payload[start : start + _CHUNK]
                 )
             )
-        return len(payload), unchanged
+        return (
+            len(revision_payload),
+            len(facts) - len(revision_payload),
+            len(confirmation_payload),
+        )
 
     async def _write_estimates(
         self,
@@ -258,7 +298,11 @@ class FinancialDataWriter:
         backfilled: bool = False,
         created_at: datetime | None = None,
         source_committed_at: datetime | None = None,
+        source_snapshot_id: int | None = None,
+        unproven_keys: frozenset[tuple[Any, ...]] = frozenset(),
     ) -> WriteOutcome:
+        """Write one page. ``unproven_keys`` are the fact keys of a backfilled page whose
+        legacy value rows did not all share the legacy snapshot's transaction."""
         # One writer per symbol at a time. Two pages of the same symbol (or a live
         # write and a backfill) would otherwise read the same revision state and
         # allocate the same next revision number.
@@ -282,6 +326,7 @@ class FinancialDataWriter:
             "reason": parsed.reason,
             "row_count": parsed.value_count,
             "backfilled": backfilled,
+            "source_snapshot_id": source_snapshot_id,
             "source_committed_at": source_committed_at,
         }
         if created_at is not None:
@@ -307,11 +352,12 @@ class FinancialDataWriter:
                 estimate_rows=0,
                 report_rows=0,
             )
-        statement_rows, unchanged = await self._write_statements(
+        statement_rows, unchanged, confirmations = await self._write_statements(
             parsed,
+            observation_id=observation_id,
             backfilled=backfilled,
             created_at=created_at,
-            source_committed_at=source_committed_at,
+            unproven_keys=unproven_keys,
         )
         return WriteOutcome(
             symbol=parsed.symbol,
@@ -326,6 +372,7 @@ class FinancialDataWriter:
             report_rows=await self._write_reports(
                 parsed, backfilled=backfilled, created_at=created_at
             ),
+            confirmation_rows=confirmations,
         )
 
 

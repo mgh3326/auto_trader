@@ -236,7 +236,11 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # v90 (hk 8730): append-only guard function and triggers of the financial data tables,
 # taken from the production migration 20261211_hk8730_fin_data (the tables come from
 # create_all).
-SCHEMA_BOOTSTRAP_VERSION = 91
+# v92 (hk 8730 review): the migration also guards financial_statement_confirmations
+# (a new ORM table via create_all) and collection_observations gained
+# source_snapshot_id (ADD COLUMN IF NOT EXISTS mirrored for a persistent test DB); the
+# bump re-runs the bootstrap once on persistent test DBs.
+SCHEMA_BOOTSTRAP_VERSION = 92
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -3804,7 +3808,12 @@ def _hk8730_financial_data_ddl() -> tuple[str, ...]:
         module.upgrade()
     finally:
         module.op.execute = original
-    statements: list[str] = []
+    # A persistent test DB bootstrapped before the review round already has the table
+    # without this column; create_all does not add columns to an existing table.
+    statements: list[str] = [
+        "ALTER TABLE public.collection_observations"
+        " ADD COLUMN IF NOT EXISTS source_snapshot_id bigint"
+    ]
     for statement in recorded:
         text_ = statement.strip()
         if text_.startswith("CREATE FUNCTION"):

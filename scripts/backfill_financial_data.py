@@ -6,9 +6,13 @@
 
 Default is a dry run: it reads the legacy tables and reports what the mapping yields
 (snapshots, cells, statement and estimate facts, what is not mapped) and writes nothing.
-``--commit`` replays every legacy snapshot, oldest first per symbol, through the same
-writer the collector uses, with ``backfilled = true`` and the original times. A rerun
-inserts no observation and no row twice. One transaction per symbol.
+It is also the verification before promotion: it exits 0 only when no legacy snapshot is
+missing from the target, none has a conflicting (not imported from it) page-day claim,
+and every mapped fact has its confirmation; otherwise it exits 3 and the report counts
+each case. ``--commit`` replays every legacy snapshot, oldest first per symbol, through
+the same writer the collector uses, with ``backfilled = true`` and the original times.
+A rerun inserts no observation and no row twice. One transaction per symbol. A commit
+run exits 3 when it met a conflicting page-day claim (it never overwrites one).
 
 The legacy tables are not changed and not dropped.
 """
@@ -66,14 +70,17 @@ async def _run(args: argparse.Namespace) -> int:
                     )
             else:
                 await backfill_symbols(session, [symbol], commit=False, report=report)
-    json.dump(
-        {"mode": "commit" if args.commit else "dry-run", **report.as_dict()},
-        sys.stdout,
-        ensure_ascii=False,
-        indent=2,
-    )
+    payload = {"mode": "commit" if args.commit else "dry-run", **report.as_dict()}
+    if args.commit:
+        # The counts are what the target held before this run wrote; only a
+        # conflicting claim is still a failure afterwards.
+        payload.pop("verified")
+        exit_code = 3 if report.conflicting_in_target else 0
+    else:
+        exit_code = 0 if report.verified else 3
+    json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
-    return 0
+    return exit_code
 
 
 def main(argv: list[str] | None = None) -> int:

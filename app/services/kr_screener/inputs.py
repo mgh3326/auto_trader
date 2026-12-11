@@ -75,37 +75,51 @@ _FACT_KEY = (
     "symbol, category, account_code, account_name, account_group, qualifier,"
     " period_end, period_scope"
 )
-_RECEIVED = "GREATEST(r.first_received_at, r.created_at)"
-#: The commit time of the row's transaction. A live row's is its own xmin (needs
-#: ``track_commit_timestamp``); a backfilled row's is the legacy snapshot's commit,
-#: stored at backfill time and empty when it could not be proven. NULL means
-#: unprovable, and ``GREATEST`` ignores NULL, so the CASE below returns NULL in that
-#: case instead of falling back to the receive/write times.
+#: When the confirming observation reached us: the page's fetch and write times and the
+#: confirmation row's own write time.
+_RECEIVED = "GREATEST(o.fetched_at, o.created_at, c.created_at)"
+#: The commit time of the confirmation's transaction. A live confirmation's is its own
+#: xmin (needs ``track_commit_timestamp``); a backfilled one's is the legacy snapshot's
+#: commit, kept on the observation, and only for a fact whose legacy value rows all shared
+#: that snapshot's transaction (``legacy_cell_proven``). NULL means unprovable, and
+#: ``GREATEST`` ignores NULL, so the CASE below returns NULL in that case instead of
+#: falling back to the receive/write times.
 _COMMIT_AT = """CASE
-                   WHEN r.backfilled THEN r.source_committed_at
+                   WHEN o.backfilled THEN
+                       CASE WHEN c.legacy_cell_proven IS TRUE
+                            THEN o.source_committed_at END
                    WHEN current_setting('track_commit_timestamp') = 'on'
-                       THEN pg_xact_commit_timestamp(r.xmin)
+                       THEN pg_xact_commit_timestamp(c.xmin)
                END"""
 _KNOWN_COMMITTED = f"""CASE
                    WHEN {_COMMIT_AT} IS NULL THEN NULL
-                   ELSE GREATEST(r.first_received_at, r.created_at, {_COMMIT_AT})
+                   ELSE GREATEST({_RECEIVED}, {_COMMIT_AT})
                END"""
-#: The latest visible revision of each fact, by observation date (revision order is
-#: only the tiebreak): visible = observed on or before the session day and received
-#: and written before the cutoff (and, when committed, committed before it).
+#: The value of each fact is the one its latest eligible *confirmation* names: eligible =
+#: the confirming observation is dated on or before the session day, was received and
+#: written before the cutoff and (committed reads) committed before it. The eligibility
+#: filter runs before the latest confirmation per fact is chosen, so a newer confirmation
+#: that is not yet provable never hides an older one that is. Order is the confirming
+#: observation's date (the confirmation id only breaks a tie), never the revision number.
 _FACT_SQL = """
     WITH visible AS (
-        SELECT r.*, {known} AS known_at
-        FROM public.financial_statement_values AS r
-        WHERE r.source = 'fnguide' AND r.symbol = ANY(:symbols)
-          AND r.observed_date <= :day
+        SELECT r.symbol, r.category, r.account_code, r.account_name, r.account_group,
+               r.qualifier, r.period_end, r.period_scope, r.value,
+               o.observed_date AS confirmed_date, c.id AS confirmation_id,
+               {known} AS known_at
+        FROM public.financial_statement_confirmations AS c
+        JOIN public.collection_observations AS o ON o.id = c.observation_id
+        JOIN public.financial_statement_values AS r ON r.id = c.value_id
+        WHERE o.source = 'fnguide' AND r.source = 'fnguide'
+          AND r.symbol = ANY(:symbols)
+          AND o.observed_date <= :day
           AND {received} < :cutoff
           AND ({where})
     ), latest AS (
         SELECT DISTINCT ON ({key}) *
         FROM visible
         WHERE known_at < :cutoff
-        ORDER BY {key}, observed_date DESC, revision_seq DESC
+        ORDER BY {key}, confirmed_date DESC, confirmation_id DESC
     )
     SELECT symbol, known_at, category, account_name, account_group, period_end,
            period_scope, value

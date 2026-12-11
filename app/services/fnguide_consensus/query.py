@@ -29,6 +29,7 @@ from sqlalchemy.orm import aliased
 from app.models.financial_data import (
     CollectionObservation,
     ConsensusEstimate,
+    FinancialStatementConfirmation,
     FinancialStatementValue,
 )
 from app.services.financial_data.writer import (
@@ -330,7 +331,12 @@ async def read_latest_consensus(
 async def _facts_as_of(
     session: AsyncSession, symbol: str, categories: Sequence[str], observed_date: date
 ) -> list[FinancialStatementValue]:
-    """The latest revision of every fact of ``categories`` observed up to ``observed_date``."""
+    """The value of every fact of ``categories`` as confirmed up to ``observed_date``.
+
+    The latest confirming observation decides (its date, then its confirmation id), and
+    the value is the immutable revision that confirmation names - never the highest
+    revision number, so a later observation that saw an older value again stays the answer.
+    """
     key = (
         FinancialStatementValue.category,
         FinancialStatementValue.account_code,
@@ -342,17 +348,25 @@ async def _facts_as_of(
     )
     latest = (
         select(FinancialStatementValue)
+        .join(
+            FinancialStatementConfirmation,
+            FinancialStatementConfirmation.value_id == FinancialStatementValue.id,
+        )
+        .join(
+            CollectionObservation,
+            CollectionObservation.id == FinancialStatementConfirmation.observation_id,
+        )
         .where(
             FinancialStatementValue.source == SOURCE,
             FinancialStatementValue.symbol == symbol,
             FinancialStatementValue.category.in_(categories),
-            FinancialStatementValue.observed_date <= observed_date,
+            CollectionObservation.observed_date <= observed_date,
         )
         .distinct(*key)
         .order_by(
             *key,
-            FinancialStatementValue.observed_date.desc(),
-            FinancialStatementValue.revision_seq.desc(),
+            CollectionObservation.observed_date.desc(),
+            FinancialStatementConfirmation.id.desc(),
         )
     ).subquery()
     fact = aliased(FinancialStatementValue, latest)

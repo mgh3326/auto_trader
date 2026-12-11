@@ -4,6 +4,12 @@ Table names say what the data is, not who published it: every row carries a
 ``source`` column (``fnguide`` today). All tables are insert-only (UPDATE, DELETE and
 TRUNCATE are rejected by a trigger); a changed value is a new ``revision_seq``.
 Only ``app.services.financial_data.writer`` inserts into them.
+
+A statement value revision is immutable and says only *what* a value was. *That a page
+observation saw it*, and when that became provable, lives in
+``financial_statement_confirmations``: one row per (observation, fact), written even
+when the value did not change. Readers choose a fact's value by the latest eligible
+confirming observation, never by revision order.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Date,
+    ForeignKey,
     Index,
     Integer,
     Numeric,
@@ -129,11 +136,6 @@ class FinancialStatementValue(Base):
     backfilled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
-    # A backfilled row's original commit time in the legacy table (NULL: not provable).
-    # A live row's commit time is the row's own xmin; this column stays NULL for it.
-    source_committed_at: Mapped[datetime | None] = mapped_column(
-        TIMESTAMP(timezone=True)
-    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )
@@ -245,11 +247,54 @@ class CollectionObservation(Base):
     backfilled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
-    # A backfilled row's original commit time in the legacy table (NULL: not provable).
-    # A live row's commit time is the row's own xmin; this column stays NULL for it.
+    # The legacy snapshot this observation was imported from (NULL: a live fetch).
+    # Verification tells a successful replay from a conflicting live claim by it.
+    source_snapshot_id: Mapped[int | None] = mapped_column(BigInteger)
+    # A backfilled observation's original commit time in the legacy table (NULL: not
+    # provable). A live observation's commit time is the row's own xmin; this column
+    # stays NULL for it.
     source_committed_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True)
     )
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.clock_timestamp(), nullable=False
+    )
+
+
+class FinancialStatementConfirmation(Base):
+    """One observation of one fact: this page saw this immutable revision.
+
+    Written for every normalized statement fact of an accepted page observation, also
+    when the value equals the revision in force (then it points at that revision). The
+    observation date orders the confirmations; the confirming observation (and, for a
+    live row, this row's own transaction) decides whether it is eligible at a cutoff.
+    """
+
+    __tablename__ = "financial_statement_confirmations"
+    __table_args__ = (
+        UniqueConstraint(
+            "observation_id",
+            "value_id",
+            name="uq_financial_statement_confirmations_observation_value",
+        ),
+        Index("ix_financial_statement_confirmations_value", "value_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    observation_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("collection_observations.id"),
+        nullable=False,
+    )
+    value_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("financial_statement_values.id"),
+        nullable=False,
+    )
+    # Backfilled only: every legacy value row behind this fact was written in the
+    # legacy snapshot's own transaction, so the snapshot commit time covers this cell.
+    # NULL for a live confirmation (its commit time is this row's own xmin).
+    legacy_cell_proven: Mapped[bool | None] = mapped_column(Boolean)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )

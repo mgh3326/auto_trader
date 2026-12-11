@@ -7,6 +7,8 @@ from app.services.kr_screener.catalog import PRESETS, Preset
 from app.services.kr_screener.fnguide import fnguide_metrics
 from app.services.kr_screener.inputs import (
     _FNGUIDE,
+    _FNGUIDE_FINANCE,
+    _FNGUIDE_ROE,
     _OFFICIAL,
     _OFFICIAL_COMPLETENESS,
     _UNIVERSE,
@@ -113,11 +115,12 @@ async def test_loader_selects_visible_fnguide_before_picking_snapshot_and_scales
         async def execute(self, statement, params):
             if statement == _FNGUIDE:
                 query = str(statement)
-                assert "r.observed_date <= :day" in query
+                # Eligibility is the confirming observation's, not the revision's.
+                assert "o.observed_date <= :day" in query
                 assert query.index(
-                    "GREATEST(r.first_received_at, r.created_at) < :cutoff"
+                    "GREATEST(o.fetched_at, o.created_at, c.created_at) < :cutoff"
                 ) < query.index("ORDER BY")
-                assert "pg_xact_commit_timestamp(r.xmin)" in query
+                assert "pg_xact_commit_timestamp(c.xmin)" in query
                 assert "WHERE known_at < :cutoff" in query.split("ORDER BY", 1)[0]
                 assert params["cutoff"] == cutoff
                 assert params["day"] == day
@@ -283,10 +286,27 @@ async def test_grade_v1_inputs_keep_original_roe_and_valuation_basis(
 def test_committed_read_requires_a_provable_commit_and_orders_by_observation_date():
     query = str(_FNGUIDE)
     # GREATEST ignores NULL, so the commit time is checked before it is combined.
-    assert "WHEN r.source_committed_at IS NULL" not in query
+    assert "WHEN o.source_committed_at IS NULL" not in query
     assert "IS NULL THEN NULL" in query
-    assert "WHEN r.backfilled THEN r.source_committed_at" in query
+    # A backfilled confirmation is eligible only through its observation's commit time
+    # and only for a fact whose legacy value rows shared that transaction.
+    assert "WHEN o.backfilled THEN" in query
+    assert "c.legacy_cell_proven IS TRUE" in query
+    assert "THEN o.source_committed_at END" in query
+    # A live confirmation is eligible through its own transaction; tracking off -> NULL.
+    assert "current_setting('track_commit_timestamp') = 'on'" in query
+    assert "pg_xact_commit_timestamp(c.xmin)" in query
+    # Eligibility is filtered before the latest confirmation per fact is chosen, and the
+    # choice follows the confirming observation's date, never the revision number.
+    order_by = query[query.index("ORDER BY") :]
+    assert "WHERE known_at < :cutoff" in query.split("ORDER BY", 1)[0]
+    assert "revision_seq" not in order_by
+    assert order_by.index("confirmed_date DESC") < order_by.index(
+        "confirmation_id DESC"
+    )
     assert (
         "ORDER BY symbol, category, account_code, account_name, account_group," in query
     )
-    assert query.index("observed_date DESC") < query.index("revision_seq DESC")
+    # Every statement reader goes through the confirmations, not the revision rows.
+    for statement in (_FNGUIDE, _FNGUIDE_ROE, _FNGUIDE_FINANCE):
+        assert "financial_statement_confirmations" in str(statement)
