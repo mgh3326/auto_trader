@@ -46,6 +46,7 @@ class PageFailure:
     page: str
     kind: str
     http_status: int | None = None
+    error_class: str | None = None
 
 
 @dataclass
@@ -87,10 +88,19 @@ async def _collect_one(
         fetched = await client.fetch_page(page, symbol)
     except FetchError as error:
         return PageFailure(
-            symbol=symbol, page=page, kind=error.kind, http_status=error.status
+            symbol=symbol,
+            page=page,
+            kind=error.kind,
+            http_status=error.status,
+            error_class=type(error).__name__,
         )
-    except Exception:  # noqa: BLE001 - one bad page must not abort the run; kind only
-        return PageFailure(symbol=symbol, page=page, kind="unexpected")
+    except Exception as error:  # noqa: BLE001 - one bad page must not abort the run; kind only
+        return PageFailure(
+            symbol=symbol,
+            page=page,
+            kind="unexpected",
+            error_class=type(error).__name__,
+        )
     try:
         return parse_page(
             fetched.text,
@@ -101,9 +111,19 @@ async def _collect_one(
             source_url=fetched.url,
         )
     except PageRejected as rejected:
-        return PageFailure(symbol=symbol, page=page, kind=rejected.kind)
-    except Exception:  # noqa: BLE001 - closed kind only; never echo parser text
-        return PageFailure(symbol=symbol, page=page, kind="parse_error")
+        return PageFailure(
+            symbol=symbol,
+            page=page,
+            kind=rejected.kind,
+            error_class=type(rejected).__name__,
+        )
+    except Exception as error:  # noqa: BLE001 - closed kind only; never echo parser text
+        return PageFailure(
+            symbol=symbol,
+            page=page,
+            kind="parse_error",
+            error_class=type(error).__name__,
+        )
 
 
 async def collect_pages(
@@ -137,4 +157,5 @@ async def collect_pages(
         for task in tasks:
             if not task.done():
                 task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     return result
