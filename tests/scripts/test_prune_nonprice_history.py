@@ -1,13 +1,17 @@
-"""Unit tests for scripts/prune_nonprice_history.py (hk 5751).
+"""Unit tests for scripts/prune_nonprice_history.py (hk 5751, hk 8672).
 
-Selection, batch bounds, held-feed handling and the preview's no-write
-property. No database: the batched steps are driven by a fake, and the preview
-runs against a fake session that records every statement it executes.
+Selection, batch bounds, the ended-feed list (no held feed since hk 8672), the
+retention cutoffs and predicates, and the preview's no-write property. No
+database: the batched steps are driven by a fake, and the previews run against
+a fake session that records every statement it executes. The commit-side SQL
+(locks, dependents, protection, the newest-run keep) is proved by the CI
+database test.
 """
 
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -45,46 +49,117 @@ EXPECTED_RETIRED_FEEDS = {
     "rss_fed_press",
     "rss_cnbc_finance",
     "http_tvscreener_news_kr",
+    "research_on_demand_naver",
+    "research_on_demand_finnhub",
 }
 KEPT_FEEDS = {
     "naver_item_news",
     "finnhub_company_news",
     "finnhub_general_news",
-    "research_on_demand_naver",
-    "research_on_demand_finnhub",
 }
 
 
 # --- selection --------------------------------------------------------------
 
 
-def test_default_news_selection_is_exactly_the_retired_list_minus_held() -> None:
+def test_news_selection_is_exactly_the_ended_feed_list() -> None:
     selected = prune.news_feeds_to_delete()
-    assert set(selected) == EXPECTED_RETIRED_FEEDS - {"http_naver_stock_aggregate"}
-    assert len(selected) == len(set(selected)) == 19
-
-
-def test_allowing_the_held_feed_adds_exactly_it() -> None:
-    selected = prune.news_feeds_to_delete(["http_naver_stock_aggregate"])
     assert set(selected) == EXPECTED_RETIRED_FEEDS
-    assert len(selected) == 20
+    assert len(selected) == len(set(selected)) == 22
 
 
-def test_kept_feeds_are_never_selected_even_when_everything_is_allowed() -> None:
-    selected = set(prune.news_feeds_to_delete(["http_naver_stock_aggregate"]))
+def test_ended_feeds_are_selected_by_default_with_no_hold() -> None:
+    # hk 8672 (dr-8670-1) removed the hold on the aggregate feed.
+    selected = prune.news_feeds_to_delete()
+    for feed in (
+        "http_naver_stock_aggregate",
+        "research_on_demand_naver",
+        "research_on_demand_finnhub",
+        "rss_coindesk",
+        "rss_cointelegraph",
+    ):
+        assert feed in selected
+    assert not hasattr(prune, "HELD_NEWS_FEEDS")
+    assert not hasattr(prune, "held_news_feeds_not_allowed")
+
+
+def test_kept_feeds_are_never_selected() -> None:
+    selected = set(prune.news_feeds_to_delete())
     assert selected.isdisjoint(KEPT_FEEDS)
 
 
-def test_unknown_allow_name_is_an_input_error_not_a_silent_no_op() -> None:
-    with pytest.raises(prune.PruneInputError):
-        prune.news_feeds_to_delete(["http_naver_stok_aggregate"])  # typo
-    with pytest.raises(prune.PruneInputError):
-        prune.news_feeds_to_delete(["naver_item_news"])  # kept feed, not held
+def test_mainnews_is_never_an_ended_feed() -> None:
+    assert prune.MAINNEWS_FEED not in prune.NEWS_RETIRED_FEEDS
+    assert prune.MAINNEWS_FEED not in prune.NEWS_KEPT_FEEDS
 
 
-def test_held_feed_is_reported_as_kept_without_the_flag() -> None:
-    assert prune.held_news_feeds_not_allowed() == ("http_naver_stock_aggregate",)
-    assert prune.held_news_feeds_not_allowed(["http_naver_stock_aggregate"]) == ()
+# --- retention cutoffs (hk 8672) --------------------------------------------
+
+
+def test_retention_windows_are_30_days_and_90_days_for_mainnews() -> None:
+    now = datetime(2026, 12, 11, 3, 0, tzinfo=UTC)
+    cutoffs = prune.retention_cutoffs(now)
+    assert cutoffs.general == datetime(2026, 11, 11, 3, 0, tzinfo=UTC)
+    assert cutoffs.mainnews == datetime(2026, 9, 12, 3, 0, tzinfo=UTC)
+    assert prune.RETENTION_DAYS == 30
+    assert prune.MAINNEWS_RETENTION_DAYS == 90
+
+
+def test_retention_cutoffs_are_computed_in_utc_whatever_the_input_zone() -> None:
+    kst = timezone(timedelta(hours=9))
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=kst)  # 03:00 UTC
+    cutoffs = prune.retention_cutoffs(now)
+    assert cutoffs.general == datetime(2026, 11, 11, 3, 0, tzinfo=UTC)
+
+
+def test_retention_refuses_a_naive_now() -> None:
+    with pytest.raises(prune.PruneInputError):
+        prune.retention_cutoffs(datetime(2026, 12, 11, 3, 0))
+
+
+def test_retention_cutoffs_report_has_no_article_data() -> None:
+    cutoffs = prune.retention_cutoffs(datetime(2026, 12, 11, 3, 0, tzinfo=UTC))
+    assert set(cutoffs.as_report()) == {"news_general_before", "news_mainnews_before"}
+
+
+def _where_sql(clause: Any) -> str:
+    return str(clause.compile(dialect=postgresql.dialect()))
+
+
+def test_expiry_predicate_uses_first_received_then_created_at_as_utc() -> None:
+    cutoffs = prune.retention_cutoffs(datetime(2026, 12, 11, 3, 0, tzinfo=UTC))
+    sql = _where_sql(prune._retention_expired(cutoffs))
+    assert "coalesce(news_articles.first_received_at, timezone(" in sql
+    assert "news_articles.created_at" in sql
+    assert "news_articles.feed_source = " in sql
+    assert "IS DISTINCT FROM" in sql
+
+
+def test_judged_predicate_protects_confirmed_and_excluded_only() -> None:
+    sql = _where_sql(prune._judged_link_exists())
+    assert "symbol_news_relevance.status IN" in sql
+    compiled = prune._judged_link_exists().compile(
+        dialect=postgresql.dialect(), compile_kwargs={"render_postcompile": True}
+    )
+    statuses = {v for k, v in compiled.params.items() if k.startswith("status_")}
+    assert statuses == {"confirmed", "excluded"}
+    assert "pending" not in statuses
+
+
+def test_newest_run_keep_subquery_is_not_correlated_to_the_outer_table() -> None:
+    sql = _where_sql(prune._newest_run_ids())
+    assert "max(news_ingestion_runs.id)" in sql
+    assert "GROUP BY news_ingestion_runs.market" in sql
+    # correlate(None) keeps the inner FROM, so the subquery is the true per-market max.
+    assert "FROM news_ingestion_runs" in sql
+
+
+def test_retention_is_a_separate_mode_outside_the_default_categories() -> None:
+    assert prune.RETENTION_CATEGORIES == (
+        prune.CATEGORY_NEWS_RETENTION,
+        prune.CATEGORY_NEWS_INGESTION_RUNS,
+    )
+    assert not set(prune.RETENTION_CATEGORIES) & set(prune.ALL_CATEGORIES)
 
 
 def test_market_event_triples_are_the_three_retired_ones() -> None:
@@ -223,14 +298,39 @@ class _FakeSession:
 def test_preview_executes_only_selects() -> None:
     log: list[Any] = []
     report = asyncio.run(
-        prune.run_preview(lambda: _FakeSession(log), allow_held=[])  # type: ignore[arg-type]
+        prune.run_preview(lambda: _FakeSession(log))  # type: ignore[arg-type]
     )
     assert report["mode"] == "preview"
     assert log, "preview should have counted something"
     assert not any(isinstance(stmt, Delete) for stmt in log)
-    assert report["categories"]["news"]["held_feeds_kept"] == [
-        "http_naver_stock_aggregate"
-    ]
+    assert "held_feeds_kept" not in report["categories"]["news"]
+    assert "held_news_feeds_kept" not in report
+
+
+def test_retention_preview_executes_only_selects() -> None:
+    log: list[Any] = []
+    now = datetime(2026, 12, 11, 3, 0, tzinfo=UTC)
+    report = asyncio.run(
+        prune.run_retention_preview(lambda: _FakeSession(log), now=now)  # type: ignore[arg-type]
+    )
+    assert report["mode"] == "preview"
+    assert report["retention"] is True
+    assert log, "retention preview should have counted something"
+    assert not any(isinstance(stmt, Delete) for stmt in log)
+    assert set(report["categories"]) == {
+        "news_retention",
+        "news_ingestion_runs",
+    }
+    assert report["cutoffs"]["news_general_before"].startswith("2026-11-11T03:00")
+
+
+def test_retention_only_with_only_is_an_input_error(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("PRUNE_TEST_DB_URL", "postgresql://u:p@localhost:5432/db")
+    code = prune.main(
+        ["--database-url-env", "PRUNE_TEST_DB_URL", "--retention", "--only", "news"]
+    )
+    assert code == prune.EXIT_ERROR
+    assert "cannot be combined" in capsys.readouterr().err
 
 
 # --- toss writer retention --------------------------------------------------
