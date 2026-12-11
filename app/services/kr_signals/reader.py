@@ -168,12 +168,14 @@ async def read_signals(
     *,
     signal: str | None = None,
     stage: str | None = None,
-    limit: int = 100,
+    limit: int | None = 100,
     offset: int = 0,
     version: str | None = None,
     basis: str = "confirmed",
 ) -> dict[str, Any]:
     if basis == "provisional":
+        if limit is None:
+            raise ValueError("provisional reads require a limit")
         return await read_provisional(
             session,
             day,
