@@ -9,6 +9,7 @@ import pytest
 
 from app.mcp_server.tooling import analysis_quick
 from app.services.daily_candles.repository import DailyCandleRow
+from app.services.daily_indicators import project_indicators
 from app.services.daily_plan import bundle_builder as builder
 from app.services.daily_plan.allocation import build_comparison
 from app.services.daily_plan.bundle import bundle_sha256, canonical_bundle
@@ -60,6 +61,35 @@ def test_same_rows_give_the_same_bytes_and_golden_hash():
         json.loads(canonical_bundle(first).decode()) == first
         and first["bundle_closed_at"] == "2026-11-26T23:20:00.000000Z"
     )
+
+
+def test_bundle_reuses_only_matching_settled_rsi(monkeypatch):
+    data = f.inputs()
+    stored = project_indicators([{"close": bar.close} for bar in data.bars])
+    stored["session_date"] = f.PREVIOUS
+    with_snapshot = replace(data, settled_indicator=stored)
+    original = builder.calculate_rsi
+    calls = []
+
+    def calculate(close):
+        calls.append(len(close))
+        return original(close)
+
+    monkeypatch.setattr(builder, "calculate_rsi", calculate)
+    expected = canonical_bundle(f.build())
+    assert calls == [len(data.bars)] * 2
+    calls.clear()
+    assert canonical_bundle(f.build({f.SYMBOL: with_snapshot})) == expected
+    assert calls == [len(data.bars)]
+    calls.clear()
+
+    revised = replace(data.bars[-1], close=data.bars[-1].close - 1)
+    with_revision = replace(with_snapshot, bars=[*data.bars[:-1], revised])
+    uncached = replace(with_revision, settled_indicator=None)
+    assert canonical_bundle(f.build({f.SYMBOL: with_revision})) == canonical_bundle(
+        f.build({f.SYMBOL: uncached})
+    )
+    assert calls == [len(data.bars)] * 4
 
 
 def test_row_order_from_the_database_does_not_change_the_bytes():

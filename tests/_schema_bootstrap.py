@@ -233,7 +233,7 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # hk 8004 CHECKs it replaces.
 # v89 (hk 8219): admit KIS live level-plan intents and their proven-unsent
 # reasons using the production migration after the earlier v3 checks and guard.
-SCHEMA_BOOTSTRAP_VERSION = 89
+SCHEMA_BOOTSTRAP_VERSION = 90
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -3538,6 +3538,39 @@ async def apply_test_schema(conn) -> None:
                     migration.upgrade()
 
     await conn.run_sync(install_decision_schema)
+
+    def install_daily_indicator_schema(sync_conn):
+        import importlib.util
+        from pathlib import Path
+
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        versions = Path(__file__).resolve().parents[1] / "alembic/versions"
+        with Operations.context(MigrationContext.configure(sync_conn)):
+            for filename, probe in (
+                (
+                    "20261211_hk8738_daily_indicators.py",
+                    "SELECT to_regclass('public.daily_indicators') IS NOT NULL",
+                ),
+                (
+                    "20261211_hk8739_indicator_numeric.py",
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'daily_indicators' "
+                    "AND column_name = 'rsi_input_fingerprint')",
+                ),
+            ):
+                if sync_conn.scalar(text(probe)):
+                    continue
+                spec = importlib.util.spec_from_file_location(
+                    filename, versions / filename
+                )
+                assert spec is not None and spec.loader is not None
+                migration = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(migration)
+                migration.upgrade()
+
+    await conn.run_sync(install_daily_indicator_schema)
 
     # --- conditional "only when genuinely missing" probes (per-table catalog
     # probes that don't take AccessExclusive unless the column is genuinely
