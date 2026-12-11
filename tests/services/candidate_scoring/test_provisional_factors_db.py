@@ -231,3 +231,25 @@ async def test_toss_rank_sql_selects_latest_known_same_session(db_session):
         db_session, cutoff + timedelta(days=1), next_session
     )
     assert evidence["symbols"]["HK8116A"]["reason"] == "stale"
+
+
+async def test_first_upbit_minute_uses_earliest_eligible_receipt(db_session):
+    query = provisional._FIRST_UPBIT_MINUTE.text.replace("public.crypto_", "crypto_")
+    statement = text(
+        """
+        WITH crypto_instruments(id, venue, product, quote_asset) AS (
+            VALUES (1, 'upbit', 'spot', 'KRW'), (2, 'upbit', 'spot', 'KRW'),
+                   (3, 'upbit', 'spot', 'USDT'), (4, 'other', 'spot', 'KRW'),
+                   (5, 'upbit', 'future', 'KRW')
+        ),
+        crypto_candles_1m(instrument_id, time, ingested_at, source_event_at) AS (
+            VALUES
+                (3, 1, 10, 10), (4, 1, 10, 10), (5, 1, 10, 10),
+                (1, 2, 20, NULL), (1, 3, 10, 20), (1, 5, 10, NULL),
+                (2, 4, 10, 10), (2, 6, 10, 10)
+        )
+        """
+        + query
+    )
+    assert await db_session.scalar(statement, {"cutoff": 20}) == 4
+    assert await db_session.scalar(statement, {"cutoff": 10}) is None

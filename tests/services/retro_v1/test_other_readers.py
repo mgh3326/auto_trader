@@ -499,7 +499,7 @@ def fresh_source_routes(now: datetime) -> dict:
                 report_count=1,
             )
         ],
-        "FROM market_valuation_snapshots": [
+        "FROM public.market_valuation_snapshots": [
             ns(fresh=4, stale=0, latest_date=today, latest_at=now, total=4)
         ],
     }

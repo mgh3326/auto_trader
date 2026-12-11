@@ -253,12 +253,20 @@ _FIRST_US_MINUTE = text(f"""
      WHERE b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
 """)
 _FIRST_UPBIT_MINUTE = text("""
-    SELECT min(c.time)
-      FROM public.crypto_candles_1m AS c
-      JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
-     WHERE i.venue = 'upbit' AND i.product = 'spot' AND i.quote_asset = 'KRW'
-       AND c.ingested_at < :cutoff
-       AND coalesce(c.source_event_at, c.ingested_at) < :cutoff
+    SELECT (
+        SELECT c.time
+        FROM public.crypto_candles_1m AS c
+        WHERE c.ingested_at < :cutoff
+          AND coalesce(c.source_event_at, c.ingested_at) < :cutoff
+          -- Keep the lookup a filter on the ordered candle scan.
+          AND (
+              SELECT true FROM public.crypto_instruments AS i
+              WHERE i.id = c.instrument_id
+                AND i.venue = 'upbit' AND i.product = 'spot' AND i.quote_asset = 'KRW'
+          )
+        ORDER BY c.time
+        LIMIT 1
+    )
 """)
 _KR_OFFICIAL_CLOSES = text("""
     SELECT symbol, close_price FROM public.krx_official_daily

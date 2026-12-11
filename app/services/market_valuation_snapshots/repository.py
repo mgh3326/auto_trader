@@ -24,6 +24,38 @@ _MAX_BIND_PARAMS = 30_000
 _PRUNE_SYMBOL_CHUNK = 5_000
 
 
+# Walk the unique index backwards, jumping over each symbol's older rows.
+# The latest computation may come from a backfill of an older snapshot date.
+_COVERAGE_COUNTS = sa.text("""
+    WITH RECURSIVE latest(symbol, snapshot_date) AS (
+        (
+            SELECT symbol, snapshot_date
+            FROM public.market_valuation_snapshots
+            WHERE market = :market
+            ORDER BY symbol DESC, snapshot_date DESC
+            LIMIT 1
+        )
+        UNION ALL
+        SELECT next_symbol.symbol, next_symbol.snapshot_date
+        FROM latest
+        CROSS JOIN LATERAL (
+            SELECT symbol, snapshot_date
+            FROM public.market_valuation_snapshots
+            WHERE market = :market AND symbol < latest.symbol
+            ORDER BY symbol DESC, snapshot_date DESC
+            LIMIT 1
+        ) AS next_symbol
+    )
+    SELECT count(*) FILTER (WHERE snapshot_date >= :fresh_date) AS fresh,
+           count(*) FILTER (WHERE snapshot_date < :fresh_date) AS stale,
+           max(snapshot_date) AS latest_date,
+           (SELECT max(computed_at) FROM public.market_valuation_snapshots
+            WHERE market = :market) AS latest_at,
+           count(*) AS total
+    FROM latest
+""")
+
+
 def _chunk_rows_for_columns(column_count: int) -> int:
     """Rows per upsert statement that keep bind params under the asyncpg ceiling."""
     return max(1, _MAX_BIND_PARAMS // max(1, column_count))
@@ -181,29 +213,10 @@ class MarketValuationSnapshotsRepository:
     async def coverage_counts(
         self, market: str, *, fresh_date: dt.date
     ) -> ValuationCoverageCounts:
-        latest_subq = (
-            select(
-                MarketValuationSnapshot.symbol.label("symbol"),
-                func.max(MarketValuationSnapshot.snapshot_date).label("latest_date"),
-                func.max(MarketValuationSnapshot.computed_at).label("latest_at"),
-            )
-            .where(MarketValuationSnapshot.market == market.strip().lower())
-            .group_by(MarketValuationSnapshot.symbol)
-            .subquery()
-        )
         row = (
             await self._session.execute(
-                select(
-                    func.count()
-                    .filter(latest_subq.c.latest_date >= fresh_date)
-                    .label("fresh"),
-                    func.count()
-                    .filter(latest_subq.c.latest_date < fresh_date)
-                    .label("stale"),
-                    func.max(latest_subq.c.latest_date).label("latest_date"),
-                    func.max(latest_subq.c.latest_at).label("latest_at"),
-                    func.count().label("total"),
-                ).select_from(latest_subq)
+                _COVERAGE_COUNTS,
+                {"market": market.strip().lower(), "fresh_date": fresh_date},
             )
         ).one()
         return ValuationCoverageCounts(
