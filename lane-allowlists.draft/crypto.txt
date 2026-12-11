@@ -5,6 +5,13 @@ alpaca_paper_submit_order	prompt
 analysis_artifact_get	prompt
 analysis_artifact_save	prompt
 analyze_stock_batch	prompt
+binance_demo_cancel_order	spec:binance-demo-orders
+binance_demo_get_balances	spec:binance-demo-orders
+binance_demo_get_order	spec:binance-demo-orders
+binance_demo_list_orders	spec:binance-demo-orders
+binance_demo_preview_order	spec:binance-demo-orders
+binance_demo_reconcile_orders	spec:binance-demo-orders
+binance_demo_submit_order	spec:binance-demo-orders
 cancel_order	prompt
 forecast_resolve	prompt
 forecast_save	prompt

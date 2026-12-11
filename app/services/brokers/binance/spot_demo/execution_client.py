@@ -644,6 +644,30 @@ class BinanceSpotDemoExecutionClient:
                 )
         return SpotDemoAssetBalance(asset=asset, free=Decimal("0"), locked=Decimal("0"))
 
+    async def get_nonzero_balances(self) -> list[SpotDemoAssetBalance]:
+        """Signed ``GET /api/v3/account``; every asset with free or locked > 0.
+
+        Read-side only. Same narrowing as :meth:`get_asset_balance`: only
+        ``asset``/``free``/``locked`` leave this method — account-level flags,
+        permissions and commission rates are dropped here, never returned.
+        """
+        params = {"recvWindow": str(BINANCE_SPOT_DEMO_RECV_WINDOW_MS)}
+        signed = _sign_request_params(params=params, api_secret=self._api_secret)
+        resp = await self._client.get(_ACCOUNT_PATH, params=signed)
+        resp.raise_for_status()
+        body = resp.json()
+        balances: list[SpotDemoAssetBalance] = []
+        for entry in body.get("balances") or []:
+            free = Decimal(str(entry.get("free", "0")))
+            locked = Decimal(str(entry.get("locked", "0")))
+            if free > 0 or locked > 0:
+                balances.append(
+                    SpotDemoAssetBalance(
+                        asset=str(entry.get("asset", "")), free=free, locked=locked
+                    )
+                )
+        return balances
+
 
 def _redact(payload: Any) -> dict[str, Any]:
     """Strip keys that could carry credential material.

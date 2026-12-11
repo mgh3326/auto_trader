@@ -54,6 +54,12 @@ APPROVED_SUBMIT_CALLERS: dict[str, str] = {
     "app/services/brokers/binance/spot_demo/d2_remediation_single.py": (
         "binance-demo-remediation-20260820 / the writer itself"
     ),
+    "app/services/brokers/binance/spot_demo/mcp_orders.py": (
+        "hk 8701 / operator 2026-12-11 hk 8699 — DEFAULT-profile binance_demo_* "
+        "MCP order tools; BINANCE_SPOT_DEMO_ENABLED exactly 'true', dry_run "
+        "default, confirm=True plus an approval hash bound to the exact order, "
+        "ledger claim committed before the POST, no resend of an uncertain send"
+    ),
     "app/services/brokers/binance/spot_demo/mock_auto_limit.py": (
         "ROB-1270 J6B lane composition — structurally undispatchable: the "
         "signed registry makes assert_entry_execution_ready unsatisfiable for "
