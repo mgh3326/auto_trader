@@ -179,7 +179,13 @@ class FakeLedger:
             for r in self.rows.values()
             if r.parent_client_order_id is None and r.lifecycle_state in BLOCKING
         ]
-        if len(roots) >= kw["global_open_root_cap"]:
+        # hk 8707: the MCP surface's cap counts only MCP-tagged roots.
+        scoped = [
+            r
+            for r in roots
+            if (r.extra_metadata or {}).get("source") == "hk8701-binance-demo-mcp"
+        ]
+        if len(scoped) >= kw["global_open_root_cap"]:
             return RootReservationResult(
                 status=RESERVATION_EXPOSURE_SLOT_TAKEN, reason="global_open_root_cap"
             )

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,13 @@ from app.services.brokers.binance.demo.errors import (
 # with the model's partial-unique index predicate (ROB-844).
 OPEN_LIFECYCLE_STATES: tuple[str, ...] = BLOCKING_ROOT_LIFECYCLE_STATES
 ROUNDTRIP_TAG = "hk7405-demo-roundtrip"
+# hk 8707 — the spot demo MCP surface (hk 8701) owns its own open-root cap,
+# mirroring the hk 7405 round-trip precedent: its roots count only against its
+# own cap and never against the legacy (TREND / smoke / scalping) cap.
+MCP_SPOT_TAG = "hk8701-binance-demo-mcp"
+ROOT_SCOPE_LEGACY = "legacy"
+ROOT_SCOPE_ROUNDTRIP = "roundtrip"
+ROOT_SCOPE_MCP_SPOT = "mcp_spot"
 
 # ROB-844 — stable, process-wide 64-bit key for the transaction-scoped advisory
 # lock that serializes root-entry reservations across the single configured Demo
@@ -226,7 +233,14 @@ class BinanceDemoLedgerRepository:
             venue="binance", product="usdm_futures", venue_symbol="DOGEUSDT"
         ):
             raise ValueError("hk 7405 reservation requires DOGEUSDT")
-        global_open = await self.count_open_root_lifecycles(roundtrip=roundtrip)
+        scope = (
+            ROOT_SCOPE_ROUNDTRIP
+            if roundtrip
+            else ROOT_SCOPE_MCP_SPOT
+            if stored_metadata.get("source") == MCP_SPOT_TAG
+            else ROOT_SCOPE_LEGACY
+        )
+        global_open = await self.count_open_root_lifecycles(scope=scope)
         if global_open >= global_open_root_cap:
             return RootReservationResult(
                 status=RESERVATION_EXPOSURE_SLOT_TAKEN,
@@ -280,18 +294,36 @@ class BinanceDemoLedgerRepository:
 
         return RootReservationResult(status=RESERVATION_RESERVED, row=row)
 
-    async def count_open_root_lifecycles(self, *, roundtrip: bool = False) -> int:
-        """Count blocking roots within either the legacy or hk 7405 scope."""
+    async def count_open_root_lifecycles(
+        self, *, roundtrip: bool = False, scope: str | None = None
+    ) -> int:
+        """Count blocking roots within one cap scope.
+
+        Scopes are disjoint: ``roundtrip`` (hk 7405 tag), ``mcp_spot`` (hk 8701
+        tag) and ``legacy`` (every other root, e.g. TREND). ``roundtrip=True``
+        is kept as the hk 7405 spelling of ``scope="roundtrip"``.
+        """
+        if scope is None:
+            scope = ROOT_SCOPE_ROUNDTRIP if roundtrip else ROOT_SCOPE_LEGACY
         source = BinanceDemoOrderLedger.extra_metadata["source"].as_string()
+        if scope == ROOT_SCOPE_ROUNDTRIP:
+            scope_clause = source == ROUNDTRIP_TAG
+        elif scope == ROOT_SCOPE_MCP_SPOT:
+            scope_clause = source == MCP_SPOT_TAG
+        elif scope == ROOT_SCOPE_LEGACY:
+            scope_clause = and_(
+                source.is_distinct_from(ROUNDTRIP_TAG),
+                source.is_distinct_from(MCP_SPOT_TAG),
+            )
+        else:
+            raise ValueError(f"unknown open-root scope: {scope!r}")
         count = await self._session.scalar(
             select(func.count())
             .select_from(BinanceDemoOrderLedger)
             .where(
                 BinanceDemoOrderLedger.parent_client_order_id.is_(None),
                 BinanceDemoOrderLedger.lifecycle_state.in_(OPEN_LIFECYCLE_STATES),
-                (source == ROUNDTRIP_TAG)
-                if roundtrip
-                else source.is_distinct_from(ROUNDTRIP_TAG),
+                scope_clause,
             )
         )
         return count or 0
