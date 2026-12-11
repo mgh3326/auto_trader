@@ -116,6 +116,13 @@ _READ_GRADE_RUN_BY_ID = text("""
     FROM public.kr_grade_runs
     WHERE id = :run_id
 """)
+_READ_GRADE_RUN_BY_CUTOFF = text("""
+    SELECT id, definition_version, session_date, computed_at, cutoff, input_basis, row_count
+    FROM public.kr_grade_runs
+    WHERE definition_version = :version AND session_date = :day AND cutoff = :cutoff
+    ORDER BY computed_at DESC, id DESC
+    LIMIT 1
+""")
 _READ_GRADE_ROWS = text("""
     SELECT symbol, sector, points, letters, missing_inputs, reasons
     FROM public.kr_grade_rows
@@ -160,6 +167,17 @@ async def read_grade_run(db: AsyncSession, day: date) -> dict | None:
 
 async def read_grade_run_by_id(db: AsyncSession, run_id: UUID) -> dict | None:
     result = await db.execute(_READ_GRADE_RUN_BY_ID, {"run_id": run_id})
+    run = result.mappings().one_or_none()
+    return await _read_grade_publication(db, run)
+
+
+async def read_grade_run_by_cutoff(
+    db: AsyncSession, day: date, cutoff: datetime
+) -> dict | None:
+    result = await db.execute(
+        _READ_GRADE_RUN_BY_CUTOFF,
+        {"version": DEFINITION_VERSION, "day": day, "cutoff": cutoff},
+    )
     run = result.mappings().one_or_none()
     return await _read_grade_publication(db, run)
 
