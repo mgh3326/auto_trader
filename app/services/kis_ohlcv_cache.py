@@ -14,6 +14,9 @@ import redis.asyncio as redis
 from app.core.config import settings
 from app.core.log_sanitize import safe_log_value
 from app.core.timezone import KST, now_kst
+from app.services.daily_candles.settlement import (
+    KRX_DAILY_CACHE_CUTOFF as KRX_DAILY_CACHE_CUTOFF,
+)
 from app.services.ohlcv_cache_common import (
     _acquire_lock,
     _enforce_retention_limit,
@@ -32,7 +35,6 @@ _DAY_COLUMNS = ["date", "open", "high", "low", "close", "volume", "value"]
 # Public name (ROB-639): ``daily_candles.read_service`` reuses this cutoff so
 # the DB-first gate and the Redis daily cache share one KRX finalization
 # boundary (the 15:30 close plus a settling buffer). Do not fork the value.
-KRX_DAILY_CACHE_CUTOFF = time(15, 35)
 _KRX_DAILY_CACHE_CUTOFF = KRX_DAILY_CACHE_CUTOFF
 _HOURLY_COLUMNS = [
     "datetime",
