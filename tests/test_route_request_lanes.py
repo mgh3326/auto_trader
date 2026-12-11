@@ -90,7 +90,12 @@ def test_action_taxonomy_is_disjoint_and_total():
     assert L.ALL_KNOWN_TOOLS == L.READ_ONLY_ADVISORY_TOOLS | L.MUTATION_TOOLS
     assert L.ORDER_PROPOSAL_READ_TOOLS <= L.READ_ONLY_ADVISORY_TOOLS
     assert L.PROPOSAL_LED_TOOLS == {"order_proposal_create"}
-    assert L.PERSISTENCE_TOOLS == {"decision_table_apply"}
+    assert L.PERSISTENCE_TOOLS == {
+        "decision_table_apply",
+        "get_kr_market_snapshot",
+        "run_kr_screener",
+        "get_kr_grades",
+    }
     assert L.HARNESS_DENIED_TOOLS == {
         "decision_table_validate",
         "get_intraday_investor_flow",

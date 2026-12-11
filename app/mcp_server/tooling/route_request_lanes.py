@@ -298,7 +298,16 @@ RESERVE_NET_CONSUMER_TOOLS: frozenset[str] = frozenset({"support_reserve_net_con
 # they are not a route_request ordered lane step.  A table apply is explicitly
 # invoked by an operator after artifact validation; adding it to a buy/sell
 # sequence would turn route planning into unintended application automation.
-PERSISTENCE_TOOLS: frozenset[str] = frozenset({"decision_table_apply"})
+PERSISTENCE_TOOLS: frozenset[str] = frozenset(
+    {
+        "decision_table_apply",
+        # hk 8747: these DEFAULT tools can publish or enqueue board artifacts
+        # unless called in their read-only mode.
+        "get_kr_market_snapshot",
+        "run_kr_screener",
+        "get_kr_grades",
+    }
+)
 ORDER_PROPOSAL_READ_TOOLS: frozenset[str] = frozenset(
     {
         "order_proposal_get",
@@ -648,6 +657,13 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         "get_kr_investor_rankings",
         # hk 8013: read-only KR symbol funnel trace over stored data.
         "get_kr_symbol_funnel",
+        # hk 8747: board views that only read stored records or definitions.
+        "get_kr_screener_presets",
+        "get_kr_screener_run",
+        "get_kr_market_temperature",
+        "get_technical_rating",
+        "get_kr_signals",
+        "get_sector_strength",
         "get_krx_session_health",
         "get_latest_market_brief",
         "get_market_index",

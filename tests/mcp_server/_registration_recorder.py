@@ -49,6 +49,14 @@ def collect_profile_tools(
         for name in type(settings).model_fields:
             if name.lower().endswith("enabled"):
                 gate_patch.setattr(settings, name, gates_enabled)
+        gate_patch.setattr(
+            settings, "candidate_scoring_read_token", "set" if gates_enabled else ""
+        )
+        gate_patch.setattr(
+            settings,
+            "RESEARCH_MINUTES_INGEST_TOKEN",
+            "set" if gates_enabled else "",
+        )
         profiles: dict[str, list[str]] = {}
         for profile in McpProfile:
             recorder = RegistrationRecorder()

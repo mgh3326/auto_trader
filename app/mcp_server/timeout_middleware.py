@@ -50,6 +50,9 @@ DEFAULT_TOOL_TIMEOUT_S = DEFAULT_MCP_TOOL_TIMEOUT_S
 # purpose. Names verified against the registered tool surface. A budget of 0 means
 # "exempt" (no timeout).
 ELEVATED_TOOL_TIMEOUTS_S: dict[str, float] = {
+    # hk 8747: two sequential KR market fetches may each use a 60s provider
+    # budget before the shared snapshot publish completes.
+    "get_kr_market_snapshot": 150.0,
     "analysis_bundle_create": 240.0,
     # Report generation (snapshot collectors) — heaviest.
     "investment_report_generate_from_bundle": 240.0,
