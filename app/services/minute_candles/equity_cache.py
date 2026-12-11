@@ -30,7 +30,7 @@ def legacy_metadata(
             "UNKNOWN" if source == "TOSS" else session_segment_of(market, venue, time)
         ),
         "source": source,
-        "retrieved_at": batch[0],
+        "retrieved_at": None,
         "batch_id": batch[1],
     }
 

@@ -112,7 +112,7 @@ def price_statement(session: str) -> str:
     return f"""
     SELECT b.time AS bar_start, {close} AS close, b.{venue_column} AS venue,
            b.retrieved_at AS received_at
-      FROM {table} AS b{join}
+      FROM {table}_evidence AS b{join}
      WHERE b.symbol = :symbol AND {venue} AND b.session_segment = :segment
        AND b.time >= :since AND b.time <= :last
        AND b.volume > 0 AND {_FIRST_RECEIPT}
@@ -138,7 +138,7 @@ def touch_statement(session: str, side: str) -> str:
     reached = low if side == "buy" else high
     return f"""
     SELECT b.time AS bar_start, {low} AS low, {high} AS high
-      FROM {table} AS b{join}
+      FROM {table}_evidence AS b{join}
      WHERE b.symbol = :symbol AND {venue} AND b.session_segment = :segment
        AND b.time >= :start AND b.time <= :last
        AND b.volume > 0 AND {reached} {compare} :level
@@ -158,7 +158,7 @@ def coverage_statement(session: str) -> str:
     table, venue, _ = _SESSIONS[session]
     return f"""
     SELECT DISTINCT b.time AS bar_start
-      FROM {table} AS b
+      FROM {table}_evidence AS b
      WHERE b.symbol = :symbol AND {venue} AND b.session_segment = :segment
        AND b.time >= :start AND b.time <= :last
        AND {_FIRST_RECEIPT}

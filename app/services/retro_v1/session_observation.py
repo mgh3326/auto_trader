@@ -148,7 +148,7 @@ _BARS_SQL: Final = {
                COALESCE(r.volume, b.volume) AS volume,
                CASE WHEN r.revised_at IS NULL THEN b.source ELSE 'KIS' END
                    AS source
-        FROM public.kr_candles_1m AS b
+        FROM public.kr_candles_1m_evidence AS b
         LEFT JOIN research.kr_auction_minute_revisions AS r
             ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
         WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
@@ -159,7 +159,7 @@ _BARS_SQL: Final = {
         f"""
         SELECT b.symbol, b.exchange AS venue, b.session_segment, b.time AS time_utc, b.retrieved_at,
                b.volume, b.source
-        FROM public.us_candles_1m AS b
+        FROM public.us_candles_1m_evidence AS b
         WHERE b.symbol IN :symbols AND b.session_date = :day
           AND b.time >= :lo AND b.time < :hi
           AND {_FIRST_RECEIPT}

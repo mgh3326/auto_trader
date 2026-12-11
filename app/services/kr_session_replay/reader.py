@@ -49,7 +49,7 @@ _MINUTES_SQL = """
            b.open, b.high, b.low, b.close, b.volume, b.retrieved_at, b.batch_id,
            r.open AS r_open, r.high AS r_high, r.low AS r_low, r.close AS r_close,
            r.volume AS r_volume, r.revised_at
-      FROM public.kr_candles_1m AS b
+      FROM public.kr_candles_1m_evidence AS b
       LEFT JOIN research.kr_auction_minute_revisions AS r
            ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
      WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi

@@ -21,7 +21,6 @@ Acceptance 4. What is pinned:
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 import pytest
@@ -238,8 +237,11 @@ def test_the_only_writer_statements_target_the_public_minute_tables() -> None:
     for market, statement in sql.items():
         partition = "venue" if market == "kr" else "exchange"
         assert statement.count("INSERT INTO") == 1
-        assert f"ON CONFLICT (time, symbol, {partition}) DO NOTHING" in statement
-        assert not re.search(r"\b(UPDATE|DELETE)\b", statement)
+        assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in statement
+        assert "receipt_ohlcv = jsonb_build_array(" in statement
+        assert "batch_id IS NULL" in statement
+        assert "EXCLUDED.batch_id NOT ILIKE" in statement
+        assert "DELETE" not in statement
 
 
 def test_the_guard_would_catch_a_new_direct_order_import() -> None:

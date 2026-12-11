@@ -61,7 +61,7 @@ _KR_MINUTE: Final = """
            b.retrieved_at, b.batch_id, r.revised_at,
            CASE WHEN (b.time AT TIME ZONE 'Asia/Seoul')::time = TIME '15:30'
                 THEN r.close END AS krx_official_close
-    FROM public.kr_candles_1m AS b
+    FROM public.kr_candles_1m_evidence AS b
     LEFT JOIN research.kr_auction_minute_revisions AS r ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
     WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
     ORDER BY b.symbol, b.time, b.venue
@@ -70,7 +70,7 @@ _KR_MINUTE: Final = """
 _US_MINUTE: Final = """
     SELECT time AS time, symbol, exchange AS venue, open, high, low, close,
            volume, source, session_segment, value, retrieved_at, batch_id
-    FROM public.us_candles_1m
+    FROM public.us_candles_1m_evidence
     WHERE symbol IN :symbols AND time >= :lo AND time < :hi
     ORDER BY symbol, time, exchange
     LIMIT :cap
@@ -100,10 +100,10 @@ SUPPORTED_TIMEFRAMES: Final = ("1m", "1d")
 #: Earliest stored bar of a symbol in the research minute table (any venue).
 _EARLIEST_MINUTE: Final = {
     "kr": (
-        "SELECT MIN(time) AS earliest FROM public.kr_candles_1m WHERE symbol = :symbol"
+        "SELECT MIN(time) AS earliest FROM public.kr_candles_1m_evidence WHERE symbol = :symbol"
     ),
     "us": (
-        "SELECT MIN(time) AS earliest FROM public.us_candles_1m WHERE symbol = :symbol"
+        "SELECT MIN(time) AS earliest FROM public.us_candles_1m_evidence WHERE symbol = :symbol"
     ),
 }
 

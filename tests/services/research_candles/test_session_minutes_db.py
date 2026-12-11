@@ -109,7 +109,7 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
 
     now = await conn.scalar(text("SELECT date_trunc('minute', now())"))
     legacy = now - timedelta(minutes=3)
-    copied = now - timedelta(minutes=2)
+    copied = now - timedelta(days=2)
     relayed = now - timedelta(minutes=1)
     insert = text("""
         INSERT INTO research.us_candles_1m
@@ -143,12 +143,27 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
                 "batch": batch,
             },
         )
+    # An older app image still attempts to replace the existing close.
+    await conn.execute(
+        text("""
+        INSERT INTO public.us_candles_1m (time, symbol, exchange, open, high, low, close, volume, value)
+        VALUES (:at, 'NVDA', 'TOSS_INTEGRATED', 9, 9, 9, 9, 9, 9)
+        ON CONFLICT (time, symbol, exchange) DO UPDATE SET close = EXCLUDED.close
+    """),
+        {"at": relayed},
+    )
+    legacy_chart = await conn.scalar(
+        text("""
+        SELECT close FROM public.us_candles_1m WHERE exchange = 'NASD'
+    """)
+    )
+    assert legacy_chart == 1
     rows = (
         (
             await conn.execute(
                 text("""
             SELECT time, exchange, close, value, retrieved_at, batch_id
-            FROM public.us_candles_1m ORDER BY time
+            FROM public.us_candles_1m_evidence ORDER BY time
         """)
             )
         )
@@ -156,7 +171,95 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
         .all()
     )
     assert rows == [
-        (legacy, "NASD", 1, 1, None, None),
         (copied, "TOSS_INTEGRATED", 2, None, now, "copied"),
+        (legacy, "NASD", 2, None, now, "copied"),
         (relayed, "TOSS_INTEGRATED", 2, None, now, "first"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("market", "partition", "venue", "cache_first"),
+    [
+        ("kr", "venue", "KRX", True),
+        ("kr", "venue", "KRX", False),
+        ("us", "exchange", "NASD", True),
+        ("us", "exchange", "NASD", False),
+    ],
+)
+async def test_cache_and_first_live_receipt_in_both_orders(
+    conn,  # noqa: F811
+    market,
+    partition,
+    venue,
+    cache_first,  # noqa: F811
+):
+    from app.services.candles_sync_common import SyncTableConfig, build_insert_sql
+
+    bar = _bars(market, venue, "CACHE")[0]
+    writer_sql = sc._KR_INSERT if market == "kr" else sc._US_INSERT
+    cache_sql = build_insert_sql(SyncTableConfig(f"{market}_candles_1m", partition))
+    live = {
+        "time_utc": bar.time_utc,
+        "session_date": bar.session_date,
+        "symbol": bar.symbol,
+        "venue": bar.venue,
+        "source": "KIS",
+        "session_segment": bar.session_segment,
+        "open": 2,
+        "high": 2,
+        "low": 2,
+        "close": 2,
+        "volume": 2,
+        "value": None,
+        "retrieved_at": T2,
+        "batch_id": "first-live",
+    }
+    cache = {
+        ("session_date_kst" if market == "kr" else "session_date"): bar.session_date,
+        "time": bar.time_utc,
+        "symbol": bar.symbol,
+        partition: bar.venue,
+        "session_segment": bar.session_segment,
+        "source": "KIS",
+        "open": 1,
+        "high": 1,
+        "low": 1,
+        "close": 1,
+        "volume": 1,
+        "value": 1,
+        "retrieved_at": None,
+        "batch_id": "backfill-legacy-minute-test",
+    }
+    inputs = [(cache_sql, cache), (writer_sql, live)]
+    for statement, payload in inputs if cache_first else reversed(inputs):
+        await conn.execute(statement, payload)
+    await conn.execute(writer_sql, live | {"close": 3, "batch_id": "replay"})
+    row = (
+        await conn.execute(
+            text(f"""
+        SELECT close, value, batch_id, retrieved_at
+        FROM public.{market}_candles_1m_evidence WHERE symbol = 'CACHE'
+    """)
+        )
+    ).one()
+    assert tuple(row) == (2, None, "first-live", T2)
+
+
+async def test_rsi_reader_excludes_cache_even_if_it_has_a_clock(conn):  # noqa: F811
+    from app.services.research_candles.rsi_5m import read_minutes
+
+    day = T1.date()
+    await conn.execute(
+        text("""
+            INSERT INTO public.kr_candles_1m
+                (time, symbol, venue, open, high, low, close, volume, value,
+                 session_date_kst, retrieved_at, batch_id)
+            VALUES
+                (:live, 'RSI-8715', 'KRX', 1, 1, 1, 1, 1, 1, :day, :clock, 'live-receipt'),
+                (:cache, 'RSI-8715', 'KRX', 9, 9, 9, 9, 1, 1, :day, :clock, 'backfill-legacy-minute-test')
+        """),
+        {"live": T1, "cache": T1 + timedelta(minutes=1), "day": day, "clock": T2},
+    )
+    async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
+        minutes = await read_minutes(db, day, ["RSI-8715"], T2)
+    assert [minute.time_utc for minute in minutes] == [T1]

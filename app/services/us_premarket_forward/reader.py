@@ -100,7 +100,7 @@ _REVISED_SQL = text(
 _ENTRY_BARS_SQL = text(
     """
     SELECT symbol, time, exchange, session_segment, close, retrieved_at
-      FROM public.us_candles_1m
+      FROM public.us_candles_1m_evidence
      WHERE symbol = ANY(:symbols)
        AND session_segment = :segment
        AND time >= :window_start
@@ -112,7 +112,7 @@ _ENTRY_BARS_SQL = text(
 _LABEL_BARS_SQL = text(
     """
     SELECT symbol, time, exchange, session_segment, close, retrieved_at
-      FROM public.us_candles_1m
+      FROM public.us_candles_1m_evidence
      WHERE symbol = ANY(:symbols)
        AND session_segment = :segment
        AND time >= :start

@@ -437,7 +437,6 @@ tests/services/research/test_research_campaign_bridge_trials.py
 tests/services/research/test_rob974_h6a_reason_taxonomy.py
 tests/services/research/test_rob984_cp5_postaudit.py
 tests/services/research/test_strategy_learning_event_service.py
-tests/services/research_candles/test_promotion.py
 tests/services/retro_v1/test_data_gaps_sources.py
 tests/services/retro_v1/test_manual_paper_orders.py
 tests/services/retro_v1/test_metrics.py

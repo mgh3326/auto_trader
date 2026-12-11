@@ -167,3 +167,12 @@ def test_cli_without_symbols_reads_the_stored_minute_universe(monkeypatch, capsy
     assert params["symbols"] == ["000660", "005930"]
     report = json.loads(capsys.readouterr().out)
     assert report["dry_run"] is True
+
+
+def test_rsi_sql_requires_first_receipt_batch():
+    from app.services.research_candles.rsi_5m import _READ_MINUTES
+
+    sql = str(_READ_MINUTES)
+    assert "FROM public.kr_candles_1m_evidence" in sql
+    assert "batch_id NOT ILIKE '%backfill%'" in sql
+    assert "batch_id NOT ILIKE 'promote-%'" in sql

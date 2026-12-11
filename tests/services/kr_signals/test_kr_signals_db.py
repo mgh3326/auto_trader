@@ -369,9 +369,9 @@ async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected
         },
     )
     statement = text(
-        _MINUTES.text.replace("public.kr_candles_1m", "signal_minute_test").replace(
-            "public.kr_symbol_universe", "signal_universe_test"
-        )
+        _MINUTES.text.replace(
+            "public.kr_candles_1m_evidence", "signal_minute_test"
+        ).replace("public.kr_symbol_universe", "signal_universe_test")
     )
     expected_keys = [
         (

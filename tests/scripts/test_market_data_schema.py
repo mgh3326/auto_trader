@@ -218,6 +218,7 @@ def test_operational_minute_cutover_preserves_keys_and_receipts(market, partitio
         "source",
         "retrieved_at",
         "batch_id",
+        "receipt_ohlcv",
     ):
         assert snapshot["columns"][column]["nullable"]
     assert {"kind": "unique", "columns": ["time", "symbol", partition]} in snapshot[
@@ -231,9 +232,30 @@ def test_operational_minute_cutover_preserves_keys_and_receipts(market, partitio
     assert f"GRANT SELECT, INSERT ON {public} TO at_app" in sql
     assert "WHERE rolname = 'at_app'" in sql
     bridge = f"AFTER INSERT ON research.{minute}"
-    copy = f"FROM research.{minute}\n                WHERE time_utc >= GREATEST"
+    copy = (
+        f"FROM research.{minute}\n"
+        "                WHERE time_utc >= CURRENT_TIMESTAMP - INTERVAL '90 days'"
+    )
     assert sql.index(bridge) < sql.index(copy)
-    assert f"ON CONFLICT (time, symbol, {partition}) DO NOTHING" in sql
+    assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in sql
+    assert f"CREATE VIEW {public}_evidence AS" in sql
+    assert f"CREATE TRIGGER guard_{minute}_update BEFORE UPDATE ON {public}" in sql
+    assert "NEW.value)" in sql and "OLD.value)" in sql
+    assert "RETURN NULL;" in sql
+    assert "LEAST((SELECT max(time)" not in sql
+    segments = {
+        "kr": "'KRX_REGULAR', 'KRX_AFTER', 'NXT_PRE', 'NXT_OVERLAP', 'NXT_POST', 'UNKNOWN'",
+        "us": "'US_PRE', 'US_REGULAR', 'US_POST', 'US_DAY', 'UNKNOWN'",
+    }
+    sources = {
+        "kr": "'KIWOOM', 'KIS', 'TOSS', 'UNKNOWN'",
+        "us": "'KIS', 'TOSS', 'YAHOO', 'UNKNOWN'",
+    }
+    assert (
+        f"ALTER TABLE {public} ADD CHECK (session_segment IN ({segments[market]}));"
+        in sql
+    )
+    assert f"ALTER TABLE {public} ADD CHECK (source IN ({sources[market]}));" in sql
     assert f"NEW.{day}" in sql
     assert "NEW.retrieved_at, NEW.batch_id" in sql
     assert (

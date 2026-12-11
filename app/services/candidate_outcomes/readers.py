@@ -172,7 +172,7 @@ _KR_FILL_BARS = text("""
            coalesce(r.low, c.low) AS low, coalesce(r.high, c.high) AS high,
            coalesce(r.close, c.close) AS close,
            coalesce(r.volume, c.volume) AS volume
-      FROM public.kr_candles_1m c
+      FROM public.kr_candles_1m_evidence c
       LEFT JOIN research.kr_auction_minute_revisions r
         ON (r.symbol, r.venue, r.time_utc) = (c.symbol, c.venue, c.time)
        AND r.revised_at <= :evaluated_at
@@ -193,7 +193,7 @@ _US_LISTING = text("""
 _US_FILL_BARS = text("""
     SELECT c.time AS start, c.retrieved_at AS received_at,
            c.low, c.high, c.close, c.volume
-      FROM public.us_candles_1m c
+      FROM public.us_candles_1m_evidence c
      WHERE c.symbol = :symbol AND c.exchange = :venue
        AND c.session_segment IN ('US_PRE', 'US_REGULAR', 'US_POST')
        AND c.time >= :start AND c.time <= :end

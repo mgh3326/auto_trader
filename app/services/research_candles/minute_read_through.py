@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
+from app.core.market_data_receipt import is_first_receipt_batch
 from app.schemas.research_minute_read import (
     LatestBar,
     LatestMinutes,
@@ -73,8 +74,8 @@ async def _rows(
     )
     result = await db.execute(
         text(f"""
-            SELECT time AS time_utc, open, high, low, close, volume, value, source, retrieved_at
-            FROM {table}
+            SELECT time AS time_utc, open, high, low, close, volume, value, source, retrieved_at, batch_id
+            FROM {table}_evidence
             WHERE symbol = :symbol AND {venue_column} = :venue
               AND (session_segment = :segment
                    OR (:legacy_nxt AND session_segment = 'UNKNOWN' AND source = 'KIS'
@@ -298,7 +299,11 @@ async def _read_range(
                 bars=[
                     LatestBar(
                         market_time=row["time_utc"],
-                        first_received_at=row["retrieved_at"],
+                        first_received_at=(
+                            row["retrieved_at"]
+                            if is_first_receipt_batch(row.get("batch_id"))
+                            else None
+                        ),
                         **{
                             name: row[name]
                             for name in (

@@ -28,7 +28,7 @@ def _equity(table: str, venues: str, venue_column: str = "venue") -> str:
     return f"""
     SELECT time AS bar_start, close, retrieved_at AS first_received_at,
            {venue_column} AS venue, source
-      FROM {table}
+      FROM {table}_evidence
      WHERE symbol = :symbol AND {venue_column} IN ({venues})
        AND time >= :since AND {_LIVE_ROWS}
      ORDER BY time DESC, {venue_column}

@@ -1205,7 +1205,7 @@ async def test_normalize_minute_page_and_upsert_payload_are_utc() -> None:
     assert row.pop("session_segment") == "US_REGULAR"
     assert row.pop("source") == "KIS"
     assert row.pop("batch_id").startswith("backfill-legacy-minute-")
-    assert row.pop("retrieved_at").tzinfo is UTC
+    assert row.pop("retrieved_at") is None
     assert payload == [
         {
             "time": datetime(2026, 3, 9, 13, 30, tzinfo=UTC),

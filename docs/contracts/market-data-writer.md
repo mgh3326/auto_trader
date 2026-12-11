@@ -66,7 +66,7 @@ the login with no other application memberships or inherited write grants.
 | `public.{kr,us,crypto}_candles_1d_revisions` | Generated `id` only. See daily revisions below. |
 
 Insert base bars with `ON CONFLICT (<target>) DO NOTHING` under the listed
-key. A retry, provider overlap or historical catch-up preserves the first
+key. The equity minute receipt enrichment below attaches evidence to an existing key. A retry, provider overlap or historical catch-up preserves the first
 committed row and its receipt metadata. Keep provenance and venue identity per
 bar. Keep prices, sizes and values as exact decimals. Preserve NULL where a
 provider supplies no optional value, and leave missing or unproven intervals
@@ -88,16 +88,31 @@ The public bases keep their original keys and UTC `time` column. The new
 columns are `session_date_kst` (KR) or `session_date` (US), `session_segment`,
 `source`, `retrieved_at`, and `batch_id`. NULL in these columns marks a legacy
 row whose metadata is unknown. NULL `value` means no proven per-bar amount.
-Use INSERT with DO NOTHING for both markets. The old chart repair paths mark
-writes without response-page evidence with a `backfill-legacy-minute-` batch.
+Chart cache fills use INSERT with DO NOTHING. They mark writes without
+response-page evidence with a `backfill-legacy-minute-` batch. The collector
+and HTTP ingest can attach a first evidenced receipt to an existing cache
+or legacy key. The base OHLCV stays intact. When a collision occurs, the
+evidenced OHLCV and value are stored as an exact numeric array in
+`receipt_ohlcv`, paired with the source, session and receipt fields.
+Receipt-aware readers use `public.{kr,us}_candles_1m_evidence`, which projects
+those values together and hides synthetic cache receipt times.
 
-During cutover, the migration copies retained gap rows and temporarily relays
-new research-table inserts via `research.bridge_kr_candles_1m_to_public()` and
-`research.bridge_us_candles_1m_to_public()`. It preserves first receipt and
-batch ID. The invoker uses the public SELECT and INSERT grants from hk 7488.
-Once hk 8719 switches Fillwire and a public write is witnessed for both
-markets, remove both AFTER INSERT triggers and then both bridge functions
-in a follow-up migration. Factortrail reads move separately in hk 8720.
+The migration reconciles all research keys within the 90-day retention
+window, including symbol/venue gaps before a market's latest public bar.
+Install the cutover in a maintenance window because the copy holds source
+writer locks until commit. The temporary bridges relay new research inserts
+with the same receipt rules. The bridge functions run with their migration
+owner and fixed search path. Their only writes are the two public bases.
+Once hk 8719 switches Fillwire and both markets have verified public receipts,
+remove the two research AFTER INSERT triggers and their bridge functions.
+The direct writer must preserve the one-time receipt enrichment on cache
+collisions. Factortrail reads move separately in hk 8720.
+
+Each public base has a BEFORE UPDATE fence. It permits only receipt
+enrichment, with the time, key and base values unchanged. An older writer's
+ON CONFLICT update is ignored even while an earlier image is being rolled
+back into service. Keep the expanded schema and bridge during an application
+rollback. Schema downgrade refuses once receipt-bearing data exists.
 
 All eight public continuous aggregates keep their definitions and policies.
 After the backfill commits, refresh the copied windows before serving
@@ -109,17 +124,14 @@ owner. Each generated CALL runs in its own transaction.
 SELECT format(
     'CALL refresh_continuous_aggregate(%L, %L::timestamptz, %L::timestamptz)',
     format('public.%s_candles_%s', market, width),
-    GREATEST(gap_start, date_trunc('day', now(), 'UTC') - interval '89 days'),
+    date_trunc('day', now() - interval '90 days', 'UTC'),
     now()
 )
-FROM (VALUES ('kr', TIMESTAMPTZ '2026-11-17 00:00+00'),
-             ('us', TIMESTAMPTZ '2026-11-30 00:00+00')) AS markets(market, gap_start)
+FROM (VALUES ('kr'), ('us')) AS markets(market)
 CROSS JOIN (VALUES ('5m'), ('15m'), ('30m'), ('1h')) AS widths(width)
 \gexec
 ```
 
-If the migration copied earlier data because the existing public tip was
-earlier, use that day's UTC midnight for the corresponding `gap_start`.
 Verify the continuous aggregates through `timescaledb_information.continuous_aggregates`
 and compare qualifying public base rows with the refreshed buckets, including
 US 2026-11-30 09:16–09:30 UTC. The US hourly chart retains its regular-session

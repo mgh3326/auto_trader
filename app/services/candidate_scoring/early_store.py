@@ -24,7 +24,7 @@ _KR_MINUTES = """
            COALESCE(r.close, b.close) AS close,
            CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END AS value,
            r.revised_at
-    FROM public.kr_candles_1m b
+    FROM public.kr_candles_1m_evidence b
     LEFT JOIN research.kr_auction_minute_revisions r
         ON (b.time, b.symbol, b.venue) = (r.time_utc, r.symbol, r.venue)
         AND r.revised_at <= :as_of
@@ -37,7 +37,7 @@ _KR_MINUTES = """
 _US_MINUTES = """
     SELECT symbol, exchange AS venue, time AS start, retrieved_at AS first_received_at,
            source, high, low, close, value, NULL AS revised_at
-    FROM public.us_candles_1m
+    FROM public.us_candles_1m_evidence
     WHERE symbol IN :symbols AND session_segment = 'US_REGULAR'
       AND time >= :opened AND time < :closed AND retrieved_at <= :as_of
       AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'

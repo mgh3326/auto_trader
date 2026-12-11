@@ -189,7 +189,7 @@ async def test_us_and_futures_aggregates_read_the_stored_session_date(
     await db.execute(
         text(
             "INSERT INTO public.us_candles_1m (time, session_date, symbol, "
-            "venue, session_segment, source, open, high, low, close, volume, value, "
+            "exchange, session_segment, source, open, high, low, close, volume, value, "
             "retrieved_at, batch_id) VALUES (:t, :d, :symbol, 'TOSS_INTEGRATED', "
             "'US_DAY', 'TOSS', 1, 1, 1, 1, 3, NULL, :received, 'b1')"
         ),

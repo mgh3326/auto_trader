@@ -36,6 +36,7 @@ class MemorySession:
             "volume": 1,
             "value": price,
             "source": "KIS",
+            "batch_id": "test-live",
             "retrieved_at": OPEN + timedelta(hours=10),
         }
 
@@ -44,7 +45,7 @@ class MemorySession:
         assert f"public.{self.market}_candles_1m" in sql
         partition = "venue" if self.market == "kr" else "exchange"
         if sql.startswith("INSERT"):
-            assert f"ON CONFLICT (time, symbol, {partition}) DO NOTHING" in sql
+            assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in sql
             key = (params["time_utc"], params["symbol"], params["venue"])
             if key in self.rows:
                 return SimpleNamespace(rowcount=0)

@@ -466,6 +466,23 @@ class MinuteWriter(Protocol):
         ...
 
 
+def _receipt_conflict(table: str, venue: str, day: str) -> str:
+    return f"""
+    ON CONFLICT (time, symbol, {venue}) DO UPDATE SET
+        {day} = EXCLUDED.{day}, session_segment = EXCLUDED.session_segment,
+        source = EXCLUDED.source, retrieved_at = EXCLUDED.retrieved_at,
+        batch_id = EXCLUDED.batch_id,
+        receipt_ohlcv = jsonb_build_array(
+            EXCLUDED.open, EXCLUDED.high, EXCLUDED.low,
+            EXCLUDED.close, EXCLUDED.volume, EXCLUDED.value
+        )
+    WHERE {table}.batch_id IS NULL
+       OR (({table}.batch_id ILIKE '%backfill%' OR {table}.batch_id ILIKE 'promote-%')
+           AND EXCLUDED.batch_id NOT ILIKE '%backfill%'
+           AND EXCLUDED.batch_id NOT ILIKE 'promote-%')
+    """
+
+
 _KR_INSERT = text(
     f"""
     INSERT INTO {KR_TABLE}
@@ -474,7 +491,7 @@ _KR_INSERT = text(
     VALUES
         (:time_utc, :session_date, :symbol, :venue, :session_segment, :source,
          :open, :high, :low, :close, :volume, :value, :retrieved_at, :batch_id)
-    ON CONFLICT (time, symbol, venue) DO NOTHING
+     {_receipt_conflict(KR_TABLE, "venue", "session_date_kst")}
     """
 )
 _US_INSERT = text(
@@ -485,7 +502,7 @@ _US_INSERT = text(
     VALUES
         (:time_utc, :session_date, :symbol, :venue, :session_segment, :source,
          :open, :high, :low, :close, :volume, :value, :retrieved_at, :batch_id)
-    ON CONFLICT (time, symbol, exchange) DO NOTHING
+     {_receipt_conflict(US_TABLE, "exchange", "session_date")}
     """
 )
 

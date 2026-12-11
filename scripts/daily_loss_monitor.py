@@ -48,7 +48,7 @@ _BAR_SQL = {
     "equity_kr": (
         "SELECT DISTINCT ON (b.symbol) b.symbol, "
         "COALESCE(r.close, b.close) AS close, b.time AS time_utc "
-        "FROM public.kr_candles_1m b "
+        "FROM public.kr_candles_1m_evidence b "
         "LEFT JOIN research.kr_auction_minute_revisions r "
         "ON r.time_utc = b.time AND r.symbol = b.symbol AND r.venue = b.venue "
         "WHERE b.symbol = ANY(:symbols) AND b.venue IN ('KRX', 'NTX') "
@@ -57,7 +57,7 @@ _BAR_SQL = {
         "ORDER BY b.symbol, b.time DESC, b.venue"
     ),
     "equity_us": (
-        "SELECT DISTINCT ON (symbol) symbol, close, time AS time_utc FROM public.us_candles_1m "
+        "SELECT DISTINCT ON (symbol) symbol, close, time AS time_utc FROM public.us_candles_1m_evidence "
         "WHERE symbol = ANY(:symbols) AND volume > 0 "
         "AND time + interval '1 minute' <= :until AND time >= :since "
         "ORDER BY symbol, time DESC, exchange"

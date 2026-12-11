@@ -111,7 +111,7 @@ QUERIES: dict[str, str] = {
     """,
     "ntx_bars": """
         SELECT DISTINCT ON (symbol) symbol, time AS time_utc, open, close, retrieved_at
-          FROM public.kr_candles_1m
+          FROM public.kr_candles_1m_evidence
          WHERE venue = 'NTX' AND symbol IN :symbols
            AND time >= :lo AND time < :hi
          ORDER BY symbol, time_utc
@@ -119,7 +119,7 @@ QUERIES: dict[str, str] = {
     "us_bars": """
         SELECT symbol, time AS time_utc, exchange AS venue, session_segment, session_date,
                open, close, retrieved_at
-          FROM public.us_candles_1m
+          FROM public.us_candles_1m_evidence
          WHERE symbol IN :symbols AND session_date IN (:prev, :day)
          ORDER BY symbol, time, exchange
     """,

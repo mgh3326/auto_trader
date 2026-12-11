@@ -453,6 +453,10 @@
         "nullable": false,
         "type": "numeric"
       },
+      "receipt_ohlcv": {
+        "nullable": true,
+        "type": "jsonb"
+      },
       "retrieved_at": {
         "nullable": true,
         "type": "timestamp with time zone"
@@ -894,6 +898,10 @@
       "open": {
         "nullable": false,
         "type": "numeric"
+      },
+      "receipt_ohlcv": {
+        "nullable": true,
+        "type": "jsonb"
       },
       "retrieved_at": {
         "nullable": true,

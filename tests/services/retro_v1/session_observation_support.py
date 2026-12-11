@@ -19,8 +19,8 @@ DAY = date(2026, 11, 25)
 #: 11:00 KST: KR regular open, NXT pre ended, US sessions of the date not begun.
 AS_OF = datetime(2026, 11, 25, 11, 0, tzinfo=KST)
 
-KR_BARS = "FROM public.kr_candles_1m AS b"
-US_BARS = "FROM public.us_candles_1m AS b"
+KR_BARS = "FROM public.kr_candles_1m_evidence AS b"
+US_BARS = "FROM public.us_candles_1m_evidence AS b"
 FUT_BARS = "FROM research.kr_futures_candles_1m AS b"
 CONTRACTS = "SELECT DISTINCT symbol"
 MOVERS = "FROM public.invest_momentum_event_snapshots"

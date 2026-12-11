@@ -14,7 +14,6 @@ MARKETS = (
         "kr",
         "venue",
         "session_date_kst",
-        "2026-11-17 07:40+00",
         "'KRX_REGULAR', 'KRX_AFTER', 'NXT_PRE', 'NXT_OVERLAP', 'NXT_POST', 'UNKNOWN'",
         "'KIWOOM', 'KIS', 'TOSS', 'UNKNOWN'",
     ),
@@ -22,7 +21,6 @@ MARKETS = (
         "us",
         "exchange",
         "session_date",
-        "2026-11-30 09:16+00",
         "'US_PRE', 'US_REGULAR', 'US_POST', 'US_DAY', 'UNKNOWN'",
         "'KIS', 'TOSS', 'YAHOO', 'UNKNOWN'",
     ),
@@ -30,7 +28,7 @@ MARKETS = (
 
 
 def upgrade() -> None:
-    for market, venue, day, gap, segments, sources in MARKETS:
+    for market, venue, day, segments, sources in MARKETS:
         name = f"{market}_candles_1m"
         public = f"public.{name}"
         research = f"research.{name}"
@@ -39,7 +37,28 @@ def upgrade() -> None:
             f"time, symbol, {venue}, open, high, low, close, volume, value, "
             f"{day}, session_segment, source, retrieved_at, batch_id"
         )
-        conflict = f"ON CONFLICT (time, symbol, {venue}) DO NOTHING"
+        evidence = f"public.{name}_evidence"
+        guard = f"guard_{name}_update"
+        prices = ("open", "high", "low", "close", "volume", "value")
+        projection = ", ".join(
+            f"CASE WHEN receipt_ohlcv IS NULL THEN {column} "
+            f"ELSE (receipt_ohlcv ->> {i})::numeric END AS {column}"
+            for i, column in enumerate(prices)
+        )
+        conflict = f"""
+            ON CONFLICT (time, symbol, {venue}) DO UPDATE SET
+                {day} = EXCLUDED.{day}, session_segment = EXCLUDED.session_segment,
+                source = EXCLUDED.source, retrieved_at = EXCLUDED.retrieved_at,
+                batch_id = EXCLUDED.batch_id,
+                receipt_ohlcv = jsonb_build_array(
+                    EXCLUDED.open, EXCLUDED.high, EXCLUDED.low,
+                    EXCLUDED.close, EXCLUDED.volume, EXCLUDED.value
+                )
+            WHERE {name}.batch_id IS NULL
+               OR (({name}.batch_id ILIKE '%backfill%' OR {name}.batch_id ILIKE 'promote-%')
+                   AND EXCLUDED.batch_id NOT ILIKE '%backfill%'
+                   AND EXCLUDED.batch_id NOT ILIKE 'promote-%')
+        """
 
         # Creating the trigger and copying the gap share a transaction. Block the
         # old writer first so a commit cannot slip between copy and trigger install.
@@ -59,6 +78,35 @@ def upgrade() -> None:
                 ALTER TABLE {public} ADD COLUMN source text;
                 ALTER TABLE {public} ADD COLUMN retrieved_at timestamptz;
                 ALTER TABLE {public} ADD COLUMN batch_id text;
+                ALTER TABLE {public} ADD COLUMN receipt_ohlcv jsonb;
+                CREATE VIEW {evidence} AS
+                    SELECT time, symbol, {venue}, {projection},
+                           {day}, session_segment, source, retrieved_at, batch_id
+                    FROM {public};
+
+                CREATE FUNCTION public.{guard}() RETURNS trigger
+                LANGUAGE plpgsql SET search_path TO pg_catalog
+                AS $guard$
+                BEGIN
+                    IF NEW.retrieved_at IS NOT NULL AND NEW.batch_id IS NOT NULL
+                       AND NEW.receipt_ohlcv IS NOT NULL
+                       AND (NEW.time, NEW.symbol, NEW.{venue}, NEW.open, NEW.high,
+                            NEW.low, NEW.close, NEW.volume, NEW.value)
+                           IS NOT DISTINCT FROM
+                           (OLD.time, OLD.symbol, OLD.{venue}, OLD.open, OLD.high,
+                            OLD.low, OLD.close, OLD.volume, OLD.value)
+                       AND (OLD.batch_id IS NULL OR (
+                           (OLD.batch_id ILIKE '%backfill%' OR OLD.batch_id ILIKE 'promote-%')
+                           AND NEW.batch_id NOT ILIKE '%backfill%'
+                           AND NEW.batch_id NOT ILIKE 'promote-%'
+                       )) THEN
+                        RETURN NEW;
+                    END IF;
+                    RETURN NULL;
+                END;
+                $guard$;
+                CREATE TRIGGER {guard} BEFORE UPDATE ON {public}
+                    FOR EACH ROW EXECUTE FUNCTION public.{guard}();
                 ALTER TABLE {public} ALTER COLUMN value DROP NOT NULL;
                 ALTER TABLE {public} ADD CHECK (session_segment IN ({segments}));
                 ALTER TABLE {public} ADD CHECK (source IN ({sources}));
@@ -75,10 +123,13 @@ def upgrade() -> None:
                 CREATE INDEX ix_{name}_retrieved_at ON {public} (retrieved_at);
                 IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'at_app') THEN
                     GRANT SELECT, INSERT ON {public} TO at_app;
+                    GRANT SELECT ON {evidence} TO at_app;
+                    GRANT UPDATE ({day}, session_segment, source, retrieved_at, batch_id, receipt_ohlcv)
+                        ON {public} TO at_app;
                 END IF;
 
                 CREATE FUNCTION research.{bridge}() RETURNS trigger
-                LANGUAGE plpgsql SECURITY INVOKER SET search_path TO pg_catalog
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path TO pg_catalog
                 AS $bridge$
                 BEGIN
                     INSERT INTO {public} ({columns})
@@ -91,6 +142,7 @@ def upgrade() -> None:
                     RETURN NEW;
                 END;
                 $bridge$;
+                REVOKE ALL ON FUNCTION research.{bridge}() FROM PUBLIC;
                 CREATE TRIGGER {bridge} AFTER INSERT ON {research}
                     FOR EACH ROW EXECUTE FUNCTION research.{bridge}();
 
@@ -98,10 +150,7 @@ def upgrade() -> None:
                 SELECT time_utc, symbol, venue, open, high, low, close, volume, value,
                        {day}, session_segment, source, retrieved_at, batch_id
                 FROM {research}
-                WHERE time_utc >= GREATEST(
-                    LEAST((SELECT max(time) FROM {public}), TIMESTAMPTZ '{gap}'),
-                    CURRENT_TIMESTAMP - INTERVAL '90 days'
-                )
+                WHERE time_utc >= CURRENT_TIMESTAMP - INTERVAL '90 days'
                 {conflict};
             END
             $cutover$;
@@ -109,7 +158,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    for market, _venue, day, _gap, _segments, _sources in MARKETS:
+    for market, _venue, day, _segments, _sources in MARKETS:
         name = f"{market}_candles_1m"
         public = f"public.{name}"
         research = f"research.{name}"
@@ -133,6 +182,9 @@ def downgrade() -> None:
 
                 DROP TRIGGER {bridge} ON {research};
                 DROP FUNCTION research.{bridge}();
+                DROP VIEW public.{name}_evidence;
+                DROP TRIGGER guard_{name}_update ON {public};
+                DROP FUNCTION public.guard_{name}_update();
                 IF '{market}' = 'us' THEN
                     ALTER TABLE public.us_candles_1m DROP CONSTRAINT ck_us_candles_1m_exchange;
                     ALTER TABLE public.us_candles_1m ADD CONSTRAINT ck_us_candles_1m_exchange
@@ -141,7 +193,8 @@ def downgrade() -> None:
                 END IF;
                 ALTER TABLE {public} ALTER COLUMN value SET NOT NULL;
                 ALTER TABLE {public} DROP COLUMN {day}, DROP COLUMN session_segment,
-                    DROP COLUMN source, DROP COLUMN retrieved_at, DROP COLUMN batch_id;
+                    DROP COLUMN source, DROP COLUMN retrieved_at, DROP COLUMN batch_id,
+                    DROP COLUMN receipt_ohlcv;
             END
             $cutover$;
         """)

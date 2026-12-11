@@ -39,7 +39,7 @@ _MINUTES = text("""
                sum(volume) OVER day_venue AS volume,
                max(high) OVER day_venue AS high,
                close
-        FROM public.kr_candles_1m b
+        FROM public.kr_candles_1m_evidence b
         JOIN expected e ON e.minute = b.time AND e.day = b.session_date_kst
             AND e.venue = b.venue
         JOIN coverage c ON c.day = e.day AND c.venue = e.venue

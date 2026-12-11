@@ -75,7 +75,7 @@ _SELECT_KR = text(
     "SELECT b.symbol, b.venue, b.session_segment, b.time AS time_utc, b.retrieved_at, b.batch_id, "
     "(CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END IS NULL) AS value_is_null, "
     "r.revised_at "
-    "FROM public.kr_candles_1m AS b "
+    "FROM public.kr_candles_1m_evidence AS b "
     "LEFT JOIN research.kr_auction_minute_revisions AS r ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue) "
     "WHERE b.session_date_kst = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR b.symbol = ANY(CAST(:symbols AS text[]))) "
@@ -91,12 +91,12 @@ _SELECT_FUTURES = text(
 )
 #: hk 8200: every batch id of the date, unfiltered by symbol (the run timeline).
 _SELECT_RUN_IDS_KR = text(
-    "SELECT DISTINCT batch_id FROM public.kr_candles_1m "
+    "SELECT DISTINCT batch_id FROM public.kr_candles_1m_evidence "
     "WHERE session_date_kst = :session_date "
     "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
 )
 _SELECT_RUN_IDS_US = text(
-    "SELECT DISTINCT batch_id FROM public.us_candles_1m "
+    "SELECT DISTINCT batch_id FROM public.us_candles_1m_evidence "
     "WHERE session_date = :session_date "
     "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
 )
@@ -112,14 +112,14 @@ _RUN_IDS = {
 }
 _SELECT_US_EDGE = text(
     "SELECT symbol, source, exchange AS venue, session_segment, time AS time_utc "
-    "FROM public.us_candles_1m "
+    "FROM public.us_candles_1m_evidence "
     "WHERE session_date = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[])))"
 )
 _SELECT_US = text(
     "SELECT symbol, exchange AS venue, session_segment, time AS time_utc, retrieved_at, batch_id, "
     "(value IS NULL) AS value_is_null "
-    "FROM public.us_candles_1m "
+    "FROM public.us_candles_1m_evidence "
     "WHERE session_date = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[]))) "
     "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"

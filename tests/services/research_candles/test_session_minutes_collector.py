@@ -677,8 +677,10 @@ async def test_sql_writer_targets_only_the_public_table(
     (statement,) = session.statements
     assert f"INSERT INTO {table}" in statement
     partition = "venue" if market == "kr" else "exchange"
-    assert f"ON CONFLICT (time, symbol, {partition}) DO NOTHING" in statement
-    assert "UPDATE" not in statement.upper()
+    assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in statement
+    assert "receipt_ohlcv = jsonb_build_array(" in statement
+    assert "batch_id IS NULL" in statement
+    assert "EXCLUDED.batch_id NOT ILIKE" in statement
     assert session.commits == 1
 
 
@@ -861,7 +863,7 @@ async def test_auction_replay_preserves_first_receipt_and_revision() -> None:
             sql = str(statement)
             key = (params["time_utc"], params["symbol"], params["venue"])
             if "INSERT INTO public.kr_candles_1m" in sql:
-                assert "ON CONFLICT (time, symbol, venue) DO NOTHING" in sql
+                assert "ON CONFLICT (time, symbol, venue) DO UPDATE SET" in sql
                 created = key not in self.originals
                 self.originals.setdefault(key, params)
                 return SimpleNamespace(rowcount=int(created))
