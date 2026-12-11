@@ -19,7 +19,11 @@ from app.services.candidate_scoring.ranking import (
     rank_candidates,
 )
 from app.services.candidate_scoring.runs import build_payload
-from app.services.invest_sector_strength import _settled_through, sector_strength_at
+from app.services.invest_sector_strength import (
+    _settled_through,
+    clear_sector_strength_cache,
+    sector_strength_at,
+)
 from app.services.market_events.session_calendar import trading_sessions_in_range
 
 KST = ZoneInfo("Asia/Seoul")
@@ -440,7 +444,7 @@ class _Rows:
         self.rows = rows
 
     def mappings(self):
-        return SimpleNamespace(all=lambda: self.rows)
+        return SimpleNamespace(all=lambda: self.rows, one=lambda: self.rows[0])
 
 
 class _Scalar:
@@ -481,8 +485,20 @@ class FakeDb:
         return _RaisingNested(self.error) if self.error else _Nested()
 
     async def execute(self, statement, params=None):
+        if "sector_fingerprint" in str(statement):
+            # The reuse probe (hk 8687) is not one of the queued reads.
+            return _Rows(
+                [{"max_ingested": None, "revision_id": 1, "mapping": "fixture"}]
+            )
         self.calls.append((str(statement), params))
         return self.results.pop(0)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_sector_strength_cache():
+    clear_sector_strength_cache()
+    yield
+    clear_sector_strength_cache()
 
 
 @pytest.mark.asyncio

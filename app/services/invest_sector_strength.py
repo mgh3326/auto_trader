@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -54,7 +55,6 @@ _MARKET_SQL: dict[str, str] = {
             LIMIT 300
         ) AS b ON s.id IS NOT NULL
         WHERE u.is_active IS TRUE
-        ORDER BY s.source_key, u.symbol, b.session_date DESC
     """,
     "us": """
         SELECT u.symbol, COALESCE(NULLIF(u.name_en, ''), u.name_kr, u.symbol) AS symbol_name,
@@ -79,9 +79,11 @@ _MARKET_SQL: dict[str, str] = {
             ) AS b
         ) AS b ON s.id IS NOT NULL
         WHERE u.is_active IS TRUE AND u.is_common_stock IS TRUE
-        ORDER BY s.source_key, u.symbol, b.session_date DESC
     """,
 }
+# The rows are deliberately left unordered: sorting ~700k rows spilled to disk,
+# and nothing downstream depends on row order (members are keyed by symbol,
+# bars by session date, and every ranking carries its own tie-breaks).
 
 
 @dataclass(slots=True)
@@ -500,6 +502,100 @@ def _settled_through(market: str, known_at: datetime) -> date | None:
     return None
 
 
+# --- live reuse --------------------------------------------------------------
+#
+# The change follower asks for the same market every few minutes while nothing
+# underneath has changed. ``sector_strength_at`` therefore keeps the last
+# snapshot per market and returns it when a cheap probe proves the inputs are
+# the same. The probe is bounded: it never reads the 300-bar window itself.
+#
+# What the probe can and cannot see (no index on ``ingested_at`` exists):
+#   * newly stored or rewritten bars of the last ``_FINGERPRINT_LOOKBACK_DAYS``
+#     days, through ``max(ingested_at)`` over the ``time`` index range;
+#   * any rewrite of an older bar that went through the repository, through the
+#     highest id of the append-only revision table;
+#   * a changed active-universe or sector mapping.
+# A write that bypasses the repository and touches only an older bar is not
+# visible, so an entry also expires after ``_REUSE_MAX_AGE_SECONDS`` and is tied
+# to ``settled_through`` (it cannot outlive a session in any case).
+_FINGERPRINT_LOOKBACK_DAYS = 30
+_REUSE_MAX_AGE_SECONDS = 3600.0
+
+_FINGERPRINT_SQL: dict[str, str] = {
+    "kr": """
+        /* sector_fingerprint */
+        SELECT
+          (SELECT max(c.ingested_at) FROM public.kr_candles_1d AS c
+            WHERE c.venue = 'KRX' AND c.time >= :recent_from
+              AND c.ingested_at < :known_at
+              AND (c.time AT TIME ZONE 'Asia/Seoul')::date <= :settled_through
+          ) AS max_ingested,
+          (SELECT max(r.id) FROM public.kr_candles_1d_revisions AS r) AS revision_id,
+          (SELECT md5(string_agg(
+                    u.symbol || ':' || coalesce(s.source_key, ''), ',' ORDER BY u.symbol))
+             FROM public.kr_symbol_universe AS u
+             LEFT JOIN public.symbol_sectors AS s
+               ON s.id = u.sector_id AND s.market = 'kr'
+            WHERE u.is_active IS TRUE
+          ) AS mapping
+    """,
+    "us": """
+        /* sector_fingerprint */
+        SELECT
+          (SELECT max(c.ingested_at) FROM public.us_candles_1d AS c
+            WHERE c.time >= :recent_from
+              AND c.ingested_at < :known_at
+              AND (c.time AT TIME ZONE 'UTC')::date <= :settled_through
+          ) AS max_ingested,
+          (SELECT max(r.id) FROM public.us_candles_1d_revisions AS r) AS revision_id,
+          (SELECT md5(string_agg(
+                    u.symbol || ':' || u.exchange || ':' || coalesce(s.source_key, ''),
+                    ',' ORDER BY u.symbol, u.exchange))
+             FROM public.us_symbol_universe AS u
+             LEFT JOIN public.symbol_sectors AS s
+               ON s.id = u.sector_id AND s.market = 'us'
+            WHERE u.is_active IS TRUE AND u.is_common_stock IS TRUE
+          ) AS mapping
+    """,
+}
+
+
+@dataclass(frozen=True)
+class _CacheEntry:
+    settled_through: date
+    fingerprint: tuple[Any, Any, Any]
+    known_at: datetime
+    stored_at: float
+    snapshot: SectorStrengthSnapshot
+
+
+_CACHE: dict[str, _CacheEntry] = {}
+
+
+def clear_sector_strength_cache() -> None:
+    _CACHE.clear()
+
+
+async def _fingerprint(
+    db: AsyncSession, market: str, known_at: datetime, settled_through: date
+) -> tuple[Any, Any, Any]:
+    recent_from = datetime.combine(
+        settled_through - timedelta(days=_FINGERPRINT_LOOKBACK_DAYS),
+        datetime.min.time(),
+        tzinfo=UTC,
+    )
+    result = await db.execute(
+        text(_FINGERPRINT_SQL[market]),
+        {
+            "known_at": known_at,
+            "settled_through": settled_through,
+            "recent_from": recent_from,
+        },
+    )
+    row = result.mappings().one()
+    return (row["max_ingested"], row["revision_id"], row["mapping"])
+
+
 async def sector_strength_at(
     db: AsyncSession, market: str, *, known_at: datetime
 ) -> SectorStrengthSnapshot:
@@ -510,6 +606,11 @@ async def sector_strength_at(
     settled-through session day, so a bar stored after the cutoff, or one whose
     session had not settled, never reaches the adjusted-price window or its
     LIMIT. The Python pass below repeats the per-bar check.
+
+    Live calls reuse the previous snapshot while the settled session, the
+    stored bars and the sector mapping are unchanged (see the probe above). A
+    cutoff older than the cached one is a replay and is always computed from
+    the bars; it neither reads nor replaces the live entry.
     """
     if market not in _MARKET_SQL:
         raise ValueError(f"unsupported sector strength market: {market}")
@@ -520,6 +621,29 @@ async def sector_strength_at(
         return SectorStrengthSnapshot(
             market, "no_data", "session_calendar_unavailable", None, None, {}, None
         )
+    entry = _CACHE.get(market)
+    if entry is not None and known_at < entry.known_at:
+        return await _compute(db, market, known_at, settled_through)
+    # The probe runs before the bars are read, so a bar stored in between only
+    # makes the next probe differ (a spare recompute), never a stale reuse.
+    fingerprint = await _fingerprint(db, market, known_at, settled_through)
+    if (
+        entry is not None
+        and entry.settled_through == settled_through
+        and entry.fingerprint == fingerprint
+        and time.monotonic() - entry.stored_at < _REUSE_MAX_AGE_SECONDS
+    ):
+        return entry.snapshot
+    snapshot = await _compute(db, market, known_at, settled_through)
+    _CACHE[market] = _CacheEntry(
+        settled_through, fingerprint, known_at, time.monotonic(), snapshot
+    )
+    return snapshot
+
+
+async def _compute(
+    db: AsyncSession, market: str, known_at: datetime, settled_through: date
+) -> SectorStrengthSnapshot:
     sql = _MARKET_SQL[market].replace(
         _KNOWN_FILTER,
         "AND c.ingested_at < :known_at "
