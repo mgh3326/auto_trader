@@ -4,7 +4,7 @@
 from alembic import op
 
 revision = "20261211_hk8731_benchmarks"
-down_revision = "20261211_hk8738_daily_indicators"
+down_revision = "20261211_hk8739_ind_numeric"
 branch_labels = None
 depends_on = None
 
