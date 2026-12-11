@@ -4,8 +4,8 @@
 Dry-run is the default and never opens a database session. ``--commit`` inserts
 new rows only; existing (symbol, session_date) rows are never overwritten.
 After a successful commit the stored KRX daily bars of that session are
-reconciled to the official rows (hk 8568); a failure there exits 1 and a rerun
-retries it.
+reconciled to the official rows (hk 8568) before refreshing sector strength.
+A reconciliation or refresh failure exits 1 and can be retried.
 Exit codes: 0 ok, 1 fetch/parse failure, 2 missing or rejected auth key,
 3 service not approved, 4 not published yet (HTTP 200 with an empty OutBlock_1;
 nothing is written and it is never read as zero trades).
@@ -22,6 +22,7 @@ import os
 from datetime import date
 from typing import Any
 
+from app.services.invest_sector_strength import refresh_sector_strength_daily
 from app.services.krx_official_daily.client import KrxOpenApiClient
 from app.services.krx_official_daily.collector import MARKETS, collect_official_daily
 
@@ -108,6 +109,8 @@ async def run(args: argparse.Namespace) -> int:
                     result["candle_reconcile"] = await _reconcile_daily_candles(
                         session, args.date
                     )
+            if result["status"] == "ok":
+                await refresh_sector_strength_daily("kr")
         else:
             result = await collect_official_daily(
                 session_date=args.date, markets=args.markets, client=client
