@@ -1,8 +1,6 @@
 """Add immutable public benchmark captures (hk 8731)."""
 
 # expand-contract: contract-step 8731
-from sqlalchemy import text
-
 from alembic import op
 
 revision = "20261211_hk8731_benchmarks"
@@ -100,8 +98,10 @@ def upgrade() -> None:
     op.execute("""
         CREATE FUNCTION public.benchmark_check_row_count() RETURNS trigger
         LANGUAGE plpgsql AS $$
+        DECLARE expected_count integer;
         BEGIN
-            IF NEW.observed <> (SELECT count(*) FROM public.benchmark_rows WHERE run_id = NEW.run_id) THEN
+            SELECT observed INTO expected_count FROM public.benchmark_runs WHERE run_id = NEW.run_id;
+            IF expected_count <> (SELECT count(*) FROM public.benchmark_rows WHERE run_id = NEW.run_id) THEN
                 RAISE EXCEPTION 'benchmark row count does not match the published run'
                     USING ERRCODE = 'check_violation';
             END IF;
@@ -109,11 +109,13 @@ def upgrade() -> None:
         END;
         $$
     """)
-    op.execute("""
-        CREATE CONSTRAINT TRIGGER trg_benchmark_runs_row_count
-        AFTER INSERT ON public.benchmark_runs DEFERRABLE INITIALLY DEFERRED
-        FOR EACH ROW EXECUTE FUNCTION public.benchmark_check_row_count()
-    """)
+    for table in _TABLES:
+        name = table.split(".")[1]
+        op.execute(
+            f"CREATE CONSTRAINT TRIGGER trg_{name}_row_count "
+            f"AFTER INSERT ON {table} DEFERRABLE INITIALLY DEFERRED "
+            "FOR EACH ROW EXECUTE FUNCTION public.benchmark_check_row_count()"
+        )
     op.execute("""
         DO $$
         BEGIN
@@ -132,11 +134,15 @@ def downgrade() -> None:
     op.execute(
         "LOCK TABLE public.benchmark_runs, public.benchmark_rows IN ACCESS EXCLUSIVE MODE"
     )
-    connection = op.get_bind()
-    if connection.execute(
-        text("SELECT EXISTS (SELECT FROM public.benchmark_runs)")
-    ).scalar_one():
-        raise RuntimeError("public.benchmark_runs contains records")
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM public.benchmark_runs) THEN
+                RAISE EXCEPTION 'public.benchmark_runs contains records';
+            END IF;
+        END;
+        $$
+    """)
     for table in reversed(_TABLES):
         op.execute(f"DROP TABLE {table}")
     op.execute("DROP FUNCTION public.benchmark_check_row_count()")

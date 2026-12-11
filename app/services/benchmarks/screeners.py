@@ -13,6 +13,7 @@ from uuid import uuid4
 import httpx
 import pandas as pd
 from tvscreener import Market, StockField
+from tvscreener.filter import ConditionGroup
 
 from app.core.symbol import KR_SHORT_CODE, to_db_symbol
 from app.core.timezone import KST
@@ -220,7 +221,7 @@ async def fetch_tradingview(preset: Preset, day: date) -> BenchmarkRun:
     try:
         frame = await TvScreenerService(max_retries=1, timeout=35).query_stock_screener(
             fields,
-            where_clause=[venue_filter, stock_filter, *rules],
+            where_clause=ConditionGroup("and", [venue_filter, stock_filter, *rules]),
             sort_by=_TV_FIELDS[preset.sort_metric][0],
             ascending=not preset.descending,
             limit=_PAGE_SIZE,

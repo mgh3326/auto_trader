@@ -93,7 +93,7 @@ async def test_tradingview_uses_adapter_and_regular_close(
     assert run.evidence["session_basis"] == "fetched_after_close"
     assert run.status == status
     assert query.await_args.kwargs["limit"] == 50
-    assert len(query.await_args.kwargs["where_clause"]) == 5
+    assert len(query.await_args.kwargs["where_clause"].operands) == 5
     if valid_schema:
         (row,) = run.rows
         assert row.symbol == "005930"
@@ -117,3 +117,26 @@ async def test_tradingview_429_is_failed_without_retry(monkeypatch):
     monkeypatch.setattr(screeners, "TvScreenerService", Adapter)
     run = await screeners.fetch_tradingview(PRESET, DAY)
     assert (run.status, run.failure_reason, run.rows) == ("failed", "rate_limited", ())
+
+
+@pytest.mark.asyncio
+async def test_tradingview_serializes_strict_per_bounds(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from tvscreener.core import base
+
+    captured = {}
+
+    def post(url, *, data, **kwargs):
+        captured.update(json.loads(data))
+        return SimpleNamespace(ok=True, json=lambda: {"data": []})
+
+    monkeypatch.setattr(base.requests, "post", post)
+    await screeners.fetch_tradingview(PRESET, DAY)
+    assert {"left": "price_earnings_ttm", "operation": "greater", "right": 0} in [
+        operand["expression"] for operand in captured["filter2"]["operands"]
+    ]
+    assert {"left": "price_earnings_ttm", "operation": "less", "right": 10} in [
+        operand["expression"] for operand in captured["filter2"]["operands"]
+    ]

@@ -30,3 +30,34 @@ def test_benchmark_migration_publishes_immutable_runs_and_rows():
         "GRANT SELECT ON public.benchmark_runs, public.benchmark_rows TO at_factortrail_reader"
         in ddl
     )
+
+
+def test_publication_rechecks_the_count_after_child_inserts():
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    migration = scripts.get_revision("20261211_hk8731_benchmarks")
+    assert migration is not None
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output}
+    )
+    with Operations.context(context):
+        migration.module.upgrade()
+    assert (
+        "AFTER INSERT ON public.benchmark_rows DEFERRABLE INITIALLY DEFERRED"
+        in output.getvalue()
+    )
+
+
+def test_benchmark_downgrade_emits_empty_table_guard_offline():
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    migration = scripts.get_revision("20261211_hk8731_benchmarks")
+    assert migration is not None
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output}
+    )
+    with Operations.context(context):
+        migration.module.downgrade()
+    assert output.getvalue().index(
+        "IF EXISTS (SELECT FROM public.benchmark_runs)"
+    ) < output.getvalue().index("DROP TABLE public.benchmark_runs")

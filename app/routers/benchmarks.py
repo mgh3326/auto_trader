@@ -1,6 +1,7 @@
 """On-demand benchmark captures and same-session comparisons."""
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -14,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.services.benchmarks.capture import capture
+from app.services.benchmarks.capture import CaptureBusy, capture
 from app.services.benchmarks.comparison import compare_membership
 from app.services.benchmarks.quantus import fetch_signals
 from app.services.benchmarks.screeners import (
@@ -67,8 +68,23 @@ async def run_quantus_signals(body: CaptureRequest, db: Database) -> dict:
         ) as client:
             return await fetch_signals(client, body.preset, body.date)
 
-    run = await capture(db, "quantus_signals", body.preset, body.date, fetch)
+    run = await _capture_or_conflict(
+        db, "quantus_signals", body.preset, body.date, fetch
+    )
     return _run_response(run)
+
+
+async def _capture_or_conflict(
+    db: AsyncSession,
+    provider: Provider,
+    preset: str,
+    day: date,
+    fetch: Callable[[], Awaitable[BenchmarkRun]],
+) -> BenchmarkRun:
+    try:
+        return await capture(db, provider, preset, day, fetch)
+    except CaptureBusy as exc:
+        raise HTTPException(409, "benchmark_provider_busy") from exc
 
 
 def _run_response(run: BenchmarkRun) -> dict:
@@ -134,7 +150,7 @@ async def run_quantus_screener(body: QuantusScreenerRequest, db: Database) -> di
         ) as client:
             return await fetch_quantus_screener(client, preset, body.date, parameters)
 
-    run = await capture(db, "quantus_screener", preset, body.date, fetch)
+    run = await _capture_or_conflict(db, "quantus_screener", preset, body.date, fetch)
     return {**_run_response(run), "preset": preset}
 
 
@@ -147,7 +163,9 @@ async def run_tradingview_screener(body: TradingViewRequest, db: Database) -> di
     async def fetch():
         return await fetch_tradingview(preset, body.date)
 
-    run = await capture(db, "tradingview_screener", preset.id, body.date, fetch)
+    run = await _capture_or_conflict(
+        db, "tradingview_screener", preset.id, body.date, fetch
+    )
     return _run_response(run)
 
 
@@ -207,6 +225,11 @@ async def compare(
         miss_reasons = {
             symbol: reason for reason, symbols in reasons.items() for symbol in symbols
         }
+    determinate = {
+        row.symbol
+        for row in benchmark.rows
+        if preset != "rs" or row.values["rs"]["value"] is not None
+    }
     observed = replace(
         benchmark,
         rows=tuple(row for row in benchmark.rows if _is_signal_member(preset, row)),
@@ -214,7 +237,7 @@ async def compare(
     active = {
         row["symbol"]: None
         for row in ours["signals"]
-        if row["exchange"] in ("KOSPI", "KOSDAQ")
+        if row["exchange"] in ("KOSPI", "KOSDAQ") and row["symbol"] in determinate
     }
     return {
         **response,

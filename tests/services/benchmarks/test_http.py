@@ -173,3 +173,47 @@ def test_compare_rejects_mismatched_and_unassigned_sessions(monkeypatch):
             assert response.status_code == 409
             assert response.json() == {"detail": expected}
     read_runs.assert_not_awaited()
+
+
+def test_signal_compare_only_subtracts_determinate_board_observations(monkeypatch):
+    from app.services.benchmarks.store import BenchmarkRow
+
+    app = FastAPI()
+    app.include_router(benchmarks.router)
+    db = AsyncMock()
+    db.execute.return_value.scalar_one = lambda: {}
+    app.dependency_overrides[get_db] = lambda: db
+    day = date(2026, 12, 11)
+    result = BenchmarkRun(
+        uuid4(),
+        "quantus_signals",
+        "rs",
+        day,
+        datetime.now(UTC),
+        {},
+        {},
+        "partial",
+        rows=tuple(
+            BenchmarkRow("KOSPI", symbol, "A" + symbol, None, {"rs": {"value": value}})
+            for symbol, value in [("000001", "89"), ("000002", None), ("000004", "90")]
+        ),
+        session=day,
+    )
+    monkeypatch.setattr(benchmarks, "latest", AsyncMock(return_value=result))
+    monkeypatch.setattr(
+        benchmarks,
+        "read_signals",
+        AsyncMock(
+            return_value={
+                "run": {"run_id": 1},
+                "signals": [
+                    {"symbol": f"{i:06}", "exchange": "KOSPI"} for i in range(1, 5)
+                ],
+            }
+        ),
+    )
+    with TestClient(app) as client:
+        response = client.get(_COMPARE)
+    assert response.status_code == 200
+    assert response.json()["ours_only"] == ["000001"]
+    assert response.json()["overlap_all"] == 1
