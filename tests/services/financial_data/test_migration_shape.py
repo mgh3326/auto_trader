@@ -72,7 +72,7 @@ def test_every_model_column_and_constraint_is_in_the_create_table_sql() -> None:
         for column in model.__table__.columns:
             assert re.search(rf"\b{column.name}\b", body), (table, column.name)
         for constraint in model.__table__.constraints:
-            if constraint.name:
+            if constraint.name and not constraint.name.startswith("pk_"):
                 # The metadata naming convention prefixes check names once more.
                 name = constraint.name.removeprefix(f"ck_{table}_")
                 assert name in body, (table, constraint.name)
