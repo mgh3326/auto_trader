@@ -128,9 +128,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("LOCK TABLE public.benchmark_runs, public.benchmark_rows IN ACCESS EXCLUSIVE MODE")
+    op.execute(
+        "LOCK TABLE public.benchmark_runs, public.benchmark_rows IN ACCESS EXCLUSIVE MODE"
+    )
     connection = op.get_bind()
-    if connection.execute(text("SELECT EXISTS (SELECT FROM public.benchmark_runs)")).scalar_one():
+    if connection.execute(
+        text("SELECT EXISTS (SELECT FROM public.benchmark_runs)")
+    ).scalar_one():
         raise RuntimeError("public.benchmark_runs contains records")
     for table in reversed(_TABLES):
         op.execute(f"DROP TABLE {table}")
