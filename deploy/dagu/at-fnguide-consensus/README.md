@@ -8,5 +8,5 @@ session registers it after the PR merges and the migration
   (operator decision `decision/2026-11-25/at-public-scraping-fnguide`).
 - Universe: active KOSPI/KOSDAQ stocks with `security_type='STOCK'`.
 - Pacing: 2 concurrent requests, about 1 request per second overall.
-- Writes: insert-only, per (symbol, page, observed_date); a same-day rerun writes 0 rows.
+- Writes (hk 8730): every item the page gives, as item × period values in `financial_statement_values` / `consensus_estimates`, with a per-page `collection_observations` row and `analyst_reports`; insert-only and revisioned; a same-day rerun writes 0 rows. The old `fnguide_*` tables are no longer written; `scripts.backfill_financial_data` copies their history (dry run by default).
 - Manual smoke: `uv run python -m scripts.collect_fnguide_consensus --symbols 005930,000660,028300 --dry-run`.

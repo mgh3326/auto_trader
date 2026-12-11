@@ -1,0 +1,126 @@
+"""hk 8730: the writer's decisions, against a fake session (no database)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from app.services.financial_data.writer import FinancialDataWriter, dataset_of
+from tests.services.financial_data import _pages as pages
+
+pytestmark = pytest.mark.unit
+
+
+class _Result:
+    def __init__(self, rows=None, scalar=None):
+        self._rows = rows or []
+        self._scalar = scalar
+
+    def all(self):
+        return self._rows
+
+    def scalar_one_or_none(self):
+        return self._scalar
+
+
+class FakeSession:
+    """Answers the observation insert and the latest-revision select; records inserts."""
+
+    def __init__(self, *, observation_exists=False, latest=None):
+        self.observation_exists = observation_exists
+        self.latest = latest or []
+        self.inserts: list[tuple[str, list[dict]]] = []
+
+    async def execute(self, statement):
+        text = str(statement.compile(dialect=postgresql.dialect()))
+        if text.startswith("INSERT INTO collection_observations"):
+            self.inserts.append(("observation", [dict(statement.compile().params)]))
+            return _Result(scalar=None if self.observation_exists else 1)
+        if text.startswith("INSERT INTO"):
+            table = text.split()[2]
+            rows = statement._multi_values[0] if statement._multi_values else ()
+            self.inserts.append((table, [_plain(r) for r in rows]))
+            return _Result()
+        return _Result(rows=self.latest)
+
+
+def _plain(row):
+    return {getattr(k, "key", k): v for k, v in row.items()}
+
+
+def _rows(session, table):
+    return [r for name, rows in session.inserts if name == table for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_same_day_rerun_writes_nothing_beyond_the_observation_probe():
+    session = FakeSession(observation_exists=True)
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    outcome = await FinancialDataWriter(session).write_page(parsed)
+    assert outcome.inserted is False
+    assert (outcome.statement_rows, outcome.estimate_rows, outcome.report_rows) == (
+        0,
+        0,
+        0,
+    )
+    assert [name for name, _ in session.inserts] == ["observation"]
+
+
+@pytest.mark.asyncio
+async def test_first_write_stores_every_fact_at_revision_one():
+    session = FakeSession()
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    outcome = await FinancialDataWriter(session).write_page(parsed)
+    rows = _rows(session, "financial_statement_values")
+    assert outcome.inserted and outcome.statement_rows == len(parsed.statements) > 0
+    assert len(rows) == len(parsed.statements)
+    assert {r["revision_seq"] for r in rows} == {1}
+    assert {r["source"] for r in rows} == {"fnguide"}
+    assert not _rows(session, "consensus_estimates")
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_fact_is_not_rewritten_and_a_changed_one_gets_a_new_revision():
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    fact = next(f for f in parsed.statements if f.value is not None)
+    latest = [
+        (*fact.key, 3, fact.value, fact.value_reason),
+    ]
+    session = FakeSession(latest=latest)
+    outcome = await FinancialDataWriter(session).write_page(parsed)
+    assert outcome.statements_unchanged == 1
+    assert outcome.statement_rows == len(parsed.statements) - 1
+
+    changed = FakeSession(latest=[(*fact.key, 3, fact.value + Decimal(1), None)])
+    await FinancialDataWriter(changed).write_page(parsed)
+    revised = [
+        r
+        for r in _rows(changed, "financial_statement_values")
+        if r["account_name"] == fact.account_name
+        and r["period_end"] == fact.period_end
+        and r["category"] == fact.category
+    ]
+    assert [r["revision_seq"] for r in revised] == [4]
+
+
+@pytest.mark.asyncio
+async def test_backfilled_rows_keep_the_original_times():
+    session = FakeSession()
+    parsed = pages.parse(pages.consensus_page(), "724900", "Consensus")
+    created = datetime(2026, 11, 26, 1, 0, tzinfo=UTC)
+    await FinancialDataWriter(session).write_page(
+        parsed, backfilled=True, created_at=created
+    )
+    estimates = _rows(session, "consensus_estimates")
+    assert estimates
+    assert {r["backfilled"] for r in estimates} == {True}
+    assert {r["created_at"] for r in estimates} == {created}
+    assert {r["first_received_at"] for r in estimates} == {parsed.fetched_at}
+
+
+def test_dataset_follows_the_data_type_not_the_provider():
+    assert dataset_of("Consensus") == "consensus_estimates"
+    assert dataset_of("Finance") == dataset_of("Invest") == "financial_statements"
