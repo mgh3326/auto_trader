@@ -412,6 +412,20 @@ class AuthMiddleware:
             f"{scoring_runs}/"
         )
         # KR swing (hk 8231) and KR screener (hk 8614) share this read gate.
+        benchmark_routes = "/trading/api/benchmarks"
+        if scoring_path == f"{benchmark_routes}/quantus_signals/runs":
+            if not settings.benchmark_capture_enabled or request.method != "POST":
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected = settings.benchmark_capture_token
+            supplied = request.headers.get("X-Benchmark-Capture-Token", "")
+            if not expected or not supplied:
+                return JSONResponse(status_code=403, content={"detail": "Scope denied"})
+            if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                return JSONResponse(
+                    status_code=401, content={"detail": "Authentication required"}
+                )
+            return None
+
         is_scoring_detail = is_scoring_run or scoring_path in (
             f"{scoring_base}/plan-outcomes",
             "/trading/api/kr-market-temperature",
@@ -422,6 +436,7 @@ class AuthMiddleware:
             "/trading/api/kr-screener/grades",
             # hk 8600: the KR confirmed-signal read shares the same gate.
             "/trading/api/kr-signals",
+            f"{benchmark_routes}/compare",
         )
         if scoring_path == scoring_base or is_scoring_detail:
             if not settings.candidate_scoring_enabled or request.method != "GET":

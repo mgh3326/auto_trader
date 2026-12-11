@@ -34,6 +34,7 @@ from app.monitoring.trade_notifier.runtime import (
 from app.routers import (
     agent_callback,
     alpaca_paper_ledger,
+    benchmarks,
     benzinga_pro_ingest,
     candidate_discovery,
     candidate_scoring,
@@ -293,6 +294,7 @@ def create_app() -> FastAPI:
     app.include_router(kr_screener.router)
     app.include_router(technical_rating.router)
     app.include_router(kr_signals.router)
+    app.include_router(benchmarks.router)
     app.include_router(kr_swing.router)
     app.include_router(research_minutes_ingest.router)
     app.include_router(research_minutes_latest.router)

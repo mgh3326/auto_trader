@@ -110,6 +110,7 @@ async def fetch_signals(
         if close_date != day:
             failure = "session_mismatch"
         else:
+            client.cookies.clear()
             board_response = await client.get(
                 f"{_DATA}/board_hot.json", params={"v": version}
             )
@@ -124,7 +125,7 @@ async def fetch_signals(
                 meta_last_modified=meta_modified.isoformat(),
                 board_last_modified=board_modified.isoformat(),
             )
-            # This static publication writes meta and hot board in adjacent seconds.
+            # The observed versioned publication timestamps were adjacent.
             if (
                 meta_modified.tzinfo is None
                 or board_modified.tzinfo is None
