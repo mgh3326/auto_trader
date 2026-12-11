@@ -147,17 +147,24 @@ _ACCOUNT_VALUES = text("""
 _BOOK_MAX_AGE = timedelta(seconds=30)
 
 _UPBIT_BOOKS = text("""
-    SELECT DISTINCT ON (r.market) r.market AS symbol, r.executable, r.reasons,
-           r.best_bid, r.book_received_at
-    FROM public.upbit_exec_candidate_rows r
-    JOIN public.upbit_exec_candidate_snapshots s ON s.id = r.snapshot_id
-    WHERE r.market IN :symbols
-      AND r.book_received_at >= :floor AND r.book_received_at < :cutoff
-      AND s.observed_at < :cutoff AND s.created_at < :cutoff
-      AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
-               THEN pg_xact_commit_timestamp(r.xmin) < :cutoff ELSE false END
-    ORDER BY r.market, r.book_received_at DESC, r.snapshot_id DESC
-""").bindparams(bindparam("symbols", expanding=True))
+    SELECT requested.symbol, book.executable, book.reasons,
+           book.best_bid, book.book_received_at
+    FROM unnest(CAST(:symbols AS text[])) AS requested(symbol)
+    CROSS JOIN LATERAL (
+        SELECT r.executable, r.reasons, r.best_bid, r.book_received_at
+        FROM public.upbit_exec_candidate_rows r
+        JOIN public.upbit_exec_candidate_snapshots s ON s.id = r.snapshot_id
+        WHERE r.market = requested.symbol
+          AND r.book_received_at >= :floor AND r.book_received_at < :cutoff
+          AND s.observed_at < :cutoff AND s.created_at < :cutoff
+          AND CASE WHEN current_setting('track_commit_timestamp') = 'on'
+                   THEN pg_xact_commit_timestamp(r.xmin) < :cutoff ELSE false END
+        ORDER BY r.book_received_at DESC, r.snapshot_id DESC
+        LIMIT 1
+    ) AS book
+    WHERE current_setting('track_commit_timestamp') = 'on'
+    ORDER BY requested.symbol
+""")
 
 _UPBIT_LOSS_CUTS = text("""
     SELECT DISTINCT ON (symbol) symbol, mode, session, stop_price, evaluated_at

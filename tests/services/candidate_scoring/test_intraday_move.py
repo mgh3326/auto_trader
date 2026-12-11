@@ -153,7 +153,14 @@ class FakeDb:
             return _Rows(self.listing)
         if "DISTINCT" in sql:
             return _Rows(self.trade)
-        if "min(" in sql:
+        if any(
+            statement is first_query
+            for first_query in (
+                provisional._FIRST_KR_MINUTE,
+                provisional._FIRST_US_MINUTE,
+                provisional._FIRST_UPBIT_MINUTE,
+            )
+        ):
             return _Scalar(self.first)
         return _Rows(self.minutes)
 
