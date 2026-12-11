@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from app.jobs.daily_candles import run_daily_candles_sync
+from app.services.invest_sector_strength import refresh_sector_strength_daily
 
 EXIT_OK = 0
 EXIT_JOB_FAILED = 1
@@ -41,7 +42,18 @@ async def _run(market: str) -> tuple[dict[str, Any], int]:
     except Exception:
         print("daily candle sync raised an exception", file=sys.stderr)
         return {}, EXIT_JOB_FAILED
-    return result, _exit_code(result)
+    exit_code = _exit_code(result)
+    if market in {"kr", "us"} and exit_code in {EXIT_OK, EXIT_ATTENTION}:
+        try:
+            await refresh_sector_strength_daily(market)
+        except Exception as exc:
+            print(
+                f"sector strength daily build failed after {market} candle sync: "
+                f"{type(exc).__name__}",
+                file=sys.stderr,
+            )
+            return result, EXIT_JOB_FAILED
+    return result, exit_code
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -81,3 +81,36 @@ def test_dag_copy_contract(name: str, expected: tuple[object, str]) -> None:
             "command": (f'logger -t at-dagu-batch "dag={name} status=failure"')
         },
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("market", "status", "exit_code", "build"),
+    [
+        ("kr", "ok", 0, True),
+        ("us", "partial", 3, True),
+        ("us", "failed", 1, False),
+        ("crypto", "ok", 0, False),
+    ],
+)
+async def test_sector_strength_build_follows_committed_daily_sync(
+    monkeypatch, market, status, exit_code, build
+):
+    from scripts import sync_daily_candles
+
+    events = []
+
+    async def sync(*, market):
+        events.append(("sync", market))
+        return {"status": status, "failed_count": int(status != "ok")}
+
+    async def refresh(market):
+        events.append(("refresh", market))
+
+    monkeypatch.setattr(sync_daily_candles, "run_daily_candles_sync", sync)
+    monkeypatch.setattr(sync_daily_candles, "refresh_sector_strength_daily", refresh)
+    result, code = await sync_daily_candles._run(market)
+
+    assert result["status"] == status
+    assert code == exit_code
+    assert events == [("sync", market)] + ([("refresh", market)] if build else [])
