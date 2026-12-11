@@ -117,13 +117,17 @@ later, the fence copies the proven prices into the chart base to repair any
 legacy forming bar. Earlier chart values remain intact.
 
 For application rollback, stop both app images and the minute writers.
-Run `scripts/sql/hk8715_rollback_minutes.sql` as the migration owner with
-`psql -v ON_ERROR_STOP=1 -f scripts/sql/hk8715_rollback_minutes.sql`.
+Use the authorized migration connection and assume the effective role
+`at_migration_owner` in the same psql session before running
+`scripts/sql/hk8715_rollback_minutes.sql` with `ON_ERROR_STOP=1`.
 The transaction reconciles first receipts under locks. The earliest genuine
-receipt wins when OHLCV and value agree. Research wins a timestamp tie.
-A public first receipt replaces a synthetic research row regardless of price
-or timestamp. If two genuine receipts disagree on OHLCV or value, the
-transaction aborts before copying. Keep the public-reading image until that
+receipt wins when OHLCV agrees and any two known trade values agree. Research
+wins a timestamp tie. The transaction copies the winning receipt to both
+stores, including its original trade value when unknown. The guard owner can
+reconcile public evidence to a matching research receipt while preserving the
+chart values. A public first receipt replaces a synthetic research row
+regardless of price or timestamp. Distinct OHLCV or conflicting known trade
+values between genuine receipts abort the transaction before copying. Keep the public-reading image until that
 conflict is reconciled. Resume the old image and Fillwire after a successful
 commit. Keep the expanded schema and bridge installed. Schema downgrade refuses once receipt-bearing data exists.
 

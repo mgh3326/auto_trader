@@ -5,7 +5,7 @@
 from alembic import op
 
 revision = "20261211_hk8715_public_minutes"
-down_revision = "20261211_hk8727_kr_on_demand"
+down_revision = "20261211_hk8736_sector_daily"
 branch_labels = None
 depends_on = None
 
@@ -106,12 +106,39 @@ def upgrade() -> None:
                             NEW.low, NEW.close, NEW.volume, NEW.value)
                            IS NOT DISTINCT FROM
                            (OLD.time, OLD.symbol, OLD.{venue}, OLD.open, OLD.high,
-                            OLD.low, OLD.close, OLD.volume, OLD.value)
-                       AND (OLD.batch_id IS NULL OR (
+                            OLD.low, OLD.close, OLD.volume, OLD.value) THEN
+                        -- The rollback owner can synchronize genuine evidence without changing the chart bar.
+                        IF NEW.retrieved_at <= OLD.retrieved_at
+                           AND OLD.batch_id NOT ILIKE '%backfill%'
+                           AND OLD.batch_id NOT ILIKE 'promote-%'
+                           AND NEW.batch_id NOT ILIKE '%backfill%'
+                           AND NEW.batch_id NOT ILIKE 'promote-%'
+                           AND current_user = (
+                               SELECT pg_get_userbyid(proowner)
+                               FROM pg_proc
+                               WHERE oid = 'public.{guard}()'::regprocedure
+                           )
+                           AND EXISTS (
+                               SELECT 1 FROM {research} r
+                               WHERE (r.time_utc, r.symbol, r.venue) = (NEW.time, NEW.symbol, NEW.{venue})
+                                 AND (r.{day}, r.session_segment, r.source, r.retrieved_at, r.batch_id)
+                                     IS NOT DISTINCT FROM
+                                     (NEW.{day}, NEW.session_segment, NEW.source, NEW.retrieved_at, NEW.batch_id)
+                                 AND NEW.receipt_ohlcv = jsonb_build_array(
+                                     r.open, r.high, r.low, r.close, r.volume, r.value
+                                 )
+                           ) THEN
+                            RETURN NEW;
+                        END IF;
+
+                        IF NOT (OLD.batch_id IS NULL OR (
                            (OLD.batch_id ILIKE '%backfill%' OR OLD.batch_id ILIKE 'promote-%')
                            AND NEW.batch_id NOT ILIKE '%backfill%'
                            AND NEW.batch_id NOT ILIKE 'promote-%'
-                       )) THEN
+                        )) THEN
+                            RETURN NULL;
+                        END IF;
+
                         -- Reconcile an unproven recent chart bar when live evidence arrives.
                         -- The pre-cutover historical prefix keeps its original values.
                         IF OLD.time >= TIMESTAMPTZ '2026-11-17 00:00+00'

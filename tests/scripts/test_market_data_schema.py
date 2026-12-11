@@ -296,5 +296,11 @@ def test_rollback_reconciles_both_equity_receipt_views():
         assert f"FROM public.{market}_candles_1m_evidence" in sql
     assert sql.count("ON CONFLICT (time_utc, symbol, venue) DO UPDATE SET") == 2
     assert sql.count("retrieved_at IS NOT NULL") == 4
+    assert (
+        sql.count("p.value IS NOT NULL AND r.value IS NOT NULL AND p.value <> r.value")
+        == 2
+    )
+    assert sql.count("r.retrieved_at <= p.retrieved_at") == 2
+    assert "Application rollback requires the minute guard owner" in sql
     assert "Research and public receipts disagree; application rollback blocked" in sql
     assert sql.endswith("COMMIT;\n")

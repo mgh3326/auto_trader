@@ -89,8 +89,12 @@ async def test_rerun_inserts_zero_and_keeps_first_retrieved_at(
         await session.close()
 
 
+@pytest.mark.parametrize(
+    "unknown_vs_known", [False, True], ids=["matching-values", "unknown-vs-known"]
+)
 async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_legacy(
     conn,  # noqa: F811
+    unknown_vs_known: bool,
 ) -> None:
     from tests.services.retro_v1.test_session_observation_db import (
         _create_table_sql,
@@ -200,7 +204,7 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
         INSERT INTO public.us_candles_1m
             (time, symbol, exchange, open, high, low, close, volume, value,
              session_date, session_segment, source, retrieved_at, batch_id)
-        VALUES (:at, 'ROLLBACK', 'NASD', 7, 7, 7, 7, 1, NULL,
+        VALUES (:at, 'ROLLBACK', 'NASD', 7, 7, 7, 7, 1, 7,
                 CURRENT_DATE, 'US_REGULAR', 'KIS', :receipt, 'public-live')
     """),
         {"at": relayed, "receipt": now},
@@ -224,6 +228,7 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
         for symbol, research_batch, research_price, research_time, public_first in (
             ("DUPLICATE", "fillwire-live", 7, now + timedelta(seconds=1), True),
             ("EARLIER", "fillwire-live", 7, now - timedelta(seconds=1), True),
+            ("TIE", "fillwire-live", 7, now, True),
             ("PROMOTED", "promote-test", 5, now - timedelta(seconds=1), False),
             (
                 "BACKFILL",
@@ -239,7 +244,7 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
                     (time_utc, symbol, venue, open, high, low, close, volume,
                      value, {day}, session_segment, source, retrieved_at, batch_id)
                 VALUES (:at, :symbol, :venue, :price, :price, :price, :price, 1,
-                        NULL, CURRENT_DATE, :segment, 'KIS', :receipt, :research_batch)
+                        :value, CURRENT_DATE, :segment, 'KIS', :receipt, :research_batch)
             """)
             params = {
                 "at": relayed,
@@ -262,14 +267,19 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
                     "low": 7,
                     "close": 7,
                     "volume": 1,
-                    "value": None,
+                    "value": 7 if unknown_vs_known and symbol == "EARLIER" else None,
                     "retrieved_at": now,
                     "batch_id": "public-live",
                 },
             )
             research_write = (
                 research_insert,
-                params | {"receipt": research_time, "price": research_price},
+                params
+                | {
+                    "receipt": research_time,
+                    "price": research_price,
+                    "value": 7 if unknown_vs_known and symbol == "DUPLICATE" else None,
+                },
             )
             writes = (
                 (public_write, research_write)
@@ -282,20 +292,30 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
     await raw.execute(body)
     await raw.execute(body)  # Reconciliation is repeatable.
     for market in ("kr", "us"):
-        receipts = await conn.execute(
+        for table in (
+            f"research.{market}_candles_1m",
+            f"public.{market}_candles_1m_evidence",
+        ):
+            receipts = await conn.execute(
+                text(f"""
+                    SELECT symbol, close, value, retrieved_at, batch_id FROM {table}
+                    WHERE symbol IN ('DUPLICATE', 'EARLIER', 'PROMOTED', 'BACKFILL', 'TIE')
+                    ORDER BY symbol
+                """)
+            )
+            assert receipts.tuples().all() == [
+                ("BACKFILL", 7, None, now, "public-live"),
+                ("DUPLICATE", 7, None, now, "public-live"),
+                ("EARLIER", 7, None, now - timedelta(seconds=1), "fillwire-live"),
+                ("PROMOTED", 7, None, now, "public-live"),
+                ("TIE", 7, None, now, "fillwire-live"),
+            ]
+        # The earlier receipt keeps its unknown value. Chart values are not rewritten.
+        assert await conn.scalar(
             text(f"""
-            SELECT symbol, close, retrieved_at, batch_id
-            FROM research.{market}_candles_1m
-            WHERE symbol IN ('DUPLICATE', 'EARLIER', 'PROMOTED', 'BACKFILL')
-            ORDER BY symbol
+            SELECT value FROM public.{market}_candles_1m WHERE symbol = 'EARLIER'
         """)
-        )
-        assert receipts.tuples().all() == [
-            ("BACKFILL", 7, now, "public-live"),
-            ("DUPLICATE", 7, now, "public-live"),
-            ("EARLIER", 7, now - timedelta(seconds=1), "fillwire-live"),
-            ("PROMOTED", 7, now, "public-live"),
-        ]
+        ) == (7 if unknown_vs_known else None)
     assert tuple((await conn.execute(query)).one()) == (7, now, "public-live")
 
     # The previous image can repair an elapsed minute at a missing key after rollback.
@@ -315,16 +335,23 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
     )
     assert tuple(repaired.one()) == (9, None, None)
 
-    await conn.execute(
-        text("""
-        UPDATE research.us_candles_1m SET close = 8 WHERE symbol = 'ROLLBACK'
-    """)
-    )
     from asyncpg import RaiseError
 
-    with pytest.raises(RaiseError, match="application rollback blocked"):
+    for column in ("close", "value"):
         async with conn.begin_nested():
-            await raw.execute(body)
+            await conn.execute(
+                text(f"""
+                UPDATE research.us_candles_1m SET {column} = 8 WHERE symbol = 'ROLLBACK'
+            """)
+            )
+            with pytest.raises(RaiseError, match="application rollback blocked"):
+                async with conn.begin_nested():
+                    await raw.execute(body)
+            await conn.execute(
+                text(f"""
+                UPDATE research.us_candles_1m SET {column} = 7 WHERE symbol = 'ROLLBACK'
+            """)
+            )
 
 
 @pytest.mark.parametrize(

@@ -6,9 +6,20 @@ BEGIN;
 LOCK TABLE research.kr_candles_1m, research.us_candles_1m IN SHARE ROW EXCLUSIVE MODE;
 LOCK TABLE public.kr_candles_1m, public.us_candles_1m IN SHARE ROW EXCLUSIVE MODE;
 
--- Two genuine observations must agree on OHLCV and value before either can win.
+-- Genuine observations must agree on OHLCV and on value when both know it.
 DO $rollback$
 BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid IN (
+            'public.guard_kr_candles_1m_update()'::regprocedure,
+            'public.guard_us_candles_1m_update()'::regprocedure
+        )
+          AND pg_catalog.pg_get_userbyid(proowner) <> current_user
+    ) THEN
+        RAISE EXCEPTION 'Application rollback requires the minute guard owner';
+    END IF;
+
     IF EXISTS (
         SELECT 1
         FROM public.kr_candles_1m_evidence p
@@ -17,8 +28,11 @@ BEGIN
         WHERE p.retrieved_at IS NOT NULL
           AND p.batch_id NOT ILIKE '%backfill%' AND p.batch_id NOT ILIKE 'promote-%'
           AND r.batch_id NOT ILIKE '%backfill%' AND r.batch_id NOT ILIKE 'promote-%'
-          AND (p.open, p.high, p.low, p.close, p.volume, p.value)
-              IS DISTINCT FROM (r.open, r.high, r.low, r.close, r.volume, r.value)
+          AND (
+              (p.open, p.high, p.low, p.close, p.volume)
+                  IS DISTINCT FROM (r.open, r.high, r.low, r.close, r.volume)
+              OR (p.value IS NOT NULL AND r.value IS NOT NULL AND p.value <> r.value)
+          )
     ) OR EXISTS (
         SELECT 1
         FROM public.us_candles_1m_evidence p
@@ -27,8 +41,11 @@ BEGIN
         WHERE p.retrieved_at IS NOT NULL
           AND p.batch_id NOT ILIKE '%backfill%' AND p.batch_id NOT ILIKE 'promote-%'
           AND r.batch_id NOT ILIKE '%backfill%' AND r.batch_id NOT ILIKE 'promote-%'
-          AND (p.open, p.high, p.low, p.close, p.volume, p.value)
-              IS DISTINCT FROM (r.open, r.high, r.low, r.close, r.volume, r.value)
+          AND (
+              (p.open, p.high, p.low, p.close, p.volume)
+                  IS DISTINCT FROM (r.open, r.high, r.low, r.close, r.volume)
+              OR (p.value IS NOT NULL AND r.value IS NOT NULL AND p.value <> r.value)
+          )
     ) THEN
         RAISE EXCEPTION 'Research and public receipts disagree; application rollback blocked';
     END IF;
@@ -81,5 +98,43 @@ ON CONFLICT (time_utc, symbol, venue) DO UPDATE SET
     batch_id = EXCLUDED.batch_id
 WHERE r.batch_id ILIKE '%backfill%' OR r.batch_id ILIKE 'promote-%'
    OR EXCLUDED.retrieved_at < r.retrieved_at;
+
+-- Apply the same winning research evidence to public before either image
+-- resumes. The guard permits only its owner to reconcile genuine receipts.
+UPDATE public.kr_candles_1m AS b
+SET session_date_kst = r.session_date_kst,
+    session_segment = r.session_segment,
+    source = r.source,
+    retrieved_at = r.retrieved_at,
+    batch_id = r.batch_id,
+    receipt_ohlcv = jsonb_build_array(r.open, r.high, r.low, r.close, r.volume, r.value)
+FROM public.kr_candles_1m_evidence p
+JOIN research.kr_candles_1m r
+  ON (r.time_utc, r.symbol, r.venue) = (p.time, p.symbol, p.venue)
+WHERE (b.time, b.symbol, b.venue) = (p.time, p.symbol, p.venue)
+  AND p.batch_id NOT ILIKE '%backfill%' AND p.batch_id NOT ILIKE 'promote-%'
+  AND r.batch_id NOT ILIKE '%backfill%' AND r.batch_id NOT ILIKE 'promote-%'
+  AND r.retrieved_at <= p.retrieved_at
+  AND (p.retrieved_at, p.batch_id, p.session_date_kst, p.session_segment, p.source, p.value)
+      IS DISTINCT FROM
+      (r.retrieved_at, r.batch_id, r.session_date_kst, r.session_segment, r.source, r.value);
+
+UPDATE public.us_candles_1m AS b
+SET session_date = r.session_date,
+    session_segment = r.session_segment,
+    source = r.source,
+    retrieved_at = r.retrieved_at,
+    batch_id = r.batch_id,
+    receipt_ohlcv = jsonb_build_array(r.open, r.high, r.low, r.close, r.volume, r.value)
+FROM public.us_candles_1m_evidence p
+JOIN research.us_candles_1m r
+  ON (r.time_utc, r.symbol, r.venue) = (p.time, p.symbol, p.exchange)
+WHERE (b.time, b.symbol, b.exchange) = (p.time, p.symbol, p.exchange)
+  AND p.batch_id NOT ILIKE '%backfill%' AND p.batch_id NOT ILIKE 'promote-%'
+  AND r.batch_id NOT ILIKE '%backfill%' AND r.batch_id NOT ILIKE 'promote-%'
+  AND r.retrieved_at <= p.retrieved_at
+  AND (p.retrieved_at, p.batch_id, p.session_date, p.session_segment, p.source, p.value)
+      IS DISTINCT FROM
+      (r.retrieved_at, r.batch_id, r.session_date, r.session_segment, r.source, r.value);
 
 COMMIT;
