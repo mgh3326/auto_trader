@@ -48,6 +48,10 @@ async def test_sections_follow_the_actual_profile_registration(
         for name in type(settings).model_fields:
             if name.lower().endswith("enabled"):
                 gate_patch.setattr(settings, name, gates_enabled)
+        if gates_enabled:
+            # Gated tools register only when the call-time gate passes (hk 8747).
+            gate_patch.setattr(settings, "candidate_scoring_read_token", "set")
+            gate_patch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", "set")
         register_all_tools(cast(Any, recorder), profile=profile)
     assert set(recorder.tools) == registered
     result = await recorder.tools["session_bootstrap_pack"]("kr")

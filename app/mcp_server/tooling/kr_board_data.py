@@ -22,6 +22,7 @@ from app.services.kr_screener.catalog import METRICS, PRESETS
 from app.services.kr_screener.inputs import read_input_freshness, session_cutoff
 from app.services.kr_screener.store import (
     read_grade_run,
+    read_grade_run_by_cutoff,
     read_grade_run_by_id,
     read_runs,
 )
@@ -139,19 +140,35 @@ def _snapshot_gate_reason() -> str | None:
     return None
 
 
-def _stable_session_cutoff(day: date, now: datetime) -> datetime:
-    """Use the next session open as a repeatable default on-demand cutoff."""
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _resolve_on_demand_window(
+    session_date: date | None, cutoff: datetime | None
+) -> tuple[date | None, date | None, datetime | None, str | None]:
+    """Resolve ``(day, latest, cutoff, refusal)`` exactly as ``kr_on_demand._request``.
+
+    ``refusal`` is a closed reason when the request cannot be computed; the
+    cutoff is then None.
+    """
+    from app.core.timezone import KST
     from app.services.market_events.session_calendar import (
-        next_trading_session,
-        regular_session_bounds,
+        is_trading_session,
+        previous_trading_session,
     )
 
-    next_session = next_trading_session("kr", day)
-    next_bounds = regular_session_bounds("kr", next_session) if next_session else None
-    if next_bounds is None:
-        raise ValueError("next KR session is unknown")
-    stable_cutoff = next_bounds[0]
-    return session_cutoff(day, max(now, stable_cutoff), stable_cutoff)
+    now = _now()
+    latest = previous_trading_session("kr", now.astimezone(KST).date())
+    if latest is None:
+        return session_date, None, None, "calendar_unknown"
+    day = session_date or latest
+    if day > latest or not is_trading_session("kr", day):
+        return day, latest, None, "not_settled_session"
+    try:
+        return day, latest, session_cutoff(day, now, cutoff), None
+    except ValueError as error:
+        return day, latest, None, str(error)
 
 
 def _feature_unavailable(reason: str) -> dict[str, Any]:
@@ -210,33 +227,12 @@ async def run_kr_screener(
             session_date=session_date,
             cutoff=cutoff,
         )
-    from app.core.timezone import KST
-    from app.services.market_events.session_calendar import previous_trading_session
-
-    now = datetime.now(UTC)
-    latest = previous_trading_session("kr", now.astimezone(KST).date())
-    if latest is None:
+    day, latest, resolved_cutoff, refusal = _resolve_on_demand_window(
+        session_date, cutoff
+    )
+    if refusal is not None or day is None or latest is None or resolved_cutoff is None:
         return _response(
-            {"status": "not_computable", "reason": "calendar_unknown"},
-            session_date=session_date,
-            cutoff=cutoff,
-        )
-    day = session_date or latest
-    if day > latest:
-        return _response(
-            {"status": "not_computable", "reason": "not_settled_session"},
-            session_date=day,
-            cutoff=cutoff,
-        )
-    try:
-        resolved_cutoff = (
-            session_cutoff(day, now, cutoff)
-            if cutoff is not None
-            else _stable_session_cutoff(day, now)
-        )
-    except ValueError as error:
-        return _response(
-            {"status": "not_computable", "reason": str(error)},
+            {"status": "not_computable", "reason": refusal},
             session_date=day,
             cutoff=cutoff,
         )
@@ -305,33 +301,15 @@ async def get_kr_grades(
     if reason := _candidate_gate_reason():
         return _feature_unavailable(reason)
     if compute:
-        from app.core.timezone import KST
-        from app.services.market_events.session_calendar import previous_trading_session
-
-        now = datetime.now(UTC)
-        latest = previous_trading_session("kr", now.astimezone(KST).date())
-        if latest is None or session_date > latest:
+        _, latest, resolved_cutoff, refusal = _resolve_on_demand_window(
+            session_date, cutoff
+        )
+        if refusal is not None or latest is None or resolved_cutoff is None:
             return _response(
                 {
                     "schema_version": "kr-grades/v1",
                     "status": "not_computable",
-                    "reason": "not_settled_session",
-                },
-                session_date=session_date,
-                cutoff=cutoff,
-            )
-        try:
-            resolved_cutoff = (
-                session_cutoff(session_date, now, cutoff)
-                if cutoff is not None
-                else _stable_session_cutoff(session_date, now)
-            )
-        except ValueError as error:
-            return _response(
-                {
-                    "schema_version": "kr-grades/v1",
-                    "status": "not_computable",
-                    "reason": str(error),
+                    "reason": refusal,
                 },
                 session_date=session_date,
                 cutoff=cutoff,
@@ -351,24 +329,41 @@ async def get_kr_grades(
             cutoff=resolved_cutoff,
             computed_at=receipt.get("computed_at"),
         )
+    # Select exactly one publication, then describe that publication only.
+    reason: str | None = None
     async with AsyncSessionLocal() as db:
-        run = (
-            await read_grade_run_by_id(db, stored_run_id)
-            if stored_run_id is not None
-            else await read_grade_run(db, session_date)
-        )
+        if stored_run_id is not None:
+            run = await read_grade_run_by_id(db, stored_run_id)
+        elif cutoff is not None:
+            run = await read_grade_run_by_cutoff(db, session_date, cutoff)
+            if run is None:
+                reason = "no_publication_for_cutoff"
+        else:
+            run = await read_grade_run(db, session_date)
+        selected_day = (run or {}).get("session_date", session_date)
+        if isinstance(selected_day, str):
+            selected_day = date.fromisoformat(selected_day)
         result = {
             "schema_version": "kr-grades/v1",
-            "session_date": (run or {}).get("session_date", session_date.isoformat()),
+            "session_date": selected_day.isoformat(),
             "run": run,
-            "input_freshness": await read_input_freshness(db, session_date),
+            "input_freshness": await read_input_freshness(
+                db, selected_day, (run or {}).get("cutoff")
+            ),
         }
-    return _response(
+        if reason is not None:
+            result["reason"] = reason
+    response = _response(
         result,
-        session_date=(run or {}).get("session_date", session_date),
+        session_date=selected_day if run is not None else session_date,
         cutoff=(run or {}).get("cutoff"),
         computed_at=(run or {}).get("computed_at"),
     )
+    if run is not None and selected_day != session_date:
+        response["unknown_reasons"]["metadata.session_date"] = (
+            "selected_publication_date"
+        )
+    return response
 
 
 async def get_kr_market_temperature(start: date, end: date) -> dict:
@@ -463,12 +458,7 @@ async def get_sector_strength() -> dict:
     return _response(result)
 
 
-def register_kr_board_data_tools(
-    mcp: Any,
-    *,
-    include_candidate_scoring: bool,
-    include_market_snapshot: bool,
-) -> None:
+def register_kr_board_data_tools(mcp: Any) -> None:
     descriptions = {
         "get_kr_market_snapshot": "한국 시장 스냅샷을 조회합니다. stored_only=true는 저장 결과만 읽습니다.",
         "get_kr_screener_presets": "한국 스크리너 프리셋과 지표 정의를 조회합니다.",
@@ -481,9 +471,10 @@ def register_kr_board_data_tools(
         "get_sector_strength": "한국 및 미국 업종 강도 스냅샷을 조회합니다.",
     }
     enabled = {"get_sector_strength"}
-    if include_market_snapshot:
+    # Register only what the call-time gate would execute.
+    if _snapshot_gate_reason() is None:
         enabled.add("get_kr_market_snapshot")
-    if include_candidate_scoring:
+    if _candidate_gate_reason() is None:
         enabled.update(KR_BOARD_CANDIDATE_TOOL_NAMES)
     for name in sorted(enabled):
         _ = mcp.tool(name=name, description=descriptions[name])(globals()[name])

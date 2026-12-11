@@ -49,6 +49,11 @@ def collect_profile_tools(
         for name in type(settings).model_fields:
             if name.lower().endswith("enabled"):
                 gate_patch.setattr(settings, name, gates_enabled)
+        if gates_enabled:
+            # Gated tools register only when the call-time gate would pass,
+            # which needs the read tokens as well as the flags (hk 8747).
+            gate_patch.setattr(settings, "candidate_scoring_read_token", "set")
+            gate_patch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", "set")
         profiles: dict[str, list[str]] = {}
         for profile in McpProfile:
             recorder = RegistrationRecorder()
