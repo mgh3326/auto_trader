@@ -6,7 +6,7 @@ from sqlalchemy import text
 from alembic import op
 
 revision = "20261211_hk8737_latest_reads"
-down_revision = "20261211_hk8674_receipt_idx"
+down_revision = "20261211_hk8724_market_snapshot"
 branch_labels = None
 depends_on = None
 
