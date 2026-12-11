@@ -120,7 +120,9 @@ async def test_tradingview_429_is_failed_without_retry(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_tradingview_serializes_strict_per_bounds(monkeypatch):
+async def test_tradingview_serializes_strict_per_bounds(
+    monkeypatch, allow_tvscreener_http
+):
     import json
     from types import SimpleNamespace
 
@@ -132,7 +134,7 @@ async def test_tradingview_serializes_strict_per_bounds(monkeypatch):
         captured.update(json.loads(data))
         return SimpleNamespace(ok=True, json=lambda: {"data": []})
 
-    monkeypatch.setattr(base.requests, "post", post)
+    monkeypatch.setattr(base, "requests", SimpleNamespace(post=post))
     await screeners.fetch_tradingview(PRESET, DAY)
     assert {"left": "price_earnings_ttm", "operation": "greater", "right": 0} in [
         operand["expression"] for operand in captured["filter2"]["operands"]
