@@ -16,6 +16,7 @@ from app.services.benchmarks.capture import capture
 from app.services.benchmarks.comparison import compare_membership
 from app.services.benchmarks.quantus import fetch_signals
 from app.services.benchmarks.store import BenchmarkRow, Provider, latest
+from app.services.kr_screener.store import read_runs
 from app.services.kr_signals.reader import read_signals
 
 router = APIRouter(prefix="/trading/api/benchmarks", tags=["benchmarks"])
@@ -65,8 +66,36 @@ async def compare(
     benchmark = await latest(db, provider, preset, session_date)
     if benchmark is None:
         raise HTTPException(404, "Benchmark run not found")
+    response = {
+        "provider": provider,
+        "preset": preset,
+        "session_date": session_date,
+        "benchmark_run_id": benchmark.run_id,
+        "benchmark_status": benchmark.status,
+        "benchmark_failure_reason": benchmark.failure_reason,
+        "benchmark_total": benchmark.total,
+        "benchmark_observed": len(benchmark.rows),
+        "benchmark_truncated": benchmark.truncated,
+    }
     if provider != "quantus_signals":
-        raise HTTPException(503, "Screener comparison unavailable")
+        runs = await read_runs(db, preset, session_date)
+        screener = runs[0] if runs else None
+        return {
+            **response,
+            "ours_run_id": screener["id"] if screener else None,
+            "ours_missing_metrics": screener["missing_metrics"] if screener else [],
+            **compare_membership(
+                benchmark,
+                {row["symbol"]: row["rank"] for row in screener["rows"]}
+                if screener
+                else {},
+                {},
+                ours_ranked=True,
+                theirs_ranked=True,
+                not_computable=screener is None
+                or screener["status"] == "not_computable",
+            ),
+        }
     ours = await read_signals(db, session_date, signal=preset, limit=None)
     ours_run_id = ours["run"]["run_id"] if ours["run"] is not None else None
     miss_reasons = {}
@@ -88,11 +117,7 @@ async def compare(
         if row["exchange"] in ("KOSPI", "KOSDAQ")
     }
     return {
-        "provider": provider,
-        "preset": preset,
-        "session_date": session_date,
-        "benchmark_run_id": benchmark.run_id,
-        "benchmark_status": benchmark.status,
+        **response,
         "ours_run_id": ours_run_id,
         **compare_membership(
             observed,

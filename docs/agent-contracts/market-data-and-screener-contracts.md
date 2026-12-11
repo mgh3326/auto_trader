@@ -3765,3 +3765,11 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KST 세션일이 지난 뒤 적재되고 대상 세션의 OHLC가 양수인 공식 KRX 일계와 일치하는 KRX 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이며, 계산 완료 시각은 삽입 시 DB 시계에서 얻는다. 배치 기록은 별도 예약 없이 실행한다.
 - `research.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/technical-rating?market=kr|us&date=YYYY-MM-DD[&symbol=CODE]`는 현재 정의 버전의 저장 보고서를 반환한다. 기존 `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token`을 DB 의존성보다 먼저 확인한다. KR 스크리너의 `technical_rating` 지표는 해당 세션의 KRX All 값이며, 입력과 계산이 모두 스크리너 컷오프보다 앞선 기록만 읽는다.
+
+### 요청 시 외부 벤치마크 캡처 (hk 8731)
+
+- `POST /trading/api/benchmarks/quantus_signals/runs`의 본문은 `run: true`, `date`, `preset`(`high52`, `vol`, `rs`)이다. 기본 꺼짐인 `BENCHMARK_CAPTURE_ENABLED`와 `X-Benchmark-Capture-Token`을 DB 및 외부 조회 앞에서 확인한다. 비교 읽기는 기존 candidate-scoring 읽기 게이트를 사용한다.
+- Quantus 메타의 KR `close_dates`가 요청일과 일치해야 한다. 메타의 생성 분으로 버전 쿼리를 지정하고 양쪽 응답의 `Last-Modified`가 1초 안에 있어야 한다. 이 허용 범위는 관측한 공개 파일의 배포 시각에 근거한다. 날짜·배포·스키마 불일치나 HTTP 429는 행 없는 실패 실행으로 보존한다.
+- 공개 `benchmark_runs`와 `benchmark_rows`는 한 트랜잭션에서 추가 전용으로 확정한다. 제공자별 advisory transaction lock으로 조회를 직렬화하고 대기 중에 끝난 동일 실행을 재사용한다. 순차 재조회는 새 실행이다. 행의 숫자는 원본 정밀도의 decimal 문자열과 단위로 저장한다. 공개 Quantus hot 보드는 KOSPI·KOSDAQ 표본이며 원본 순위가 없으므로 `rank`는 null이다.
+- `GET /trading/api/benchmarks/compare?provider=quantus_signals&preset=…&date=…`는 같은 세션의 최신 외부 실행과 AT 확정 신호를 읽는다. 상위 10개 중복은 두 순위가 있을 때만 계산하므로 시그널 비교에서는 null이다. `observed_only`의 차집합은 관측 범위에 한정한다. 보드 누락은 신호가 없었다는 판정에 쓰지 않는다.
+- 스크리너 비교는 저장된 동일 프리셋·세션의 최신 AT 실행을 읽는다. 내부 실행이 없거나 `not_computable`이면 겹침을 null로 표기하며, 해당 실행이 기록한 결측 지표를 함께 반환한다.
