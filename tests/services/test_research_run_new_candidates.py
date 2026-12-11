@@ -36,6 +36,8 @@ _SYM_QUALIFIES = "918001"
 _SYM_LOW_MARKET_CAP = "918002"
 _SYM_LOW_TRADE_VALUE = "918003"
 _SNAPSHOT_DATE = dt.date(2099, 12, 31)
+# This test needs its own latest partition; other snapshot suites also seed 2099 dates.
+_GAINERS_SNAPSHOT_DATE = dt.date(9998, 12, 31)
 
 
 def _candle_row(*, symbol: str, close: float, time_utc: dt.datetime) -> DailyCandleRow:
@@ -227,7 +229,7 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
             InvestScreenerSnapshot(
                 market="kr",
                 symbol=_SYM_QUALIFIES,
-                snapshot_date=_SNAPSHOT_DATE,
+                snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 latest_close=decimal.Decimal("50000"),
                 prev_close=decimal.Decimal("46000"),
                 change_amount=decimal.Decimal("4000"),
@@ -241,7 +243,7 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
             InvestScreenerSnapshot(
                 market="kr",
                 symbol=_SYM_LOW_MARKET_CAP,
-                snapshot_date=_SNAPSHOT_DATE,
+                snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 latest_close=decimal.Decimal("50000"),
                 prev_close=decimal.Decimal("46000"),
                 change_rate=decimal.Decimal("8.7"),
@@ -253,7 +255,7 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
             InvestScreenerSnapshot(
                 market="kr",
                 symbol=_SYM_LOW_TRADE_VALUE,
-                snapshot_date=_SNAPSHOT_DATE,
+                snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 latest_close=decimal.Decimal("50000"),
                 prev_close=decimal.Decimal("46000"),
                 change_rate=decimal.Decimal("8.7"),
@@ -269,21 +271,21 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
             MarketValuationSnapshot(
                 market="kr",
                 symbol=_SYM_QUALIFIES,
-                snapshot_date=_SNAPSHOT_DATE,
+                snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 source="naver_finance",
                 market_cap=decimal.Decimal("300000000000"),  # 3000억 >= floor
             ),
             MarketValuationSnapshot(
                 market="kr",
                 symbol=_SYM_LOW_MARKET_CAP,
-                snapshot_date=_SNAPSHOT_DATE,
+                snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 source="naver_finance",
                 market_cap=decimal.Decimal("50000000000"),  # 500억 < floor
             ),
             MarketValuationSnapshot(
                 market="kr",
                 symbol=_SYM_LOW_TRADE_VALUE,
-                snapshot_date=_SNAPSHOT_DATE,
+                snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 source="naver_finance",
                 market_cap=decimal.Decimal("300000000000"),
             ),
@@ -308,7 +310,7 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
     assert winner["metrics"]["consecutive_up_days"] == 1
     assert winner["metrics"]["market_cap"] == pytest.approx(300000000000)
     assert winner["metrics"]["trade_value_est"] == pytest.approx(50_000_000_000)
-    assert winner["baseline_date"] == _SNAPSHOT_DATE.isoformat()
+    assert winner["baseline_date"] == _GAINERS_SNAPSHOT_DATE.isoformat()
     assert winner["baseline_close"] == pytest.approx(50000.0)
     assert winner["outcome"] == {"d1_close_pct": None}
 
