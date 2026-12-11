@@ -3710,7 +3710,7 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `kr-market-temperature/v1` 합성값은 네 비율과 `50 + 순과열`의 산술평균이며
   `composite_basis="inferred_equal_weight"`다. 입력 관측 시각 `input_basis_at`은
   가격과 유니버스를 함께 읽은 SQL 문 시작 시각이며 `computed_at`은 계산 완료 시각이다.
-- `research.kr_market_temperature`의 (세션일, 정의 버전)은 유일하며 재실행은 기존 행을
+- `public.kr_market_temperature`의 (세션일, 정의 버전)은 유일하며 재실행은 기존 행을
   유지한다. UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT,
   `at_factortrail_reader`는 해당 표에만 조건부 SELECT를 부여한다. 행이 있으면
   다운그레이드를 거부한다.
@@ -3738,7 +3738,7 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - 퀀터스 수급은 컷오프 전에 확인된 스크리너 모집단 안의 공통 최신 수급일을 최근 7일 범위에서 선택한다. 실제 종목별 수급 대금 대신 해당 수급 행의 종가로 주식수를 환산한 금액을 부분 지표로 표시한다. Toss 쌍끌이 증분은 요청 세션과 직전 거래 세션에 각각 관측된 순매수 값을 사용한다. 시장별 합계는 종목별 수급을 채우지 않는다.
 - 공식 시가총액은 컷오프 전 양 시장 공식 목록 완료 증거(양수 행 수, 거부 0)와 적격 종목의 시가총액이 필요하다. 개별 시세는 컷오프 전에 알려진 기존 공식 일자 행을 사용한다. 자료가 부족하면 `official_market_cap_unavailable`이다. 모집단이나 시가총액 근거가 부족한 실행은 `--commit`이어도 쓰지 않고 종료 코드 2를 반환한다. 이 경우 `overlap_at_10`은 `null`이다.
 - 프리셋에 전역 `unavailable` 지표가 있으면 `not_computable`과 지표 목록을 기록한다. `partial`은 출처·기간 차이를 문구로 표시하며 관측값으로 평가한다. 종목의 관측값 하나라도 조건을 위반하면 해당 값과 조건을 남긴다. 위반 없이 필요한 값이 부족하면 `not_computable`이며 지표별 사유를 집계한다. 사유 건수에는 한 종목이 여러 번 포함될 수 있다.
-- `--commit`은 한 트랜잭션에서 `research.kr_screener_runs`와 `research.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
+- `--commit`은 한 트랜잭션에서 `public.kr_screener_runs`와 `public.kr_screener_rows`에 결과를 추가한다. 실행마다 별도 ID를 발행한다. 실행은 프리셋 버전, 세션, 가용 컷오프, 소스별 사용 입력의 최종 가용 시각, 종목 수와 결측 사유를 포함하며 행은 통과 종목의 순위와 정확한 십진 문자열 지표를 담는다. 마이그레이션은 두 표의 UPDATE·DELETE·TRUNCATE를 거부하며, 부모를 추가한 트랜잭션에서만 순위 행을 추가할 수 있다. 커밋 시 순위 행 수와 최종 순위를 통과 건수와 대조한다. `at_app`에는 조건부 SELECT·INSERT를, `at_factortrail_reader`에는 두 표의 조건부 SELECT만 준다. 데이터가 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/kr-screener/presets`와 `GET /trading/api/kr-screener/runs?preset=P&date=YYYY-MM-DD`는 KR swing과 같은 `candidate_scoring_enabled` 기본 off 게이트 및 `X-Candidate-Scoring-Read-Token` 인증을 사용한다. 게이트는 DB 의존성 전에 적용한다.
 - `python -m scripts.kr_screener compare --preset P --quantus FILE [--date YYYY-MM-DD] [--cutoff TIMESTAMP]`는 `country=KR`, `page=1`, `stocks[].ticker` 형식의 캡처 순서대로 10위까지 대조한다. 캡처에 세션 날짜가 없으면 `--date`가 필요하다. 출력에는 교집합 수, 퀀터스 단독 종목의 필터 탈락·결측·순위 사유, AT 단독 종목이 통과한 값과 조건을 포함한다. 비교는 DB 읽기 전용 트랜잭션이다. 스케줄 등록이나 주문 경로 연결은 없다.
 
@@ -3749,7 +3749,7 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - `python -m scripts.kr_screener grades --date YYYY-MM-DD [--cutoff TIMESTAMP] [--commit]`은 동일한 시점 제한을 사용하며 기본은 읽기 전용 드라이런이다. `grade_*` 프리셋은 같은 트랜잭션에서 등급 점수를 계산하고 기존 공식 시가총액 근거를 요구한다.
 - 등급 정의 v1은 `kr_symbol_universe.sector_id → symbol_sectors`의 업종에서 각 지표를 중간순위 백분위로 변환한다. 관측 가능한 입력이 두 개 이상이면 평균을 구한 뒤 업종 안에서 재순위화한다. 각 입력과 각 등급의 비교 집단은 최소 5종목이다. 종합 점수는 다섯 등급이 모두 나온 종목의 평균을 같은 방식으로 순위화한다. 결측 입력과 산출 불가 사유를 남긴다.
 - 등급 정의 v1은 hk 8615 당시의 관측값을 우선하며, 등급에 한해 PIT FnGuide Finance 연간 실적을 PSR, 매출·영업이익·순이익 성장률, 매출총이익률·영업이익률, 부채·유동비율의 대체값으로 사용한다. 모멘텀은 연속 정산 KRX 종가 수익률과 252세션 일간 수익률의 평균/표본 표준편차를 사용한다. 비교 정의와 근거는 [퀀터스 등급 비교](../research/8615-kr-grades.md)에 있다.
-- `--commit`은 `research.kr_grade_runs`와 `research.kr_grade_rows`를 한 트랜잭션으로 발행한다. 실행에는 정의 버전·세션·컷오프와 소스별 가용 시각을, 종목별 행에는 업종·점수(십진 문자열)·문자·결측과 사유를 보존한다. UPDATE·DELETE·TRUNCATE와 발행 이후 자식 행 추가를 차단한다. 자식 행의 고유 순번은 선언 행 수 이하여야 하고 발행 트랜잭션에서 전체 행 수를 확인한다. `at_app`에 조건부 SELECT·INSERT, `at_factortrail_reader`에 조건부 SELECT를 두 표에만 부여한다.
+- `--commit`은 `public.kr_grade_runs`와 `public.kr_grade_rows`를 한 트랜잭션으로 발행한다. 실행에는 정의 버전·세션·컷오프와 소스별 가용 시각을, 종목별 행에는 업종·점수(십진 문자열)·문자·결측과 사유를 보존한다. UPDATE·DELETE·TRUNCATE와 발행 이후 자식 행 추가를 차단한다. 자식 행의 고유 순번은 선언 행 수 이하여야 하고 발행 트랜잭션에서 전체 행 수를 확인한다. `at_app`에 조건부 SELECT·INSERT, `at_factortrail_reader`에 조건부 SELECT를 두 표에만 부여한다.
 - `GET /trading/api/kr-screener/grades?date=YYYY-MM-DD`는 기존 스크리너 게이트와 인증을 적용한 뒤 세션의 최신 발행 스냅샷을 반환한다. 저장된 실행이 없으면 `run: null`이다.
 
 ### KR 장중 잠정 거래량 신호 (hk 8601)
@@ -3763,5 +3763,24 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 
 - `technical-rating/v1`은 최대 400개의 연속 확정 거래일의 저장 OHLCV에서 MA 15개와 오실레이터 11개를 평가한다. 성분별 투표와 결측 사유를 보존한다. 그룹에 결측이 있으면 그룹 점수와 All을 비워 둔다. All은 두 그룹 점수의 평균이다. 산식, 기준 및 검증은 [기술 등급 검증](../research/8628-technical-rating.md)에 있다.
 - `python -m scripts.technical_rating --market kr|us --date YYYY-MM-DD [--commit]`은 기본 미리보기다. KR은 KST 세션일이 지난 뒤 적재되고 대상 세션의 OHLC가 양수인 공식 KRX 일계와 일치하는 KRX 봉을, US는 XNYS 정규장 마감 이후 적재된 해당 UTC 일자 키의 거래소별 일봉을 쓴다. 대상 세션 봉이 없는 종목은 다음 적재 후 기록할 수 있다. 입력 시각은 캔들을 조회한 SQL 문 시작 시각이며, 계산 완료 시각은 삽입 시 DB 시계에서 얻는다. 배치 기록은 별도 예약 없이 실행한다.
-- `research.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
+- `public.technical_rating`은 시장·세션·정의 버전·종목·거래소 단위의 추가 전용 표다. 재실행은 기존 기록을 보존하며 UPDATE·DELETE·TRUNCATE를 거부한다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT를 부여받는다. 행이 있으면 다운그레이드를 거부한다.
 - `GET /trading/api/technical-rating?market=kr|us&date=YYYY-MM-DD[&symbol=CODE]`는 현재 정의 버전의 저장 보고서를 반환한다. 기존 `CANDIDATE_SCORING_ENABLED` 및 `X-Candidate-Scoring-Read-Token`을 DB 의존성보다 먼저 확인한다. KR 스크리너의 `technical_rating` 지표는 해당 세션의 KRX All 값이며, 입력과 계산이 모두 스크리너 컷오프보다 앞선 기록만 읽는다.
+
+
+## KR 요청 실행 (hk 8727)
+
+- `POST /trading/api/kr-screener/runs`, `/trading/api/kr-screener/grades`,
+  `/trading/api/kr-market-temperature`, `/trading/api/technical-rating`은 기존 조회
+  게이트와 토큰을 사용하며 JSON의 `run: true`를 요구한다. 날짜 키는 `date`이며
+  기본값은 직전 KRX 거래일이다. 스크리너는 `preset`에 프리셋 ID 또는 `all`을 받는다.
+  스크리너·등급은 기존 컷오프 규칙을 적용하고 `cutoff`를 받을 수 있다. 다음 개장 전
+  같은 결과를 재조회하려면 응답에 들어 있는 컷오프를 다시 보낸다. 온도·기술 등급의
+  기존 입력 기준은 계산 시점이며 세션·정의 버전을 키로 쓴다.
+- 진행 중이면 POST와 `GET /trading/api/kr-screener/run-status?run_id=UUID`는 202를
+  반환한다. 완료 후에는 같은 키의 요청과 조회가 저장된 요약을 반환한다. 미완료
+  실행은 같은 POST로 다시 요청할 수 있다. 프리셋·등급의 발행 ID는 `stored_run_id`다.
+  발행 조건에 못 미치면 실행 영수증에 `not_computable`과 결측 사유를 남긴다.
+- `input_freshness`는 FnGuide 페이지별 마지막 파싱 관측일과 KRX 시장별 완료 수신 시각을
+  담는다. 실행 영수증에서는 해당 실행의 컷오프를 적용하며, 기존 스크리너 조회에서는
+  요청 세션의 현재 수집 상태를 보여준다. 실행에 실제로 사용한 원천 시각은 스크리너와
+  등급의 `input_basis`에 있다.

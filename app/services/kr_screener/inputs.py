@@ -506,3 +506,45 @@ async def load_inputs(
                 }
             )
     return SessionInputs(day, cutoff, universe, basis, grades=grade_rows)
+
+
+_INPUT_FRESHNESS = text("""
+    SELECT
+        (SELECT jsonb_object_agg(page, latest)
+         FROM (
+             SELECT page, max(observed_date) AS latest
+             FROM public.fnguide_snapshots
+             WHERE page IN ('Finance', 'Invest') AND status = 'parsed'
+               AND observed_date <= :day
+               AND GREATEST(fetched_at, created_at) < COALESCE(:cutoff, statement_timestamp())
+             GROUP BY page
+         ) AS guide) AS fnguide_latest_observed_date,
+        (SELECT jsonb_object_agg(market, completion)
+         FROM (
+             SELECT market, max(first_received_at) AS completion
+             FROM public.krx_official_daily_market_completions
+             WHERE session_date = :day AND row_count > 0 AND rejected_count = 0
+               AND first_received_at < COALESCE(:cutoff, statement_timestamp())
+             GROUP BY market
+         ) AS krx) AS krx_official_completion
+""")
+
+
+async def read_input_freshness(
+    db: AsyncSession, day: date, cutoff: datetime | None = None
+) -> dict:
+    row = (
+        (await db.execute(_INPUT_FRESHNESS, {"day": day, "cutoff": cutoff}))
+        .mappings()
+        .one()
+    )
+    guide = row["fnguide_latest_observed_date"] or {}
+    krx = row["krx_official_completion"] or {}
+    return {
+        "fnguide_latest_observed_date": {
+            page: guide.get(page) for page in ("Finance", "Invest")
+        },
+        "krx_official_completion": {
+            market: krx.get(market) for market in ("kospi", "kosdaq")
+        },
+    }

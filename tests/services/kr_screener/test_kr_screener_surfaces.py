@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from app.core.config import settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
+from app.routers import kr_on_demand
 from app.routers.kr_screener import router
 from scripts.kr_screener import read_quantus_top10, read_toss_full_set
 
@@ -27,11 +28,15 @@ def screener_http(monkeypatch):
     app = FastAPI()
     app.add_middleware(AuthMiddleware)
     app.include_router(router)
+    app.include_router(kr_on_demand.router)
     queries = []
 
     class OrderedResult(list):
         def mappings(self):
             return self
+
+        def one(self):
+            return self[0]
 
         def one_or_none(self):
             return self[0] if self else None
@@ -39,7 +44,14 @@ def screener_http(monkeypatch):
     class Database:
         async def execute(self, statement, params):
             queries.append((str(statement), params))
-            if "FROM public.kr_grade_runs" in str(statement):
+            if "AS fnguide_latest_observed_date" in str(statement):
+                rows = [
+                    {
+                        "fnguide_latest_observed_date": {"Finance": "2026-12-05"},
+                        "krx_official_completion": {"kospi": "2026-12-07T09:00:00Z"},
+                    }
+                ]
+            elif "FROM public.kr_grade_runs" in str(statement):
                 rows = [{"id": "example-run", "definition_version": 1, "row_count": 1}]
             elif "FROM public.kr_grade_rows" in str(statement):
                 rows = [{"symbol": "000001", "points": {"value_grade": "75"}}]
@@ -100,14 +112,21 @@ async def test_authorized_reads(screener_http):
         assert response.status_code == 200
         assert response.json()["runs"][0]["rows"][0]["symbol"] == "000001"
         assert queries[0][1] == {"preset": "low_per_high_roe", "day": date(2026, 12, 7)}
-        assert (await client.post(_PREFIX + _RUNS, headers=_TOKEN)).status_code == 404
+        assert (await client.post(_PREFIX + _RUNS, headers=_TOKEN)).status_code == 422
         response = await client.get(_PREFIX + _GRADES, headers=_TOKEN)
         assert response.status_code == 200
         assert response.json()["run"]["rows"] == [
             {"symbol": "000001", "points": {"value_grade": "75"}}
         ]
-        assert queries[-1][1] == {"run_id": "example-run"}
-        assert len(queries) == 3
+        assert response.json()["input_freshness"] == {
+            "fnguide_latest_observed_date": {"Finance": "2026-12-05", "Invest": None},
+            "krx_official_completion": {
+                "kospi": "2026-12-07T09:00:00Z",
+                "kosdaq": None,
+            },
+        }
+        assert queries[-2][1] == {"run_id": "example-run"}
+        assert len(queries) == 5
 
 
 def test_original_capture_schema_and_validation(tmp_path):

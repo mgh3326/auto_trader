@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .catalog import Preset
 from .evaluation import Evaluation
 from .grades import DEFINITION_VERSION
 from .inputs import SessionInputs
@@ -154,3 +155,46 @@ async def read_grade_run(db: AsyncSession, day: date) -> dict | None:
     # The publication transaction seals the child set.
     rows = await db.execute(_READ_GRADE_ROWS, {"run_id": run["id"]})
     return {**run, "rows": [dict(row) for row in rows.mappings()]}
+
+
+async def find_preset_summary(
+    db: AsyncSession, preset: Preset, day: date, cutoff: datetime
+) -> dict | None:
+    result = await db.execute(
+        text("""
+            SELECT id AS stored_run_id, status, checked, passed, undeterminable_symbols,
+                   undeterminable, missing_metrics, caveats, input_basis
+            FROM public.kr_screener_runs
+            WHERE preset_id = :preset AND preset_version = :version
+                AND session_date = :day AND cutoff = :cutoff
+            ORDER BY computed_at, id LIMIT 1
+        """),
+        {"preset": preset.id, "version": preset.version, "day": day, "cutoff": cutoff},
+    )
+    row = result.mappings().one_or_none()
+    return (
+        {
+            **row,
+            "preset_id": preset.id,
+            "version": preset.version,
+            "family": preset.family,
+        }
+        if row
+        else None
+    )
+
+
+async def find_grade_summary(
+    db: AsyncSession, day: date, cutoff: datetime
+) -> dict | None:
+    result = await db.execute(
+        text("""
+            SELECT id AS stored_run_id, row_count, input_basis
+            FROM public.kr_grade_runs
+            WHERE definition_version = :version AND session_date = :day AND cutoff = :cutoff
+            ORDER BY computed_at, id LIMIT 1
+        """),
+        {"version": DEFINITION_VERSION, "day": day, "cutoff": cutoff},
+    )
+    row = result.mappings().one_or_none()
+    return {**row, "status": "computed"} if row else None
