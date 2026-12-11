@@ -1,6 +1,7 @@
 """Financial metrics from PIT-filtered OpenDART finstate_all snapshots."""
 
 from collections.abc import Mapping, Sequence
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -181,19 +182,19 @@ def financial_metrics(
 
 
 def fnguide_annual_roe(rows: Sequence[Mapping[str, Any]]) -> Decimal | None:
-    """Use the two latest contiguous annual points from one Invest snapshot."""
-    facts: dict[tuple[str, str], set[Decimal]] = {}
+    """Use the two latest contiguous annual points from one visible fact set."""
+    facts: dict[tuple[date, str], set[Decimal]] = {}
     for row in rows:
-        key = row["column_label"], row["item_name"]
+        key = row["period_end"].replace(day=1), row["account_name"]
         values = facts.setdefault(key, set())
-        if (value := _decimal(row["value_text"])) is not None:
+        if (value := _decimal(row["value"])) is not None:
             values.add(value)
 
     periods = sorted({period for period, _ in facts})
     if len(periods) < 2:
         return None
     prior, current = periods[-2:]
-    if current[4:] != prior[4:] or int(current[:4]) != int(prior[:4]) + 1:
+    if current.month != prior.month or current.year != prior.year + 1:
         return None
 
     current_income = facts.get((current, "당기순이익(지배)"), set())
@@ -208,34 +209,34 @@ def fnguide_annual_roe(rows: Sequence[Mapping[str, Any]]) -> Decimal | None:
 
 
 _FNGUIDE_GRADE_ACCOUNTS = {
-    ("finIncome", "매출액(수익)"): "revenue",
-    ("finIncome", "매출액"): "revenue",
-    ("finIncome", "매출총이익"): "gross_profit_abs",
-    ("finIncome", "영업이익"): "op_income",
-    ("finIncome", "당기순이익"): "net_income_abs",
-    ("finBalance", "부채총계"): "total_liab",
-    ("finBalance", "자본총계"): "total_equity_abs",
-    ("finBalance", "유동자산"): "current_assets",
-    ("finBalance", "유동부채"): "current_liab",
+    ("income", "매출액(수익)"): "revenue",
+    ("income", "매출액"): "revenue",
+    ("income", "매출총이익"): "gross_profit_abs",
+    ("income", "영업이익"): "op_income",
+    ("income", "당기순이익"): "net_income_abs",
+    ("balance", "부채총계"): "total_liab",
+    ("balance", "자본총계"): "total_equity_abs",
+    ("balance", "유동자산"): "current_assets",
+    ("balance", "유동부채"): "current_liab",
 }
 
 
 def fnguide_grade_metrics(
     rows: Sequence[Mapping[str, Any]], market_cap: Decimal | None
 ) -> dict[str, Decimal]:
-    """Annual actuals from a single PIT Finance snapshot (amounts in KRW 100m)."""
-    periods: dict[str, dict[str, set[Decimal]]] = {}
+    """Annual actuals from the visible fact set (amounts in KRW 100m)."""
+    periods: dict[date, dict[str, set[Decimal]]] = {}
     for row in rows:
-        facts = periods.setdefault(row["column_label"], {})
-        key = _FNGUIDE_GRADE_ACCOUNTS[row["section"], row["item_name"]]
-        if (value := _decimal(row["value_text"])) is not None:
+        facts = periods.setdefault(row["period_end"].replace(day=1), {})
+        key = _FNGUIDE_GRADE_ACCOUNTS[row["category"], row["account_name"]]
+        if (value := _decimal(row["value"])) is not None:
             facts.setdefault(key, set()).add(value)
     if not periods:
         return {}
     current = max(periods)
-    prior = f"{int(current[:4]) - 1:04d}{current[4:]}"
+    prior = current.replace(year=current.year - 1)
 
-    def resolved(period: str) -> dict[str, Decimal]:
+    def resolved(period: date) -> dict[str, Decimal]:
         return {
             key: next(iter(values))
             for key, values in periods.get(period, {}).items()

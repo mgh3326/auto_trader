@@ -1,0 +1,300 @@
+"""The only writer of the financial data tables (hk 8730). Insert-only.
+
+One page is one unit of work and the caller owns the transaction. The observation row
+(``collection_observations``) is inserted first with ``ON CONFLICT DO NOTHING``; when
+it already exists the same day's page was written and nothing else is, so a same-day
+rerun writes zero rows. Statement facts are inserted only when their value (or reason)
+differs from the latest stored revision of the same fact, so an unchanged page adds
+the observation row and nothing more. Consensus estimates are one row per
+(metric, lookback, observation date). Broker reports are inserted once per report.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.financial_data import (
+    AnalystReport,
+    CollectionObservation,
+    ConsensusEstimate,
+    FinancialStatementValue,
+)
+from app.services.financial_data.facts import EstimateFact, StatementFact
+from app.services.fnguide_consensus.parser import ParsedPage
+
+SOURCE = "fnguide"
+DATASET_STATEMENTS = "financial_statements"
+DATASET_ESTIMATES = "consensus_estimates"
+_CHUNK = 500
+
+_FACT_KEY = (
+    FinancialStatementValue.category,
+    FinancialStatementValue.account_code,
+    FinancialStatementValue.account_name,
+    FinancialStatementValue.account_group,
+    FinancialStatementValue.qualifier,
+    FinancialStatementValue.period_end,
+    FinancialStatementValue.period_scope,
+)
+
+
+def dataset_of(page: str) -> str:
+    return DATASET_ESTIMATES if page == "Consensus" else DATASET_STATEMENTS
+
+
+@dataclass(frozen=True)
+class WriteOutcome:
+    symbol: str
+    page: str
+    observed_date: str
+    inserted: bool
+    statement_rows: int
+    statements_unchanged: int
+    estimate_rows: int
+    report_rows: int
+
+
+def _state(
+    value: Decimal | None, reason: str | None
+) -> tuple[Decimal | None, str | None]:
+    # Decimal compares by value, so ``Decimal("1.50") == Decimal("1.5")``: a changed
+    # number of printed digits alone is not a revision.
+    return value, reason
+
+
+class FinancialDataWriter:
+    """Single writer. Construct with the caller's session; never commits by itself."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def _latest_statements(
+        self, symbol: str, categories: Sequence[str]
+    ) -> dict[tuple[Any, ...], tuple[int, tuple[Decimal | None, str | None]]]:
+        latest = (
+            select(
+                *_FACT_KEY,
+                FinancialStatementValue.revision_seq,
+                FinancialStatementValue.value,
+                FinancialStatementValue.value_reason,
+            )
+            .where(
+                FinancialStatementValue.source == SOURCE,
+                FinancialStatementValue.symbol == symbol,
+                FinancialStatementValue.category.in_(categories),
+            )
+            .distinct(*_FACT_KEY)
+            .order_by(*_FACT_KEY, FinancialStatementValue.revision_seq.desc())
+        )
+        rows = (await self._session.execute(latest)).all()
+        return {tuple(row[:7]): (row[7], _state(row[8], row[9])) for row in rows}
+
+    async def _write_statements(
+        self,
+        parsed: ParsedPage,
+        *,
+        backfilled: bool,
+        created_at: datetime | None,
+    ) -> tuple[int, int]:
+        facts: Sequence[StatementFact] = parsed.statements
+        if not facts:
+            return 0, 0
+        latest = await self._latest_statements(
+            parsed.symbol, sorted({fact.category for fact in facts})
+        )
+        payload: list[dict[str, Any]] = []
+        unchanged = 0
+        for fact in facts:
+            previous = latest.get(fact.key)
+            if previous is not None and previous[1] == _state(
+                fact.value, fact.value_reason
+            ):
+                unchanged += 1
+                continue
+            row: dict[str, Any] = {
+                "source": SOURCE,
+                "market": "kr",
+                "symbol": parsed.symbol,
+                "category": fact.category,
+                "account_code": fact.account_code,
+                "account_name": fact.account_name,
+                "account_group": fact.account_group,
+                "qualifier": fact.qualifier,
+                "period_end": fact.period_end,
+                "period_scope": fact.period_scope,
+                "period_label": fact.period_label,
+                "value": fact.value,
+                "value_reason": fact.value_reason,
+                "unit": fact.unit,
+                "digit": fact.digit,
+                "line_level": fact.line_level,
+                "parent_account_code": fact.parent_account_code,
+                "line_seq": fact.line_seq,
+                "revision_seq": (previous[0] + 1) if previous is not None else 1,
+                "observed_date": parsed.observed_date,
+                "first_received_at": parsed.fetched_at,
+                "backfilled": backfilled,
+            }
+            if created_at is not None:
+                row["created_at"] = created_at
+            payload.append(row)
+        for start in range(0, len(payload), _CHUNK):
+            await self._session.execute(
+                pg_insert(FinancialStatementValue)
+                .values(payload[start : start + _CHUNK])
+                .on_conflict_do_nothing(
+                    constraint="uq_financial_statement_values_fact_revision"
+                )
+            )
+        return len(payload), unchanged
+
+    async def _write_estimates(
+        self,
+        parsed: ParsedPage,
+        *,
+        backfilled: bool,
+        created_at: datetime | None,
+    ) -> int:
+        estimates: Sequence[EstimateFact] = parsed.estimates
+        payload: list[dict[str, Any]] = []
+        for estimate in estimates:
+            row: dict[str, Any] = {
+                "source": SOURCE,
+                "market": "kr",
+                "symbol": parsed.symbol,
+                "metric": estimate.metric,
+                "lookback": estimate.lookback,
+                "source_label": estimate.source_label,
+                "value": estimate.value,
+                "value_reason": estimate.value_reason,
+                "unit": estimate.unit,
+                "digit": estimate.digit,
+                "revision_seq": 1,
+                "observed_date": parsed.observed_date,
+                "first_received_at": parsed.fetched_at,
+                "backfilled": backfilled,
+            }
+            if created_at is not None:
+                row["created_at"] = created_at
+            payload.append(row)
+        for start in range(0, len(payload), _CHUNK):
+            await self._session.execute(
+                pg_insert(ConsensusEstimate)
+                .values(payload[start : start + _CHUNK])
+                .on_conflict_do_nothing(
+                    constraint="uq_consensus_estimates_observation_revision"
+                )
+            )
+        return len(payload)
+
+    async def _write_reports(
+        self,
+        parsed: ParsedPage,
+        *,
+        backfilled: bool,
+        created_at: datetime | None,
+    ) -> int:
+        payload = []
+        for report in parsed.reports:
+            row: dict[str, Any] = {
+                "source": SOURCE,
+                "symbol": parsed.symbol,
+                "report_hash": report.report_hash,
+                "report_date": report.report_date,
+                "broker": report.broker,
+                "analyst": report.analyst,
+                "title": report.title,
+                "source_report_id": report.source_report_id,
+                "first_received_at": parsed.fetched_at,
+                "backfilled": backfilled,
+            }
+            if created_at is not None:
+                row["created_at"] = created_at
+            payload.append(row)
+        for start in range(0, len(payload), _CHUNK):
+            await self._session.execute(
+                pg_insert(AnalystReport)
+                .values(payload[start : start + _CHUNK])
+                .on_conflict_do_nothing(constraint="uq_analyst_reports_natural")
+            )
+        return len(payload)
+
+    async def write_page(
+        self,
+        parsed: ParsedPage,
+        *,
+        backfilled: bool = False,
+        created_at: datetime | None = None,
+    ) -> WriteOutcome:
+        observation: dict[str, Any] = {
+            "source": SOURCE,
+            "dataset": dataset_of(parsed.page),
+            "page": parsed.page,
+            "symbol": parsed.symbol,
+            "observed_date": parsed.observed_date,
+            "fetched_at": parsed.fetched_at,
+            "source_url": parsed.source_url,
+            "company_name": parsed.company_name,
+            "status": parsed.status,
+            "reason": parsed.reason,
+            "row_count": parsed.value_count,
+            "backfilled": backfilled,
+        }
+        if created_at is not None:
+            observation["created_at"] = created_at
+        observation_id = (
+            await self._session.execute(
+                pg_insert(CollectionObservation)
+                .values(observation)
+                .on_conflict_do_nothing(
+                    constraint="uq_collection_observations_page_day"
+                )
+                .returning(CollectionObservation.id)
+            )
+        ).scalar_one_or_none()
+        if observation_id is None:
+            return WriteOutcome(
+                symbol=parsed.symbol,
+                page=parsed.page,
+                observed_date=parsed.observed_date.isoformat(),
+                inserted=False,
+                statement_rows=0,
+                statements_unchanged=0,
+                estimate_rows=0,
+                report_rows=0,
+            )
+        statement_rows, unchanged = await self._write_statements(
+            parsed, backfilled=backfilled, created_at=created_at
+        )
+        return WriteOutcome(
+            symbol=parsed.symbol,
+            page=parsed.page,
+            observed_date=parsed.observed_date.isoformat(),
+            inserted=True,
+            statement_rows=statement_rows,
+            statements_unchanged=unchanged,
+            estimate_rows=await self._write_estimates(
+                parsed, backfilled=backfilled, created_at=created_at
+            ),
+            report_rows=await self._write_reports(
+                parsed, backfilled=backfilled, created_at=created_at
+            ),
+        )
+
+
+__all__ = [
+    "DATASET_ESTIMATES",
+    "DATASET_STATEMENTS",
+    "SOURCE",
+    "FinancialDataWriter",
+    "WriteOutcome",
+    "dataset_of",
+]

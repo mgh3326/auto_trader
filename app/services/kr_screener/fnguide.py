@@ -1,6 +1,14 @@
-"""Derive KR screener metrics from PIT-selected FnGuide actuals (KRW 100m)."""
+"""Derive KR screener metrics from PIT-selected company financial facts (KRW 100m).
 
-import re
+Rows are natural-grain facts of ``financial_statement_values`` (hk 8730): ``category``,
+``account_name``, ``account_group``, ``period_end`` (the period's last day),
+``period_scope`` (``annual`` / ``interim``) and ``value``. Within one statement item
+the periods are ranked, newest first: ``A0`` / ``A1`` are the latest and the previous
+fiscal year, ``I0`` the latest interim period (cumulative to its quarter end) and
+``I1`` the interim period one year earlier. These are the same figures the provider
+placed in its third/second annual column and its fourth/fifth period column.
+"""
+
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import date
@@ -9,7 +17,6 @@ from typing import Any
 
 from .financials import _change, _decimal, ratio
 
-_PERIOD = re.compile(r"([0-9]{4})/(0[1-9]|1[0-2])(?: \((최근분기|전년동기)\))?")
 _EOK = Decimal(100_000_000)
 _INCOME = {
     "revenue": "매출액(수익)",
@@ -34,9 +41,29 @@ _BALANCE = {
 _CASHFLOW = "영업활동으로인한현금흐름"
 
 
-def _period(label: str | None) -> date | None:
-    match = _PERIOD.fullmatch(label or "")
-    return date(int(match[1]), int(match[2]), 1) if match and int(match[1]) else None
+_STATEMENTS = frozenset({"income", "balance", "cashflow"})
+
+
+def _month(period_end: date) -> date:
+    return period_end.replace(day=1)
+
+
+def _slots(
+    rows: Sequence[Mapping[str, Any]],
+) -> Mapping[tuple[str, str, str, date], str]:
+    """Rank each statement item's annual and interim periods (newest first)."""
+    periods: dict[tuple[str, str, str], set[date]] = defaultdict(set)
+    for row in rows:
+        if row["category"] in _STATEMENTS:
+            periods[row["category"], row["account_name"], row["period_scope"]].add(
+                _month(row["period_end"])
+            )
+    slots: dict[tuple[str, str, str, date], str] = {}
+    for (category, item, scope), months in periods.items():
+        names = ("A0", "A1") if scope == "annual" else ("I0", "I1")
+        for name, month in zip(names, sorted(months, reverse=True), strict=False):
+            slots[category, item, scope, month] = name
+    return slots
 
 
 def _trailing(
@@ -70,28 +97,33 @@ def _trailing(
 def fnguide_metrics(
     rows: Sequence[Mapping[str, Any]], day: date, cap: Decimal | None
 ) -> dict[str, Decimal]:
-    """Use a single visible version per page. Reject ambiguous facts and forecasts."""
+    """Use the latest visible revision of each fact. Reject ambiguous facts and forecasts."""
     facts: dict[tuple[str, str, str], dict[date, set[Decimal]]] = defaultdict(
         lambda: defaultdict(set)
     )
+    slots = _slots(rows)
     for row in rows:
-        section, item, column = row["section"], row["item_name"], row["column_key"]
-        period = _period(row["column_label"])
-        if period is None or period >= day.replace(day=1):
+        section, item, scope = row["category"], row["account_name"], row["period_scope"]
+        period = _month(row["period_end"])
+        if period >= day.replace(day=1):
             continue
-        if section == "invValueIndex":
-            group = (row["item_qualifier"] or "").split("|")[0]
-            if item == "EPS" and (group != "GRP_CD=3" or column == "VAL5"):
+        group = row["account_group"]
+        if section == "valuation_index":
+            if item == "EPS" and (group != "3" or scope == "interim"):
                 continue
-            if item == "EBITDA" and group != "GRP_CD=3":
+            if item == "EBITDA" and group != "3":
                 continue
-            if item in {"FCF", "CAPEX"} and group != "GRP_CD=4":
+            if item in {"FCF", "CAPEX"} and group != "4":
                 continue
-            if item == "매출액" and (group != "GRP_CD=1" or column != "VAL5"):
+            if item == "매출액" and (group != "1" or scope != "interim"):
                 continue
-        slot = column if section.startswith("fin") else ""
+        slot = ""
+        if section in _STATEMENTS:
+            slot = slots.get((section, item, scope, period), "")
+            if not slot:
+                continue
         values = facts[section, item, slot][period]
-        if (value := _decimal(row["value_text"])) is not None:
+        if (value := _decimal(row["value"])) is not None:
             values.add(value)
 
     def series(section: str, item: str, slot: str = "") -> dict[date, Decimal | None]:
@@ -106,14 +138,14 @@ def fnguide_metrics(
         return period, points.get(period)
 
     def trailing(section: str, item: str) -> tuple[date, Decimal | None]:
-        annual = latest(section, item, "VAL3")
-        current = latest(section, item, "VAL4")
+        annual = latest(section, item, "A0")
+        current = latest(section, item, "I0")
         if current[0] == date.min:
             return annual
-        return current[0], _trailing(annual, current, latest(section, item, "VAL5"))
+        return current[0], _trailing(annual, current, latest(section, item, "I1"))
 
-    ttm = {key: trailing("finIncome", item) for key, item in _INCOME.items()}
-    ttm["op_cashflow"] = trailing("finCashFlow", _CASHFLOW)
+    ttm = {key: trailing("income", item) for key, item in _INCOME.items()}
+    ttm["op_cashflow"] = trailing("cashflow", _CASHFLOW)
     facts_ttm = {key: value for key, (_, value) in ttm.items()}
     income_date = max(
         period for key, (period, _) in ttm.items() if key != "op_cashflow"
@@ -126,13 +158,13 @@ def fnguide_metrics(
     balance = {}
     out: dict[str, Decimal | None] = {}
     balance_date = max(
-        latest("finBalance", item, slot)[0]
+        latest("balance", item, slot)[0]
         for item in _BALANCE.values()
-        for slot in ("VAL3", "VAL4")
+        for slot in ("A0", "I0")
     )
     for key, item in _BALANCE.items():
-        annual_date, annual = latest("finBalance", item, "VAL3")
-        period, value = latest("finBalance", item, "VAL4")
+        annual_date, annual = latest("balance", item, "A0")
+        period, value = latest("balance", item, "I0")
         balance[key] = (
             value
             if period == balance_date
@@ -140,7 +172,7 @@ def fnguide_metrics(
             if annual_date == balance_date
             else None
         )
-        prior = latest("finBalance", item, "VAL2")
+        prior = latest("balance", item, "A1")
         if (
             key in {"cash", "total_asset", "total_equity_abs"}
             and prior[0].year + 1 == annual_date.year
@@ -195,7 +227,7 @@ def fnguide_metrics(
         else:
             out[key] = ratio(cap / _EOK, amount)
     out["gross_margin_ttm"] = out.get("gross_margin")
-    quarter_date, quarter_revenue = latest("invValueIndex", "매출액")
+    quarter_date, quarter_revenue = latest("valuation_index", "매출액")
     if quarter_date == balance_date:
         turnover = ratio(quarter_revenue, balance["total_asset"])
         if turnover is not None:
@@ -231,28 +263,28 @@ def fnguide_metrics(
         or op_cashflow is None
         or ttm["net_income_abs"][0] != ttm["op_cashflow"][0]
     ):
-        income_date, income = latest("finIncome", _INCOME["net_income_abs"], "VAL4")
-        cashflow_date, op_cashflow = latest("finCashFlow", _CASHFLOW, "VAL4")
+        income_date, income = latest("income", _INCOME["net_income_abs"], "I0")
+        cashflow_date, op_cashflow = latest("cashflow", _CASHFLOW, "I0")
         if income_date != cashflow_date:
             op_cashflow = None
     if income_date == balance_date and income is not None and op_cashflow is not None:
         out["accruals"] = ratio(income - op_cashflow, balance["total_asset"])
 
     for name, item in (("ebitda_abs", "EBITDA"), ("ev_ebitda", "EV/EBITDA")):
-        out[name] = latest("invValueIndex", item)[1]
+        out[name] = latest("valuation_index", item)[1]
     if (multiple := out["ev_ebitda"]) is not None and multiple > 0:
         out["evebitda_rev"] = 1 / multiple
 
     # Invest group 4 publishes a section-consistent FCF/CAPEX pair.
-    fcf_date, fcf = latest("invValueIndex", "FCF")
-    capex_date, capex = latest("invValueIndex", "CAPEX")
+    fcf_date, fcf = latest("valuation_index", "FCF")
+    capex_date, capex = latest("valuation_index", "CAPEX")
     if fcf_date == capex_date and fcf is not None and capex is not None:
         out["fcf_abs"] = fcf
         out["capex"] = capex
         if cap is not None and cap > 0:
             out["fcf_yield"] = fcf * _EOK / cap * 100
 
-    dps = series("invDividend", "DPS")
+    dps = series("dividend", "DPS")
     paid_period = max(dps, default=date.min)
     out["dps"] = dps.get(paid_period)
     if paid_period.year > 1:
@@ -261,10 +293,10 @@ def fnguide_metrics(
         )
 
     for key, section, item in (
-        ("eps_growth", "invValueIndex", "EPS"),
-        ("gp_growth", "finIncome", "매출총이익"),
+        ("eps_growth", "valuation_index", "EPS"),
+        ("gp_growth", "income", "매출총이익"),
     ):
-        if section == "invValueIndex":
+        if section == "valuation_index":
             points = series(section, item)
             periods = sorted(points)
             if (
@@ -274,8 +306,8 @@ def fnguide_metrics(
             ):
                 out[key] = _change(points[periods[-1]], points[periods[-2]])
         else:
-            current_date, current = latest(section, item, "VAL3")
-            prior_date, prior = latest(section, item, "VAL2")
+            current_date, current = latest(section, item, "A0")
+            prior_date, prior = latest(section, item, "A1")
             if (
                 current_date.year == prior_date.year + 1
                 and current_date.month == prior_date.month

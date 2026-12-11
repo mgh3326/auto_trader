@@ -8,8 +8,10 @@ order), flat consensus objects ``{"ACC_NM": ...}`` and report objects
 emitted as exact decimal strings after validation. Anything else stays NULL with
 a closed reason, never 0.
 
-Only the cells a reader asks for are kept (``kept_items``, hk 8654); the embedded
-JSON itself is not stored, so ``raw_reason`` is always ``not_stored``.
+Every cell the page gives is parsed (hk 8730, decision ``dr-8730-1`` A); the cells of
+the sections that carry period figures and consensus estimates are then mapped to
+natural-grain facts (``app.services.financial_data.facts``). The embedded JSON itself
+is not stored.
 
 Ported from ``finance-ref-analysis/tools/fnguide_extract.py`` (string-aware
 bracket matching), tightened so a header and its data must be adjacent members
@@ -25,13 +27,17 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from app.services.fnguide_consensus.kept_items import (
-    NO_KEPT_ITEMS,
-    RAW_NOT_STORED,
-    is_kept,
+from app.services.financial_data.facts import (
+    EstimateFact,
+    FactSet,
+    StatementFact,
+    cells_to_facts,
 )
 
 PAGES: tuple[str, ...] = ("Consensus", "Invest", "Finance")
+
+#: Page reason when cells were found but none belongs to a mapped section.
+NO_MAPPED_VALUES = "no_mapped_values"
 
 _TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
 _NAME_RE = re.compile(r"(.+?)\(([0-9]{6})\)")
@@ -104,6 +110,8 @@ class ValueRow:
     value_reason: str | None
     unit: str | None
     digit: int | None
+    line_level: int | None = None
+    parent_account_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -127,19 +135,23 @@ class ParsedPage:
     company_name: str | None
     status: str
     reason: str | None
-    headers: dict[str, list[Any]]
+    #: every cell of the page, in the provider's own column layout
     values: list[ValueRow]
     reports: list[ReportRow]
-    raw_embedded: dict[str, Any] | None
-    raw_reason: str | None
+    statements: list[StatementFact] = field(default_factory=list)
+    estimates: list[EstimateFact] = field(default_factory=list)
     skipped_items: int = 0
     unparsed_blocks: int = 0
     duplicate_keys: int = 0
+    derived_skipped: int = 0
+    unplaced_skipped: int = 0
+    unmapped_sections: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     @property
     def value_count(self) -> int:
-        return len(self.values)
+        """Facts the page yields (statement figures plus consensus estimates)."""
+        return len(self.statements) + len(self.estimates)
 
     @property
     def report_count(self) -> int:
@@ -385,15 +397,11 @@ def parse_page(
     charts, unparsed = parse_charts(text)
     skipped = 0
     duplicates = 0
-    dropped = 0
     values: list[ValueRow] = []
     seen: set[tuple[str, str, str, str, str]] = set()
 
     def add(row: ValueRow) -> None:
-        nonlocal duplicates, dropped
-        if not is_kept(row.section, row.item_name):
-            dropped += 1
-            return
+        nonlocal duplicates
         key = (
             row.section,
             row.item_name,
@@ -490,6 +498,8 @@ def parse_page(
             )
             unit = _unit(row.get("UNIT")) or _unit(row.get("UNT"))
             digit = _digit(row.get("DIGIT"))
+            line_level = _digit(row.get("LVL"))
+            parent_code = _qualifier_text(row.get("P_AC_CODE")) or None
             for column in value_keys:
                 text_value, reason = to_exact_decimal(row[column])
                 add(
@@ -504,23 +514,27 @@ def parse_page(
                         value_reason=reason,
                         unit=unit,
                         digit=digit,
+                        line_level=line_level,
+                        parent_account_code=parent_code,
                     )
                 )
 
     reports = _parse_reports(text) if page == "Consensus" else []
 
+    fact_set: FactSet = cells_to_facts(values)
+    duplicates += fact_set.duplicate_keys
     coverage: str | None = None
     if page == "Consensus" and not any(v.section == "consensus" for v in values):
         if consensus_rows and skipped_consensus == len(consensus_rows):
             coverage = "all_consensus_values_null"
         else:
             coverage = "no_consensus_rows"
-    if values:
+    if fact_set.statements or fact_set.estimates:
         status, reason = "parsed", coverage
     elif coverage is not None:
         status, reason = "no_values", coverage
-    elif dropped:
-        status, reason = "no_values", NO_KEPT_ITEMS
+    elif values:
+        status, reason = "no_values", NO_MAPPED_VALUES
     elif not charts and not consensus_rows:
         status, reason = "no_values", "no_embedded_blocks"
     else:
@@ -536,12 +550,14 @@ def parse_page(
         company_name=_company_name(title),
         status=status,
         reason=reason,
-        headers={k: c.header for k, c in charts.items()},
         values=values,
         reports=reports,
-        raw_embedded=None,
-        raw_reason=RAW_NOT_STORED,
+        statements=fact_set.statements,
+        estimates=fact_set.estimates,
         skipped_items=skipped,
         unparsed_blocks=unparsed,
         duplicate_keys=duplicates,
+        derived_skipped=fact_set.derived_skipped,
+        unplaced_skipped=fact_set.unplaced_skipped,
+        unmapped_sections=fact_set.unmapped_sections,
     )
