@@ -15,7 +15,7 @@ from app.services.research_candles.rsi_5m import (
 )
 
 _STORED_SYMBOLS = text(
-    "SELECT DISTINCT symbol FROM research.kr_candles_1m WHERE session_date_kst = :day"
+    "SELECT DISTINCT symbol FROM public.kr_candles_1m WHERE session_date_kst = :day"
 )
 
 

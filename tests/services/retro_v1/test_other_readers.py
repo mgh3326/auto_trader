@@ -481,8 +481,8 @@ def fresh_source_routes(now: datetime) -> dict:
     bar_latest = ns(latest=now)
     return {
         "crypto_insight_snapshots": WithParams(crypto_route),
-        "FROM research.kr_candles_1m": [bar_latest],
-        "FROM research.us_candles_1m": [bar_latest],
+        "FROM public.kr_candles_1m": [bar_latest],
+        "FROM public.us_candles_1m": [bar_latest],
         "FROM public.kr_candles_1d": [bar_latest],
         "FROM public.us_candles_1d": [bar_latest],
         "FROM public.crypto_candles_1d": [bar_latest],

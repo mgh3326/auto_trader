@@ -41,16 +41,17 @@ class MemorySession:
 
     async def execute(self, statement, params):
         sql = str(statement).strip()
-        assert f"research.{self.market}_candles_1m" in sql
+        assert f"public.{self.market}_candles_1m" in sql
+        partition = "venue" if self.market == "kr" else "exchange"
         if sql.startswith("INSERT"):
-            assert "ON CONFLICT (time_utc, symbol, venue) DO NOTHING" in sql
+            assert f"ON CONFLICT (time, symbol, {partition}) DO NOTHING" in sql
             key = (params["time_utc"], params["symbol"], params["venue"])
             if key in self.rows:
                 return SimpleNamespace(rowcount=0)
             self.rows[key] = params
             return SimpleNamespace(rowcount=1)
 
-        assert "venue = :venue" in sql and "session_segment = :segment" in sql
+        assert f"{partition} = :venue" in sql and "session_segment = :segment" in sql
         selected = [
             row
             for _, row in sorted(self.rows.items())

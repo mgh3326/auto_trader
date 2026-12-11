@@ -129,8 +129,8 @@ async def test_replay_of_the_same_toss_bars_inserts_zero_and_keeps_first_receipt
         rows = (
             await conn.execute(
                 text(
-                    "SELECT time_utc, venue, source, session_segment, retrieved_at, value "
-                    "FROM research.us_candles_1m WHERE symbol = 'NVDA'"
+                    "SELECT time AS time_utc, exchange AS venue, source, session_segment, retrieved_at, value "
+                    "FROM public.us_candles_1m WHERE symbol = 'NVDA'"
                 )
             )
         ).all()

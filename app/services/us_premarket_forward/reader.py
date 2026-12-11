@@ -99,24 +99,24 @@ _REVISED_SQL = text(
 
 _ENTRY_BARS_SQL = text(
     """
-    SELECT symbol, time_utc, venue, session_segment, close, retrieved_at
-      FROM research.us_candles_1m
+    SELECT symbol, time, exchange, session_segment, close, retrieved_at
+      FROM public.us_candles_1m
      WHERE symbol = ANY(:symbols)
        AND session_segment = :segment
-       AND time_utc >= :window_start
-       AND time_utc < :decision
+       AND time >= :window_start
+       AND time < :decision
        AND retrieved_at <= :decision
     """
 )
 
 _LABEL_BARS_SQL = text(
     """
-    SELECT symbol, time_utc, venue, session_segment, close, retrieved_at
-      FROM research.us_candles_1m
+    SELECT symbol, time, exchange, session_segment, close, retrieved_at
+      FROM public.us_candles_1m
      WHERE symbol = ANY(:symbols)
        AND session_segment = :segment
-       AND time_utc >= :start
-       AND time_utc <= :end
+       AND time >= :start
+       AND time <= :end
     """
 )
 

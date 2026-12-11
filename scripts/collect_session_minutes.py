@@ -5,8 +5,8 @@
         [--symbols 005930,000660] [--dry-run]
 
 KR reads KIS market J (venue KRX) and NX (venue NTX, nxt_eligible symbols only)
-into ``research.kr_candles_1m``; US reads the overseas minute chart into
-``research.us_candles_1m``. Only closed bars are written, insert-only
+into ``public.kr_candles_1m``; US reads the overseas minute chart into
+``public.us_candles_1m``. Only closed bars are written, insert-only
 (``ON CONFLICT DO NOTHING``), so ``retrieved_at`` is the first receipt. Nothing
 is written to ``public.*_candles_1m``. Not scheduled by this repository.
 

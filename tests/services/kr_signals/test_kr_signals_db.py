@@ -316,7 +316,7 @@ async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected
     await db_session.execute(
         text("""
         CREATE TEMP TABLE signal_minute_test (
-            symbol text, venue text, session_date_kst date, time_utc timestamptz,
+            symbol text, venue text, session_date_kst date, time timestamptz,
             retrieved_at timestamptz, volume numeric, high numeric, close numeric,
             session_segment text, batch_id text
         ) ON COMMIT DROP
@@ -369,7 +369,7 @@ async def test_minute_baseline_matches_clock_and_venue(db_session, gap, expected
         },
     )
     statement = text(
-        _MINUTES.text.replace("research.kr_candles_1m", "signal_minute_test").replace(
+        _MINUTES.text.replace("public.kr_candles_1m", "signal_minute_test").replace(
             "public.kr_symbol_universe", "signal_universe_test"
         )
     )

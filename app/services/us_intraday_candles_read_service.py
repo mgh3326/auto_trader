@@ -14,6 +14,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import AsyncSessionLocal
 from app.services.brokers.kis.client import KISClient
+from app.services.candles_sync_common import (
+    SyncTableConfig,
+    build_insert_sql,
+)
+from app.services.minute_candles.equity_cache import (
+    is_closed_for_legacy_write,
+    legacy_batch,
+    legacy_metadata,
+)
 from app.services.us_symbol_universe_service import (
     USSymbolUniverseLookupError,
     get_us_exchange_by_symbol,
@@ -86,27 +95,7 @@ ORDER BY bucket DESC
 LIMIT :limit
 """
 
-_UPSERT_1M_SQL = text(
-    """
-    INSERT INTO public.us_candles_1m (time, symbol, exchange, open, high, low, close, volume, value)
-    VALUES (:time, :symbol, :exchange, :open, :high, :low, :close, :volume, :value)
-    ON CONFLICT (time, symbol, exchange)
-    DO UPDATE SET
-        open = EXCLUDED.open,
-        high = EXCLUDED.high,
-        low = EXCLUDED.low,
-        close = EXCLUDED.close,
-        volume = EXCLUDED.volume,
-        value = EXCLUDED.value
-    WHERE
-        us_candles_1m.open IS DISTINCT FROM EXCLUDED.open
-        OR us_candles_1m.high IS DISTINCT FROM EXCLUDED.high
-        OR us_candles_1m.low IS DISTINCT FROM EXCLUDED.low
-        OR us_candles_1m.close IS DISTINCT FROM EXCLUDED.close
-        OR us_candles_1m.volume IS DISTINCT FROM EXCLUDED.volume
-        OR us_candles_1m.value IS DISTINCT FROM EXCLUDED.value
-    """
-)
+_INSERT_1M_SQL = build_insert_sql(SyncTableConfig("us_candles_1m", "exchange"))
 
 
 def _async_session() -> AsyncSession:
@@ -467,6 +456,7 @@ async def _self_heal_1m_candles(
 ) -> None:
     if not minute_rows:
         return
+    batch = legacy_batch()
     try:
         async with _async_session() as session:
             for row in minute_rows:
@@ -477,8 +467,10 @@ async def _self_heal_1m_candles(
                     time_utc = _et_naive_to_utc(raw_datetime)
                 else:
                     time_utc = _ensure_utc(raw_datetime)
+                if not is_closed_for_legacy_write(time_utc, batch[0]):
+                    continue
                 await session.execute(
-                    _UPSERT_1M_SQL,
+                    _INSERT_1M_SQL,
                     {
                         "time": time_utc,
                         "symbol": symbol,
@@ -488,7 +480,8 @@ async def _self_heal_1m_candles(
                         "low": _to_float(row.get("low")),
                         "close": _to_float(row.get("close")),
                         "volume": _to_float(row.get("volume")),
-                        "value": _to_float(row.get("value")),
+                        "value": _parse_float(row.get("value")),
+                        **legacy_metadata(time_utc, "us", exchange, "KIS", batch),
                     },
                 )
             await session.commit()

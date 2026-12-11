@@ -19,7 +19,7 @@ def sample_rows() -> list[dict]:
     stages = [
         rules.passed("nxt_eligibility", applies=True),
         rules.blocked("collection_target", "not_targeted", T0, origins=[]),
-        rules.unknown("first_minute", "research.kr_candles_1m (no stored minute)"),
+        rules.unknown("first_minute", "public.kr_candles_1m (no stored minute)"),
     ]
     rows = [*stages, rules.verdict(stages)]
     return [service.wire_row("000660", T0.date(), "nxt_pre", r) for r in rows]
@@ -81,7 +81,7 @@ def test_markdown_shows_the_verdict_table_and_each_stage(monkeypatch, tmp_path) 
         "| 000660 | 2026-12-01 | nxt_pre | blocked | not_targeted | collection_target |"
         in text
     )
-    assert "missing: research.kr_candles_1m" in text
+    assert "missing: public.kr_candles_1m" in text
 
 
 def test_first_quotes_read_only_nxt_tapes(monkeypatch, tmp_path) -> None:

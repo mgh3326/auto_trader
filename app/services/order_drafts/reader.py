@@ -33,9 +33,9 @@ logger = logging.getLogger(__name__)
 _LOOKBACK: Final = timedelta(days=14)
 
 #: Draft session -> (table, venue filter, stored ``session_segment``).
-_KR_MINUTES: Final = "research.kr_candles_1m"
-_US_MINUTES: Final = "research.us_candles_1m"
-_LISTING: Final = "b.venue IN ('NASD', 'NYSE', 'AMEX')"
+_KR_MINUTES: Final = "public.kr_candles_1m"
+_US_MINUTES: Final = "public.us_candles_1m"
+_LISTING: Final = "b.exchange IN ('NASD', 'NYSE', 'AMEX')"
 _SESSIONS: Final[dict[str, tuple[str, str, str]]] = {
     "krx_regular": (_KR_MINUTES, "b.venue = 'KRX'", "KRX_REGULAR"),
     "nxt_pre": (_KR_MINUTES, "b.venue = 'NTX'", "NXT_PRE"),
@@ -101,21 +101,22 @@ def _revised(table: str, column: str) -> tuple[str, str]:
     return (
         f"COALESCE(r.{column}, b.{column})",
         " LEFT JOIN research.kr_auction_minute_revisions AS r"
-        " ON r.time_utc = b.time_utc AND r.symbol = b.symbol AND r.venue = b.venue",
+        " ON r.time_utc = b.time AND r.symbol = b.symbol AND r.venue = b.venue",
     )
 
 
 def price_statement(session: str) -> str:
     table, venue, _ = _SESSIONS[session]
+    venue_column = "venue" if table == _KR_MINUTES else "exchange"
     close, join = _revised(table, "close")
     return f"""
-    SELECT b.time_utc AS bar_start, {close} AS close, b.venue,
+    SELECT b.time AS bar_start, {close} AS close, b.{venue_column} AS venue,
            b.retrieved_at AS received_at
       FROM {table} AS b{join}
      WHERE b.symbol = :symbol AND {venue} AND b.session_segment = :segment
-       AND b.time_utc >= :since AND b.time_utc <= :last
+       AND b.time >= :since AND b.time <= :last
        AND b.volume > 0 AND {_FIRST_RECEIPT}
-     ORDER BY b.time_utc DESC, b.venue
+     ORDER BY b.time DESC, b.{venue_column}
      LIMIT 1
     """
 
@@ -136,12 +137,12 @@ def touch_statement(session: str, side: str) -> str:
     high, _unused = _revised(table, "high")
     reached = low if side == "buy" else high
     return f"""
-    SELECT b.time_utc AS bar_start, {low} AS low, {high} AS high
+    SELECT b.time AS bar_start, {low} AS low, {high} AS high
       FROM {table} AS b{join}
      WHERE b.symbol = :symbol AND {venue} AND b.session_segment = :segment
-       AND b.time_utc >= :start AND b.time_utc <= :last
+       AND b.time >= :start AND b.time <= :last
        AND b.volume > 0 AND {reached} {compare} :level
-     ORDER BY b.time_utc
+     ORDER BY b.time
      LIMIT 1
     """
 
@@ -156,10 +157,10 @@ def coverage_statement(session: str) -> str:
         """
     table, venue, _ = _SESSIONS[session]
     return f"""
-    SELECT DISTINCT b.time_utc AS bar_start
+    SELECT DISTINCT b.time AS bar_start
       FROM {table} AS b
      WHERE b.symbol = :symbol AND {venue} AND b.session_segment = :segment
-       AND b.time_utc >= :start AND b.time_utc <= :last
+       AND b.time >= :start AND b.time <= :last
        AND {_FIRST_RECEIPT}
     """
 

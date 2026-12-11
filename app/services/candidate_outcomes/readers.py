@@ -168,19 +168,19 @@ _LIVE_STRATEGIES = text("""
 """)
 
 _KR_FILL_BARS = text("""
-    SELECT c.time_utc AS start, c.retrieved_at AS received_at,
+    SELECT c.time AS start, c.retrieved_at AS received_at,
            coalesce(r.low, c.low) AS low, coalesce(r.high, c.high) AS high,
            coalesce(r.close, c.close) AS close,
            coalesce(r.volume, c.volume) AS volume
-      FROM research.kr_candles_1m c
+      FROM public.kr_candles_1m c
       LEFT JOIN research.kr_auction_minute_revisions r
-        ON (r.symbol, r.venue, r.time_utc) = (c.symbol, c.venue, c.time_utc)
+        ON (r.symbol, r.venue, r.time_utc) = (c.symbol, c.venue, c.time)
        AND r.revised_at <= :evaluated_at
      WHERE c.symbol = :symbol AND c.venue = :venue
-       AND c.time_utc >= :start AND c.time_utc <= :end
+       AND c.time >= :start AND c.time <= :end
        AND c.retrieved_at <= :evaluated_at
        AND c.batch_id NOT ILIKE '%backfill%' AND c.batch_id NOT ILIKE 'promote-%'
-     ORDER BY c.time_utc
+     ORDER BY c.time
 """)
 
 _US_LISTING = text("""
@@ -191,15 +191,15 @@ _US_LISTING = text("""
 """)
 
 _US_FILL_BARS = text("""
-    SELECT c.time_utc AS start, c.retrieved_at AS received_at,
+    SELECT c.time AS start, c.retrieved_at AS received_at,
            c.low, c.high, c.close, c.volume
-      FROM research.us_candles_1m c
-     WHERE c.symbol = :symbol AND c.venue = :venue
+      FROM public.us_candles_1m c
+     WHERE c.symbol = :symbol AND c.exchange = :venue
        AND c.session_segment IN ('US_PRE', 'US_REGULAR', 'US_POST')
-       AND c.time_utc >= :start AND c.time_utc <= :end
+       AND c.time >= :start AND c.time <= :end
        AND c.retrieved_at <= :evaluated_at
        AND c.batch_id NOT ILIKE '%backfill%' AND c.batch_id NOT ILIKE 'promote-%'
-     ORDER BY c.time_utc
+     ORDER BY c.time
 """)
 
 _UPBIT_FILL_BARS = text("""

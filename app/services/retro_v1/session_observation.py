@@ -11,8 +11,8 @@ source read in a SAVEPOINT (``guarded``). A failed or cut-off read is an
 
 Sources:
 
-* bars — ``research.kr_candles_1m`` (KST day of ``time_utc``, with the hk 6757
-  auction revisions), ``research.us_candles_1m`` and
+* bars — ``public.kr_candles_1m`` (KST day of ``time``, with the hk 6757
+  auction revisions), ``public.us_candles_1m`` and
   ``research.kr_futures_candles_1m`` (stored ``session_date``). ``time_utc`` is
   the bar START and ``retrieved_at`` the first receipt; backfill and promotion
   batches are not first receipts and are not read. A volume-0 bar is a stored
@@ -144,24 +144,24 @@ def _aggregate(rows_sql: str) -> str:
 _BARS_SQL: Final = {
     "kr": _aggregate(
         f"""
-        SELECT b.symbol, b.venue, b.session_segment, b.time_utc, b.retrieved_at,
+        SELECT b.symbol, b.venue, b.session_segment, b.time AS time_utc, b.retrieved_at,
                COALESCE(r.volume, b.volume) AS volume,
                CASE WHEN r.revised_at IS NULL THEN b.source ELSE 'KIS' END
                    AS source
-        FROM research.kr_candles_1m AS b
+        FROM public.kr_candles_1m AS b
         LEFT JOIN research.kr_auction_minute_revisions AS r
-            USING (time_utc, symbol, venue)
-        WHERE b.symbol IN :symbols AND b.time_utc >= :lo AND b.time_utc < :hi
+            ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
+        WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
           AND {_FIRST_RECEIPT}
         """
     ),
     "us": _aggregate(
         f"""
-        SELECT b.symbol, b.venue, b.session_segment, b.time_utc, b.retrieved_at,
+        SELECT b.symbol, b.exchange AS venue, b.session_segment, b.time AS time_utc, b.retrieved_at,
                b.volume, b.source
-        FROM research.us_candles_1m AS b
+        FROM public.us_candles_1m AS b
         WHERE b.symbol IN :symbols AND b.session_date = :day
-          AND b.time_utc >= :lo AND b.time_utc < :hi
+          AND b.time >= :lo AND b.time < :hi
           AND {_FIRST_RECEIPT}
         """
     ),

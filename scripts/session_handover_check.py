@@ -110,18 +110,18 @@ QUERIES: dict[str, str] = {
          WHERE symbol IN :symbols
     """,
     "ntx_bars": """
-        SELECT DISTINCT ON (symbol) symbol, time_utc, open, close, retrieved_at
-          FROM research.kr_candles_1m
+        SELECT DISTINCT ON (symbol) symbol, time AS time_utc, open, close, retrieved_at
+          FROM public.kr_candles_1m
          WHERE venue = 'NTX' AND symbol IN :symbols
-           AND time_utc >= :lo AND time_utc < :hi
+           AND time >= :lo AND time < :hi
          ORDER BY symbol, time_utc
     """,
     "us_bars": """
-        SELECT symbol, time_utc, venue, session_segment, session_date,
+        SELECT symbol, time AS time_utc, exchange AS venue, session_segment, session_date,
                open, close, retrieved_at
-          FROM research.us_candles_1m
+          FROM public.us_candles_1m
          WHERE symbol IN :symbols AND session_date IN (:prev, :day)
-         ORDER BY symbol, time_utc, venue
+         ORDER BY symbol, time, exchange
     """,
     "us_universe": """
         SELECT symbol, bool_or(is_active) AS active
@@ -524,7 +524,7 @@ async def _fetch(db: AsyncSession, name: str, symbols: Sequence[str], **params: 
 
 
 def _bar(row: Mapping[str, Any]) -> Bar:
-    """A ``time_utc`` row of ``research.kr_candles_1m`` / ``us_candles_1m``."""
+    """A ``time_utc`` row of ``public.kr_candles_1m`` / ``us_candles_1m``."""
     return Bar(
         time=row["time_utc"],
         venue=row["venue"],

@@ -406,5 +406,5 @@ async def test_sync_kr_candles_toss_source_warning(monkeypatch):
     assert result["rows_upserted"] == 1
     assert result["symbol_venues_total"] == 1
     assert result["pairs_processed"] == 1
-    assert any("provider source column" in w for w in result.get("warnings", []))
+    assert any("provider is identified" in w for w in result.get("warnings", []))
     upsert_mock.assert_awaited_once()

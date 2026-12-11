@@ -45,16 +45,16 @@ from app.services.market_events.session_calendar import (
 DAILY_BAR_LIMIT = 120
 
 _MINUTES_SQL = """
-    SELECT b.time_utc, b.symbol, b.venue, b.session_segment, b.source,
+    SELECT b.time AS time_utc, b.symbol, b.venue, b.session_segment, b.source,
            b.open, b.high, b.low, b.close, b.volume, b.retrieved_at, b.batch_id,
            r.open AS r_open, r.high AS r_high, r.low AS r_low, r.close AS r_close,
            r.volume AS r_volume, r.revised_at
-      FROM research.kr_candles_1m AS b
+      FROM public.kr_candles_1m AS b
       LEFT JOIN research.kr_auction_minute_revisions AS r
-           USING (time_utc, symbol, venue)
-     WHERE b.symbol IN :symbols AND b.time_utc >= :lo AND b.time_utc < :hi
+           ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
+     WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
 """
-_MINUTE_ORDER = " ORDER BY b.symbol, b.time_utc, b.venue"
+_MINUTE_ORDER = " ORDER BY b.symbol, b.time, b.venue"
 _MINUTES = text(_MINUTES_SQL + _MINUTE_ORDER).bindparams(
     bindparam("symbols", expanding=True)
 )

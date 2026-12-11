@@ -18,28 +18,28 @@ from app.services.invest_view_model.kr_preferred_pairs import (
 from app.services.market_events.session_calendar import regular_session_bounds
 
 _KR_MINUTES = """
-    SELECT b.symbol, b.venue, b.time_utc AS start, b.retrieved_at AS first_received_at,
+    SELECT b.symbol, b.venue, b.time AS start, b.retrieved_at AS first_received_at,
            CASE WHEN r.revised_at IS NULL THEN b.source ELSE 'KIS' END AS source,
            COALESCE(r.high, b.high) AS high, COALESCE(r.low, b.low) AS low,
            COALESCE(r.close, b.close) AS close,
            CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END AS value,
            r.revised_at
-    FROM research.kr_candles_1m b
+    FROM public.kr_candles_1m b
     LEFT JOIN research.kr_auction_minute_revisions r
-        ON (b.time_utc, b.symbol, b.venue) = (r.time_utc, r.symbol, r.venue)
+        ON (b.time, b.symbol, b.venue) = (r.time_utc, r.symbol, r.venue)
         AND r.revised_at <= :as_of
     WHERE b.symbol IN :symbols AND b.venue = 'KRX'
-      AND (b.session_segment = 'KRX_REGULAR' OR (b.time_utc = :closed AND r.revised_at IS NOT NULL))
-      AND b.time_utc BETWEEN :opened AND :closed AND b.retrieved_at <= :as_of
+      AND (b.session_segment = 'KRX_REGULAR' OR (b.time = :closed AND r.revised_at IS NOT NULL))
+      AND b.time BETWEEN :opened AND :closed AND b.retrieved_at <= :as_of
       AND b.batch_id NOT ILIKE '%backfill%' AND b.batch_id NOT ILIKE 'promote-%'
 """
 
 _US_MINUTES = """
-    SELECT symbol, venue, time_utc AS start, retrieved_at AS first_received_at,
+    SELECT symbol, exchange AS venue, time AS start, retrieved_at AS first_received_at,
            source, high, low, close, value, NULL AS revised_at
-    FROM research.us_candles_1m
+    FROM public.us_candles_1m
     WHERE symbol IN :symbols AND session_segment = 'US_REGULAR'
-      AND time_utc >= :opened AND time_utc < :closed AND retrieved_at <= :as_of
+      AND time >= :opened AND time < :closed AND retrieved_at <= :as_of
       AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
 """
 

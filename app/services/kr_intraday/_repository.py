@@ -9,6 +9,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import AsyncSessionLocal
+from app.services.candles_sync_common import (
+    SyncTableConfig,
+    build_insert_sql,
+)
 from app.services.kr_intraday._types import (
     VenueType,
     _IntradayPeriodConfig,
@@ -24,6 +28,11 @@ from app.services.kr_intraday._utils import (
     _to_float,
     _to_kst_naive,
     _to_venue,
+)
+from app.services.minute_candles.equity_cache import (
+    is_closed_for_legacy_write,
+    legacy_batch,
+    legacy_metadata,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,20 +90,7 @@ _KR_MINUTE_HISTORY_SQL = text(
     """
 )
 
-_UPSERT_SQL = text(
-    """
-    INSERT INTO public.kr_candles_1m (symbol, time, venue, open, high, low, close, volume, value)
-    VALUES (:symbol, :time, :venue, :open, :high, :low, :close, :volume, :value)
-    ON CONFLICT (time, symbol, venue)
-    DO UPDATE SET
-        open = EXCLUDED.open,
-        high = EXCLUDED.high,
-        low = EXCLUDED.low,
-        close = EXCLUDED.close,
-        volume = EXCLUDED.volume,
-        value = EXCLUDED.value
-    """
-)
+_INSERT_SQL = build_insert_sql(SyncTableConfig("kr_candles_1m", "venue"))
 
 
 async def _resolve_universe_row(
@@ -282,32 +278,11 @@ async def _store_minute_candles_background(
     symbol: str,
     minute_rows: list[dict[str, object]],
 ) -> None:
-    """
-    Store minute candles to the database in the background (fire-and-forget).
-
-    This function performs an upsert operation on the kr_candles_1m table.
-    It is designed to be called as a background task using asyncio.create_task().
-
-    Parameters
-    ----------
-    symbol : str
-        Stock symbol (e.g., "005930" for Samsung Electronics)
-    minute_rows : list[dict[str, object]]
-        List of minute candle rows to upsert. Each row should contain:
-        - time: datetime (KST naive)
-        - venue: str ("KRX" or "NTX")
-        - open, high, low, close: float
-        - volume, value: float
-
-    Notes
-    -----
-    - Uses ON CONFLICT DO UPDATE to handle duplicates gracefully
-    - Errors are logged but not raised (fire-and-forget pattern)
-    - Commits changes before returning to ensure data persistence
-    """
+    """Insert closed cache fills in the background, preserving stored receipts."""
     if not minute_rows:
         return
 
+    batch = legacy_batch()
     try:
         async with _async_session() as session:
             for row in minute_rows:
@@ -315,21 +290,24 @@ async def _store_minute_candles_background(
                 if not isinstance(time_val, datetime.datetime):
                     continue
 
-                # Ensure time is KST naive (as stored in DB)
-                time_naive = _to_kst_naive(time_val)
+                time_utc = _convert_kis_datetime_to_utc(_to_kst_naive(time_val))
+                if not is_closed_for_legacy_write(time_utc, batch[0]):
+                    continue
+                venue = str(row.get("venue", "KRX"))
 
                 await session.execute(
-                    _UPSERT_SQL,
+                    _INSERT_SQL,
                     {
                         "symbol": symbol,
-                        "time": time_naive,
-                        "venue": str(row.get("venue", "KRX")),
+                        "time": time_utc,
+                        "venue": venue,
                         "open": _to_float(row.get("open")),
                         "high": _to_float(row.get("high")),
                         "low": _to_float(row.get("low")),
                         "close": _to_float(row.get("close")),
                         "volume": _to_float(row.get("volume")),
-                        "value": _to_float(row.get("value")),
+                        "value": None,
+                        **legacy_metadata(time_utc, "kr", venue, "KIS", batch),
                     },
                 )
 

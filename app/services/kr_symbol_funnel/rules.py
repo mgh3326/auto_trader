@@ -181,7 +181,7 @@ def judge_collection_target(
     if minutes.collector_symbols == 0:
         return unknown(
             stage,
-            f"research.kr_candles_1m ({session.venue}/{session.segment}: "
+            f"public.kr_candles_1m ({session.venue}/{session.segment}: "
             "no row for any symbol, so no collector run is proven)",
             origins=listed,
         )
@@ -218,7 +218,7 @@ def judge_first_minute(
     if not minutes.rows or minutes.first_bar is None or minutes.first_receipt is None:
         return unknown(
             stage,
-            f"research.kr_candles_1m ({session.venue}/{session.segment}: "
+            f"public.kr_candles_1m ({session.venue}/{session.segment}: "
             "no stored minute for the symbol)",
             **quote,
         )
@@ -361,7 +361,7 @@ def judge_trigger_order(
     if outcome.outcome in ("no_minute_bars", "not_evaluated"):
         return unknown(
             stage,
-            f"research.kr_candles_1m ({session.venue}/{session.segment}: "
+            f"public.kr_candles_1m ({session.venue}/{session.segment}: "
             f"{outcome.outcome})",
             **base,
         )

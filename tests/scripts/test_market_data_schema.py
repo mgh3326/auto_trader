@@ -197,3 +197,57 @@ def test_market_events_export_contains_dart_columns():
     for name in ("first_received_at", "published_at"):
         assert columns[name] == {"type": "timestamp with time zone", "nullable": True}
     assert {"kind": "primary_key", "columns": ["id"]} in table["keys"]
+
+
+@pytest.mark.parametrize(
+    ("market", "partition", "day"),
+    [("kr", "venue", "session_date_kst"), ("us", "exchange", "session_date")],
+)
+def test_operational_minute_cutover_preserves_keys_and_receipts(market, partition, day):
+    from scripts.export_market_data_schema import PUBLIC_MINUTES_REVISION
+
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    sql = offline_sql(directory.get_revision(PUBLIC_MINUTES_REVISION).module)
+    minute = f"{market}_candles_1m"
+    public = f"public.{minute}"
+    snapshot = build_snapshot()[public]
+    for column in (
+        "value",
+        day,
+        "session_segment",
+        "source",
+        "retrieved_at",
+        "batch_id",
+    ):
+        assert snapshot["columns"][column]["nullable"]
+    assert {"kind": "unique", "columns": ["time", "symbol", partition]} in snapshot[
+        "keys"
+    ]
+    assert f"CREATE INDEX ix_{minute}_session_symbol ON {public} ({day}, symbol)" in sql
+    assert (
+        f"CREATE INDEX ix_{minute}_source_batch ON {public} (source, batch_id)" in sql
+    )
+    assert f"CREATE INDEX ix_{minute}_retrieved_at ON {public} (retrieved_at)" in sql
+    assert f"GRANT SELECT, INSERT ON {public} TO at_app" in sql
+    assert "WHERE rolname = 'at_app'" in sql
+    bridge = f"AFTER INSERT ON research.{minute}"
+    copy = f"FROM research.{minute}\n                WHERE time_utc >= GREATEST"
+    assert sql.index(bridge) < sql.index(copy)
+    assert f"ON CONFLICT (time, symbol, {partition}) DO NOTHING" in sql
+    assert f"NEW.{day}" in sql
+    assert "NEW.retrieved_at, NEW.batch_id" in sql
+    assert (
+        "CHECK (exchange IN ('NASD', 'NYSE', 'AMEX', 'TOSS_INTEGRATED', 'KIS_DAY'))"
+        in sql
+    )
+    assert "DROP MATERIALIZED VIEW" not in sql
+    assert "remove_retention_policy" not in sql
+
+
+def test_app_uses_only_public_equity_minute_tables():
+    forbidden = re.compile(r"research\.(?:kr|us|\{market\})_candles_1m\b")
+    assert [
+        str(path.relative_to(ROOT))
+        for path in (ROOT / "app").rglob("*.py")
+        if forbidden.search(path.read_text(encoding="utf-8"))
+    ] == []

@@ -289,7 +289,7 @@ def timeline_session(**extra: Any) -> FakeSession:
             "FROM review.trade_forecasts": [forecast(7, "000660", DECLINED_AT)],
             "FROM invest_momentum_event_snapshots": [observation("051910")],
             "FROM invest_momentum_event_runs": [("ok", 2), ("empty", 1)],
-            "FROM research.kr_candles_1m": [
+            "FROM public.kr_candles_1m": [
                 minute_row("005930", "KRX", 390),
                 minute_row("005930", "NTX", 60),
                 minute_row("051910", "KRX", 12),
@@ -571,7 +571,7 @@ async def test_a_capped_pick_log_read_is_incomplete_not_complete() -> None:
 
 @pytest.mark.asyncio
 async def test_a_failed_minute_read_keeps_states_and_marks_the_bars_unread() -> None:
-    session = timeline_session(**{"FROM research.kr_candles_1m": operational_error()})
+    session = timeline_session(**{"FROM public.kr_candles_1m": operational_error()})
     response = await read_retro_timeline(session, date=DAY, market="kr")
     validate(response, "RetroTimelineResponse")
     assert response["total"] == 5
@@ -594,7 +594,7 @@ async def test_us_has_no_observation_events_and_reads_minutes_by_session_date() 
                 if "count(" in sql.lower()
                 else [pick(1, "AAPL", PICK_AT, market="us")]
             ),
-            "FROM research.us_candles_1m": [minute_row("AAPL", "NASD", 390)],
+            "FROM public.us_candles_1m": [minute_row("AAPL", "NASD", 390)],
         }
     )
     response = await read_retro_timeline(session, date=DAY, market="us")

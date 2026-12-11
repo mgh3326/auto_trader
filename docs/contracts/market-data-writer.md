@@ -60,7 +60,7 @@ the login with no other application memberships or inherited write grants.
 | `public.crypto_candles_1m`, `public.crypto_candles_1d` | `(instrument_id, time)` |
 | `public.kr_candles_1m`, `public.kr_candles_1d` | `(time, symbol, venue)` |
 | `public.us_candles_1m`, `public.us_candles_1d` | `(time, symbol, exchange)` |
-| `research.kr_candles_1m`, `research.us_candles_1m`, `research.kr_auction_minute_revisions` | `(time_utc, symbol, venue)` |
+| `research.kr_candles_1m`, `research.us_candles_1m` (temporary bridge inputs), `research.kr_auction_minute_revisions` | `(time_utc, symbol, venue)` |
 | `research.kr_futures_candles_1m`, `research.kr_candles_1m_toss` | `(time_utc, symbol)` |
 | `research.kr_auction_observations` | `(symbol, session_date, phase, venue, tr_id, frame_sha256)` |
 | `public.{kr,us,crypto}_candles_1d_revisions` | Generated `id` only. See daily revisions below. |
@@ -78,15 +78,58 @@ For Upbit spot, these are `upbit`, `spot` and an exchange symbol such as
 `ON CONFLICT (venue, product, venue_symbol) DO NOTHING`. Let the database
 assign the ID, then resolve it using the same key. Reuse existing rows without
 changing their metadata. For Binance and other lookup-only writer paths, report
-and skip unresolvable identity. The legacy public KR/US minute
-tables have no source or receipt columns. Active KR/US minute collection targets
-the research tables.
+and skip unresolvable identity. Operational KR/US minute collection targets the public tables. The US base
+table uses `exchange` for the stored venue identity, including
+`TOSS_INTEGRATED` and `KIS_DAY`.
+
+## Operational equity minute cutover (hk 8715)
+
+The public bases keep their original keys and UTC `time` column. The new
+columns are `session_date_kst` (KR) or `session_date` (US), `session_segment`,
+`source`, `retrieved_at`, and `batch_id`. NULL in these columns marks a legacy
+row whose metadata is unknown. NULL `value` means no proven per-bar amount.
+Use INSERT with DO NOTHING for both markets. The old chart repair paths mark
+writes without response-page evidence with a `backfill-legacy-minute-` batch.
+
+During cutover, the migration copies retained gap rows and temporarily relays
+new research-table inserts via `research.bridge_kr_candles_1m_to_public()` and
+`research.bridge_us_candles_1m_to_public()`. It preserves first receipt and
+batch ID. The invoker uses the public SELECT and INSERT grants from hk 7488.
+Once hk 8719 switches Fillwire and a public write is witnessed for both
+markets, remove both AFTER INSERT triggers and then both bridge functions
+in a follow-up migration. Factortrail reads move separately in hk 8720.
+
+All eight public continuous aggregates keep their definitions and policies.
+After the backfill commits, refresh the copied windows before serving
+historical charts. In psql with autocommit, run as the continuous-aggregate
+owner. Each generated CALL runs in its own transaction.
+
+```sql
+\set ON_ERROR_STOP on
+SELECT format(
+    'CALL refresh_continuous_aggregate(%L, %L::timestamptz, %L::timestamptz)',
+    format('public.%s_candles_%s', market, width),
+    GREATEST(gap_start, date_trunc('day', now(), 'UTC') - interval '89 days'),
+    now()
+)
+FROM (VALUES ('kr', TIMESTAMPTZ '2026-11-17 00:00+00'),
+             ('us', TIMESTAMPTZ '2026-11-30 00:00+00')) AS markets(market, gap_start)
+CROSS JOIN (VALUES ('5m'), ('15m'), ('30m'), ('1h')) AS widths(width)
+\gexec
+```
+
+If the migration copied earlier data because the existing public tip was
+earlier, use that day's UTC midnight for the corresponding `gap_start`.
+Verify the continuous aggregates through `timescaledb_information.continuous_aggregates`
+and compare qualifying public base rows with the refreshed buckets, including
+US 2026-11-30 09:16–09:30 UTC. The US hourly chart retains its regular-session
+filter. A bucket's `SUM(value)` can be partial when any base value is NULL.
+The existing 90-day retention policies remain in effect.
 
 ## Minute bars
 
 Persist timezone-aware, minute-aligned UTC bar starts. The Toss combined
-historical corpus has its own bar-end convention below. For research equities
-and futures, require bar start + 60 seconds + 10 seconds at or before the
+historical corpus has its own bar-end convention below. For equities and research futures, require bar start + 60 seconds + 10 seconds at or before the
 collector request start. For incoming bars with receipt time, follow the HTTP
 ingest check against the earlier of receipt time and writer time. Reject minute
 starts before 2000-01-01 UTC and receipts that predate the start or are more than
@@ -94,7 +137,7 @@ five seconds ahead of the writer clock. The Upbit REST writer uses a two-second
 margin, so bar start + 62 seconds must be at or before request start. Persist
 only closed crypto bars with `is_closed = true`. Leave no-trade minutes absent.
 
-Research `retrieved_at` records first receipt, including on retries. Crypto
+Equity and research futures `retrieved_at` records first receipt, including on retries. Crypto
 `source_event_at` records first response-page receipt for Upbit REST, and
 `ingested_at` records database write time. The exchange's last trade
 timestamp is distinct from both. Crypto minutes have no batch ID. The current
@@ -116,7 +159,7 @@ insert. PostgreSQL enforces the storage constraints in the schema snapshot.
 The existing HTTP ingest still computes and validates its own fields when that
 endpoint is used.
 
-Use the source vocabularies from the research table checks. KR uses
+Use the source vocabularies from the table checks. KR uses
 `KIWOOM|KIS|TOSS|UNKNOWN`, US uses `KIS|TOSS|YAHOO|UNKNOWN`, and KR futures
 uses `KIS|UNKNOWN`. KIS KR cumulative value cannot stand in for an unproven
 per-minute value. The integrated Toss US feed stores NULL for value. Futures
@@ -161,7 +204,7 @@ Use one provenance batch ID per run. Existing conventions are
 `futures-minutes-{UTCcompact}-{8hex}`, and `t1086-candles-1m:{run_id}`.
 `UTCcompact` has format `YYYYMMDDTHHMMSSZ`. Producer IDs use 1–100 characters
 from `[A-Za-z0-9._:-]`. Include `backfill` for historical backfills and preserve
-the `promote-` prefix for promotions. Research readers withhold first-receipt
+the `promote-` prefix for promotions. Receipt-aware readers withhold first-receipt
 claims for those batches.
 
 ## Revisions and daily bars

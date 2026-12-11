@@ -614,7 +614,7 @@ async def test_us_backfill_completion_counts_only_kis_bars(monkeypatch) -> None:
     )
     (sql,) = [s for s in session.statements if "us_candles_1m" in s]
     assert "source = 'KIS'" in sql
-    assert "venue IN ('NASD', 'NYSE', 'AMEX')" in sql
+    assert "exchange IN ('NASD', 'NYSE', 'AMEX')" in sql
 
 
 @pytest.mark.asyncio
