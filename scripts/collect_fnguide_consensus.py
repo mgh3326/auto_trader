@@ -240,6 +240,11 @@ async def _run(args: argparse.Namespace) -> int:
             if aborted.partial is not None:
                 collected = aborted.partial
 
+    existing_daily_keys = [
+        entry
+        for entry in written
+        if not entry["inserted"] and not entry["skipped_unchanged"]
+    ]
     report = {
         "mode": "commit" if args.commit else "dry-run",
         "observed_date": observed.isoformat(),
@@ -268,6 +273,10 @@ async def _run(args: argparse.Namespace) -> int:
             "value_rows": sum(s["value_rows"] for s in collected.summaries),
             "report_rows": sum(s["report_rows"] for s in collected.summaries),
             "failed_pages": len(collected.failures),
+            "existing_daily_skipped_pages": len(existing_daily_keys),
+            "existing_daily_skipped_symbols": len(
+                {entry["symbol"] for entry in existing_daily_keys}
+            ),
             "unchanged_skipped_pages": sum(
                 1 for w in written if w.get("skipped_unchanged")
             ),
