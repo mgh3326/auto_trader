@@ -39,17 +39,20 @@ def history():
 
 
 @pytest.mark.parametrize("scale", [1, 1000], ids=["us", "kr"])
-def test_materialized_math_matches_mcp(history, scale):
+def test_unrounded_wilder_values_preserve_mcp_output(history, scale):
     for bar in history:
         for field in ("open", "close", "high", "low", "value"):
             bar[field] *= scale
     values = project_indicators(history)
     legacy = _compute_indicators(pd.DataFrame(history[-250:]), ["rsi", "sma", "atr"])
-    assert values["close"] == history[-1]["close"]
-    assert values["rsi14"] == legacy["rsi"]["14"]
-    assert values["atr14"] == legacy["atr"]["14"]
+    assert values["close"] == Decimal(str(history[-1]["close"]))
+    assert round(float(values["rsi14"]), 2) == legacy["rsi"]["14"]
+    assert values["rsi14"] != Decimal(str(legacy["rsi"]["14"]))
+    assert float(values["atr14"]) == legacy["atr"]["14"]
     for period in (20, 60, 120, 200):
-        assert values[f"sma{period}"] == legacy["sma"][str(period)]
+        assert float(values[f"sma{period}"]) == pytest.approx(
+            legacy["sma"][str(period)]
+        )
 
 
 def test_materialized_kr_high_and_volume_match_signal_rules(history):
@@ -66,9 +69,26 @@ def test_materialized_kr_high_and_volume_match_signal_rules(history):
     volume = rules.evaluate_vol(inp, sessions, DEFINITIONS_V1[VOL]).values
     assert high is not None and volume is not None
     values = project_indicators(history)
-    assert values["high52"] == float(high["high_window"])
+    assert values["high52"] == Decimal(high["high_window"])
     assert values["days_since_high52"] == high["days_since_high"]
-    assert values["volume_ratio20"] == float(volume["ratio"])
+    assert values["volume_ratio20"].quantize(Decimal("0.0001")) == Decimal(
+        volume["ratio"]
+    )
+
+
+def test_storage_preserves_decimals_before_signal_output_rounding(history):
+    from app.services.daily_indicators import project_settled_indicators
+
+    day = date(2026, 12, 10)
+    records = _observations("kr", day, history)
+    for record in records[-21:-1]:
+        record["volume"] = "100000"
+    records[-1]["volume"] = "179999"
+    records[-1]["close"] = "152.800000000000000001"
+    stored = project_settled_indicators("kr", "005930", day, records)
+    assert stored["close"] == Decimal("152.800000000000000001")
+    assert stored["volume_ratio20"] == Decimal("1.79999")
+    assert stored["volume_ratio20"] < Decimal("1.8")
 
 
 def test_short_history_records_missing_reasons(history):
@@ -129,7 +149,7 @@ async def test_builder_only_inserts_new_versions_and_dry_run_stays_read_only(his
     insert, rows = db.execute.await_args.args
     assert "ON CONFLICT" in str(insert) and "DO NOTHING" in str(insert)
     assert rows[0]["input_fingerprint"] == "fingerprint"
-    assert rows[0]["close"] == history[-1]["close"]
+    assert rows[0]["close"] == Decimal(str(history[-1]["close"]))
 
 
 @pytest.mark.asyncio
@@ -219,7 +239,9 @@ def test_us_early_close_requires_post_close_observation(history):
         assert values["missing_reasons"][field] == "unsettled_bar"
     if project:
         records[-1]["ingested_at"] = "2026-11-27T18:00:00+00:00"
-        assert project("us", "AAPL", day, records)["close"] == history[-1]["close"]
+        assert project("us", "AAPL", day, records)["close"] == Decimal(
+            str(history[-1]["close"])
+        )
 
 
 def test_kr_same_day_receipt_is_unsettled(history):
@@ -310,7 +332,7 @@ def test_calendar_grid_rejects_gap_across_all_affected_fields(history, market):
     ):
         assert values[field] is None
         assert values["missing_reasons"][field] == "missing_session_bar"
-    assert values["close"] == records[-1]["close"]
+    assert values["close"] == Decimal(str(records[-1]["close"]))
 
 
 @pytest.mark.parametrize("source", ["candle", "official"])
@@ -337,7 +359,7 @@ def test_nonfinite_kr_input_marks_window_invalid(history, source):
     for field in ("high52", "rsi14", "median_turnover20", "volume_ratio20"):
         assert result[field] is None
         assert result["missing_reasons"][field] == "invalid_bar"
-    assert result["close"] == history[-1]["close"]
+    assert result["close"] == Decimal(str(history[-1]["close"]))
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ runs no model, so items leave ``direction`` out and the comparison reports
 
 import hashlib
 import json
+import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -48,14 +49,16 @@ from app.services.technical_math import (
     calculate_volume_profile,
     cluster_price_levels,
     collect_support_resistance_price_levels,
+    matching_indicator,
     split_support_resistance_levels,
 )
 
 ASSEMBLER_VERSION = "daily-plan-assembler/v1"
 _KST = ZoneInfo("Asia/Seoul")
 
-# Same windows as the quick analysis projection (analysis_quick), so the bundle
-# and the session read the same RSI and support levels.
+logger = logging.getLogger(__name__)
+
+# Use the quick analysis projection windows for RSI and support levels.
 RSI_BAR_COUNT = 250
 SUPPORT_BAR_COUNT = 60
 FLOW_SESSION_COUNT = 5
@@ -284,6 +287,7 @@ class SymbolInputs:
     flows: Sequence[FlowRow] = field(default_factory=tuple)
     news: Sequence[NewsRow] = field(default_factory=tuple)
     disclosures: Sequence[DisclosureRow] = field(default_factory=tuple)
+    settled_indicator: Mapping[str, Any] | None = None
 
 
 def plan_symbol(value: Any) -> str | None:
@@ -557,7 +561,10 @@ def select_candidates(
 
 
 def _candle_inputs(
-    bars: Sequence[CandleBar], facts: SessionFacts, closed_at: datetime
+    bars: Sequence[CandleBar],
+    facts: SessionFacts,
+    closed_at: datetime,
+    settled_indicator: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Last close, RSI-14 and support distance from completed daily bars."""
     window = sorted(
@@ -677,7 +684,17 @@ def _candle_inputs(
             revision_id=revision,
         )
 
-    rsi = calculate_rsi(frame["close"])["14"]
+    rsi = None
+    if (
+        settled_indicator is not None
+        and last.session == settled_indicator["session_date"]
+    ):
+        rsi = matching_indicator(settled_indicator, "rsi", frame, ("close",))
+    if rsi is None:
+        logger.debug("daily_indicators fallback consumer=daily_plan field=rsi14")
+        rsi = calculate_rsi(frame["close"])["14"]
+    else:
+        rsi = round(rsi, 2)
     return result(
         None,
         price,
@@ -1055,7 +1072,7 @@ def build_bundle(
     rows = []
     for symbol, sources in selection.symbols.items():
         data = inputs.get(symbol, SymbolInputs())
-        candles = _candle_inputs(data.bars, facts, closed_at)
+        candles = _candle_inputs(data.bars, facts, closed_at, data.settled_indicator)
         rows.append(
             {
                 "row_kind": "candidate",

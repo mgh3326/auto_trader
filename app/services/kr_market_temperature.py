@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 import pandas as pd
 from sqlalchemy import Row, text
@@ -15,8 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import KST
 from app.services.daily_candles.kr_daily_bars import kr_daily_bar_kst_date
+from app.services.daily_indicators import read_daily_indicators
 from app.services.market_events.session_calendar import trading_sessions_in_range
-from app.services.technical_math import DEFAULT_RSI_PERIOD, calculate_rsi_series
+from app.services.technical_math import (
+    DEFAULT_RSI_PERIOD,
+    calculate_rsi_series,
+    matching_indicator,
+)
+
+logger = logging.getLogger(__name__)
 
 DEFINITION_VERSION = "kr-market-temperature/v1"
 COMPOSITE_BASIS = "inferred_equal_weight"
@@ -70,6 +79,7 @@ def _evaluate(
     series: dict[date, Bar],
     sessions: list[date],
     high_sessions: list[date],
+    indicator: Mapping[str, Any] | None = None,
 ) -> int | Exclusion:
     current = series.get(sessions[-1])
     if current is None:
@@ -104,7 +114,12 @@ def _evaluate(
         return "invalid_price"
     if component == "overheat_minus_oversold":
         prices = pd.Series([float(close) for close in closes])
-        rsi = calculate_rsi_series(prices).iloc[-1]
+        rsi = matching_indicator(indicator, "rsi", prices.to_frame("close"), ("close",))
+        if rsi is None:
+            logger.debug(
+                "daily_indicators fallback consumer=kr_market_temperature field=rsi14"
+            )
+            rsi = calculate_rsi_series(prices).iloc[-1]
         if pd.isna(rsi):
             # The shared calculation leaves zero Wilder loss undefined.
             if prices.is_monotonic_increasing and prices.iloc[-1] > prices.iloc[0]:
@@ -119,6 +134,7 @@ def _evaluate(
 def calculate_temperature(
     universe: dict[str, dict[date, Bar]],
     sessions: list[date],
+    indicators: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, float | None], dict[str, dict[str, object]]]:
     """Calculate percentage shares and RSI net points with per-component coverage."""
     high_cutoff = sessions[-1] - timedelta(weeks=52)
@@ -128,8 +144,14 @@ def calculate_temperature(
     for component in COMPONENTS:
         excluded: Counter[str] = Counter()
         checked = numerator = 0
-        for series in universe.values():
-            result = _evaluate(component, series, sessions, high_sessions)
+        for symbol, series in universe.items():
+            result = _evaluate(
+                component,
+                series,
+                sessions,
+                high_sessions,
+                indicators.get(symbol) if indicators is not None else None,
+            )
             if isinstance(result, str):
                 excluded[result] += 1
             else:
@@ -252,7 +274,13 @@ async def build_snapshot(
         return None
     if require_complete and universe.keys() - settled - documented_no_bar:
         return None
-    values, counts = calculate_temperature(universe, sessions)
+    indicators = {
+        row["symbol"]: row
+        for row in await read_daily_indicators(
+            db, "kr", sorted(settled), day, input_basis_at
+        )
+    }
+    values, counts = calculate_temperature(universe, sessions, indicators)
     return {
         "session_date": day,
         **values,

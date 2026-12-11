@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
-from math import isfinite
 from statistics import median
 from types import SimpleNamespace
 from typing import Any
@@ -32,9 +31,13 @@ from app.services.market_events.session_calendar import (
     regular_session_bounds,
     trading_sessions_in_range,
 )
-from app.services.technical_math import calculate_atr, calculate_rsi, calculate_sma
+from app.services.technical_math import (
+    calculate_atr,
+    calculate_rsi_series,
+    indicator_input_fingerprint,
+)
 
-DEFINITION_VERSION = 1
+DEFINITION_VERSION = 2
 MARKETS = {
     "kr": ("XKRX", ZoneInfo("Asia/Seoul"), "kr_candles_1d", "venue"),
     "us": ("XNYS", UTC, "us_candles_1d", "exchange"),
@@ -48,41 +51,58 @@ KEY = "market, symbol, venue, session_date, definition_version, input_fingerprin
 
 def project_indicators(bars: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Project an ascending, single-symbol candle window into insert values."""
-    frame = pd.DataFrame(
-        bars, dtype=float, columns=["close", "high", "low", "volume", "value"]
-    )
-    close, high, low = frame["close"], frame["high"], frame["low"]
-    volume, turnover = frame["volume"], frame["value"]
-    current = close.iat[-1] if len(close) else float("nan")
-    count = len(frame)
+    count = len(bars)
     values: dict[str, Any] = {"bars_used": count}
     missing: dict[str, str] = {}
     values["missing_reasons"] = missing
 
-    def store(name: str, value: float | int | None, reason: str) -> None:
-        if value is None or not isfinite(value):
+    def series(field: str) -> list[Decimal]:
+        return [
+            Decimal(str(bar[field])) if bar.get(field) is not None else Decimal("NaN")
+            for bar in bars
+        ]
+
+    def store(name: str, value: Decimal | float | int | None, reason: str) -> None:
+        if value is not None and not isinstance(value, int):
+            value = Decimal(str(value))
+        if value is None or (isinstance(value, Decimal) and not value.is_finite()):
             values[name] = None
             missing[name] = reason
         else:
             values[name] = value
 
-    store("close", float(current), "invalid_input")
-    rsi = calculate_rsi(close.tail(INDICATOR_BARS))["14"]
+    close, high, low = (series(field) for field in ("close", "high", "low"))
+    volume, turnover = (series(field) for field in ("volume", "value"))
+    current = close[-1] if close else Decimal("NaN")
+    store("close", current, "invalid_input")
+
+    frame = pd.DataFrame({"close": close, "high": high, "low": low}, dtype=float)
+    tail = frame.tail(INDICATOR_BARS)
+    values["rsi_input_fingerprint"] = indicator_input_fingerprint(tail, ("close",))
+    values["atr_input_fingerprint"] = indicator_input_fingerprint(
+        tail, ("high", "low", "close")
+    )
+    rsi = calculate_rsi_series(tail["close"]).iat[-1] if count >= 15 else None
     store("rsi14", rsi, "insufficient_history" if count < 15 else "undefined")
-    for period, value in calculate_sma(close, SMA_PERIODS).items():
+    atr = calculate_atr(tail["high"], tail["low"], tail["close"])["14"]
+    store("atr14", atr, "insufficient_history" if count < 15 else "invalid_input")
+
+    for period in SMA_PERIODS:
+        window = close[-period:]
+        value = (
+            sum(window) / period
+            if count >= period and all(x.is_finite() for x in window)
+            else None
+        )
         store(
             f"sma{period}",
             value,
-            "insufficient_history" if count < int(period) else "invalid_input",
+            "insufficient_history" if count < period else "invalid_input",
         )
-    atr = calculate_atr(
-        high.tail(INDICATOR_BARS), low.tail(INDICATOR_BARS), close.tail(INDICATOR_BARS)
-    )["14"]
-    store("atr14", atr, "insufficient_history" if count < 15 else "invalid_input")
 
-    for label, series, extreme in (("high", high, max), ("low", low, min)):
-        window = list(series.tail(252))
-        if count < 200 or not all(map(isfinite, window)):
+    for label, observations, extreme in (("high", high, max), ("low", low, min)):
+        window = observations[-252:]
+        if count < 200 or not all(x.is_finite() for x in window):
             reason = "insufficient_history" if count < 200 else "invalid_input"
             store(f"{label}52", None, reason)
             store(f"days_since_{label}52", None, reason)
@@ -92,36 +112,33 @@ def project_indicators(bars: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         store(f"days_since_{label}52", window[::-1].index(value), "invalid_input")
 
     for label, period in RETURN_PERIODS.items():
-        base = close.iat[-period - 1] if count > period else None
-        value = float(current / base - 1) if base is not None and base > 0 else None
+        base = close[-period - 1] if count > period else None
+        value = (
+            current / base - 1
+            if base is not None
+            and base.is_finite()
+            and base > 0
+            and current.is_finite()
+            else None
+        )
         store(
             f"return_{label}",
             value,
             "insufficient_history" if base is None else "invalid_input",
         )
 
-    turnover_window = list(turnover.tail(20))
+    window = turnover[-20:]
     store(
         "median_turnover20",
-        median(turnover_window)
-        if count >= 20 and all(map(isfinite, turnover_window))
-        else None,
+        median(window) if count >= 20 and all(x.is_finite() for x in window) else None,
         "insufficient_history" if count < 20 else "invalid_input",
     )
-    baseline = list(volume.iloc[-21:-1])
+    baseline = volume[-21:-1]
     ratio = None
-    if (
-        count >= 21
-        and 0 < volume.iat[-1] < float("inf")
-        and all(map(isfinite, baseline))
-    ):
-        total = sum(Decimal(str(value)) for value in baseline)
-        if total > 0:
-            ratio = float(
-                (Decimal(str(volume.iat[-1])) * 20 / total).quantize(
-                    Decimal("0.0001"), rounding=ROUND_HALF_UP
-                )
-            )
+    if count >= 21 and all(x.is_finite() for x in volume[-21:]) and volume[-1] > 0:
+        average = sum(baseline) / 20
+        if average > 0:
+            ratio = volume[-1] / average
     store(
         "volume_ratio20", ratio, "insufficient_history" if count < 21 else "no_volume"
     )
@@ -282,13 +299,13 @@ def project_settled_indicators(
                     values[field] = None
                     missing[field] = high.reason
             else:
-                values["high52"] = float(high.values["high_window"])
+                values["high52"] = Decimal(high.values["high_window"])
                 values["days_since_high52"] = high.values["days_since_high"]
                 lows = [
                     inp.bars[day].low
                     for day in sessions[-high.values["window_sessions"] :]
                 ]
-                values["low52"] = float(min(lows))
+                values["low52"] = min(lows)
                 values["days_since_low52"] = lows[::-1].index(min(lows))
         if window_issue(21, 21) is None:
             volume = rules.evaluate_vol(inp, sessions, DEFINITIONS_V1[VOL])
@@ -296,7 +313,10 @@ def project_settled_indicators(
                 values["volume_ratio20"] = None
                 missing["volume_ratio20"] = volume.reason
             else:
-                values["volume_ratio20"] = float(volume.values["ratio"])
+                baseline = [inp.bars[day].volume for day in sessions[-21:-1]]
+                values["volume_ratio20"] = inp.bars[session].volume / (
+                    sum(baseline) / len(baseline)
+                )
                 missing.pop("volume_ratio20", None)
     return values
 
@@ -353,9 +373,9 @@ async def build_daily_indicators(
     if market == "kr":
         official_select = """
             CASE WHEN o.symbol IS NOT NULL THEN jsonb_build_object(
-                'open_price', o.open_price, 'high_price', o.high_price,
-                'low_price', o.low_price, 'close_price', o.close_price,
-                'volume', o.volume, 'received_epoch', extract(epoch FROM o.first_received_at)
+                'open_price', o.open_price::text, 'high_price', o.high_price::text,
+                'low_price', o.low_price::text, 'close_price', o.close_price::text,
+                'volume', o.volume::text, 'received_epoch', extract(epoch FROM o.first_received_at)
             ) END AS official
         """
         official_join = """
@@ -391,8 +411,8 @@ async def build_daily_indicators(
                        ) ORDER BY time)
                    )::text, 'UTF8')), 'hex') AS input_fingerprint,
                    jsonb_agg(jsonb_build_object(
-                       'close', close, 'high', high, 'low', low,
-                       'volume', volume, 'value', value, 'open', open,
+                       'close', close::text, 'high', high::text, 'low', low::text,
+                       'volume', volume::text, 'value', value::text, 'open', open::text,
                        'time', time, 'ingested_at', ingested_at,
                        'first_received_at', first_received_at, 'official', official
                    ) ORDER BY time) AS bars
