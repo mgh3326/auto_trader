@@ -403,6 +403,7 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
                     company_name=None,
                     status="parsed",
                     reason=None,
+                    values=[],
                     reports=[],
                     statements=[
                         StatementFact(
