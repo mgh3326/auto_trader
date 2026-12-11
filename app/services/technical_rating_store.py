@@ -21,7 +21,7 @@ from app.services.technical_rating import (
     calculate,
 )
 
-TABLE = "research.technical_rating"
+TABLE = "public.technical_rating"
 # Query text is shared with the operator's read-only evidence export.
 DAILY_SQL = {
     "kr": """

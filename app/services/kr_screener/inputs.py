@@ -199,7 +199,7 @@ _BARS = text("""
 """)
 _TECHNICAL_RATING = text("""
     SELECT symbol, rating_all, computed_at AS known_at
-    FROM research.technical_rating
+    FROM public.technical_rating
     WHERE market = 'kr' AND listing = 'KRX' AND session_date = :day
       AND definition_version = :rating_version AND computed_at < :cutoff
       AND input_basis_at < :cutoff AND symbol = ANY(:symbols)

@@ -167,7 +167,7 @@ async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session)
     def install(connection):
         connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS research")
         if not connection.exec_driver_sql(
-            "SELECT to_regclass('research.kr_screener_runs') IS NOT NULL"
+            "SELECT to_regclass('public.kr_screener_runs') IS NOT NULL"
         ).scalar_one():
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
@@ -190,7 +190,7 @@ async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session)
         async with db_session.begin_nested():
             await db_session.execute(
                 text("""
-                INSERT INTO research.kr_screener_rows (run_id, symbol, rank, metric_values)
+                INSERT INTO public.kr_screener_rows (run_id, symbol, rank, metric_values)
                 VALUES (:id, '000003', 2, '{}')
             """),
                 {"id": run_id},
@@ -306,7 +306,7 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
     )
     run_id = await persist_grades(db_session, inputs, computed_at=cutoff)
     extra_row = text("""
-        INSERT INTO research.kr_grade_rows
+        INSERT INTO public.kr_grade_rows
             (run_id, symbol, ordinal, points, letters, missing_inputs, reasons)
         VALUES (:id, '000002', :ordinal, '{}', '{}', '{}', '{}')
     """)
@@ -322,10 +322,10 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
             await db_session.execute(extra_row, {"id": run_id, "ordinal": 2})
     for statement, message in (
         (
-            "UPDATE research.kr_grade_runs SET row_count = 2 WHERE id = :id",
+            "UPDATE public.kr_grade_runs SET row_count = 2 WHERE id = :id",
             "append-only",
         ),
-        ("DELETE FROM research.kr_grade_rows WHERE run_id = :id", "append-only"),
+        ("DELETE FROM public.kr_grade_rows WHERE run_id = :id", "append-only"),
     ):
         with pytest.raises(DBAPIError, match=message):
             async with db_session.begin_nested():

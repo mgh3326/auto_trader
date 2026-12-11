@@ -39,9 +39,9 @@ def screener_http(monkeypatch):
     class Database:
         async def execute(self, statement, params):
             queries.append((str(statement), params))
-            if "FROM research.kr_grade_runs" in str(statement):
+            if "FROM public.kr_grade_runs" in str(statement):
                 rows = [{"id": "example-run", "definition_version": 1, "row_count": 1}]
-            elif "FROM research.kr_grade_rows" in str(statement):
+            elif "FROM public.kr_grade_rows" in str(statement):
                 rows = [{"symbol": "000001", "points": {"value_grade": "75"}}]
             else:
                 rows = [
@@ -315,3 +315,36 @@ def test_toss_capture_requires_complete_unique_kr_rows(tmp_path):
     path.write_text(json.dumps({"2": {**data, "rows": rows[:1]}}))
     with pytest.raises(ValueError, match="complete result set"):
         read_toss_full_set(path, "toss_2")
+
+
+def test_on_demand_migration_moves_tables_and_retargets_publication_triggers():
+    from runpy import run_path
+
+    path = Path(__file__).resolve().parents[3]
+    path /= "alembic/versions/20261211_hk8727_kr_on_demand.py"
+    migration = run_path(str(path))
+
+    def sql_for(direction):
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        sql = io.StringIO()
+        context = MigrationContext.configure(
+            dialect_name="postgresql", opts={"as_sql": True, "output_buffer": sql}
+        )
+        with Operations.context(context):
+            migration[direction]()
+        return sql.getvalue()
+
+    upgrade = sql_for("upgrade")
+    downgrade = sql_for("downgrade")
+    for table in migration["_TABLES"]:
+        assert f"ALTER TABLE research.{table} SET SCHEMA public" in upgrade
+        assert f"ALTER TABLE public.{table} SET SCHEMA research" in downgrade
+    for function, table in migration["_REFERENCES"].items():
+        assert f"research.{function}()'::regprocedure" in upgrade
+        assert f"'research.{table}', 'public.{table}'" in upgrade
+        assert f"'public.{table}', 'research.{table}'" in downgrade
+    assert "TO at_factortrail_reader" in upgrade
+    assert "GRANT UPDATE (result) ON public.kr_on_demand_runs TO at_app" in upgrade
+    assert "DROP TABLE public.kr_on_demand_runs" in downgrade
