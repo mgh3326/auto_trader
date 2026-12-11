@@ -1,0 +1,8 @@
+[Unit]
+Description=pi heartbeat every minute (hk 8676)
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

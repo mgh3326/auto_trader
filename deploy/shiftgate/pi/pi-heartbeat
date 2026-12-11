@@ -1,0 +1,7 @@
+#!/bin/bash
+# pi heartbeat to Sentry Crons (hk 8676). Never prints the DSN.
+set -u
+dsn=$(grep -E '^SENTRY_DSN=' /root/at-secrets/.env.api | head -1 | cut -d= -f2- | tr -d '"'\''\r')
+[ -n "$dsn" ] || exit 1
+rest=${dsn#*://}; key=${rest%%@*}; hostpath=${rest#*@}; host=${hostpath%%/*}; proj=${hostpath##*/}
+curl -fsS -m 20 -o /dev/null "https://${host}/api/${proj}/cron/pi-heartbeat/${key}/?status=ok" 2>/dev/null

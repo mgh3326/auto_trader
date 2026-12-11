@@ -423,3 +423,10 @@ GHCR 애플리케이션 이미지 workflow(`.github/workflows/deploy.yml`)도 QE
 - `sha-<short7>` 은 정확한 `main` 커밋 이미지를 가리키며 롤백이나 사고 고정의 선택지다.
 - `production` 은 수동 릴리스 태그로 남는다. 이 workflow 는 main push 에서 올리지 않는다.
 - GitHub Actions 이미지 workflow 는 `workflow_dispatch` 와 게시된 release 도 지원하며, 둘 다 같은 정확한 SHA 전체 스위트 증거를 요구한다.
+
+## pi 다운 감지 (hk 8676)
+
+- **Grafana**: `broker-edge: /metrics target down` 규칙(`up{job="broker_edge"}`, 5분, 데이터 없음=Alerting)이 pi 의 prom-agent remote_write 가 끊기면 울리고 `fleet-alerts-discord` 로 간다. pi 전체가 내려가도 이 규칙이 잡는다.
+- **Sentry Crons**: 모니터 `auto_trader/pi-heartbeat`(1분 간격, 여유 5분, 실패 1회에 이슈). pi 의 `pi-heartbeat.timer`(1분)가 `/usr/local/sbin/pi-heartbeat` 를 실행해 check-in 한다. 스크립트는 `/root/at-secrets/.env.api` 의 `SENTRY_DSN` 에서 check-in URL 을 만들고 값을 출력하지 않는다. 놓친 check-in 이슈는 Sentry 알림 `discord webhook`(첫 발생·재발) 이 Discord 로 보낸다.
+- **설치**(운영 호스트, 이 레포 파일 기준): `install -m 0700 deploy/shiftgate/pi/pi-heartbeat /usr/local/sbin/`, `install -m 0644 deploy/shiftgate/pi/pi-heartbeat.{service,timer} /etc/systemd/system/`, `systemctl daemon-reload && systemctl enable --now pi-heartbeat.timer`. 레포 코드는 타이머를 스스로 설치하지 않는다.
+- **자동 복구**: `pi-link-guard.timer`(운영자 A474, 11-29) — 링크 5분 끊김에 네트워크 재시작, 30분에 정상 재부팅. 하드웨어 watchdog 은 꺼져 있다.
