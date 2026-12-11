@@ -165,6 +165,7 @@ tests/services/brokers/binance/spot_demo/test_d2_root_reconcile_db.py
 tests/services/brokers/binance/spot_demo/test_execution_client_get_order_status.py
 tests/services/brokers/binance/spot_demo/test_execution_client_submit_cancel.py
 tests/services/brokers/binance/spot_demo/test_get_asset_balance.py
+tests/services/brokers/binance/spot_demo/test_mcp_orders.py
 tests/services/brokers/binance/spot_demo/test_sizing.py
 tests/services/brokers/binance/spot_demo/test_testnet_env_does_not_activate_demo.py
 tests/services/brokers/binance/test_audit_no_signed_endpoints.py

@@ -190,6 +190,13 @@ def test_remaining_surface_matches_audit_and_reviewed_exceptions(monkeypatch):
     from app.mcp_server.tooling.orders_nh_mock_variants import NH_MOCK_TOOL_NAMES
 
     expected["default"].update(NH_MOCK_TOOL_NAMES)
+    # hk 8701: Binance Spot DEMO order tools register on the default profile
+    # only, behind the existing BINANCE_SPOT_DEMO_ENABLED gate (default off).
+    from app.mcp_server.tooling.binance_demo_orders import (
+        BINANCE_DEMO_ORDER_TOOL_NAMES,
+    )
+
+    expected["default"].update(BINANCE_DEMO_ORDER_TOOL_NAMES)
     # hk 6930: operator-retired external report composition tools.
     for names in expected.values():
         names -= OPERATOR_RETIRED_TOOL_NAMES

@@ -491,6 +491,15 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
             )
 
             register_nh_mock(mcp)
+        # hk 8701: Binance Spot DEMO order tools. Registered only when the
+        # existing BINANCE_SPOT_DEMO_ENABLED gate is exactly "true" (mirrored as
+        # settings.BINANCE_SPOT_DEMO_ENABLED); no new flag, no URL argument.
+        if settings.BINANCE_SPOT_DEMO_ENABLED:
+            from app.mcp_server.tooling.binance_demo_orders import (
+                register_binance_demo_order_tools,
+            )
+
+            register_binance_demo_order_tools(mcp)
         if settings.binance_demo_scalping_enabled:
             # ROB-1147: the mutation-path scalping submit-decision tool was
             # removed with the rest of the demo-scalping auto-order

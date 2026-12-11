@@ -182,6 +182,16 @@ _7356_TOOLS = {"get_upbit_exec_candidates"}
 _7857_TOOLS = {"get_toss_ai_signals"}
 # hk 8013: read-only KR symbol funnel trace, advisory on the DEFAULT route (ungated).
 _8013_TOOLS = {"get_kr_symbol_funnel"}
+# hk 8701: DEFAULT-only Binance Spot Demo order tools (BINANCE_SPOT_DEMO_ENABLED).
+_8701_TOOLS = {
+    "binance_demo_cancel_order",
+    "binance_demo_get_balances",
+    "binance_demo_get_order",
+    "binance_demo_list_orders",
+    "binance_demo_preview_order",
+    "binance_demo_reconcile_orders",
+    "binance_demo_submit_order",
+}
 _DEFAULT_ONLY_READ_TOOLS = (
     _6664_TOOLS | _7203_TOOLS | _7356_TOOLS | _7857_TOOLS | _8013_TOOLS
 )
@@ -207,6 +217,38 @@ def _undo_3717(
                 response.get("harness_denied_tools", {}).pop(_3717_TOOL, None)
             undone[profile][case] = response
     return undone
+
+
+def _undo_8701(
+    responses: dict[str, dict[str, dict[str, Any]]],
+) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, set[str]]]:
+    """hk 8701: the DEFAULT-only Binance Spot Demo order tools (gate-on) land in
+    ``blocked_actions`` (all seven; the two submit/cancel ones as direct broker
+    mutations) and ``binance_demo_reconcile_orders`` in ``allowed_tools`` on the
+    buy/sell lanes, exactly like ``alpaca_paper_reconcile_orders``. Drop them so
+    the main bytes are still required; return where they were found so the test
+    can prove the undo is not vacuous."""
+    undone: dict[str, dict[str, dict[str, Any]]] = {}
+    seen: dict[str, set[str]] = {}
+    for profile, cases in responses.items():
+        undone[profile] = {}
+        seen[profile] = set()
+        for case, response in cases.items():
+            blocked = [
+                t for t in response.get("blocked_actions", []) if t not in _8701_TOOLS
+            ]
+            allowed = [
+                t for t in response.get("allowed_tools", []) if t not in _8701_TOOLS
+            ]
+            if blocked != response.get(
+                "blocked_actions", []
+            ) or allowed != response.get("allowed_tools", []):
+                response = copy.deepcopy(response)
+                response["blocked_actions"] = blocked
+                response["allowed_tools"] = allowed
+                seen[profile].add(case)
+            undone[profile][case] = response
+    return undone, seen
 
 
 def _undo_6664(
@@ -250,6 +292,11 @@ def test_route_request_is_byte_identical_to_main(
     responses = collect_route_responses(monkeypatch, gates_enabled=gates_enabled)
     undone, moved = _undo_1040(responses)
     undone = _undo_3717(undone)
+    undone, seen_8701 = _undo_8701(undone)
+    if gates_enabled:
+        assert seen_8701["default"], "hk 8701 undo matched no route case"
+    else:
+        assert not any(seen_8701.values()), "hk 8701 tools leaked while gate off"
     kr_tools_seen_on_default: set[str] = set()
     for profile, cases in responses.items():
         for case, response in cases.items():
@@ -300,8 +347,9 @@ def test_regenerate_golden(monkeypatch: pytest.MonkeyPatch) -> None:
         key = "gates_enabled" if gates_enabled else "gates_disabled"
         responses = collect_route_responses(monkeypatch, gates_enabled=gates_enabled)
         undone, _moved = _undo_1040(responses)
-        # Same transforms the byte-identity test applies (hk 1040, 3717, 6664).
-        golden[key] = _digests(_mask_policy_hash(_undo_6664(_undo_3717(undone))))
+        # Same transforms the byte-identity test applies (hk 1040, 3717, 8701, 6664).
+        undone, _seen = _undo_8701(_undo_3717(undone))
+        golden[key] = _digests(_mask_policy_hash(_undo_6664(undone)))
     GOLDEN_PATH.write_text(
         json.dumps(golden, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

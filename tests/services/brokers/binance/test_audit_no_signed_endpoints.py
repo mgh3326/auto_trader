@@ -245,6 +245,9 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # conditional import of this module needs no separate entry — it is
         # already allow-listed above for the Phase 3 handler import.)
         "app/mcp_server/tooling/binance_demo_ledger_status_read.py",
+        # hk 8701: Spot Demo order MCP tool wrappers (strings and tool names
+        # only; every request is made by the spot_demo execution client).
+        "app/mcp_server/tooling/binance_demo_orders.py",
         # ROB-907 — route_request_lanes.py adds "binance_demo_ledger_status"
         # to READ_ONLY_ADVISORY_TOOLS: a bare tool-name string in a Python
         # set literal, not a Binance HTTP/WS/signed reference.

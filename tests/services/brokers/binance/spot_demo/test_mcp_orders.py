@@ -1,0 +1,605 @@
+"""hk 8701 — Spot Demo MCP order service, driven through a fake Binance transport."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from app.services.brokers.binance.spot_demo.execution_client import (
+    BinanceSpotDemoExecutionClient,
+)
+from app.services.brokers.binance.spot_demo.mcp_orders import (
+    ABSENCE_MIN_AGE_SECONDS,
+    METADATA_SOURCE,
+    SpotDemoOrderService,
+)
+from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
+    FakeBinance,
+    FakeLedger,
+    build_service,
+    make_row,
+)
+
+pytestmark = pytest.mark.unit
+
+ORDER = {
+    "symbol": "BTCUSDT",
+    "side": "BUY",
+    "order_type": "LIMIT",
+    "qty": Decimal("0.001"),
+    "price": Decimal("50000"),
+}
+
+
+@pytest.fixture
+def fake() -> FakeBinance:
+    return FakeBinance()
+
+
+@pytest.fixture
+def ledger() -> FakeLedger:
+    return FakeLedger()
+
+
+@pytest.fixture
+def clock_box() -> dict[str, datetime]:
+    return {"now": datetime(2026, 12, 11, 12, 0, tzinfo=UTC)}
+
+
+@pytest.fixture
+def service(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: FakeBinance,
+    ledger: FakeLedger,
+    clock_box: dict[str, datetime],
+) -> SpotDemoOrderService:
+    return build_service(monkeypatch, fake, ledger, clock=lambda: clock_box["now"])
+
+
+async def _preview(service: SpotDemoOrderService, **over: Any) -> dict[str, Any]:
+    return await service.preview(**{**ORDER, **over})
+
+
+async def _submit_confirmed(
+    service: SpotDemoOrderService, **over: Any
+) -> dict[str, Any]:
+    order = {**ORDER, **over}
+    preview = await service.preview(**order)
+    assert preview["success"], preview
+    return await service.submit(
+        **order, approval_hash=preview["approval_hash"], dry_run=False, confirm=True
+    )
+
+
+# ---------------------------------------------------------------- preview
+@pytest.mark.asyncio
+async def test_preview_validates_and_writes_nothing(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    result = await _preview(service)
+    assert result["success"] is True
+    assert result["submitted"] is False
+    assert result["approval_hash"].startswith("bdm1.")
+    assert result["estimated"]["notional_usdt"] == "50.000"
+    assert result["balance_check"]["state"] == "sufficient"
+    assert ledger.rows == {} and ledger.events == []
+    assert fake.post_count() == 0
+    # Only read endpoints were touched.
+    assert {r.method for r in fake.requests} == {"GET"}
+
+
+@pytest.mark.asyncio
+async def test_preview_never_rounds_qty_up_and_suggests_floor(
+    service: SpotDemoOrderService,
+) -> None:
+    result = await _preview(service, qty=Decimal("0.001234567"))
+    assert result["success"] is False
+    assert result["error_code"] == "qty_not_step_aligned"
+    assert result["suggested_qty"] == "0.00123"
+
+
+@pytest.mark.asyncio
+async def test_preview_min_notional_and_cap_and_tick(
+    service: SpotDemoOrderService,
+) -> None:
+    low = await _preview(service, qty=Decimal("0.00001"))
+    assert low["error_code"] == "below_min_notional"
+    big = await _preview(service, qty=Decimal("0.5"))
+    assert big["error_code"] == "above_notional_cap"
+    tick = await _preview(service, price=Decimal("50000.005"))
+    assert tick["error_code"] == "price_not_tick_aligned"
+    assert tick["suggested_price"] == "50000.00"
+
+
+@pytest.mark.parametrize(
+    ("over", "code"),
+    [
+        ({"symbol": "BTCUSD"}, "unsupported_symbol"),
+        ({"side": "HOLD"}, "invalid_side"),
+        ({"order_type": "STOP_LOSS"}, "invalid_order_type"),
+        ({"price": None}, "price_required"),
+        ({"qty": Decimal("-1")}, "invalid_number"),
+        ({"time_in_force": "XYZ"}, "invalid_time_in_force"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_preview_rejects_bad_input(
+    service: SpotDemoOrderService, over: dict[str, Any], code: str
+) -> None:
+    result = await _preview(service, **over)
+    assert result["success"] is False
+    assert result["error_code"] == code
+
+
+@pytest.mark.asyncio
+async def test_market_order_uses_ticker_reference_and_rejects_price(
+    service: SpotDemoOrderService,
+) -> None:
+    ok = await service.preview(
+        symbol="BTCUSDT", side="BUY", order_type="MARKET", qty=Decimal("0.001")
+    )
+    assert ok["success"] and ok["estimated"]["reference_basis"] == "ticker_price"
+    bad = await service.preview(
+        symbol="BTCUSDT",
+        side="BUY",
+        order_type="MARKET",
+        qty=Decimal("0.001"),
+        price=Decimal("1"),
+    )
+    assert bad["error_code"] == "price_not_allowed"
+
+
+# ----------------------------------------------------------------- submit
+@pytest.mark.asyncio
+async def test_submit_defaults_to_dry_run_sends_nothing(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    result = await service.submit(**ORDER)
+    assert result["dry_run"] is True and result["submitted"] is False
+    assert ledger.rows == {} and fake.post_count() == 0
+    assert not [r for r in fake.requests if r.method in {"POST", "DELETE"}]
+
+
+@pytest.mark.asyncio
+async def test_submit_requires_confirm_and_approval_hash(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    preview = await _preview(service)
+    no_confirm = await service.submit(
+        **ORDER, approval_hash=preview["approval_hash"], dry_run=False
+    )
+    assert no_confirm["blocked_reason"] == "confirmation_required"
+    no_hash = await service.submit(**ORDER, dry_run=False, confirm=True)
+    assert no_hash["error_code"] == "approval_hash_required"
+    assert ledger.rows == {} and fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_approval_hash_is_bound_to_exact_order(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    preview = await _preview(service)
+    mismatched = await service.submit(
+        **{**ORDER, "qty": Decimal("0.002")},
+        approval_hash=preview["approval_hash"],
+        dry_run=False,
+        confirm=True,
+    )
+    assert mismatched["error_code"] == "approval_hash_mismatch"
+    assert "quantity" in mismatched["diff"]
+    garbage = await service.submit(
+        **ORDER, approval_hash="nope", dry_run=False, confirm=True
+    )
+    assert garbage["error_code"] == "invalid_approval_hash"
+    assert ledger.rows == {} and fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_approval_hash_expires(
+    service: SpotDemoOrderService,
+    fake: FakeBinance,
+    clock_box: dict[str, datetime],
+) -> None:
+    preview = await _preview(service)
+    clock_box["now"] += timedelta(seconds=301)
+    expired = await service.submit(
+        **ORDER, approval_hash=preview["approval_hash"], dry_run=False, confirm=True
+    )
+    assert expired["error_code"] == "approval_expired"
+    assert fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_claim_is_committed_before_the_post(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    result = await _submit_confirmed(service)
+    assert result["success"] is True and result["status"] == "submitted"
+    assert result["broker_order_id"] == "777"
+    # At the instant of the POST the row was already COMMITTED as validated +
+    # sending (so a crash during the POST is still visible as uncertain).
+    assert len(fake.at_post) == 1 and fake.at_post[0] is not None
+    state, meta = fake.at_post[0]
+    assert state == "validated"
+    assert meta["send_state"] == "sending"
+    assert meta["source"] == METADATA_SOURCE
+    # Ledger path: claim → previewed → validated → submitted, in that order.
+    lifecycle = [e for e in ledger.events if e not in {"commit", "rollback"}]
+    assert lifecycle == ["reserved", "previewed", "validated", "submitted"]
+    row = ledger.rows[result["client_order_id"]]
+    assert row.lifecycle_state == "submitted" and row.broker_order_id == "777"
+    # Fill is NOT booked from the submit response.
+    assert "filled_qty" not in row.extra_metadata
+    # /order/test ran before the real POST.
+    paths = [(r.method, r.url.path) for r in fake.requests]
+    assert paths.index(("POST", "/api/v3/order/test")) < paths.index(
+        ("POST", "/api/v3/order")
+    )
+
+
+@pytest.mark.asyncio
+async def test_timeout_leaves_row_uncertain_and_same_intent_sends_nothing(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    fake.post_mode = "timeout"
+    first = await _submit_confirmed(service)
+    assert first["status"] == "uncertain" and first["uncertain"] is True
+    row = ledger.rows[first["client_order_id"]]
+    assert row.lifecycle_state == "validated"
+    assert row.extra_metadata["send_state"] == "sending"
+    assert fake.post_count() == 1
+
+    fake.post_mode = "ok"  # even a healthy broker must not be asked again
+    second = await _submit_confirmed(service)
+    assert second["replayed"] is True and second["uncertain"] is True
+    assert second["error_code"] == "intent_already_claimed"
+    assert fake.post_count() == 1  # nothing was sent the second time
+
+
+@pytest.mark.parametrize("mode", ["http503", "bad_body"])
+@pytest.mark.asyncio
+async def test_other_ambiguous_results_stay_uncertain(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger, mode: str
+) -> None:
+    fake.post_mode = mode
+    result = await _submit_confirmed(service)
+    assert result["status"] == "uncertain"
+    assert ledger.rows[result["client_order_id"]].lifecycle_state == "validated"
+
+
+@pytest.mark.asyncio
+async def test_definite_rejection_closes_row_cancelled(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    fake.post_mode = "reject"
+    result = await _submit_confirmed(service)
+    assert result["status"] == "rejected" and result["broker_code"] == -2010
+    row = ledger.rows[result["client_order_id"]]
+    assert row.lifecycle_state == "cancelled"
+    assert row.extra_metadata["reject_stage"] == "submit"
+
+
+@pytest.mark.asyncio
+async def test_order_test_failure_never_posts(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    fake.order_test_fails = True
+    result = await _submit_confirmed(service)
+    assert result["status"] == "rejected_pre_send"
+    assert fake.post_count() == 0
+    assert ledger.rows[result["client_order_id"]].lifecycle_state == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_insufficient_balance_refused_before_any_claim(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    fake.balances["USDT"] = ("1", "0")
+    result = await _submit_confirmed(service)
+    assert result["error_code"] == "balance_not_sufficient"
+    assert ledger.rows == {} and fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_exposure_cap_blocks_second_root_for_same_instrument(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    first = await _submit_confirmed(service)
+    assert first["success"] is True
+    second = await _submit_confirmed(service, intent_key="again")
+    assert second["error_code"] == "exposure_slot_taken"
+    assert second["reason"] == "instrument_open_root"
+    assert fake.post_count() == 1
+
+
+# --------------------------------------------------------------- reconcile
+@pytest.mark.asyncio
+async def test_reconcile_books_filled_only_from_broker_evidence(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    placed = await _submit_confirmed(service)
+    cid = placed["client_order_id"]
+    # Broker still has it open: nothing to book.
+    still_open = await service.reconcile(
+        client_order_id=cid, dry_run=False, confirm=True
+    )
+    assert still_open["results"][0]["reason"] == "order_still_open"
+    assert ledger.rows[cid].lifecycle_state == "submitted"
+
+    fake.mark_filled(cid, qty="0.001", price="50000")
+    plan = await service.reconcile(client_order_id=cid)  # dry_run default
+    assert plan["dry_run"] is True
+    assert plan["results"][0]["action"] == "record_filled"
+    assert ledger.rows[cid].lifecycle_state == "submitted"  # dry-run wrote nothing
+
+    done = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert done["results"][0]["applied"] is True
+    row = ledger.rows[cid]
+    assert row.lifecycle_state == "filled"
+    assert row.extra_metadata["filled_qty"] == "0.001"
+    assert row.extra_metadata["filled_avg_price"] == "50000"
+    assert row.extra_metadata["fill_evidence"]["source"] == "order_query+myTrades"
+    assert row.extra_metadata["fill_evidence"]["trade_count"] == 1
+    assert "fee_usdt" in row.extra_metadata
+
+
+@pytest.mark.asyncio
+async def test_reconcile_requires_confirm_for_writes(
+    service: SpotDemoOrderService,
+) -> None:
+    blocked = await service.reconcile(dry_run=False)
+    assert blocked["blocked_reason"] == "confirmation_required"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_refuses_to_book_when_trades_do_not_add_up(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    placed = await _submit_confirmed(service)
+    cid = placed["client_order_id"]
+    fake.mark_filled(cid, qty="0.001", price="50000")
+    fake.trades[0]["qty"] = "0.0004"  # myTrades covers only part of executedQty
+    result = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert result["results"][0]["reason"] == "evidence_incomplete"
+    assert ledger.rows[cid].lifecycle_state == "submitted"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_resolves_uncertain_send_that_actually_landed(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    fake.post_mode = "timeout"
+    uncertain = await _submit_confirmed(service)
+    cid = uncertain["client_order_id"]
+    # The request had in fact reached the broker.
+    fake.orders[cid] = {
+        "symbol": "BTCUSDT",
+        "orderId": 888,
+        "clientOrderId": cid,
+        "price": "50000",
+        "origQty": "0.001",
+        "executedQty": "0",
+        "cummulativeQuoteQty": "0",
+        "status": "NEW",
+        "type": "LIMIT",
+        "side": "BUY",
+    }
+    result = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert result["results"][0]["action"] == "record_submitted"
+    row = ledger.rows[cid]
+    assert row.lifecycle_state == "submitted" and row.broker_order_id == "888"
+    assert fake.post_count() == 1
+
+
+@pytest.mark.asyncio
+async def test_reconcile_absence_needs_age_and_no_symbol_trades(
+    service: SpotDemoOrderService,
+    fake: FakeBinance,
+    ledger: FakeLedger,
+    clock_box: dict[str, datetime],
+) -> None:
+    fake.post_mode = "timeout"
+    uncertain = await _submit_confirmed(service)
+    cid = uncertain["client_order_id"]
+
+    young = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert young["results"][0]["reason"] == "not_found_but_send_too_recent"
+    assert ledger.rows[cid].lifecycle_state == "validated"
+
+    clock_box["now"] += timedelta(seconds=ABSENCE_MIN_AGE_SECONDS + 1)
+    fake.trades.append({"id": 1, "orderId": 1, "price": "1", "qty": "1"})
+    with_trades = await service.reconcile(
+        client_order_id=cid, dry_run=False, confirm=True
+    )
+    assert with_trades["results"][0]["reason"] == "symbol_trades_present_since_send"
+    assert ledger.rows[cid].lifecycle_state == "validated"
+
+    fake.trades.clear()
+    absent = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert absent["results"][0]["action"] == "record_cancelled"
+    assert ledger.rows[cid].lifecycle_state == "cancelled"
+    assert fake.post_count() == 1  # still never re-sent
+
+
+# ------------------------------------------------------------------ cancel
+@pytest.mark.asyncio
+async def test_cancel_only_targets_ledger_owned_orders(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    unknown = await service.cancel(client_order_id="not-in-ledger-1", confirm=True)
+    assert unknown["error_code"] == "not_in_ledger"
+
+    foreign = ledger.seed(
+        make_row(
+            client_order_id="smoke-row-1",
+            lifecycle_state="submitted",
+            extra_metadata={"source": "rob-298-smoke"},
+        )
+    )
+    ledger.instruments[1] = type("I", (), {"venue_symbol": "BTCUSDT"})()
+    refused = await service.cancel(
+        client_order_id=foreign.client_order_id, confirm=True
+    )
+    assert refused["error_code"] == "not_owned_by_mcp_tool"
+
+    assert not [r for r in fake.requests if r.method == "DELETE"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_owned_order_dry_run_then_confirm(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    placed = await _submit_confirmed(service)
+    cid = placed["client_order_id"]
+
+    preview = await service.cancel(client_order_id=cid)
+    assert preview["blocked_reason"] == "confirmation_required"
+    assert not [r for r in fake.requests if r.method == "DELETE"]
+
+    done = await service.cancel(client_order_id=cid, confirm=True)
+    assert done["cancelled"] is True and done["ledger_state"] == "cancelled"
+    assert ledger.rows[cid].lifecycle_state == "cancelled"
+    deletes = [r for r in fake.requests if r.method == "DELETE"]
+    assert len(deletes) == 1 and deletes[0].url.params["origClientOrderId"] == cid
+
+
+@pytest.mark.asyncio
+async def test_cancel_for_filled_order_does_not_touch_ledger(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    placed = await _submit_confirmed(service)
+    cid = placed["client_order_id"]
+    fake.mark_filled(cid, qty="0.001", price="50000")
+    result = await service.cancel(client_order_id=cid, confirm=True)
+    assert result["error_code"] == "cancel_rejected_by_broker"
+    assert ledger.rows[cid].lifecycle_state == "submitted"
+
+
+# -------------------------------------------------------------- round trip
+@pytest.mark.asyncio
+async def test_sell_closes_owned_filled_buy_root_as_child_leg(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    buy = await _submit_confirmed(service)
+    buy_cid = buy["client_order_id"]
+    fake.mark_filled(buy_cid, qty="0.001", price="50000")
+    await service.reconcile(client_order_id=buy_cid, dry_run=False, confirm=True)
+    assert ledger.rows[buy_cid].lifecycle_state == "filled"
+
+    sell = await _submit_confirmed(
+        service, side="SELL", order_type="MARKET", price=None, qty=Decimal("0.001")
+    )
+    assert sell["success"] is True
+    sell_cid = sell["client_order_id"]
+    assert ledger.rows[sell_cid].parent_client_order_id == buy_cid
+
+    fake.mark_filled(sell_cid, qty="0.001", price="50100")
+    done = await service.reconcile(
+        client_order_id=sell_cid, dry_run=False, confirm=True
+    )
+    assert done["results"][0]["parent"]["closed"] is True
+    assert ledger.rows[sell_cid].lifecycle_state == "filled"
+    assert ledger.rows[buy_cid].lifecycle_state == "closed"
+
+
+# ------------------------------------------------------------------- reads
+@pytest.mark.asyncio
+async def test_get_order_reads_ledger_and_broker(
+    service: SpotDemoOrderService, fake: FakeBinance
+) -> None:
+    placed = await _submit_confirmed(service)
+    got = await service.get_order(client_order_id=placed["client_order_id"])
+    assert got["broker_state"] == "found"
+    assert got["broker_order"]["status"] == "NEW"
+    assert got["ledger"]["lifecycle_state"] == "submitted"
+    missing = await service.get_order(client_order_id="bdm-nothere")
+    assert missing["error_code"] == "not_in_ledger"
+
+
+@pytest.mark.asyncio
+async def test_list_orders_and_balances(
+    service: SpotDemoOrderService, fake: FakeBinance
+) -> None:
+    await _submit_confirmed(service)
+    listed = await service.list_orders(include_broker_open_orders=True)
+    assert listed["ledger_orders"][0]["owned_by_mcp_tool"] is True
+    assert listed["broker_open_orders"][0]["ledger_owned"] is True
+    balances = await service.get_balances(assets=["usdt"])
+    assert balances["balances"] == [{"asset": "USDT", "free": "100000", "locked": "0"}]
+
+
+# --------------------------------------------------------------- host rules
+@pytest.mark.asyncio
+async def test_only_the_demo_host_is_ever_addressed(
+    service: SpotDemoOrderService, fake: FakeBinance
+) -> None:
+    placed = await _submit_confirmed(service)
+    await service.get_order(client_order_id=placed["client_order_id"])
+    await service.cancel(client_order_id=placed["client_order_id"], confirm=True)
+    assert fake.requests
+    assert {r.url.host for r in fake.requests} == {"demo-api.binance.com"}
+
+
+@pytest.mark.asyncio
+async def test_gate_off_fails_closed_without_any_request(
+    monkeypatch: pytest.MonkeyPatch, ledger: FakeLedger
+) -> None:
+    from app.services.brokers.binance.spot_demo.mcp_orders import default_client_factory
+    from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
+        FakeBinance as _Fake,
+    )
+
+    monkeypatch.delenv("BINANCE_SPOT_DEMO_ENABLED", raising=False)
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_API_KEY", "k")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_API_SECRET", "s")
+    probe = _Fake()
+    svc = build_service(monkeypatch, probe, ledger)
+    svc._client_factory = default_client_factory  # the real, env-driven factory
+    result = await svc.preview(**ORDER)
+    assert result["success"] is False
+    assert result["error_code"] == "demo_unavailable"
+    assert result["error_class"] == "BinanceSpotDemoDisabled"
+    assert probe.requests == []
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://api.binance.com",
+        "https://testnet.binance.vision",
+        "https://fapi.binance.com",
+        "https://demo-fapi.binance.com",
+    ],
+)
+def test_live_and_other_hosts_cannot_be_reached(
+    monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_API_KEY", "k")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_API_SECRET", "s")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_BASE_URL", base_url)
+    with pytest.raises(Exception) as err:
+        BinanceSpotDemoExecutionClient.from_env()
+    assert (
+        "Blocked" in type(err.value).__name__ or "Violation" in type(err.value).__name__
+    )
+
+
+@pytest.mark.asyncio
+async def test_nonzero_balances_drop_account_level_fields(
+    monkeypatch: pytest.MonkeyPatch, fake: FakeBinance
+) -> None:
+    from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import build_client
+
+    fake.balances = {"USDT": ("5", "1"), "ETH": ("0", "0")}
+    client = build_client(monkeypatch, fake)
+    try:
+        rows = await client.get_nonzero_balances()
+    finally:
+        await client.aclose()
+    assert [(b.asset, b.free, b.locked) for b in rows] == [
+        ("USDT", Decimal("5"), Decimal("1"))
+    ]
