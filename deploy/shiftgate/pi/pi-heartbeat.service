@@ -1,0 +1,5 @@
+[Unit]
+Description=pi heartbeat check-in to Sentry Crons (hk 8676)
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pi-heartbeat
