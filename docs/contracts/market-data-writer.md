@@ -108,8 +108,10 @@ remove the two research AFTER INSERT triggers and their bridge functions.
 The direct writer must preserve the one-time receipt enrichment on cache
 collisions. Factortrail reads move separately in hk 8720.
 
-Each public base rejects old-image inserts without a batch. The update
-fence allows one-time receipt enrichment and discards other updates.
+The old image can insert an unproven cache row at a missing key after the
+minute ends. Each public base rejects unbatched inserts for open minutes and
+unbatched inserts carrying receipt evidence. The update fence allows one-time
+receipt enrichment and discards other updates.
 When first receipts arrive for unproven rows dated November 17, 2026 UTC or
 later, the fence copies the proven prices into the chart base to repair any
 legacy forming bar. Earlier chart values remain intact.
@@ -117,12 +119,13 @@ legacy forming bar. Earlier chart values remain intact.
 For application rollback, stop both app images and the minute writers.
 Run `scripts/sql/hk8715_rollback_minutes.sql` as the migration owner with
 `psql -v ON_ERROR_STOP=1 -f scripts/sql/hk8715_rollback_minutes.sql`.
-The transaction copies public-only first receipts, with their evidenced
-OHLCV, to the research keys that the previous image reads. Resume the old
-image and Fillwire after a successful commit. If the script finds divergent
-evidence already present in research, it aborts before copying. Keep the
-public-reading image until that conflict is reconciled. Keep the expanded schema and
-bridge installed. Schema downgrade refuses once receipt-bearing data exists.
+The transaction reconciles first receipts under locks. The earliest genuine
+receipt wins when OHLCV and value agree. Research wins a timestamp tie.
+A public first receipt replaces a synthetic research row regardless of price
+or timestamp. If two genuine receipts disagree on OHLCV or value, the
+transaction aborts before copying. Keep the public-reading image until that
+conflict is reconciled. Resume the old image and Fillwire after a successful
+commit. Keep the expanded schema and bridge installed. Schema downgrade refuses once receipt-bearing data exists.
 
 All eight public continuous aggregates keep their definitions and policies.
 After the backfill commits, refresh the copied windows before serving

@@ -5,7 +5,7 @@
 from alembic import op
 
 revision = "20261211_hk8715_public_minutes"
-down_revision = "20261211_hk8674_receipt_idx"
+down_revision = "20261211_hk8727_kr_on_demand"
 branch_labels = None
 depends_on = None
 
@@ -89,8 +89,12 @@ def upgrade() -> None:
                 AS $guard$
                 BEGIN
                     IF TG_OP = 'INSERT' THEN
-                        -- Old image writes have no batch; their provider request clock is unknown.
-                        IF NEW.batch_id IS NULL THEN
+                        -- The old image can fill a closed cache key without creating receipt evidence.
+                        IF NEW.batch_id IS NULL AND (
+                            NEW.time + INTERVAL '1 minute' > statement_timestamp()
+                            OR NEW.retrieved_at IS NOT NULL
+                            OR NEW.receipt_ohlcv IS NOT NULL
+                        ) THEN
                             RETURN NULL;
                         END IF;
                         RETURN NEW;

@@ -244,7 +244,10 @@ def test_operational_minute_cutover_preserves_keys_and_receipts(market, partitio
         in sql
     )
     assert "IF TG_OP = 'INSERT' THEN" in sql
-    assert "IF NEW.batch_id IS NULL THEN" in sql
+    assert "IF NEW.batch_id IS NULL AND (" in sql
+    assert "NEW.time + INTERVAL '1 minute' > statement_timestamp()" in sql
+    assert "OR NEW.retrieved_at IS NOT NULL" in sql
+    assert "OR NEW.receipt_ohlcv IS NOT NULL" in sql
     assert "NEW.close := (NEW.receipt_ohlcv ->> 3)::numeric;" in sql
     assert f"GRANT SELECT ON {public}_evidence TO at_app;" in sql
     assert (
@@ -291,7 +294,7 @@ def test_rollback_reconciles_both_equity_receipt_views():
     for market in ("kr", "us"):
         assert f"INSERT INTO research.{market}_candles_1m" in sql
         assert f"FROM public.{market}_candles_1m_evidence" in sql
-    assert sql.count("ON CONFLICT (time_utc, symbol, venue) DO NOTHING") == 2
+    assert sql.count("ON CONFLICT (time_utc, symbol, venue) DO UPDATE SET") == 2
     assert sql.count("retrieved_at IS NOT NULL") == 4
     assert "Research and public receipts disagree; application rollback blocked" in sql
     assert sql.endswith("COMMIT;\n")

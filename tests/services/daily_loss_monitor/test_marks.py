@@ -66,7 +66,7 @@ def test_us_post_market_runs_to_20_et_on_an_early_close() -> None:
 
 @pytest.mark.asyncio
 async def test_nonpositive_bar_price_is_no_mark() -> None:
-    async def bars(session, scope, symbols, until):
+    async def bars(session, scope, symbols, until, observed_at):
         return {s: Mark(Decimal("0"), until, None) for s in symbols}
 
     out = await marks.marks_at(bars)(None, UPBIT, ["KRW-BTC"], _kst(3))
@@ -79,6 +79,34 @@ def test_kr_gap_uses_the_window_end_as_cutoff() -> None:
         "segment_close",
         datetime(2026, 11, 27, 6, 31, tzinfo=UTC),
     )
+
+
+@pytest.mark.asyncio
+async def test_kr_gap_uses_auction_receipt_and_revision_at_observation_time() -> None:
+    from types import SimpleNamespace
+
+    from scripts.daily_loss_monitor import bars_until
+
+    class Session:
+        async def execute(self, sql, params):
+            statement = str(sql)
+            assert "r.revised_at <= :observed_at" in statement
+            assert "b.retrieved_at <= :observed_at" in statement
+            assert "b.time + interval '1 minute' <= :until" in statement
+            assert params["until"] == _kst(15, 31)
+            assert params["observed_at"] == _kst(15, 36)
+            return SimpleNamespace(
+                all=lambda: [
+                    SimpleNamespace(symbol="005930", close=72000, time_utc=_kst(15, 30))
+                ]
+            )
+
+    result = await marks.marks_at(bars_until, bounds_fn=_kr_bounds)(
+        Session(), KR, ["005930"], _kst(15, 36)
+    )
+    assert result == {
+        "005930": Mark(Decimal("72000"), _kst(15, 31), None, "segment_close")
+    }
 
 
 def test_non_trading_day_uses_the_last_session_close() -> None:
@@ -107,8 +135,8 @@ def test_crypto_is_always_fresh() -> None:
 async def test_day_start_mark_reads_the_bar_at_kst_midnight() -> None:
     seen = []
 
-    async def bars(session, scope, symbols, until):
-        seen.append(until)
+    async def bars(session, scope, symbols, until, observed_at):
+        seen.append((until, observed_at))
         return {
             s: Mark(Decimal("7"), until - timedelta(minutes=2), None) for s in symbols
         }
@@ -116,13 +144,14 @@ async def test_day_start_mark_reads_the_bar_at_kst_midnight() -> None:
     fn = marks.marks_at(bars, day_start=True, bounds_fn=_us_bounds)
     now = datetime(2026, 11, 28, 3, 0, tzinfo=UTC)  # 12:00 KST
     out = await fn(None, US, ["AAPL"], now)
-    assert seen == [datetime(2026, 11, 28, 0, 0, tzinfo=marks.KST)]
+    midnight = datetime(2026, 11, 28, 0, 0, tzinfo=marks.KST)
+    assert seen == [(midnight, midnight)]
     assert out["AAPL"].price == 7 and out["AAPL"].basis == "fresh_quote"
 
 
 @pytest.mark.asyncio
 async def test_a_bar_older_than_ten_minutes_is_no_mark() -> None:
-    async def bars(session, scope, symbols, until):
+    async def bars(session, scope, symbols, until, observed_at):
         return {
             s: Mark(Decimal("7"), until - timedelta(minutes=11), None) for s in symbols
         }

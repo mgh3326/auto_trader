@@ -50,10 +50,10 @@ _BAR_SQL = {
         "COALESCE(r.close, b.close) AS close, b.time AS time_utc "
         "FROM public.kr_candles_1m_evidence b "
         "LEFT JOIN research.kr_auction_minute_revisions r "
-        "ON r.time_utc = b.time AND r.symbol = b.symbol AND r.venue = b.venue AND r.revised_at <= :until "
+        "ON r.time_utc = b.time AND r.symbol = b.symbol AND r.venue = b.venue AND r.revised_at <= :observed_at "
         "WHERE b.symbol = ANY(:symbols) AND b.venue IN ('KRX', 'NTX') "
         "AND COALESCE(r.volume, b.volume) > 0 "
-        "AND b.retrieved_at <= :until "
+        "AND b.retrieved_at <= :observed_at "
         "AND b.batch_id NOT ILIKE '%backfill%' AND b.batch_id NOT ILIKE 'promote-%' "
         "AND b.time + interval '1 minute' <= :until AND b.time >= :since "
         "ORDER BY b.symbol, b.time DESC, b.venue"
@@ -61,7 +61,7 @@ _BAR_SQL = {
     "equity_us": (
         "SELECT DISTINCT ON (symbol) symbol, close, time AS time_utc FROM public.us_candles_1m_evidence "
         "WHERE symbol = ANY(:symbols) AND volume > 0 "
-        "AND retrieved_at <= :until "
+        "AND retrieved_at <= :observed_at "
         "AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' "
         "AND time + interval '1 minute' <= :until AND time >= :since "
         "ORDER BY symbol, time DESC, exchange"
@@ -79,7 +79,11 @@ _BAR_SQL = {
 
 
 async def bars_until(
-    session: AsyncSession, scope: AccountScope, symbols: Sequence[str], until: datetime
+    session: AsyncSession,
+    scope: AccountScope,
+    symbols: Sequence[str],
+    until: datetime,
+    observed_at: datetime,
 ) -> dict[str, Mark | None]:
     if not symbols:
         return {}
@@ -89,6 +93,7 @@ async def bars_until(
             {
                 "symbols": list(symbols),
                 "until": until,
+                "observed_at": observed_at,
                 "since": until - QUOTE_MAX_AGE - timedelta(minutes=1),
             },
         )

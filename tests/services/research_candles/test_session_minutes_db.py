@@ -163,9 +163,8 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
         text("""
         INSERT INTO public.us_candles_1m
             (time, symbol, exchange, open, high, low, close, volume, value)
-        VALUES (:at, 'FORMING', 'NASD', 9, 9, 9, 9, 9, 9)
+        VALUES (date_trunc('minute', statement_timestamp()), 'FORMING', 'NASD', 9, 9, 9, 9, 9, 9)
     """),
-        {"at": now},
     )
     assert (
         await conn.scalar(
@@ -216,8 +215,105 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
     # asyncpg connection with the outer BEGIN/COMMIT omitted.
     body = rollback.split("BEGIN;", 1)[1].rsplit("COMMIT;", 1)[0]
     raw = (await conn.get_raw_connection()).driver_connection
+    # A normal Fillwire insert happens after a public first receipt for the
+    # same key; synthetic research rows can predate and differ from live data.
+    for market, day, venue, segment in (
+        ("kr", "session_date_kst", "KRX", "KRX_REGULAR"),
+        ("us", "session_date", "NASD", "US_REGULAR"),
+    ):
+        for symbol, research_batch, research_price, research_time, public_first in (
+            ("DUPLICATE", "fillwire-live", 7, now + timedelta(seconds=1), True),
+            ("EARLIER", "fillwire-live", 7, now - timedelta(seconds=1), True),
+            ("PROMOTED", "promote-test", 5, now - timedelta(seconds=1), False),
+            (
+                "BACKFILL",
+                "backfill-readthrough-test",
+                5,
+                now - timedelta(seconds=1),
+                False,
+            ),
+        ):
+            public_insert = sc._KR_INSERT if market == "kr" else sc._US_INSERT
+            research_insert = text(f"""
+                INSERT INTO research.{market}_candles_1m
+                    (time_utc, symbol, venue, open, high, low, close, volume,
+                     value, {day}, session_segment, source, retrieved_at, batch_id)
+                VALUES (:at, :symbol, :venue, :price, :price, :price, :price, 1,
+                        NULL, CURRENT_DATE, :segment, 'KIS', :receipt, :research_batch)
+            """)
+            params = {
+                "at": relayed,
+                "symbol": symbol,
+                "venue": venue,
+                "segment": segment,
+                "research_batch": research_batch,
+            }
+            public_write = (
+                public_insert,
+                {
+                    "time_utc": relayed,
+                    "symbol": symbol,
+                    "venue": venue,
+                    "session_date": now.date(),
+                    "session_segment": segment,
+                    "source": "KIS",
+                    "open": 7,
+                    "high": 7,
+                    "low": 7,
+                    "close": 7,
+                    "volume": 1,
+                    "value": None,
+                    "retrieved_at": now,
+                    "batch_id": "public-live",
+                },
+            )
+            research_write = (
+                research_insert,
+                params | {"receipt": research_time, "price": research_price},
+            )
+            writes = (
+                (public_write, research_write)
+                if public_first
+                else (research_write, public_write)
+            )
+            for statement, payload in writes:
+                await conn.execute(statement, payload)
+
     await raw.execute(body)
+    await raw.execute(body)  # Reconciliation is repeatable.
+    for market in ("kr", "us"):
+        receipts = await conn.execute(
+            text(f"""
+            SELECT symbol, close, retrieved_at, batch_id
+            FROM research.{market}_candles_1m
+            WHERE symbol IN ('DUPLICATE', 'EARLIER', 'PROMOTED', 'BACKFILL')
+            ORDER BY symbol
+        """)
+        )
+        assert receipts.tuples().all() == [
+            ("BACKFILL", 7, now, "public-live"),
+            ("DUPLICATE", 7, now, "public-live"),
+            ("EARLIER", 7, now - timedelta(seconds=1), "fillwire-live"),
+            ("PROMOTED", 7, now, "public-live"),
+        ]
     assert tuple((await conn.execute(query)).one()) == (7, now, "public-live")
+
+    # The previous image can repair an elapsed minute at a missing key after rollback.
+    await conn.execute(
+        text("""
+            INSERT INTO public.us_candles_1m
+                (time, symbol, exchange, open, high, low, close, volume, value)
+            VALUES (:at, 'OLD_CACHE', 'NASD', 9, 9, 9, 9, 1, 9)
+        """),
+        {"at": legacy},
+    )
+    repaired = await conn.execute(
+        text("""
+        SELECT close, retrieved_at, batch_id FROM public.us_candles_1m_evidence
+        WHERE symbol = 'OLD_CACHE'
+    """)
+    )
+    assert tuple(repaired.one()) == (9, None, None)
 
     await conn.execute(
         text("""
@@ -336,7 +432,62 @@ async def test_newer_cache_cannot_displace_a_collected_us_mark(conn):  # noqa: F
     mark = (
         await conn.execute(
             text(_BAR_SQL["equity_us"]),
-            {"symbols": ["MARK-8715"], "until": T2, "since": T1},
+            {"symbols": ["MARK-8715"], "until": T2, "since": T1, "observed_at": T2},
         )
     ).one()
     assert (mark.close, mark.time_utc) == (1, T1)
+
+
+async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa: F811
+    from app.services.daily_loss_monitor.accounts import ACCOUNTS
+    from app.services.daily_loss_monitor.marks import marks_at
+    from scripts.daily_loss_monitor import bars_until
+    from tests.services.retro_v1.test_session_observation_db import _upgrade
+
+    await conn.run_sync(_upgrade, "20261126_hk6757_kr_auction_revisions.py")
+    auction = T1.replace(hour=6, minute=30)
+    await conn.execute(
+        text("""
+            INSERT INTO public.kr_candles_1m
+                (time, symbol, venue, open, high, low, close, volume, value,
+                 session_date_kst, retrieved_at, batch_id)
+            VALUES
+                (:auction, 'MARK-AUCTION', 'KRX', 7, 7, 7, 7, 1, 7, :day,
+                 :receipt, 'auction-live'),
+                (:later, 'MARK-AUCTION', 'KRX', 9, 9, 9, 9, 1, 9, :day,
+                 :later_receipt, 'later-live')
+        """),
+        {
+            "auction": auction,
+            "receipt": auction + timedelta(minutes=1, seconds=10),
+            "later": auction + timedelta(minutes=2),
+            "later_receipt": auction + timedelta(minutes=3, seconds=10),
+            "day": auction.date(),
+        },
+    )
+    await conn.execute(
+        text("""
+            INSERT INTO research.kr_auction_minute_revisions
+                (time_utc, symbol, venue, open, high, low, close, volume, value, revised_at)
+            VALUES (:auction, 'MARK-AUCTION', 'KRX', 8, 8, 8, 8, 1, 8, :revision)
+        """),
+        {"auction": auction, "revision": auction + timedelta(minutes=5)},
+    )
+    lookup = marks_at(
+        bars_until,
+        bounds_fn=lambda market, day: (auction.replace(hour=0, minute=0), auction),
+    )
+    async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
+        for minutes, expected in ((1, None), (4, 7), (6, 8)):
+            mark = (
+                await lookup(
+                    db,
+                    ACCOUNTS["kis_live_kr"],
+                    ["MARK-AUCTION"],
+                    auction + timedelta(minutes=minutes),
+                )
+            )["MARK-AUCTION"]
+            assert (None if mark is None else mark.price) == expected
+            if mark is not None:
+                assert mark.basis == "segment_close"
+                assert mark.observed_at == auction + timedelta(minutes=1)
