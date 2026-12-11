@@ -275,6 +275,7 @@ tests/services/candidate_scoring/test_receipt_scan_db.py
 tests/services/daily_candles/test_audit_no_other_consumer.py
 tests/services/daily_candles/test_crypto_venue_resolution.py
 tests/services/daily_candles/test_daily_candle_receipts_db.py
+tests/services/daily_candles/test_daily_indicators_db.py
 tests/services/daily_plan/test_allocation_publication.py
 tests/services/daily_plan/test_bundle_candidates.py
 tests/services/daily_plan/test_bundle_cli.py
