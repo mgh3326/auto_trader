@@ -63,6 +63,7 @@ from app.routers import (
     investment_stage_runs,
     kospi200,
     kr_market_temperature,
+    kr_on_demand,
     kr_screener,
     kr_signals,
     kr_swing,
@@ -291,6 +292,7 @@ def create_app() -> FastAPI:
     # RESEARCH_MINUTES_INGEST_ENABLED is exactly true.
     app.include_router(candidate_scoring.router)
     app.include_router(kr_market_temperature.router)
+    app.include_router(kr_on_demand.router)
     app.include_router(kr_screener.router)
     app.include_router(technical_rating.router)
     app.include_router(kr_signals.router)

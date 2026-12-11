@@ -1,4 +1,4 @@
-"""Read-only KR screener routes behind the shared candidate-scoring gate."""
+"""KR screener readers behind the shared candidate-scoring gate."""
 
 from dataclasses import asdict
 from datetime import date
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.services.kr_screener.catalog import METRICS, PRESETS
+from app.services.kr_screener.inputs import read_input_freshness
 from app.services.kr_screener.store import read_grade_run, read_runs
 
 router = APIRouter(prefix="/trading/api/kr-screener", tags=["kr-screener"])
@@ -41,6 +42,7 @@ async def get_runs(
         "preset": preset,
         "session_date": session_date.isoformat(),
         "runs": await read_runs(db, preset, session_date),
+        "input_freshness": await read_input_freshness(db, session_date),
     }
 
 
@@ -53,4 +55,5 @@ async def get_grades(
         "schema_version": "kr-grades/v1",
         "session_date": session_date.isoformat(),
         "run": await read_grade_run(db, session_date),
+        "input_freshness": await read_input_freshness(db, session_date),
     }
