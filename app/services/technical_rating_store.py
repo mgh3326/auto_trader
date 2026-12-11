@@ -21,7 +21,7 @@ from app.services.technical_rating import (
     calculate,
 )
 
-TABLE = "research.technical_rating"
+TABLE = "public.technical_rating"
 # Query text is shared with the operator's read-only evidence export.
 DAILY_SQL = {
     "kr": """
@@ -134,12 +134,12 @@ def session_snapshot(
     }
 
 
-async def record_session(
-    db: AsyncSession, market: Market, day: date, *, commit: bool
-) -> int:
+async def build_session(
+    db: AsyncSession, market: Market, day: date
+) -> list[dict[str, Any]]:
     deadlines = session_bounds(market, day)
     if not deadlines or datetime.now(UTC) < deadlines[day]:
-        return 0
+        return []
     zone = KST if market == "kr" else UTC
     params = {
         "start": datetime.combine(next(iter(deadlines)), time.min, zone),
@@ -164,10 +164,33 @@ async def record_session(
             snapshots.append(snapshot)
     finally:
         await rows.close()
+    return snapshots
+
+
+async def insert_session(db: AsyncSession, snapshots: list[dict[str, Any]]) -> None:
+    await db.execute(_INSERT, snapshots)
+
+
+async def record_session(
+    db: AsyncSession, market: Market, day: date, *, commit: bool
+) -> int:
+    snapshots = await build_session(db, market, day)
     if commit and snapshots:
-        await db.execute(_INSERT, snapshots)
+        await insert_session(db, snapshots)
         await db.commit()
     return len(snapshots)
+
+
+async def read_kr_summary(db: AsyncSession, day: date) -> dict:
+    result = await db.execute(
+        text(f"""
+            SELECT count(*) AS row_count, max(input_basis_at) AS input_basis_at
+            FROM {TABLE}
+            WHERE market = 'kr' AND session_date = :day AND definition_version = :version
+        """),
+        {"day": day, "version": DEFINITION_VERSION},
+    )
+    return dict(result.mappings().one())
 
 
 async def read_session(

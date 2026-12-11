@@ -63,12 +63,14 @@ from app.routers import (
     investment_stage_runs,
     kospi200,
     kr_market_temperature,
+    kr_on_demand,
     kr_screener,
     kr_signals,
     kr_swing,
     level_plans,
     market_calendar,
     market_events,
+    market_snapshot,
     mock_auto_read_model,
     news_analysis,
     news_issues,
@@ -290,6 +292,7 @@ def create_app() -> FastAPI:
     # RESEARCH_MINUTES_INGEST_ENABLED is exactly true.
     app.include_router(candidate_scoring.router)
     app.include_router(kr_market_temperature.router)
+    app.include_router(kr_on_demand.router)
     app.include_router(kr_screener.router)
     app.include_router(technical_rating.router)
     app.include_router(kr_signals.router)
@@ -298,6 +301,7 @@ def create_app() -> FastAPI:
     app.include_router(research_minutes_latest.router)
     app.include_router(collection_status.router)
     app.include_router(research_latest_context.router)
+    app.include_router(market_snapshot.router)
     # hk 7464 — read-only level plans for fillwire. Always mounted; the
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # LEVEL_PLANS_ENABLED is exactly true.
