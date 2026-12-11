@@ -2763,8 +2763,16 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `42P01`)는 회차를 실패시키지 않고 `source_state="not_collected"`이며
   모든 KR 행의 `rsi_5m`이 `not_collected`다.
 - **`sector_strength`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1): hk 7325 뷰
-  (`app/services/invest_sector_strength.py`)를 컷오프 기준으로 다시 계산한다
-  (`sector_strength_at`). 각 일봉은 **정산 시각**(KR 20:00 KST, US 그 UTC 날짜의
+  (`app/services/invest_sector_strength.py`)의 정산 스냅샷을 읽는다
+  (`sector_strength_at`, hk 8736). `public.sector_strength_daily`는 시장·정산 세션일·전체
+  입력 지문별 한 행을 추가 전용으로 저장한다. `market_view`는 정렬된 섹터 키·이름·기간별
+  지표·구성 종목 수를 담고, `scoring_snapshot`은 종목별 점수·관측 시각·커버리지 근거를 담는다.
+  기존 일봉 동기화 CLI와 KRX 공식 일봉 대사 CLI가 커밋 후 시장별로 빌더를 직렬 실행한다.
+  지문은 실제 계산에 쓰는 일봉 쿼리 전체에서 구한다. 현재 지문과 같으면 계산·게시를 생략하고,
+  이전 지문이 돌아오면 기존 결과를 `sector_strength_daily_publications`에 다시 게시한다.
+  PIT 조회는 `published_at < cutoff`와 `session_date <= settled_through`를 함께 만족하는
+  게시 중 세션일·게시 시각·게시 ID 내림차순 첫 행을 사용한다. 보드는 시장별 최신 게시를 읽는다.
+  해당 행이 없으면 로그를 남기고 라이브 계산으로 돌아간다. 라이브 계산에서 각 일봉은 **정산 시각**(KR 20:00 KST, US 그 UTC 날짜의
   XNYS 정규장 마감)과 저장 시각(`ingested_at`)이 모두 컷오프보다 엄격히 앞서야
   쓰인다. 정산 경계는 SQL에서 먼저 적용한다 — 컷오프보다 엄격히 앞서 정산된 마지막
   세션일(`settled_through`)을 바인딩해 그보다 늦은 세션 행이 조정 종가 판정
@@ -2774,11 +2782,11 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   값은 `symbol_sectors.source_key` 매핑으로 종목에 붙고, 시장이 커버리지
   게이트(국내 60%, 미국 75% 매핑과 3개 이상 섹터)를 통과하지 못하면 값이 없다
   (추측하지 않는다). 그때 `factor_validation`의 `source_state`는 `unavailable`이고
-  `source_reason`에 게이트 사유가 남는다. 섹터 매핑 이력은 저장되지 않아 현재
-  매핑을 쓴다. 뷰의 마지막 정산 시각이 컷오프보다 7일 넘게 앞서면 값을 붙이지 않고
+  `source_reason`에 게이트 사유가 남는다. 저장 스냅샷은 계산 시점의 섹터 매핑을
+  보존하고, 라이브 폴백은 현재 매핑을 쓴다. 뷰의 마지막 정산 시각이 컷오프보다 7일 넘게 앞서면 값을 붙이지 않고
   모든 행이 `stale`이다(hk 7900). 달력 미상(`session_calendar_unavailable`)은
   `time_unproven`, 그 밖의 게이트와 매핑 없는 종목은 `not_collected`다.
-  (hk 8687) 라이브 호출은 정산 세션·최근 7일 봉의 최대 `ingested_at`·개정 로그 최대 id·섹터 매핑 지문이 직전 계산과 같으면 직전 스냅샷을 프로세스 내에서 최대 1시간 재사용하고(시장별 1건, 저장소 없음, 직전보다 이른 컷오프는 항상 직접 계산) 메인 쿼리는 외부 `ORDER BY` 없이 읽지만 값·사유·`source_state`는 달라지지 않는다.
+  (hk 8687) 저장 행이 없을 때 PIT 라이브 폴백은 정산 세션·최근 7일 봉의 최대 `ingested_at`·개정 로그 최대 id·섹터 매핑 지문이 직전 계산과 같으면 직전 스냅샷을 프로세스 내에서 최대 1시간 재사용하고(시장별 1건, 직전보다 이른 컷오프는 직접 계산) 메인 쿼리는 외부 `ORDER BY` 없이 읽지만 값·사유·`source_state`는 달라지지 않는다.
 - **`event_direction`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1; hk 7900에서
   `toss_ai_direction` 슬롯 이름을 바꾸고 배선): 아래 hk 7859 절의
   `event_direction(session, symbols, market, cutoff)`를 그대로 읽는다. 값은 +1·−1,

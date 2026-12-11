@@ -184,11 +184,17 @@ def test_commit_passes_one_session_to_the_collector(monkeypatch, capsys) -> None
         seen["reconciled"] = (session, session_date.isoformat())
         return {"corrected": 0, "left_unverified": 0}
 
+    async def fake_refresh(market):
+        assert seen.get("reconciled") == ("SESSION", "2026-11-26")
+        seen["refreshed"] = market
+
     monkeypatch.setattr(cli, "collect_official_daily", fake_collect)
     monkeypatch.setattr(cli, "_reconcile_daily_candles", fake_reconcile)
+    monkeypatch.setattr(cli, "refresh_sector_strength_daily", fake_refresh)
     assert _run(["--date", "2026-11-26", "--commit"], monkeypatch) == 0
     assert seen == {
         "entered": True,
         "session": "SESSION",
         "reconciled": ("SESSION", "2026-11-26"),
+        "refreshed": "kr",
     }
