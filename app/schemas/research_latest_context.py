@@ -24,4 +24,6 @@ class LatestResearchContext(BaseModel):
     disclosures: LatestContextPart
     calendar_events: LatestContextPart
     investor_flows: LatestContextPart
+    fundamentals: LatestContextPart
+    short_credit: LatestContextPart
     provider_calls: int = 0

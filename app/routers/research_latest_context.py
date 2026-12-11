@@ -15,6 +15,7 @@ from app.services.kr_market_daily.reader import read_latest_investor_context
 from app.services.market_events.expected_sources import expected_sources_for_date
 from app.services.market_events.freshness_service import MarketEventsFreshnessService
 from app.services.market_events.query_service import MarketEventsQueryService
+from app.services.research_symbol_extras import read_symbol_extras
 
 router = APIRouter(prefix="/trading", tags=["research-minutes-latest"])
 _CALENDAR_CATEGORIES = {
@@ -425,6 +426,10 @@ async def get_latest_research_context(
     disclosures, disclosure_calls = await _disclosures(normalized, market)
     calendar, calendar_calls = await _calendar(normalized, market, observed)
     flows, flow_calls = await _investor_flows(normalized, market)
+    (
+        (fundamentals, fundamentals_calls),
+        (short_credit, short_credit_calls),
+    ) = await read_symbol_extras(normalized, market, observed)
     return LatestResearchContext(
         market=market,
         symbol=normalized,
@@ -433,5 +438,14 @@ async def get_latest_research_context(
         disclosures=disclosures,
         calendar_events=calendar,
         investor_flows=flows,
-        provider_calls=news_calls + disclosure_calls + calendar_calls + flow_calls,
+        fundamentals=fundamentals,
+        short_credit=short_credit,
+        provider_calls=(
+            news_calls
+            + disclosure_calls
+            + calendar_calls
+            + flow_calls
+            + fundamentals_calls
+            + short_credit_calls
+        ),
     )
