@@ -517,6 +517,12 @@ _INPUT_FRESHNESS = text("""
              WHERE page IN ('Finance', 'Invest') AND status = 'parsed'
                AND observed_date <= :day
                AND GREATEST(fetched_at, created_at) < COALESCE(:cutoff, statement_timestamp())
+               AND CASE
+                   WHEN CAST(:cutoff AS timestamptz) IS NULL THEN true
+                   WHEN current_setting('track_commit_timestamp') = 'on'
+                       THEN pg_xact_commit_timestamp(xmin) < :cutoff
+                   ELSE false
+               END
              GROUP BY page
          ) AS guide) AS fnguide_latest_observed_date,
         (SELECT jsonb_object_agg(market, completion)

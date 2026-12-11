@@ -52,6 +52,12 @@ class Receipts:
         sql = str(statement).strip()
         if sql.startswith("SET TRANSACTION"):
             return
+        if sql.startswith("SELECT DISTINCT ON (run_key)"):
+            latest = {}
+            for row in sorted(self.rows.values(), key=lambda row: row["attempt"]):
+                if row["run_key"] in params["keys"]:
+                    latest[row["run_key"]] = row
+            return Result(latest.values())
         if sql.startswith("SELECT id AS run_id"):
             rows = [self.rows[id_] for id_ in params["ids"] if id_ in self.rows]
             if "SKIP LOCKED" in sql:
@@ -67,6 +73,8 @@ class Receipts:
                     row["id"],
                     {
                         "run_id": row["id"],
+                        "run_key": row.get("key", row["id"]),
+                        "attempt": row.get("attempt", 1),
                         "producer": row["producer"],
                         "definition_version": row["version"],
                         "session_date": row["day"],
@@ -261,19 +269,20 @@ async def test_settled_producers_publish_and_replay(http, monkeypatch, path, pro
         write = AsyncMock(return_value=True)
         monkeypatch.setattr(service.temperature, "insert_snapshot", write)
     else:
+        counts = {"row_count": 1}
         monkeypatch.setattr(
             service.ratings,
             "read_kr_summary",
-            AsyncMock(
-                side_effect=[
-                    {"row_count": 0},
-                    {"row_count": 1},
-                ]
-            ),
+            AsyncMock(side_effect=lambda *args: counts.copy()),
         )
-        build = AsyncMock(return_value=[{"symbol": "000001"}])
+        build = AsyncMock(return_value=[{"symbol": "000001"}, {"symbol": "000002"}])
         monkeypatch.setattr(service.ratings, "build_session", build)
-        write = AsyncMock()
+
+        async def insert_missing(db, snapshots):
+            assert snapshots[-1]["symbol"] == "000002"
+            counts["row_count"] = 2
+
+        write = AsyncMock(side_effect=insert_missing)
         monkeypatch.setattr(service.ratings, "insert_session", write)
 
     first = await client.post(path, json=body, headers=TOKEN)
@@ -285,3 +294,96 @@ async def test_settled_producers_publish_and_replay(http, monkeypatch, path, pro
     assert stored["producer"] == producer
     assert stored["status"] == "computed"
     write.assert_awaited_once()
+    if producer == service.TECHNICAL_RATING:
+        assert stored["row_count"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [TEMPERATURE_PATH, TECHNICAL_PATH])
+async def test_transient_collection_can_retry_with_old_receipt_preserved(
+    http, monkeypatch, path
+):
+    client, _ = http
+    if path == TEMPERATURE_PATH:
+        monkeypatch.setattr(
+            service.temperature, "read_snapshots", AsyncMock(return_value=[])
+        )
+        monkeypatch.setattr(
+            service.temperature,
+            "build_snapshot",
+            AsyncMock(side_effect=[None, {"composite": 50}]),
+        )
+        write = AsyncMock(return_value=True)
+        monkeypatch.setattr(service.temperature, "insert_snapshot", write)
+    else:
+        summary = {"row_count": 0}
+        monkeypatch.setattr(
+            service.ratings,
+            "read_kr_summary",
+            AsyncMock(side_effect=lambda *args: summary.copy()),
+        )
+        monkeypatch.setattr(
+            service.ratings,
+            "build_session",
+            AsyncMock(side_effect=[[], [{"symbol": "000001"}]]),
+        )
+
+        async def persist(*args):
+            summary["row_count"] = 1
+
+        write = AsyncMock(side_effect=persist)
+        monkeypatch.setattr(service.ratings, "insert_session", write)
+
+    body = {"run": True, "date": DAY.isoformat()}
+    first = (await client.post(path, json=body, headers=TOKEN)).json()["runs"][0]
+    previous = (await client.get(first["poll_url"], headers=TOKEN)).json()
+    assert previous["status"] == "not_computable"
+
+    second = await client.post(path, json=body, headers=TOKEN)
+    assert second.status_code == 202
+    current = second.json()["runs"][0]
+    assert current["run_id"] != first["run_id"]
+    assert (await client.get(first["poll_url"], headers=TOKEN)).json() == previous
+    replay = await client.post(path, json=body, headers=TOKEN)
+    assert replay.status_code == 200
+    assert replay.json()["runs"][0]["status"] == "computed"
+    assert replay.json()["runs"][0]["run_id"] == current["run_id"]
+    write.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_all_preset_and_single_preset_publish_same_input_basis(http, monkeypatch):
+    client, _ = http
+    monkeypatch.setattr(service, "find_preset_summary", AsyncMock(return_value=None))
+
+    async def inputs(db, day, cutoff, presets):
+        basis = {"kr_symbol_universe": "universe-known"}
+        if any(preset.id != "toss_2" for preset in presets):
+            basis["market_valuation_snapshots"] = "valuation-known"
+        return SessionInputs(day, cutoff, {}, basis)
+
+    monkeypatch.setattr(service, "load_inputs", inputs)
+    write = AsyncMock(side_effect=lambda *args, **kwargs: uuid4())
+    monkeypatch.setattr(service, "persist", write)
+    for selection, cutoff in (("toss_2", CUTOFF), ("all", "2026-12-01T08:35:00+09:00")):
+        result = await client.post(
+            PRESETS_PATH,
+            json={
+                "run": True,
+                "date": DAY.isoformat(),
+                "cutoff": cutoff,
+                "preset": selection,
+            },
+            headers=TOKEN,
+        )
+        receipt = next(
+            row for row in result.json()["runs"] if row["producer"] == "toss_2"
+        )
+        stored = (await client.get(receipt["poll_url"], headers=TOKEN)).json()
+        assert stored["input_basis"] == {"kr_symbol_universe": "universe-known"}
+    published = [
+        call.args[1].basis
+        for call in write.await_args_list
+        if call.args[2].preset.id == "toss_2"
+    ]
+    assert published == [{"kr_symbol_universe": "universe-known"}] * 2

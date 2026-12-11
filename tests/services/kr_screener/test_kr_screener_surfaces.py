@@ -336,34 +336,55 @@ def test_toss_capture_requires_complete_unique_kr_rows(tmp_path):
         read_toss_full_set(path, "toss_2")
 
 
-def test_on_demand_migration_moves_tables_and_retargets_publication_triggers():
+def _on_demand_migration_sql(direction):
     from runpy import run_path
 
     path = Path(__file__).resolve().parents[3]
     path /= "alembic/versions/20261211_hk8727_kr_on_demand.py"
     migration = run_path(str(path))
 
-    def sql_for(direction):
-        from alembic.migration import MigrationContext
-        from alembic.operations import Operations
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
 
-        sql = io.StringIO()
-        context = MigrationContext.configure(
-            dialect_name="postgresql", opts={"as_sql": True, "output_buffer": sql}
-        )
-        with Operations.context(context):
-            migration[direction]()
-        return sql.getvalue()
+    sql = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql", opts={"as_sql": True, "output_buffer": sql}
+    )
+    with Operations.context(context):
+        migration[direction]()
+    return migration, sql.getvalue()
 
-    upgrade = sql_for("upgrade")
-    downgrade = sql_for("downgrade")
+
+def test_on_demand_migration_moves_tables_and_retargets_publication_triggers():
+    migration, upgrade = _on_demand_migration_sql("upgrade")
+    _, downgrade = _on_demand_migration_sql("downgrade")
     for table in migration["_TABLES"]:
         assert f"ALTER TABLE research.{table} SET SCHEMA public" in upgrade
         assert f"ALTER TABLE public.{table} SET SCHEMA research" in downgrade
+        assert f"CREATE VIEW research.{table} WITH (security_invoker = true)" in upgrade
+        assert f"DROP VIEW research.{table}" in downgrade
     for function, table in migration["_REFERENCES"].items():
         assert f"research.{function}()'::regprocedure" in upgrade
         assert f"'research.{table}', 'public.{table}'" in upgrade
         assert f"'public.{table}', 'research.{table}'" in downgrade
     assert "TO at_factortrail_reader" in upgrade
     assert "GRANT UPDATE (result) ON public.kr_on_demand_runs TO at_app" in upgrade
+    assert "GRANT SELECT, INSERT ON research.kr_screener_runs" in upgrade
+
+
+def test_on_demand_migration_checks_nonempty_receipts_under_lock():
+    _, downgrade = _on_demand_migration_sql("downgrade")
     assert "DROP TABLE public.kr_on_demand_runs" in downgrade
+    lock = "LOCK TABLE public.kr_on_demand_runs IN ACCESS EXCLUSIVE MODE"
+    guard = "IF EXISTS (SELECT FROM public.kr_on_demand_runs)"
+    assert (
+        downgrade.index(lock) < downgrade.index(guard) < downgrade.index("DROP TABLE")
+    )
+
+
+def test_receipt_fnguide_freshness_requires_publication_before_cutoff():
+    from app.services.kr_screener.inputs import _INPUT_FRESHNESS
+
+    query = str(_INPUT_FRESHNESS)
+    assert "WHEN CAST(:cutoff AS timestamptz) IS NULL THEN true" in query
+    assert "THEN pg_xact_commit_timestamp(xmin) < :cutoff" in query

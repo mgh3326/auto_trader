@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import db as database
 from app.services import kr_market_temperature as temperature
 from app.services import technical_rating_store as ratings
-from app.services.kr_screener.catalog import METRICS, PRESETS
+from app.services.kr_screener.catalog import PRESETS
 from app.services.kr_screener.evaluation import evaluate
 from app.services.kr_screener.grades import DEFINITION_VERSION as GRADE_VERSION
 from app.services.kr_screener.inputs import load_inputs, read_input_freshness
@@ -42,6 +42,7 @@ class Run:
     producer: str
     day: date
     cutoff: datetime | None
+    attempt: int = 1
 
     @property
     def version(self) -> str:
@@ -52,21 +53,31 @@ class Run:
         )
 
     @property
-    def id(self) -> UUID:
+    def key(self) -> UUID:
         cutoff = self.cutoff.astimezone(UTC).isoformat() if self.cutoff else ""
         return uuid5(
             NAMESPACE_URL,
             f"auto_trader/kr_on_demand/{self.producer}/{self.version}/{self.day}/{cutoff}",
         )
 
+    @property
+    def id(self) -> UUID:
+        return self.key if self.attempt == 1 else uuid5(self.key, str(self.attempt))
 
-_SELECT = """
-    SELECT id AS run_id, producer, definition_version, session_date, cutoff, result
+
+_COLUMNS = "id AS run_id, run_key, attempt, producer, definition_version, session_date, cutoff, result"
+_SELECT = f"""
+    SELECT {_COLUMNS}
     FROM public.kr_on_demand_runs WHERE id = ANY(:ids)
 """
+_LATEST = text(f"""
+    SELECT DISTINCT ON (run_key) {_COLUMNS}
+    FROM public.kr_on_demand_runs WHERE run_key = ANY(:keys)
+    ORDER BY run_key, attempt DESC
+""")
 _INSERT = text("""
-    INSERT INTO public.kr_on_demand_runs (id, producer, definition_version, session_date, cutoff)
-    VALUES (:id, :producer, :version, :day, :cutoff)
+    INSERT INTO public.kr_on_demand_runs (id, run_key, attempt, producer, definition_version, session_date, cutoff)
+    VALUES (:id, :key, :attempt, :producer, :version, :day, :cutoff)
     ON CONFLICT (id) DO NOTHING
 """)
 _COMPLETE = text("""
@@ -77,6 +88,7 @@ _COMPLETE = text("""
 def _receipt(row) -> dict:
     data = dict(row)
     result = data.pop("result")
+    data.pop("run_key")
     return {**data, **(result if result is not None else {"status": "pending"})}
 
 
@@ -86,77 +98,62 @@ async def read_receipts(db: AsyncSession, ids: list[UUID]) -> dict[UUID, dict]:
 
 
 async def register(db: AsyncSession, runs: list[Run]) -> list[dict]:
-    ids = [run.id for run in runs]
-    receipts = await read_receipts(db, ids)
-    missing = sorted(
-        (run for run in runs if run.id not in receipts), key=lambda run: run.id
-    )
-    if missing:
+    keys = [run.key for run in runs]
+    rows = await db.execute(_LATEST, {"keys": keys})
+    receipts = {row["run_key"]: _receipt(row) for row in rows.mappings()}
+    attempts = [
+        replace(run, attempt=receipts[run.key]["attempt"] + 1)
+        if run.key in receipts
+        else run
+        for run in runs
+        if run.key not in receipts or receipts[run.key].get("retryable")
+    ]
+    if attempts:
         await db.execute(
             _INSERT,
             [
                 {
                     "id": run.id,
+                    "key": run.key,
+                    "attempt": run.attempt,
                     "producer": run.producer,
                     "version": run.version,
                     "day": run.day,
                     "cutoff": run.cutoff,
                 }
-                for run in missing
+                for run in sorted(attempts, key=lambda run: run.id)
             ],
         )
         await db.commit()
-        receipts = await read_receipts(db, ids)
-    return [receipts[run_id] for run_id in ids]
+        inserted = await read_receipts(db, [run.id for run in attempts])
+        receipts.update({run.key: inserted[run.id] for run in attempts})
+    return [receipts[key] for key in keys]
 
 
 async def _presets(
     db: AsyncSession, runs: list[Run], day: date, cutoff: datetime
 ) -> dict[UUID, dict]:
     results = {}
-    missing = []
     for run in runs:
-        stored = await find_preset_summary(db, PRESETS[run.producer], day, cutoff)
-        if stored is None:
-            missing.append(run)
-        else:
+        preset = PRESETS[run.producer]
+        stored = await find_preset_summary(db, preset, day, cutoff)
+        if stored is not None:
             results[run.id] = stored
-    # Keep the all-presets request equivalent to individual runs even when
-    # official market-cap evidence is missing for the presets that require it.
-    for needs_cap in (False, True):
-        group = [
-            run
-            for run in missing
-            if needs_cap
-            == (
-                "market_cap" in PRESETS[run.producer].metrics
-                and all(
-                    METRICS[key].status != "unavailable"
-                    for key in PRESETS[run.producer].metrics
-                )
-            )
-        ]
-        if not group:
             continue
-        inputs = await load_inputs(
-            db, day, cutoff, tuple(PRESETS[run.producer] for run in group)
+        inputs = await load_inputs(db, day, cutoff, (preset,))
+        evaluation = evaluate(
+            preset, inputs.universe, unavailable_reason=inputs.unavailable_reason
         )
-        for run in group:
-            evaluation = evaluate(
-                PRESETS[run.producer],
-                inputs.universe,
-                unavailable_reason=inputs.unavailable_reason,
+        stored_id = None
+        if inputs.unavailable_reason is None:
+            stored_id = await persist(
+                db, inputs, evaluation, computed_at=datetime.now(UTC)
             )
-            stored_id = None
-            if inputs.unavailable_reason is None:
-                stored_id = await persist(
-                    db, inputs, evaluation, computed_at=datetime.now(UTC)
-                )
-            results[run.id] = {
-                **evaluation.summary(),
-                "stored_run_id": stored_id,
-                "input_basis": inputs.basis,
-            }
+        results[run.id] = {
+            **evaluation.summary(),
+            "stored_run_id": stored_id,
+            "input_basis": inputs.basis,
+        }
     return results
 
 
@@ -194,19 +191,26 @@ async def _temperature(db: AsyncSession, day: date, latest: date) -> dict:
             db, day, backfilled=day < latest, require_complete=True
         )
         if snapshot is None:
-            return {"status": "not_computable", "reason": "collection_incomplete"}
+            return {
+                "status": "not_computable",
+                "reason": "collection_incomplete",
+                "retryable": True,
+            }
         await temperature.insert_snapshot(db, snapshot)
     return {"status": "computed", "snapshot": snapshot}
 
 
 async def _technical_rating(db: AsyncSession, day: date) -> dict:
+    snapshots = await ratings.build_session(db, "kr", day)
+    if snapshots:
+        await ratings.insert_session(db, snapshots)
     summary = await ratings.read_kr_summary(db, day)
     if not summary["row_count"]:
-        snapshots = await ratings.build_session(db, "kr", day)
-        if not snapshots:
-            return {"status": "not_computable", "reason": "settled_inputs_unavailable"}
-        await ratings.insert_session(db, snapshots)
-        summary = await ratings.read_kr_summary(db, day)
+        return {
+            "status": "not_computable",
+            "reason": "settled_inputs_unavailable",
+            "retryable": True,
+        }
     return {"status": "computed", **summary}
 
 

@@ -1,6 +1,7 @@
 """Request and poll on-demand KR snapshots through the candidate-scoring gate."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from datetime import date as SessionDate
 from typing import Annotated
@@ -72,7 +73,7 @@ async def _request(
             status_code=503, detail="run_registration_timeout"
         ) from error
     pending = [
-        run
+        replace(run, attempt=receipt["attempt"])
         for run, receipt in zip(runs, receipts, strict=True)
         if receipt["status"] == "pending"
     ]

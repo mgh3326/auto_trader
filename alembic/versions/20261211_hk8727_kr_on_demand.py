@@ -4,7 +4,7 @@
 from alembic import op
 
 revision = "20261211_hk8727_kr_on_demand"
-down_revision = "20261211_hk8674_receipt_idx"
+down_revision = "20261211_hk8724_market_snapshot"
 
 _TABLES = (
     "kr_screener_runs",
@@ -43,26 +43,36 @@ def _move(source: str, target: str) -> None:
 
 def upgrade() -> None:
     _move("research", "public")
+    for table in _TABLES:
+        op.execute(f"""
+            CREATE VIEW research.{table} WITH (security_invoker = true)
+            AS SELECT * FROM public.{table}
+        """)
     op.execute("""
         CREATE TABLE public.kr_on_demand_runs (
             id uuid PRIMARY KEY,
+            run_key uuid NOT NULL,
+            attempt integer NOT NULL CHECK (attempt > 0),
             producer text NOT NULL,
             definition_version text NOT NULL,
             session_date date NOT NULL,
             cutoff timestamptz,
-            result jsonb CHECK (jsonb_typeof(result) = 'object')
+            result jsonb CHECK (jsonb_typeof(result) = 'object'),
+            UNIQUE (run_key, attempt)
         )
     """)
     moved = ", ".join(f"public.{table}" for table in _TABLES)
+    legacy = ", ".join(f"research.{table}" for table in _TABLES)
     op.execute(f"""
         DO $$
         BEGIN
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_app') THEN
                 GRANT SELECT, INSERT ON {moved}, public.kr_on_demand_runs TO at_app;
+                GRANT SELECT, INSERT ON {legacy} TO at_app;
                 GRANT UPDATE (result) ON public.kr_on_demand_runs TO at_app;
             END IF;
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'at_factortrail_reader') THEN
-                GRANT SELECT ON {moved}, public.kr_on_demand_runs TO at_factortrail_reader;
+                GRANT SELECT ON {moved}, {legacy}, public.kr_on_demand_runs TO at_factortrail_reader;
             END IF;
         END;
         $$
@@ -70,5 +80,17 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("LOCK TABLE public.kr_on_demand_runs IN ACCESS EXCLUSIVE MODE")
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM public.kr_on_demand_runs) THEN
+                RAISE EXCEPTION 'kr_on_demand_runs contains receipts';
+            END IF;
+        END;
+        $$
+    """)
+    for table in _TABLES:
+        op.execute(f"DROP VIEW research.{table}")
     _move("public", "research")
     op.execute("DROP TABLE public.kr_on_demand_runs")
