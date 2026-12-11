@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from functools import lru_cache
 from math import isfinite
 from statistics import median
@@ -18,6 +18,10 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.symbol import to_db_symbol
+from app.services.daily_candles.constants import (
+    DAILY_CANDLE_SYNC_BARS_US,
+    KR_OFFICIAL_RECONCILE_DAYS,
+)
 from app.services.daily_candles.read_service import get_calendar, latest_settled_session
 from app.services.kr_signals import rules
 from app.services.kr_signals.definitions import DEFINITIONS_V1, HIGH52, VOL
@@ -26,6 +30,7 @@ from app.services.market_events.session_calendar import (
     Market,
     is_trading_session,
     regular_session_bounds,
+    trading_sessions_in_range,
 )
 from app.services.technical_math import calculate_atr, calculate_rsi, calculate_sma
 
@@ -48,7 +53,7 @@ def project_indicators(bars: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     )
     close, high, low = frame["close"], frame["high"], frame["low"]
     volume, turnover = frame["volume"], frame["value"]
-    current = close.iat[-1]
+    current = close.iat[-1] if len(close) else float("nan")
     count = len(frame)
     values: dict[str, Any] = {"bars_used": count}
     missing: dict[str, str] = {}
@@ -130,23 +135,45 @@ def _us_close(day: date) -> datetime | None:
 
 
 @lru_cache(maxsize=256)
-def _us_liquidity_sessions(session: date) -> tuple[date, ...]:
+def _input_sessions(market: Market, session: date) -> tuple[date, ...]:
+    if market == "kr":
+        return tuple(session_window(session)[-LOOKBACK:])
     sessions = get_calendar("XNYS").sessions
     stop = sessions.get_loc(pd.Timestamp(session)) + 1
-    return tuple(day.date() for day in sessions[max(0, stop - 21) : stop])
+    return tuple(day.date() for day in sessions[max(0, stop - LOOKBACK) : stop])
 
 
 def project_settled_indicators(
     market: Market, symbol: str, session: date, records: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Apply observation and calendar checks before publishing shared indicators."""
-    bars = [
-        SimpleNamespace(
-            **{
-                k: v
-                for k, v in record.items()
-                if k not in {"official", "time", "ingested_at", "first_received_at"}
-            },
+    """Parse a calendar-aligned candle window and validate each metric's span."""
+    zone = MARKETS[market][1]
+    sessions = _input_sessions(market, session)
+    by_day = {
+        datetime.fromisoformat(record["time"]).astimezone(zone).date(): record
+        for record in records
+    }
+    observed = {day: by_day[day] for day in sessions if day in by_day}
+    first = next(iter(observed), None)
+    invalid = set()
+    candles = []
+    official = []
+    safe_records = []
+    for day, record in observed.items():
+        evidence = record.get("official")
+        try:
+            prices = {
+                field: Decimal(str(record[field]))
+                for field in ("open", "high", "low", "close", "volume", "value")
+            }
+        except InvalidOperation:
+            invalid.add(day)
+            continue
+        if not all(value.is_finite() for value in prices.values()):
+            invalid.add(day)
+            continue
+        candle = SimpleNamespace(
+            **prices,
             symbol=symbol,
             time=datetime.fromisoformat(record["time"]),
             ingested_at=datetime.fromisoformat(record["ingested_at"]),
@@ -156,96 +183,121 @@ def project_settled_indicators(
                 else None
             ),
         )
-        for record in records
-    ]
-    values = project_indicators(records)
-    missing = values["missing_reasons"]
-
-    def hide(fields: Sequence[str], reason: str) -> None:
-        for field in fields:
-            values[field] = None
-            missing[field] = reason
+        if evidence:
+            official_prices = {
+                key: Decimal(str(evidence[key])) if evidence[key] is not None else None
+                for key in (
+                    "open_price",
+                    "high_price",
+                    "low_price",
+                    "close_price",
+                    "volume",
+                )
+            }
+            if any(
+                value is not None and not value.is_finite()
+                for value in official_prices.values()
+            ):
+                invalid.add(day)
+                continue
+            if (
+                official_prices["close_price"] is not None
+                and evidence["received_epoch"] is not None
+            ):
+                official.append(
+                    SimpleNamespace(
+                        **official_prices,
+                        symbol=symbol,
+                        session_date=day,
+                        first_received_at=datetime.fromtimestamp(
+                            evidence["received_epoch"], UTC
+                        ),
+                    )
+                )
+        candles.append(candle)
+        safe_records.append(record)
 
     if market == "kr":
-        official = [
-            SimpleNamespace(
-                **{
-                    k: v
-                    for k, v in record["official"].items()
-                    if k not in {"first_received_at", "session_date"}
-                },
-                first_received_at=datetime.fromisoformat(
-                    record["official"]["first_received_at"]
-                ),
-                session_date=date.fromisoformat(record["official"]["session_date"]),
-            )
-            for record in records
-            if record.get("official")
-            and record["official"]["first_received_at"]
-            and record["official"]["close_price"] is not None
-        ]
         universe = [
             SimpleNamespace(
                 symbol=symbol, delist_date=None, krx_trading_suspended=False
             )
         ]
-        inputs, _ = assemble_universe(universe, bars, official, session)
+        inputs, _ = assemble_universe(universe, candles, official, session)
         inp = inputs[0]
-        sessions = session_window(session)
-        high = rules.evaluate_high52(inp, sessions, DEFINITIONS_V1[HIGH52])
-        volume = rules.evaluate_vol(inp, sessions, DEFINITIONS_V1[VOL])
-        extremes = ("high52", "low52", "days_since_high52", "days_since_low52")
-        if high.values is None:
-            hide(extremes, high.reason or "invalid_bar")
-        else:
-            values["high52"] = float(high.values["high_window"])
-            values["days_since_high52"] = high.values["days_since_high"]
-            window = [
-                inp.bars[day].low
-                for day in sessions[-int(high.values["window_sessions"]) :]
-            ]
-            low = min(window)
-            values["low52"] = float(low)
-            values["days_since_low52"] = window[::-1].index(low)
-        if volume.values is None:
-            hide(("volume_ratio20",), volume.reason or "invalid_bar")
-        else:
-            values["volume_ratio20"] = float(volume.values["ratio"])
-            missing.pop("volume_ratio20", None)
-        unsettled = [
-            not inp.bars[bar.time.astimezone(MARKETS["kr"][1]).date()].settled
-            for bar in bars
-        ]
     else:
-        unsettled = [
-            (close := _us_close(bar.time.astimezone(UTC).date())) is None
-            or bar.ingested_at < close
-            for bar in bars
-        ]
-        for field in ("high52", "low52", "days_since_high52", "days_since_low52"):
-            if any(unsettled[-252:]):
-                hide((field,), "unsettled_bar")
-        expected = _us_liquidity_sessions(session)
-        observed = {bar.time.astimezone(UTC).date() for bar in bars}
-        first_observed = min(observed)
-        for field, count in (("volume_ratio20", 21), ("median_turnover20", 20)):
-            required = expected[-count:]
-            if any(day >= first_observed and day not in observed for day in required):
-                hide((field,), "missing_session_bar")
-        if any(unsettled[-21:]):
-            hide(("volume_ratio20",), "unsettled_bar")
+        inp = rules.SymbolInput(
+            symbol,
+            {
+                candle.time.astimezone(UTC).date(): rules.Bar(
+                    session=candle.time.astimezone(UTC).date(),
+                    open=candle.open,
+                    high=candle.high,
+                    low=candle.low,
+                    close=candle.close,
+                    volume=candle.volume,
+                    settled=(close := _us_close(candle.time.astimezone(UTC).date()))
+                    is not None
+                    and candle.ingested_at >= close,
+                )
+                for candle in candles
+            },
+        )
 
+    values = project_indicators(safe_records)
+    values["bars_used"] = len(observed)
+    missing = values["missing_reasons"]
     windows = {
-        "close": 1,
-        "rsi14": INDICATOR_BARS,
-        "atr14": INDICATOR_BARS,
-        "median_turnover20": 20,
-        **{f"sma{period}": period for period in SMA_PERIODS},
-        **{f"return_{label}": period + 1 for label, period in RETURN_PERIODS.items()},
+        "close": (1, 1),
+        "rsi14": (INDICATOR_BARS, 15),
+        "atr14": (INDICATOR_BARS, 15),
+        "median_turnover20": (20, 20),
+        "volume_ratio20": (21, 21),
+        **{f"sma{n}": (n, n) for n in SMA_PERIODS},
+        **{f"return_{label}": (n + 1, n + 1) for label, n in RETURN_PERIODS.items()},
     }
-    for field, count in windows.items():
-        if any(unsettled[-count:]):
-            hide((field,), "unsettled_bar")
+    extremes = ("high52", "low52", "days_since_high52", "days_since_low52")
+    for field in extremes:
+        windows[field] = (LOOKBACK if market == "kr" else 252, 200)
+
+    def window_issue(span: int, minimum: int) -> str | None:
+        window = [day for day in sessions[-span:] if first is not None and day >= first]
+        if invalid.intersection(window):
+            return "invalid_bar"
+        if len(window) < minimum:
+            return "insufficient_history"
+        return rules.window_problem(inp.bars, window, first)
+
+    for field, (span, minimum) in windows.items():
+        reason = window_issue(span, minimum)
+        if reason:
+            values[field] = None
+            missing[field] = reason
+
+    if market == "kr":
+        if not any(field in missing for field in extremes):
+            high = rules.evaluate_high52(inp, sessions, DEFINITIONS_V1[HIGH52])
+            if high.values is None:
+                for field in extremes:
+                    values[field] = None
+                    missing[field] = high.reason
+            else:
+                values["high52"] = float(high.values["high_window"])
+                values["days_since_high52"] = high.values["days_since_high"]
+                lows = [
+                    inp.bars[day].low
+                    for day in sessions[-high.values["window_sessions"] :]
+                ]
+                values["low52"] = float(min(lows))
+                values["days_since_low52"] = lows[::-1].index(min(lows))
+        if window_issue(21, 21) is None:
+            volume = rules.evaluate_vol(inp, sessions, DEFINITIONS_V1[VOL])
+            if volume.values is None:
+                values["volume_ratio20"] = None
+                missing["volume_ratio20"] = volume.reason
+            else:
+                values["volume_ratio20"] = float(volume.values["ratio"])
+                missing.pop("volume_ratio20", None)
     return values
 
 
@@ -282,6 +334,8 @@ async def build_daily_indicators(
         return 0
     if symbols is not None and not symbols:
         return 0
+    expected = _input_sessions(market, session)
+    zone = timezone.key if isinstance(timezone, ZoneInfo) else "UTC"
     start = datetime.combine(session, time.min, timezone)
     end = start + timedelta(days=1)
     # Serialize materializations in each market before taking the candle
@@ -297,7 +351,13 @@ async def build_daily_indicators(
     official_select = "NULL::jsonb AS official"
     official_join = ""
     if market == "kr":
-        official_select = "to_jsonb(o) - 'market' AS official"
+        official_select = """
+            CASE WHEN o.symbol IS NOT NULL THEN jsonb_build_object(
+                'open_price', o.open_price, 'high_price', o.high_price,
+                'low_price', o.low_price, 'close_price', o.close_price,
+                'volume', o.volume, 'received_epoch', extract(epoch FROM o.first_received_at)
+            ) END AS official
+        """
         official_join = """
             LEFT JOIN public.krx_official_daily o
               ON o.symbol = t.symbol
@@ -312,23 +372,23 @@ async def build_daily_indicators(
             SELECT t.symbol, t.venue, b.*, {official_select}
             FROM targets t
             CROSS JOIN LATERAL (
-                SELECT time, open, high, low, close, volume, value, ingested_at, first_received_at
+                SELECT DISTINCT ON (CAST(time AT TIME ZONE :zone AS date))
+                    time, open, high, low, close, volume, value, ingested_at, first_received_at
                 FROM public.{table}
-                WHERE symbol = t.symbol AND {partition} = t.venue AND time < :end
-                ORDER BY time DESC LIMIT {LOOKBACK}
+                WHERE symbol = t.symbol AND {partition} = t.venue
+                  AND time >= :input_start AND time < :end
+                  AND CAST(time AT TIME ZONE :zone AS date) = ANY(CAST(:sessions AS date[]))
+                ORDER BY CAST(time AT TIME ZONE :zone AS date), time DESC
             ) b
             {official_join}
         ), fingerprints AS (
             SELECT symbol, venue, max(ingested_at) AS latest_ingested_at,
-                   min(time) AS first_input_at,
-                   jsonb_object_agg(extract(epoch FROM time)::text, jsonb_build_array(
-                       extract(epoch FROM ingested_at),
-                       extract(epoch FROM CAST(official ->> 'first_received_at' AS timestamptz))
-                   )) AS input_receipts,
-                   encode(sha256(convert_to(jsonb_agg(
-                       jsonb_build_array(extract(epoch FROM time), open, high, low,
-                                         close, volume, value, extract(epoch FROM ingested_at), official)
-                       ORDER BY time
+                   encode(sha256(convert_to(jsonb_build_array(
+                       CAST(:sessions AS date[]),
+                       jsonb_agg(jsonb_build_array(
+                           extract(epoch FROM time), open, high, low, close, volume, value,
+                           extract(epoch FROM ingested_at), extract(epoch FROM first_received_at), official
+                       ) ORDER BY time)
                    )::text, 'UTF8')), 'hex') AS input_fingerprint,
                    jsonb_agg(jsonb_build_object(
                        'close', close, 'high', high, 'low', low,
@@ -349,6 +409,9 @@ async def build_daily_indicators(
     """)
     params: dict[str, Any] = {
         "start": start,
+        "input_start": datetime.combine(expected[0], time.min, timezone),
+        "sessions": list(expected),
+        "zone": zone,
         "end": end,
         "market": market,
         "session": session,
@@ -372,16 +435,12 @@ async def build_daily_indicators(
                 "definition_version": DEFINITION_VERSION,
                 "latest_ingested_at": row["latest_ingested_at"],
                 "input_fingerprint": row["input_fingerprint"],
-                "first_input_at": row["first_input_at"],
-                "input_receipts": json.dumps(row["input_receipts"]),
             }
         )
     if pending and not dry_run:
         columns = ", ".join(pending[0])
         placeholders = ", ".join(
-            f"CAST(:{col} AS jsonb)"
-            if col in {"missing_reasons", "input_receipts"}
-            else f":{col}"
+            f"CAST(:{col} AS jsonb)" if col == "missing_reasons" else f":{col}"
             for col in pending[0]
         )
         await db.execute(
@@ -401,67 +460,23 @@ async def refresh_daily_indicators(
     *,
     symbols: Sequence[str] | None = None,
     now: datetime | None = None,
+    us_horizon: int = DAILY_CANDLE_SYNC_BARS_US,
 ) -> int:
-    """Build the target and retry snapshots affected by newer input receipts."""
-    _, timezone, table, partition = MARKETS[market]
-    if symbols is not None and not symbols:
+    """Rebuild the producer's settled correction horizon and the requested day."""
+    now = now or datetime.now(UTC)
+    last = latest_settled_session(MARKETS[market][0], now=now)
+    if last is None or session > last or not is_trading_session(market, session):
         return 0
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-        {"key": f"daily_indicators:{market}"},
-    )
-    zone = timezone.key if isinstance(timezone, ZoneInfo) else "UTC"
-    official_join = ""
-    official_changed = ""
     if market == "kr":
-        official_join = """
-            LEFT JOIN public.krx_official_daily o
-              ON o.symbol = c.symbol
-             AND o.session_date = CAST(c.time AT TIME ZONE 'Asia/Seoul' AS date)
-        """
-        official_changed = """
-            OR extract(epoch FROM o.first_received_at) >
-               coalesce((d.input_receipts -> (extract(epoch FROM c.time)::text) ->> 1)::numeric, 0)
-        """
-    result = await db.execute(
-        text(f"""
-            WITH latest AS (
-                SELECT DISTINCT ON (symbol, venue, session_date)
-                    symbol, venue, session_date, first_input_at, bars_used, input_receipts
-                FROM public.daily_indicators
-                WHERE market = :market AND definition_version = :version
-                ORDER BY symbol, venue, session_date, computed_at DESC
-            )
-            SELECT DISTINCT d.symbol, d.session_date
-            FROM latest d
-            WHERE EXISTS (
-                SELECT 1 FROM public.{table} c
-                {official_join}
-                WHERE c.symbol = d.symbol AND c.{partition} = d.venue
-                  AND (d.bars_used < {LOOKBACK} OR c.time >= d.first_input_at)
-                  AND c.time < ((d.session_date + 1)::timestamp AT TIME ZONE :zone)
-                  AND (
-                    extract(epoch FROM c.ingested_at) >
-                        coalesce((d.input_receipts -> (extract(epoch FROM c.time)::text) ->> 0)::numeric, 0)
-                    {official_changed}
-                  )
-            )
-        """),
-        {
-            "market": market,
-            "version": DEFINITION_VERSION,
-            "zone": zone,
-        },
-    )
-    affected: dict[date, set[str]] = {}
-    for symbol, day in result:
-        affected.setdefault(day, set()).add(symbol)
-    count = await build_daily_indicators(db, market, session, symbols=symbols, now=now)
-    for day, changed in sorted(affected.items()):
-        if day != session or (symbols is not None and not changed.issubset(symbols)):
-            count += await build_daily_indicators(
-                db, market, day, symbols=sorted(changed), now=now
-            )
+        start = now.astimezone(MARKETS["kr"][1]).date() - timedelta(
+            days=KR_OFFICIAL_RECONCILE_DAYS
+        )
+        days = trading_sessions_in_range(market, start, last)
+    else:
+        days = settled_sessions(market, us_horizon, now=now)
+    count = 0
+    for day in sorted({session, *days}):
+        count += await build_daily_indicators(db, market, day, symbols=symbols, now=now)
     return count
 
 

@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "20261211_hk8738_daily_indicators"
-down_revision = "20261211_hk8727_kr_on_demand"
+down_revision = "20261211_hk8736_sector_daily"
 branch_labels = None
 depends_on = None
 
@@ -19,8 +19,6 @@ def upgrade() -> None:
             definition_version integer NOT NULL,
             input_fingerprint text NOT NULL,
             latest_ingested_at timestamptz NOT NULL,
-            first_input_at timestamptz NOT NULL,
-            input_receipts jsonb NOT NULL,
             computed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             close double precision,
             rsi14 double precision,

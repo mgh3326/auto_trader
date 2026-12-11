@@ -31,6 +31,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from app.core.async_rate_limiter import AsyncSlidingWindowRateLimiter
 from app.core.symbol import to_db_symbol, to_upbit_symbol
 from app.core.timezone import today_kst
+from app.services.daily_candles.constants import KR_OFFICIAL_RECONCILE_DAYS
 from app.services.daily_candles.converters import frame_to_rows
 from app.services.daily_candles.crypto_identity import upbit_daily_candle_partition
 from app.services.daily_candles.kr_daily_bars import drop_same_day_kr_rows
@@ -42,9 +43,6 @@ from app.services.daily_candles.repository import (
 from app.services.daily_candles.yahoo_us_fallback import YahooFallbackRow
 
 logger = logging.getLogger(__name__)
-
-# Calendar days that cover the KR sync horizon (10 bars) across long holidays.
-KR_OFFICIAL_RECONCILE_DAYS = 21
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +137,8 @@ class DailyCandleSyncService:
         close_callbacks: list[Callable[[], object]] | None = None,
         kst_today: Callable[[], date] | None = None,
         us_daily_lanes: list[UsDailyLane] | None = None,
-        indicator_builder: Callable[[str, list[str]], Awaitable[int]] | None = None,
+        indicator_builder: Callable[[str, list[str], int], Awaitable[int]]
+        | None = None,
     ) -> None:
         self._repository = repository
         self._kis_kr = kis_kr_fetcher
@@ -303,7 +302,7 @@ class DailyCandleSyncService:
             )
             if self._indicator_builder is not None:
                 result["daily_indicators_inserted"] = await self._indicator_builder(
-                    market, [target.symbol for target in targets]
+                    market, [target.symbol for target in targets], horizon_bars
                 )
             return result
         rows_total = 0
@@ -354,7 +353,7 @@ class DailyCandleSyncService:
             official = await self._reconcile_kr_with_official()
             if self._indicator_builder is not None:
                 indicators["daily_indicators_inserted"] = await self._indicator_builder(
-                    market, [target.symbol for target in targets]
+                    market, [target.symbol for target in targets], horizon_bars
                 )
         failed_count = len(failed_symbols)
         status = (
@@ -896,7 +895,9 @@ async def _build_default_service() -> DailyCandleSyncService:
             )
         return pairs
 
-    async def _build_indicators(market: str, symbols: list[str]) -> int:
+    async def _build_indicators(
+        market: str, symbols: list[str], horizon_bars: int
+    ) -> int:
         from app.services.daily_indicators import (
             refresh_daily_indicators,
             settled_sessions,
@@ -910,7 +911,12 @@ async def _build_default_service() -> DailyCandleSyncService:
             return 0
         try:
             inserted = await refresh_daily_indicators(
-                session, market, days[0], symbols=symbols, now=now
+                session,
+                market,
+                days[0],
+                symbols=symbols,
+                now=now,
+                us_horizon=horizon_bars,
             )
             await session.commit()
         except Exception:

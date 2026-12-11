@@ -149,7 +149,7 @@ async def test_revised_input_appends_and_preserves_as_known_row(
         await refresh_daily_indicators(
             db_session, market, date(2026, 11, 23), now=now, symbols=[symbol]
         )
-        == 1
+        >= 1
     )
 
     (historical,) = await read_daily_indicators(
@@ -179,7 +179,9 @@ async def test_revised_input_appends_and_preserves_as_known_row(
             await connection.run_sync(downgrade)
 
 
-@pytest.mark.parametrize("arrival", ["missing_candle", "official_only"])
+@pytest.mark.parametrize(
+    "arrival", ["missing_candle", "official_only", "missing_target"]
+)
 async def test_refresh_replays_first_arrival_without_candle_revision(
     db_session, indicator_table, arrival
 ):
@@ -208,9 +210,29 @@ async def test_refresh_replays_first_arrival_without_candle_revision(
     ]
     affected_day = sessions[-5]
     repo = DailyCandlesRepository(session=db_session)
-    if arrival == "missing_candle":
-        missing_bar = bars.pop(-5)
+    if arrival in {"missing_candle", "missing_target"}:
+        missing_bar = bars.pop(-5 if arrival == "missing_candle" else -1)
     await repo.upsert_rows(market=MarketKey.KR, rows=bars)
+    await db_session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+    if arrival == "missing_target":
+        before = await db_session.scalar(text("SELECT clock_timestamp()"))
+        assert (
+            await read_daily_indicators(db_session, "kr", [symbol], session, before)
+            == []
+        )
+        await repo.upsert_rows(market=MarketKey.KR, rows=[missing_bar])
+        assert (
+            await refresh_daily_indicators(
+                db_session, "kr", next_session, now=now, symbols=[symbol]
+            )
+            >= 1
+        )
+        after = await db_session.scalar(text("SELECT clock_timestamp()"))
+        (late,) = await read_daily_indicators(
+            db_session, "kr", [symbol], session, after
+        )
+        assert late["close"] == 102
+        return
     assert (
         await build_daily_indicators(
             db_session, "kr", session, now=now, symbols=[symbol]
@@ -256,7 +278,7 @@ async def test_refresh_replays_first_arrival_without_candle_revision(
         await refresh_daily_indicators(
             db_session, "kr", next_session, now=now, symbols=[symbol]
         )
-        == 1
+        >= 1
     )
     assert (
         await refresh_daily_indicators(
@@ -268,6 +290,13 @@ async def test_refresh_replays_first_arrival_without_candle_revision(
         db_session, "kr", [symbol], session, prior + timedelta(seconds=10)
     )
     assert new["input_fingerprint"] != old["input_fingerprint"]
+    await db_session.execute(text("SET LOCAL TIME ZONE 'Asia/Seoul'"))
+    assert (
+        await build_daily_indicators(
+            db_session, "kr", session, now=now, symbols=[symbol]
+        )
+        == 0
+    )
     if arrival == "missing_candle":
         assert new["volume_ratio20"] == 1
     else:

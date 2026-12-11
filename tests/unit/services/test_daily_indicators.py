@@ -235,26 +235,26 @@ def test_kr_same_day_receipt_is_unsettled(history):
 
 
 @pytest.mark.asyncio
-async def test_refresh_replays_historical_revision_after_newest_session_advances(
-    monkeypatch,
+@pytest.mark.parametrize("market,symbol", [("kr", "005930"), ("us", "AAPL")])
+async def test_refresh_rebuilds_trading_horizon_without_existing_snapshot(
+    monkeypatch, market, symbol
 ):
     from app.services import daily_indicators as service
 
     db = AsyncMock()
-    changed = date(2026, 12, 8)
+    db.execute.side_effect = [None, []]
     newest = date(2026, 12, 10)
-    db.execute.side_effect = [None, [("AAPL", changed), ("AAPL", newest)]]
-    build = AsyncMock(return_value=1)
+    now = datetime(2026, 12, 11, 2, tzinfo=UTC)
+    build = AsyncMock(return_value=0)
     monkeypatch.setattr(service, "build_daily_indicators", build)
-    refresh = getattr(service, "refresh_daily_indicators", None)
-    if refresh:
-        await refresh(db, "us", newest, symbols=["AAPL"])
-    else:
-        await build(db, "us", newest, symbols=["AAPL"])
-    assert [call.args[2] for call in build.await_args_list] == [newest, changed]
-    query = str(db.execute.await_args.args[0])
-    assert "FROM public.us_candles_1d c" in query
-    assert "d.input_receipts" in query
+    await service.refresh_daily_indicators(
+        db, market, newest, symbols=[symbol], now=now
+    )
+    days = [call.args[2] for call in build.await_args_list]
+    assert date(2026, 12, 8) in days
+    assert days == sorted(set(days))
+    assert days[-1] == newest
+    db.execute.assert_not_awaited()
 
 
 def test_migration_refuses_populated_downgrade_before_drop(monkeypatch):
@@ -289,22 +289,69 @@ def test_us_liquidity_does_not_substitute_for_missing_exchange_session(history):
         assert values["missing_reasons"][field] == "missing_session_bar"
 
 
+@pytest.mark.parametrize("market", ["kr", "us"])
+def test_calendar_grid_rejects_gap_across_all_affected_fields(history, market):
+    from app.services.daily_indicators import project_settled_indicators
+
+    day = date(2026, 12, 10)
+    records = _observations(market, day, history)
+    records.pop(-4)
+    values = project_settled_indicators(market, "005930", day, records)
+    for field in (
+        "median_turnover20",
+        "high52",
+        "low52",
+        "days_since_high52",
+        "volume_ratio20",
+        "rsi14",
+        "atr14",
+        "sma20",
+        "return_1w",
+    ):
+        assert values[field] is None
+        assert values["missing_reasons"][field] == "missing_session_bar"
+    assert values["close"] == records[-1]["close"]
+
+
+@pytest.mark.parametrize("source", ["candle", "official"])
+def test_nonfinite_kr_input_marks_window_invalid(history, source):
+    from app.services.daily_indicators import project_settled_indicators
+
+    day = date(2026, 12, 10)
+    records = _observations("kr", day, history)
+    if source == "candle":
+        records[-4]["close"] = "NaN"
+    else:
+        records[-4]["official"] = {
+            "open_price": None,
+            "high_price": None,
+            "low_price": None,
+            "close_price": "NaN",
+            "volume": None,
+            "received_epoch": 1796900000,
+            "first_received_at": "2026-12-11T00:00:00+00:00",
+            "session_date": records[-4]["time"][:10],
+            "symbol": "005930",
+        }
+    result = project_settled_indicators("kr", "005930", day, records)
+    for field in ("high52", "rsi14", "median_turnover20", "volume_ratio20"):
+        assert result[field] is None
+        assert result["missing_reasons"][field] == "invalid_bar"
+    assert result["close"] == history[-1]["close"]
+
+
 @pytest.mark.asyncio
-async def test_kr_refresh_discovers_committed_official_receipt_on_normal_sync(
-    monkeypatch,
-):
+async def test_fingerprint_uses_explicit_official_epoch_and_calendar(monkeypatch):
     from app.services import daily_indicators as service
 
     db = AsyncMock()
-    old_session, newest = date(2026, 12, 8), date(2026, 12, 10)
-    db.execute.side_effect = [None, [("005930", old_session)]]
-    mock_build = AsyncMock(return_value=1)
-    monkeypatch.setattr(service, "build_daily_indicators", mock_build)
-    assert await service.refresh_daily_indicators(db, "kr", newest) == 2
-    query = str(db.execute.await_args.args[0])
-    assert "LEFT JOIN public.krx_official_daily" in query
-    assert "o.first_received_at" in query
-    assert [call.args[2] for call in mock_build.await_args_list] == [
-        newest,
-        old_session,
-    ]
+    db.execute.return_value.mappings = MagicMock(return_value=[])
+    day = date(2026, 12, 10)
+    now = datetime(2026, 12, 11, tzinfo=UTC)
+    assert (
+        await service.build_daily_indicators(db, "kr", day, now=now, dry_run=True) == 0
+    )
+    stmt, params = db.execute.await_args.args
+    assert "extract(epoch FROM o.first_received_at)" in str(stmt)
+    assert "to_jsonb(o)" not in str(stmt)
+    assert params["sessions"][-1] == day
