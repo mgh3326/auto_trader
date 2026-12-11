@@ -2771,7 +2771,7 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   매핑을 쓴다. 뷰의 마지막 정산 시각이 컷오프보다 7일 넘게 앞서면 값을 붙이지 않고
   모든 행이 `stale`이다(hk 7900). 달력 미상(`session_calendar_unavailable`)은
   `time_unproven`, 그 밖의 게이트와 매핑 없는 종목은 `not_collected`다.
-  (hk 8687) 라이브 호출은 정산 세션·최근 30일 봉의 최대 `ingested_at`·개정 로그 최대 id·섹터 매핑 지문이 직전 계산과 같으면 직전 스냅샷을 프로세스 내에서 최대 1시간 재사용하고(시장별 1건, 저장소 없음, 직전보다 이른 컷오프는 항상 직접 계산) 메인 쿼리는 외부 `ORDER BY` 없이 읽지만 값·사유·`source_state`는 달라지지 않는다.
+  (hk 8687) 라이브 호출은 정산 세션·최근 7일 봉의 최대 `ingested_at`·개정 로그 최대 id·섹터 매핑 지문이 직전 계산과 같으면 직전 스냅샷을 프로세스 내에서 최대 1시간 재사용하고(시장별 1건, 저장소 없음, 직전보다 이른 컷오프는 항상 직접 계산) 메인 쿼리는 외부 `ORDER BY` 없이 읽지만 값·사유·`source_state`는 달라지지 않는다.
 - **`event_direction`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1; hk 7900에서
   `toss_ai_direction` 슬롯 이름을 바꾸고 배선): 아래 hk 7859 절의
   `event_direction(session, symbols, market, cutoff)`를 그대로 읽는다. 값은 +1·−1,

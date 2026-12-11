@@ -518,7 +518,7 @@ def _settled_through(market: str, known_at: datetime) -> date | None:
 # A write that bypasses the repository and touches only an older bar is not
 # visible, so an entry also expires after ``_REUSE_MAX_AGE_SECONDS`` and is tied
 # to ``settled_through`` (it cannot outlive a session in any case).
-_FINGERPRINT_LOOKBACK_DAYS = 30
+_FINGERPRINT_LOOKBACK_DAYS = 7
 _REUSE_MAX_AGE_SECONDS = 3600.0
 
 _FINGERPRINT_SQL: dict[str, str] = {
