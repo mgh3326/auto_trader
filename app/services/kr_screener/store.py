@@ -111,6 +111,11 @@ _READ_GRADE_RUN = text("""
     ORDER BY computed_at DESC, id DESC
     LIMIT 1
 """)
+_READ_GRADE_RUN_BY_ID = text("""
+    SELECT id, definition_version, session_date, computed_at, cutoff, input_basis, row_count
+    FROM public.kr_grade_runs
+    WHERE id = :run_id
+""")
 _READ_GRADE_ROWS = text("""
     SELECT symbol, sector, points, letters, missing_inputs, reasons
     FROM public.kr_grade_rows
@@ -150,6 +155,16 @@ async def persist_grades(
 async def read_grade_run(db: AsyncSession, day: date) -> dict | None:
     result = await db.execute(_READ_GRADE_RUN, {"day": day})
     run = result.mappings().one_or_none()
+    return await _read_grade_publication(db, run)
+
+
+async def read_grade_run_by_id(db: AsyncSession, run_id: UUID) -> dict | None:
+    result = await db.execute(_READ_GRADE_RUN_BY_ID, {"run_id": run_id})
+    run = result.mappings().one_or_none()
+    return await _read_grade_publication(db, run)
+
+
+async def _read_grade_publication(db: AsyncSession, run) -> dict | None:
     if run is None:
         return None
     # The publication transaction seals the child set.
