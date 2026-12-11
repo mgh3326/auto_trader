@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import io
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -57,6 +58,7 @@ class SnapshotDB:
         pass
 
     async def execute(self, statement, params=None):
+        sql = str(statement)
         if statement is snapshot._LOCK:
             return Result()
         if statement is snapshot._LATEST:
@@ -79,6 +81,35 @@ class SnapshotDB:
             return Result(
                 row for row in self.rows if row["snapshot_id"] == params["snapshot_id"]
             )
+        if "SELECT count(*) AS total_count" in sql:
+            rows = [
+                row for row in self.rows if row["snapshot_id"] == params["snapshot_id"]
+            ]
+            return Result(
+                [
+                    {
+                        "total_count": len(rows),
+                        "provider_time_min": min(
+                            (row["provider_time"] for row in rows), default=None
+                        ),
+                        "provider_time_max": max(
+                            (row["provider_time"] for row in rows), default=None
+                        ),
+                    }
+                ]
+            )
+        if "ORDER BY" in sql and "kr_market_snapshot_rows" in sql:
+            match = re.search(r"ORDER BY (\w+) (ASC|DESC)", sql)
+            assert match
+            column, order = match.groups()
+            rows = [
+                row for row in self.rows if row["snapshot_id"] == params["snapshot_id"]
+            ]
+            rows.sort(key=lambda row: (row[column], row["market"], row["symbol"]))
+            if order == "DESC":
+                # The database's secondary market/symbol keys remain ascending.
+                rows.sort(key=lambda row: row[column], reverse=True)
+            return Result(rows[params["offset"] : params["offset"] + params["limit"]])
         if statement is snapshot._PREVIOUS_VOLUMES:
             assert params["day"].isoformat() == "2026-12-10"
             return Result(
@@ -178,6 +209,56 @@ async def test_snapshot_paging_rankings_and_concurrent_reuse(surface):
     refreshed = await client.get(PATH, headers=TOKEN)
     assert refreshed.json()["snapshot_id"] != data["snapshot_id"]
     assert len(naver.calls) == 6
+
+
+@pytest.mark.asyncio
+async def test_rows_view_returns_full_count_exact_values_and_stable_pages(surface):
+    client, _, _ = surface
+    response = await client.get(
+        PATH + "?view=rows&sort=traded_value&dir=desc&limit=2&offset=1",
+        headers=TOKEN,
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total_count"] == 4
+    assert data["limit"] == 2
+    assert data["offset"] == 1
+    assert data["sort"] == "traded_value"
+    assert data["dir"] == "desc"
+    assert [row["symbol"] for row in data["rows"]] == ["005930", "108490"]
+    assert data["rows"][0]["accumulated_trading_value_krw"] == "2620787000000"
+    assert data["rows"][0]["market_cap_krw"] == "1033622057894400"
+    assert data["published_at"] is not None
+    assert data["first_received_at"] is not None
+    assert data["provider_time_min"] == "2026-12-11T16:50:54+09:00"
+    assert data["provider_time_max"] == "2026-12-11T16:51:24+09:00"
+
+    ascending = await client.get(
+        PATH + "?view=rows&sort=volume&dir=asc&limit=2", headers=TOKEN
+    )
+    assert [row["symbol"] for row in ascending.json()["rows"]] == [
+        "496020",
+        "108490",
+    ]
+    market_cap = await client.get(
+        PATH + "?view=rows&sort=market_cap&dir=asc&limit=1", headers=TOKEN
+    )
+    assert market_cap.json()["rows"][0]["symbol"] == "496020"
+    change_rate = await client.get(
+        PATH + "?view=rows&sort=change_rate&dir=asc&limit=1", headers=TOKEN
+    )
+    assert change_rate.json()["rows"][0]["symbol"] == "000660"
+
+
+@pytest.mark.asyncio
+async def test_rows_view_validates_limit_and_offset(surface):
+    client, _, _ = surface
+    assert (
+        await client.get(PATH + "?view=rows&limit=501", headers=TOKEN)
+    ).status_code == 422
+    assert (
+        await client.get(PATH + "?view=rows&offset=-1", headers=TOKEN)
+    ).status_code == 422
 
 
 @pytest.mark.parametrize(

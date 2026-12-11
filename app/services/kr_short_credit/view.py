@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
 
 from app.core.config import settings
@@ -44,6 +45,11 @@ def _until_text(until: date | None) -> str | None:
     return until.isoformat() if until is not None else None
 
 
-def build_read_view(settings_obj: object = settings) -> KrShortCreditReadView:
+def build_read_view(
+    settings_obj: object = settings, *, on_send: Callable[[], None] | None = None
+) -> KrShortCreditReadView:
     """Build the view; the Toss master gate and credentials are checked by the client."""
-    return KrShortCreditReadView(TossReadClient.from_settings(settings_obj))
+    client = TossReadClient.from_settings(settings_obj)
+    if on_send is not None:
+        client.observe_requests(on_send)
+    return KrShortCreditReadView(client)

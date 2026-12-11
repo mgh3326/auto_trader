@@ -574,6 +574,13 @@ async def test_route_keeps_existing_fields_and_serializes_provenance(monkeypatch
             )
         ),
     )
+    extra = AsyncMock(
+        return_value=(
+            (context.LatestContextPart(status="ok", source="fnguide"), 3),
+            (context.LatestContextPart(status="stale", source="toss"), 1),
+        )
+    )
+    monkeypatch.setattr(context, "read_symbol_extras", extra)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="https://test"
     ) as client:
@@ -585,23 +592,51 @@ async def test_route_keeps_existing_fields_and_serializes_provenance(monkeypatch
     assert response.status_code == 200
     payload = response.json()
     assert {
-        "market",
-        "symbol",
-        "read_at",
-        "news",
-        "disclosures",
-        "calendar_events",
-        "investor_flows",
-        "provider_calls",
-    } <= payload.keys()
-    assert payload["provider_calls"] == 2
-    assert payload["news"]["status"] == "stale"
-    assert payload["news"]["source"] == "naver"
-    assert (
-        datetime.fromisoformat(payload["news"]["basis_time"].replace("Z", "+00:00"))
-        == STAMP
-    )
-    assert payload["investor_flows"]["status"] == "not_confirmed"
+        key: payload[key]
+        for key in (
+            "market",
+            "symbol",
+            "news",
+            "disclosures",
+            "calendar_events",
+            "investor_flows",
+        )
+    } == {
+        "market": "kr",
+        "symbol": "005930",
+        "news": {
+            "status": "stale",
+            "items": [{"title": "stored"}],
+            "error_class": "TimeoutError",
+            "source": "naver",
+            "basis_time": "2026-12-03T01:00:00Z",
+        },
+        "disclosures": {
+            "status": "unsupported",
+            "items": [],
+            "error_class": None,
+            "source": "dart",
+            "basis_time": None,
+        },
+        "calendar_events": {
+            "status": "confirmed_none",
+            "items": [],
+            "error_class": None,
+            "source": "market_events",
+            "basis_time": "2026-12-03T01:00:00Z",
+        },
+        "investor_flows": {
+            "status": "not_confirmed",
+            "items": [],
+            "error_class": "TimeoutError",
+            "source": ["kr_market_daily"],
+            "basis_time": None,
+        },
+    }
+    assert payload["provider_calls"] == 6
+    assert payload["fundamentals"]["source"] == "fnguide"
+    assert payload["short_credit"]["source"] == "toss"
+    assert extra.await_args.args[:2] == ("005930", "kr")
 
 
 async def test_us_market_unsupported_parts_are_closed():
@@ -625,3 +660,11 @@ async def test_machine_auth_refuses_before_any_read(monkeypatch):
         response = await client.get(PATH, params={"market": "kr", "symbol": "005930"})
     assert response.status_code == 401
     read.assert_not_awaited()
+
+
+async def test_us_symbol_extras_are_unsupported():
+    result = await context.read_symbol_extras("AAPL", "us", STAMP)
+    assert [(part.status, calls) for part, calls in result] == [
+        ("unsupported", 0),
+        ("unsupported", 0),
+    ]
