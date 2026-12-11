@@ -149,6 +149,8 @@ _POST_PARENT_TABLES: tuple[str, ...] = (
     # hk 8035 KR program-trading observations are migration-owned and later than the parent.
     "public.kr_program_trading_observations",
     # hk 8730 data-type financial tables are migration-owned and later than the parent.
+    # The confirmations reference the revisions and observations, so they drop first.
+    "public.financial_statement_confirmations",
     "public.financial_statement_values",
     "public.consensus_estimates",
     "public.collection_observations",
