@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.services import kr_market_temperature as temperature
+from app.services.daily_indicators import project_indicators
 
 DAY = date(2026, 12, 8)
 SESSIONS = [
@@ -100,6 +101,31 @@ def test_rsi_inclusive_thresholds_and_net_points(monkeypatch):
         assert observed == [250]
 
 
+def test_stored_rsi_preserves_components_and_exclusion_counts(monkeypatch):
+    prices = [bar(100 + i % 7) for i in range(len(SESSIONS))]
+    universe = {"stock": dict(zip(SESSIONS, prices, strict=True))}
+    stored = project_indicators([{"close": item.close} for item in prices])
+    expected = temperature.calculate_temperature(universe, SESSIONS)
+    original = temperature.calculate_rsi_series
+    calls = []
+
+    def calculate(close):
+        calls.append(len(close))
+        return original(close)
+
+    monkeypatch.setattr(temperature, "calculate_rsi_series", calculate)
+    assert (
+        temperature.calculate_temperature(universe, SESSIONS, {"stock": stored})
+        == expected
+    )
+    assert calls == []
+    revised = {"stock": universe["stock"] | {DAY: bar(1010)}}
+    assert temperature.calculate_temperature(revised, SESSIONS, {"stock": stored}) == (
+        temperature.calculate_temperature(revised, SESSIONS)
+    )
+    assert calls == [250, 250]
+
+
 def test_composite_v1():
     values = dict(
         zip(temperature.COMPONENTS, (18.6, 72.4, 77.8, 4.9, 4.4), strict=True)
@@ -137,7 +163,10 @@ async def test_snapshot_uses_single_timestamp_and_excludes_same_day_receipt(
             ]
         )
     )
+    read_indicators = AsyncMock(return_value=[])
+    monkeypatch.setattr(temperature, "read_optional_daily_indicators", read_indicators)
     result = await temperature.build_snapshot(db, DAY, backfilled=True)
+    read_indicators.assert_awaited_once_with(db, "kr", ["up"], DAY, basis)
     assert result is not None
     assert result["input_basis_at"] == basis
     assert result["backfilled"]

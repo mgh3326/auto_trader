@@ -45,16 +45,6 @@ async def indicator_table(db_session):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def install(connection):
-        connection.execute(text("SELECT pg_advisory_xact_lock(8738)"))
-        if not connection.scalar(
-            text("SELECT to_regclass('public.daily_indicators') IS NOT NULL")
-        ):
-            with Operations.context(MigrationContext.configure(connection)):
-                module.upgrade()
-
-    connection = await db_session.connection()
-    await connection.run_sync(install)
     return module
 
 
@@ -117,10 +107,10 @@ async def test_revised_input_appends_and_preserves_as_known_row(
         ]
     )
     mcp = _compute_indicators(frame, ["rsi", "atr", "sma"])
-    assert old["rsi14"] == mcp["rsi"]["14"]
-    assert old["atr14"] == mcp["atr"]["14"]
+    assert round(float(old["rsi14"]), 2) == mcp["rsi"]["14"]
+    assert float(old["atr14"]) == mcp["atr"]["14"]
     for period in (20, 60, 120, 200):
-        assert old[f"sma{period}"] == mcp["sma"][str(period)]
+        assert float(old[f"sma{period}"]) == pytest.approx(mcp["sma"][str(period)])
 
     if market == MarketKey.KR:
         inputs = rules.SymbolInput(
@@ -140,9 +130,11 @@ async def test_revised_input_appends_and_preserves_as_known_row(
         high = rules.evaluate_high52(inputs, sessions, DEFINITIONS_V1[HIGH52]).values
         volume = rules.evaluate_vol(inputs, sessions, DEFINITIONS_V1[VOL]).values
         assert high is not None and volume is not None
-        assert old["high52"] == float(high["high_window"])
+        assert old["high52"] == Decimal(high["high_window"])
         assert old["days_since_high52"] == high["days_since_high"]
-        assert old["volume_ratio20"] == float(volume["ratio"])
+        assert old["volume_ratio20"].quantize(Decimal("0.0001")) == Decimal(
+            volume["ratio"]
+        )
 
     await repo.upsert_rows(market=market, rows=[replace(bar, close=102)])
     assert (

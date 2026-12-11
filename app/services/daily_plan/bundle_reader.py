@@ -26,6 +26,7 @@ from app.models.market_valuation_snapshot import MarketValuationSnapshot
 from app.models.news import NewsArticle
 from app.models.screener_pick_log import ScreenerPickLog
 from app.models.symbol_news_relevance import SymbolNewsRelevance
+from app.services.daily_indicators import read_optional_daily_indicators
 from app.services.daily_plan.bundle_builder import (
     FLOW_SESSION_COUNT,
     RSI_BAR_COUNT,
@@ -229,7 +230,7 @@ def _newest_per_symbol(model: Any, symbols: list[str], facts: SessionFacts, *ext
 
 
 async def _symbol_inputs(
-    db: AsyncSession, symbols: list[str], facts: SessionFacts
+    db: AsyncSession, symbols: list[str], facts: SessionFacts, closed_at: datetime
 ) -> dict[str, SymbolInputs]:
     if not symbols:
         return {}
@@ -386,6 +387,12 @@ async def _symbol_inputs(
             )
         ).all()
     )
+    indicators = {
+        row["symbol"]: row
+        for row in await read_optional_daily_indicators(
+            db, "kr", symbols, facts.previous_session, closed_at
+        )
+    }
     return {
         symbol: SymbolInputs(
             security_type=security_types.get(symbol),
@@ -395,6 +402,7 @@ async def _symbol_inputs(
             flows=flows.get(symbol, ()),
             news=news.get(symbol, ()),
             disclosures=disclosures.get(symbol, ()),
+            settled_indicator=indicators.get(symbol),
         )
         for symbol in symbols
     }
@@ -434,7 +442,7 @@ async def assemble_bundle(
     selection = select_candidates(
         sources, facts=facts, closed_at=closed_at, bindings=bindings
     )
-    inputs = await _symbol_inputs(db, list(selection.symbols), facts)
+    inputs = await _symbol_inputs(db, list(selection.symbols), facts, closed_at)
     # Bar, snapshot and mark dates need their closes too.
     dates = {
         item

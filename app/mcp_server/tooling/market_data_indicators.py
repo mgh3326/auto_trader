@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+from collections.abc import Sequence
 from typing import Literal
 
 import numpy as np
 import pandas as pd
+from sqlalchemy.exc import SQLAlchemyError
 
 import app.services.brokers.upbit.client as upbit_service
 import app.services.brokers.yahoo.client as yahoo_service
@@ -20,6 +22,11 @@ from app.mcp_server.tooling.shared import (
     to_optional_float as _to_optional_float,
 )
 from app.services.brokers.kis.client import KISClient
+from app.services.daily_candles.repository import DailyCandleRow
+from app.services.daily_indicators import (
+    MARKETS,
+    read_daily_indicators,
+)
 from app.services.technical_math import (
     DEFAULT_ATR_PERIOD as DEFAULT_ATR_PERIOD,
 )
@@ -28,6 +35,7 @@ from app.services.technical_math import (
     DEFAULT_BOLLINGER_STD,
     DEFAULT_RSI_PERIOD,
     FIBONACCI_LEVELS,
+    matching_indicator,
 )
 from app.services.technical_math import (
     DEFAULT_SMA_PERIODS as DEFAULT_SMA_PERIODS,
@@ -218,14 +226,14 @@ async def _cache_first_kr(
                 symbol,
                 len(cached),
             )
-            return _rows_to_frame(cached)
+            return _frame_with_settled_candidate(cached, "kr", partition)
 
         try:
             kis = _KISClient()
             frame = await fetch_kr_daily_unclamped(kis=kis, code=symbol, n=count)
         except Exception:
             logger.exception("KIS fetch failed for KR symbol; returning cached rows")
-            return _rows_to_frame(cached)
+            return _frame_with_settled_candidate(cached, "kr", partition)
 
         from app.services.daily_candles.converters import frame_to_rows
         from app.services.daily_candles.kr_daily_bars import (
@@ -247,9 +255,7 @@ async def _cache_first_kr(
             await repo.upsert_rows(market=MarketKey.KR, rows=repo_rows)
             await session.commit()
         # The caller keeps the live frame, including today's unsettled bar.
-        if live_rows:
-            return _rows_to_frame(live_rows)
-        return _rows_to_frame(cached)
+        return _frame_with_settled_candidate(live_rows or cached, "kr", partition)
 
 
 async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:
@@ -285,7 +291,7 @@ async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:
                 symbol,
                 len(cached),
             )
-            return _rows_to_frame(cached)
+            return _frame_with_settled_candidate(cached, "us", partition)
 
         try:
             kis = _KISClient()
@@ -294,7 +300,7 @@ async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:
             )
         except Exception:
             logger.exception("KIS fetch failed for US symbol; returning cached rows")
-            return _rows_to_frame(cached)
+            return _frame_with_settled_candidate(cached, "us", partition)
 
         from app.services.daily_candles.converters import frame_to_rows
 
@@ -334,7 +340,7 @@ async def _cache_first_us(*, symbol: str, count: int) -> pd.DataFrame:
         if repo_rows:
             await repo.upsert_rows(market=MarketKey.US, rows=repo_rows)
             await session.commit()
-        return _rows_to_frame(repo_rows) if repo_rows else _rows_to_frame(cached)
+        return _frame_with_settled_candidate(repo_rows or cached, "us", partition)
 
 
 async def _cache_first_crypto(
@@ -697,6 +703,51 @@ def _calculate_obv(
     }
 
 
+def _frame_with_settled_candidate(
+    rows: list[DailyCandleRow], market: Literal["kr", "us"], venue: str
+) -> pd.DataFrame:
+    frame = _rows_to_frame(rows)
+    if rows:
+        latest = max(row.time_utc for row in rows).astimezone(MARKETS[market][1]).date()
+        frame.attrs["daily_indicator_key"] = (market, venue, latest)
+    return frame
+
+
+async def _stored_equity_indicators(
+    frame: pd.DataFrame, symbol: str, indicators: Sequence[str]
+) -> dict[str, dict[str, IndicatorScalar]]:
+    from app.core.db import AsyncSessionLocal
+
+    requested = set(indicators) & {"rsi", "atr"}
+    key = frame.attrs.get("daily_indicator_key")
+    if not requested or key is None:
+        return {}
+    market, venue, session = key
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = await read_daily_indicators(
+                db, market, [symbol], session, datetime.datetime.now(datetime.UTC)
+            )
+    except SQLAlchemyError:
+        logger.warning("daily_indicators read failed consumer=mcp market=%s", market)
+        rows = []
+    row = next((item for item in rows if item["venue"] == venue), None)
+    result: dict[str, dict[str, IndicatorScalar]] = {}
+    columns = {"rsi": ("close",), "atr": ("high", "low", "close")}
+    for indicator in requested:
+        fields = columns[indicator]
+        value = (
+            matching_indicator(row, indicator, frame, fields)
+            if set(fields).issubset(frame.columns)
+            else None
+        )
+        if value is not None:
+            result[indicator] = {"14": round(value, 2) if indicator == "rsi" else value}
+        else:
+            logger.debug("daily_indicators fallback consumer=mcp field=%s", indicator)
+    return result
+
+
 def _compute_indicators(
     df: pd.DataFrame,
     indicators: list[IndicatorType],
@@ -812,6 +863,7 @@ __all__ = [
     "_calculate_obv",
     "_calculate_fibonacci",
     "_compute_indicators",
+    "_stored_equity_indicators",
     "_format_fibonacci_source",
     "_cluster_price_levels",
     "_split_support_resistance_levels",

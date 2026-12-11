@@ -10,6 +10,8 @@ under its previous private name.
 from __future__ import annotations
 
 import datetime
+from collections.abc import Mapping, Sequence
+from hashlib import sha256
 from typing import Any
 
 import numpy as np
@@ -28,6 +30,29 @@ DEFAULT_BOLLINGER_PERIOD = 20
 DEFAULT_BOLLINGER_STD = 2.0
 
 FIBONACCI_LEVELS = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0]
+
+
+def indicator_input_fingerprint(frame: pd.DataFrame, columns: Sequence[str]) -> str:
+    """Identify the ordered float inputs consumed by the shared indicator math."""
+    values = frame[list(columns)].to_numpy(dtype=">f8")
+    return sha256(values.tobytes()).hexdigest()
+
+
+def matching_indicator(
+    row: Mapping[str, Any] | None,
+    indicator: str,
+    frame: pd.DataFrame,
+    fields: Sequence[str],
+) -> float | None:
+    """Read a value only if its ordered math inputs match the consumer's."""
+    if (
+        row is not None
+        and row[f"{indicator}14"] is not None
+        and row[f"{indicator}_input_fingerprint"]
+        == indicator_input_fingerprint(frame, fields)
+    ):
+        return float(row[f"{indicator}14"])
+    return None
 
 
 def calculate_rsi_series(
