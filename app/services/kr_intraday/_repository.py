@@ -26,7 +26,6 @@ from app.services.kr_intraday._utils import (
     _resolve_window_minute_time,
     _store_minute_row,
     _to_float,
-    _to_kst_naive,
     _to_venue,
 )
 from app.services.minute_candles.equity_cache import (
@@ -290,7 +289,11 @@ async def _store_minute_candles_background(
                 if not isinstance(time_val, datetime.datetime):
                     continue
 
-                time_utc = _convert_kis_datetime_to_utc(_to_kst_naive(time_val))
+                time_utc = (
+                    time_val.astimezone(datetime.UTC)
+                    if time_val.tzinfo
+                    else time_val.replace(tzinfo=datetime.UTC)
+                )
                 if not is_closed_for_legacy_write(time_utc, batch[0]):
                     continue
                 venue = str(row.get("venue", "KRX"))
@@ -340,7 +343,9 @@ def _schedule_background_minute_storage(
             symbol=symbol,
             minute_rows=[
                 {
-                    "time": _convert_kis_datetime_to_utc(row.minute_time),
+                    "time": _convert_kis_datetime_to_utc(row.minute_time).replace(
+                        tzinfo=datetime.UTC
+                    ),
                     "venue": row.venue,
                     "open": row.open,
                     "high": row.high,

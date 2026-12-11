@@ -371,6 +371,7 @@ async def _collect_window_rows(
 
     while True:
         page_calls += 1
+        requested_at = datetime.now(UTC)
         page = await kis.inquire_overseas_minute_chart(
             symbol,
             exchange_code=exchange,
@@ -388,7 +389,8 @@ async def _collect_window_rows(
             lower_bound_utc=lower_bound_utc,
             upper_bound_utc=upper_bound_utc,
         ):
-            merged[row.time_utc] = row
+            if is_closed_for_legacy_write(row.time_utc, requested_at):
+                merged[row.time_utc] = row
 
         earliest_utc = _extract_earliest_utc(page.frame)
         if earliest_utc is not None and earliest_utc <= lower_bound_utc:

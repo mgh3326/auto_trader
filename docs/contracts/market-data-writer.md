@@ -91,7 +91,7 @@ row whose metadata is unknown. NULL `value` means no proven per-bar amount.
 Chart cache fills use INSERT with DO NOTHING. They mark writes without
 response-page evidence with a `backfill-legacy-minute-` batch. The collector
 and HTTP ingest can attach a first evidenced receipt to an existing cache
-or legacy key. The base OHLCV stays intact. When a collision occurs, the
+or legacy key. The historical base OHLCV stays intact. When a collision occurs, the
 evidenced OHLCV and value are stored as an exact numeric array in
 `receipt_ohlcv`, paired with the source, session and receipt fields.
 Receipt-aware readers use `public.{kr,us}_candles_1m_evidence`, which projects
@@ -108,11 +108,21 @@ remove the two research AFTER INSERT triggers and their bridge functions.
 The direct writer must preserve the one-time receipt enrichment on cache
 collisions. Factortrail reads move separately in hk 8720.
 
-Each public base has a BEFORE UPDATE fence. It permits only receipt
-enrichment, with the time, key and base values unchanged. An older writer's
-ON CONFLICT update is ignored even while an earlier image is being rolled
-back into service. Keep the expanded schema and bridge during an application
-rollback. Schema downgrade refuses once receipt-bearing data exists.
+Each public base rejects old-image inserts without a batch. The update
+fence allows one-time receipt enrichment and discards other updates.
+When first receipts arrive for unproven rows dated November 17, 2026 UTC or
+later, the fence copies the proven prices into the chart base to repair any
+legacy forming bar. Earlier chart values remain intact.
+
+For application rollback, stop both app images and the minute writers.
+Run `scripts/sql/hk8715_rollback_minutes.sql` as the migration owner with
+`psql -v ON_ERROR_STOP=1 -f scripts/sql/hk8715_rollback_minutes.sql`.
+The transaction copies public-only first receipts, with their evidenced
+OHLCV, to the research keys that the previous image reads. Resume the old
+image and Fillwire after a successful commit. If the script finds divergent
+evidence already present in research, it aborts before copying. Keep the
+public-reading image until that conflict is reconciled. Keep the expanded schema and
+bridge installed. Schema downgrade refuses once receipt-bearing data exists.
 
 All eight public continuous aggregates keep their definitions and policies.
 After the backfill commits, refresh the copied windows before serving

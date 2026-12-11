@@ -376,3 +376,13 @@ def test_cli_bar_queries_require_volume_and_overlay_the_auction() -> None:
     assert "COALESCE(r.volume, b.volume) > 0" in _BAR_SQL["equity_kr"]
     assert "volume > 0" in _BAR_SQL["equity_us"]
     assert "base_volume > 0" in _BAR_SQL["crypto"]
+
+
+def test_equity_marks_only_rank_receipts_available_at_cutoff():
+    from scripts.daily_loss_monitor import _BAR_SQL
+
+    for market, prefix in (("equity_kr", "b."), ("equity_us", "")):
+        sql = _BAR_SQL[market]
+        assert f"{prefix}retrieved_at <= :until" in sql
+        assert f"{prefix}batch_id NOT ILIKE '%backfill%'" in sql
+        assert f"{prefix}batch_id NOT ILIKE 'promote-%'" in sql

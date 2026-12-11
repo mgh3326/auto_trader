@@ -88,6 +88,14 @@ def upgrade() -> None:
                 LANGUAGE plpgsql SET search_path TO pg_catalog
                 AS $guard$
                 BEGIN
+                    IF TG_OP = 'INSERT' THEN
+                        -- Old image writes have no batch; their provider request clock is unknown.
+                        IF NEW.batch_id IS NULL THEN
+                            RETURN NULL;
+                        END IF;
+                        RETURN NEW;
+                    END IF;
+
                     IF NEW.retrieved_at IS NOT NULL AND NEW.batch_id IS NOT NULL
                        AND NEW.receipt_ohlcv IS NOT NULL
                        AND (NEW.time, NEW.symbol, NEW.{venue}, NEW.open, NEW.high,
@@ -100,12 +108,24 @@ def upgrade() -> None:
                            AND NEW.batch_id NOT ILIKE '%backfill%'
                            AND NEW.batch_id NOT ILIKE 'promote-%'
                        )) THEN
+                        -- Reconcile an unproven recent chart bar when live evidence arrives.
+                        -- The pre-cutover historical prefix keeps its original values.
+                        IF OLD.time >= TIMESTAMPTZ '2026-11-17 00:00+00'
+                           AND NEW.batch_id NOT ILIKE '%backfill%'
+                           AND NEW.batch_id NOT ILIKE 'promote-%' THEN
+                            NEW.open := (NEW.receipt_ohlcv ->> 0)::numeric;
+                            NEW.high := (NEW.receipt_ohlcv ->> 1)::numeric;
+                            NEW.low := (NEW.receipt_ohlcv ->> 2)::numeric;
+                            NEW.close := (NEW.receipt_ohlcv ->> 3)::numeric;
+                            NEW.volume := (NEW.receipt_ohlcv ->> 4)::numeric;
+                            NEW.value := (NEW.receipt_ohlcv ->> 5)::numeric;
+                        END IF;
                         RETURN NEW;
                     END IF;
                     RETURN NULL;
                 END;
                 $guard$;
-                CREATE TRIGGER {guard} BEFORE UPDATE ON {public}
+                CREATE TRIGGER {guard} BEFORE INSERT OR UPDATE ON {public}
                     FOR EACH ROW EXECUTE FUNCTION public.{guard}();
                 ALTER TABLE {public} ALTER COLUMN value DROP NOT NULL;
                 ALTER TABLE {public} ADD CHECK (session_segment IN ({segments}));

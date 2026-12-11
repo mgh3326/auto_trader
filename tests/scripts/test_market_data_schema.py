@@ -239,7 +239,18 @@ def test_operational_minute_cutover_preserves_keys_and_receipts(market, partitio
     assert sql.index(bridge) < sql.index(copy)
     assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in sql
     assert f"CREATE VIEW {public}_evidence AS" in sql
-    assert f"CREATE TRIGGER guard_{minute}_update BEFORE UPDATE ON {public}" in sql
+    assert (
+        f"CREATE TRIGGER guard_{minute}_update BEFORE INSERT OR UPDATE ON {public}"
+        in sql
+    )
+    assert "IF TG_OP = 'INSERT' THEN" in sql
+    assert "IF NEW.batch_id IS NULL THEN" in sql
+    assert "NEW.close := (NEW.receipt_ohlcv ->> 3)::numeric;" in sql
+    assert f"GRANT SELECT ON {public}_evidence TO at_app;" in sql
+    assert (
+        f"GRANT UPDATE ({day}, session_segment, source, retrieved_at, batch_id, receipt_ohlcv)"
+        f"\n                        ON {public} TO at_app;" in sql
+    )
     assert "NEW.value)" in sql and "OLD.value)" in sql
     assert "RETURN NULL;" in sql
     assert "LEAST((SELECT max(time)" not in sql
@@ -273,3 +284,14 @@ def test_app_uses_only_public_equity_minute_tables():
         for path in (ROOT / "app").rglob("*.py")
         if forbidden.search(path.read_text(encoding="utf-8"))
     ] == []
+
+
+def test_rollback_reconciles_both_equity_receipt_views():
+    sql = (ROOT / "scripts/sql/hk8715_rollback_minutes.sql").read_text()
+    for market in ("kr", "us"):
+        assert f"INSERT INTO research.{market}_candles_1m" in sql
+        assert f"FROM public.{market}_candles_1m_evidence" in sql
+    assert sql.count("ON CONFLICT (time_utc, symbol, venue) DO NOTHING") == 2
+    assert sql.count("retrieved_at IS NOT NULL") == 4
+    assert "Research and public receipts disagree; application rollback blocked" in sql
+    assert sql.endswith("COMMIT;\n")

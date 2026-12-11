@@ -157,7 +157,24 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
         SELECT close FROM public.us_candles_1m WHERE exchange = 'NASD'
     """)
     )
-    assert legacy_chart == 1
+    assert legacy_chart == 2
+    # Previous-image insert at a missing key is refused as well.
+    await conn.execute(
+        text("""
+        INSERT INTO public.us_candles_1m
+            (time, symbol, exchange, open, high, low, close, volume, value)
+        VALUES (:at, 'FORMING', 'NASD', 9, 9, 9, 9, 9, 9)
+    """),
+        {"at": now},
+    )
+    assert (
+        await conn.scalar(
+            text("""
+        SELECT count(*) FROM public.us_candles_1m WHERE symbol = 'FORMING'
+    """)
+        )
+        == 0
+    )
     rows = (
         (
             await conn.execute(
@@ -175,6 +192,43 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
         (legacy, "NASD", 2, None, now, "copied"),
         (relayed, "TOSS_INTEGRATED", 2, None, now, "first"),
     ]
+
+    # Public-only receipts must be visible to the previous image after rollback.
+    from pathlib import Path
+
+    await conn.execute(
+        text("""
+        INSERT INTO public.us_candles_1m
+            (time, symbol, exchange, open, high, low, close, volume, value,
+             session_date, session_segment, source, retrieved_at, batch_id)
+        VALUES (:at, 'ROLLBACK', 'NASD', 7, 7, 7, 7, 1, NULL,
+                CURRENT_DATE, 'US_REGULAR', 'KIS', :receipt, 'public-live')
+    """),
+        {"at": relayed, "receipt": now},
+    )
+    query = text("""
+        SELECT close, retrieved_at, batch_id FROM research.us_candles_1m
+        WHERE symbol = 'ROLLBACK'
+    """)
+    assert (await conn.execute(query)).first() is None
+    rollback = Path("scripts/sql/hk8715_rollback_minutes.sql").read_text()
+    # The fixture owns the transaction, so execute the script body on its raw
+    # asyncpg connection with the outer BEGIN/COMMIT omitted.
+    body = rollback.split("BEGIN;", 1)[1].rsplit("COMMIT;", 1)[0]
+    raw = (await conn.get_raw_connection()).driver_connection
+    await raw.execute(body)
+    assert tuple((await conn.execute(query)).one()) == (7, now, "public-live")
+
+    await conn.execute(
+        text("""
+        UPDATE research.us_candles_1m SET close = 8 WHERE symbol = 'ROLLBACK'
+    """)
+    )
+    from asyncpg import RaiseError
+
+    with pytest.raises(RaiseError, match="application rollback blocked"):
+        async with conn.begin_nested():
+            await raw.execute(body)
 
 
 @pytest.mark.parametrize(
@@ -263,3 +317,26 @@ async def test_rsi_reader_excludes_cache_even_if_it_has_a_clock(conn):  # noqa: 
     async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
         minutes = await read_minutes(db, day, ["RSI-8715"], T2)
     assert [minute.time_utc for minute in minutes] == [T1]
+
+
+async def test_newer_cache_cannot_displace_a_collected_us_mark(conn):  # noqa: F811
+    from scripts.daily_loss_monitor import _BAR_SQL
+
+    await conn.execute(
+        text("""
+            INSERT INTO public.us_candles_1m
+                (time, symbol, exchange, open, high, low, close, volume, value,
+                 session_date, retrieved_at, batch_id)
+            VALUES
+                (:live, 'MARK-8715', 'NASD', 1, 1, 1, 1, 1, 1, :day, :clock, 'live-receipt'),
+                (:cache, 'MARK-8715', 'NASD', 9, 9, 9, 9, 1, 1, :day, :clock, 'backfill-legacy-minute-test')
+        """),
+        {"live": T1, "cache": T1 + timedelta(minutes=1), "day": T1.date(), "clock": T2},
+    )
+    mark = (
+        await conn.execute(
+            text(_BAR_SQL["equity_us"]),
+            {"symbols": ["MARK-8715"], "until": T2, "since": T1},
+        )
+    ).one()
+    assert (mark.close, mark.time_utc) == (1, T1)

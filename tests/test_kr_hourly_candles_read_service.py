@@ -2193,7 +2193,10 @@ async def test_read_kr_intraday_candles_5m_overlay_starts_background_storage(
     assert len(background_calls) == 1
     stored_symbol, stored_rows = background_calls[0]
     assert stored_symbol == symbol
-    assert len(stored_rows) == 2
+    assert len(stored_rows) == 1
+    assert stored_rows[0]["time"] == datetime.datetime(
+        2026, 2, 23, 0, 5, tzinfo=datetime.UTC
+    )
 
     await asyncio.sleep(0.25)
     assert background_completed, "Background storage should complete after response"
@@ -2274,7 +2277,10 @@ async def test_read_kr_intraday_candles_5m_fallback_schedules_background_storage
         list[dict[str, object]], background_storage_calls[0]["minute_rows"]
     )
     assert background_storage_calls[0]["symbol"] == symbol
-    assert len(stored_rows) == 2
+    assert len(stored_rows) == 1
+    assert stored_rows[0]["time"] == datetime.datetime(
+        2026, 2, 23, 0, 5, tzinfo=datetime.UTC
+    )
     assert {row.get("venue") for row in stored_rows} == {"KRX"}
 
 
@@ -2546,7 +2552,7 @@ async def test_read_kr_intraday_candles_5m_mixed_history_and_aware_fallback_keep
 
 
 @pytest.mark.asyncio
-async def test_schedule_background_minute_storage_writes_utc_naive_time(monkeypatch):
+async def test_schedule_background_minute_storage_writes_utc_aware_time(monkeypatch):
     symbol = "005930"
     executed_params: list[dict[str, object]] = []
     commit_called = False
@@ -2593,8 +2599,8 @@ async def test_schedule_background_minute_storage_writes_utc_naive_time(monkeypa
     assert len(executed_params) == 1
     assert executed_params[0]["symbol"] == symbol
     stored_time = cast(datetime.datetime, executed_params[0]["time"])
-    assert stored_time == datetime.datetime(2026, 3, 9, 23, 5, 0)
-    assert stored_time.tzinfo is None
+    assert stored_time == datetime.datetime(2026, 3, 9, 23, 5, 0, tzinfo=datetime.UTC)
+    assert stored_time.tzinfo is datetime.UTC
 
 
 @pytest.mark.asyncio

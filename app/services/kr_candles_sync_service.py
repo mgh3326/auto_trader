@@ -346,6 +346,7 @@ async def _collect_day_rows(
 
     for _ in range(_MAX_PAGE_CALLS_PER_DAY):
         page_calls += 1
+        requested_at = datetime.now(UTC)
         frame = await kis.inquire_time_dailychartprice(
             code=symbol,
             market=venue.market_code,
@@ -373,7 +374,8 @@ async def _collect_day_rows(
             if cutoff_kst is not None and row.local_time < cutoff_kst:
                 reached_cutoff = True
                 continue
-            merged[row.time_utc] = row
+            if is_closed_for_legacy_write(row.time_utc, requested_at):
+                merged[row.time_utc] = row
 
         next_cursor = earliest_local - timedelta(minutes=1)
         if cutoff_kst is not None and next_cursor < cutoff_kst:
@@ -584,6 +586,7 @@ async def sync_kr_candles(
             rows_upserted = 0
             for symbol in sorted(target_symbols):
                 try:
+                    requested_at = datetime.now(UTC)
                     toss_frame = await fetch_kr_intraday_toss_frame(
                         symbol=symbol,
                         period="1m",
@@ -616,9 +619,12 @@ async def sync_kr_candles(
                             local_dt = parsed_dt.astimezone(_KST)
                         local_dt = local_dt.replace(second=0, microsecond=0)
 
+                        time_utc = _convert_kis_datetime_to_utc(local_dt)
+                        if not is_closed_for_legacy_write(time_utc, requested_at):
+                            continue
                         day_rows.append(
                             MinuteCandleRow(
-                                time_utc=_convert_kis_datetime_to_utc(local_dt),
+                                time_utc=time_utc,
                                 local_time=local_dt,
                                 symbol=symbol,
                                 venue="KRX",

@@ -493,10 +493,19 @@ async def _self_heal_1m_candles(
 
 def _schedule_background_self_heal(
     *,
+    requested_at: dt.datetime,
     symbol: str,
     exchange: str,
     minute_rows: list[dict[str, object]],
 ) -> None:
+    if not minute_rows:
+        return
+    minute_rows = [
+        row
+        for row in minute_rows
+        if isinstance(timestamp := row.get("datetime"), dt.datetime)
+        and is_closed_for_legacy_write(_ensure_utc(timestamp), requested_at)
+    ]
     if not minute_rows:
         return
     task = asyncio.create_task(
@@ -608,6 +617,7 @@ async def read_us_intraday_candles(
     end_date: dt.datetime | None = None,
     end_date_is_date_only: bool = False,
 ) -> pd.DataFrame:
+    requested_at = dt.datetime.now(dt.UTC)
     normalized_period = str(period or "1h").strip().lower()
     if normalized_period not in _INTRADAY_PERIOD_CONFIGS:
         raise ValueError(f"Unsupported US intraday period: {period}")
@@ -646,6 +656,7 @@ async def read_us_intraday_candles(
             if not fallback_minutes.empty:
                 merged_minutes = _merge_internal_frames(db_minutes, fallback_minutes)
                 _schedule_background_self_heal(
+                    requested_at=requested_at,
                     symbol=symbol,
                     exchange=exchange,
                     minute_rows=cast(
@@ -685,6 +696,7 @@ async def read_us_intraday_candles(
                     output_internal, fallback_minutes
                 )
                 _schedule_background_self_heal(
+                    requested_at=requested_at,
                     symbol=symbol,
                     exchange=exchange,
                     minute_rows=cast(
@@ -726,6 +738,7 @@ async def read_us_intraday_candles(
                 output_internal, fallback_aggregated
             )
             _schedule_background_self_heal(
+                requested_at=requested_at,
                 symbol=symbol,
                 exchange=exchange,
                 minute_rows=cast(

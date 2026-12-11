@@ -1500,8 +1500,8 @@ CLI는 `scripts/prune_nonprice_history.py` 하나이며 정본 설명은 `docs/r
 ### 운영 주식 1분봉 저장소 (hk 8715)
 
 - KR·US 운영 수집·조회는 각각 `public.kr_candles_1m`과 `public.us_candles_1m`을 사용한다. 봉 시작 컬럼은 `time`(UTC)이다. 충돌 키는 KR `(time, symbol, venue)`, US `(time, symbol, exchange)`다. US 저장 열은 기존 집계의 `exchange`를 유지하며 API의 venue 값과 대응한다. 상장 거래소와 `TOSS_INTEGRATED`·`KIS_DAY`는 서로 다른 값이다.
-- 저장 출처는 `source`, 거래일은 KR `session_date_kst` 및 US `session_date`, 세션은 `session_segment`, 수신 증거는 `retrieved_at`·`batch_id`에 기록한다. `value` NULL은 봉별 거래대금을 입증할 수 없음을 뜻한다. 기존 봉의 OHLCV는 보존한다. 기존 차트 복구와 동기화 경로는 수신 증거가 없는 보충 행을 `backfill-legacy-minute-` 배치로 분류하고 충돌 시 건너뛴다.
-- 전환 마이그레이션은 연구 분봉의 90일 보관 범위 전체를 키별로 맞춘다. 기존 봉과 증거 행이 충돌하면 원본 OHLCV는 유지하고 `receipt_ohlcv`에 입증된 값과 수신 근거를 짝지어 저장한다. `public.{kr,us}_candles_1m_evidence`가 이 값을 제공한다. 기존 무증거 키에는 최초 증거를 한 번 연결할 수 있다. DB 트리거는 기존 앱 이미지의 충돌 갱신을 건너뛰어 원본과 최초 증거를 지킨다. 같은 트랜잭션에 설치한 임시 브리지는 Fillwire가 기존 연구 표에 삽입하는 행을 전달한다.
+- 저장 출처는 `source`, 거래일은 KR `session_date_kst` 및 US `session_date`, 세션은 `session_segment`, 수신 증거는 `retrieved_at`·`batch_id`에 기록한다. `value` NULL은 봉별 거래대금을 입증할 수 없음을 뜻한다. 2026-11-17 UTC 이전 봉의 OHLCV는 보존한다. 이후 무증거 봉은 최초 수신이 입증됐을 때 차트 값도 정정할 수 있다. 기존 차트 복구와 동기화 경로는 수신 증거가 없는 보충 행을 `backfill-legacy-minute-` 배치로 분류하고 충돌 시 건너뛴다.
+- 전환 마이그레이션은 연구 분봉의 90일 보관 범위 전체를 키별로 맞춘다. 기존 봉과 증거 행이 충돌하면 `receipt_ohlcv`에 입증된 값과 수신 근거를 짝지어 저장한다. `public.{kr,us}_candles_1m_evidence`가 이 값을 제공한다. 기존 무증거 키에는 최초 증거를 한 번 연결할 수 있다. DB 트리거는 배치가 없는 구버전 삽입과 일반 충돌 갱신을 건너뛴다. 앱 롤백 전에는 운영 표에만 있는 수신 증거를 연구 표로 복사한다. 같은 트랜잭션에 설치한 임시 브리지는 Fillwire가 기존 연구 표에 삽입하는 행을 전달한다.
 - public 5m·15m·30m·1h 집계 정의와 기존 90일 보관 및 refresh 정책을 유지한다. 운영 이관 시 [writer 계약의 집계 확인 절차](../contracts/market-data-writer.md#operational-equity-minute-cutover-hk-8715)를 실행한다. 보관 기간 밖의 임의 일자 조회는 분봉 커버리지 결손으로 표시한다. 과거 운영 봉의 연구 표 월별 복사 CLI는 은퇴했다.
 
 ### 세션 분봉 타임라인 — 분봉 수집·커버리지 진단 (hk 6145)
@@ -3242,7 +3242,7 @@ only on `public`, `research`, and `review`, and table `SELECT` only on this
 explicit list:
 
 - `review.candidate_scoring_runs` (its JSONB payload contains the scored rows)
-- `public.kr_candles_1m`, `public.us_candles_1m`, `public.crypto_candles_1m`
+- `research.kr_candles_1m`, `research.us_candles_1m`, `public.crypto_candles_1m` (주식 분봉의 Factortrail public 권한 전환은 hk 8720)
 - `public.market_events`, `public.market_event_values`
 - `public.kr_symbol_universe`, `public.us_symbol_universe`,
   `public.upbit_symbol_universe`
