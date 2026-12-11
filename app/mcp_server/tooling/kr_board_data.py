@@ -75,13 +75,22 @@ def _response(
     **metadata: Any,
 ) -> dict[str, Any]:
     wire_data = _wire(data)
+    wire_metadata = _wire(
+        {
+            "session_date": session_date,
+            "cutoff": cutoff,
+            "computed_at": computed_at or datetime.now(UTC),
+            **metadata,
+        }
+    )
+    unknown_reasons = _unknown_reasons(wire_data)
+    for key, value in wire_metadata.items():
+        if value is None:
+            unknown_reasons[f"metadata.{key}"] = "source_value_unknown"
     return {
         **(wire_data if isinstance(wire_data, dict) else {"data": wire_data}),
-        "session_date": _wire(session_date),
-        "cutoff": _wire(cutoff),
-        "computed_at": _wire(computed_at or datetime.now(UTC)),
-        "unknown_reasons": _unknown_reasons(wire_data),
-        **_wire(metadata),
+        **wire_metadata,
+        "unknown_reasons": unknown_reasons,
     }
 
 
