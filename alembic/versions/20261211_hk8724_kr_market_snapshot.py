@@ -1,5 +1,7 @@
 """Append-only operational KR market snapshots (hk 8724)."""
 
+# expand-contract: contract-step 8724
+
 from alembic import op
 
 revision = "20261211_hk8724_market_snapshot"

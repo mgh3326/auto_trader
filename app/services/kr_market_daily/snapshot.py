@@ -29,6 +29,8 @@ from app.services.market_events.session_calendar import previous_trading_session
 SOURCE = "naver_market_value"
 MARKETS = ("KOSPI", "KOSDAQ")
 _REUSE_WINDOW = timedelta(seconds=60)
+_MAX_MARKET_PAGES = 40
+_MARKET_TIMEOUT_SECONDS = 60
 
 _LATEST = text("""
     SELECT *, clock_timestamp() AS read_at
@@ -60,11 +62,15 @@ _PREVIOUS_VOLUMES = text("""
     WHERE c.venue = 'KRX' AND c.symbol = ANY(CAST(:symbols AS text[]))
       AND c.time >= :start AND c.time < :end
       AND (
-        c.ingested_at >= :end OR EXISTS (
+        EXISTS (
             SELECT 1 FROM public.krx_official_daily AS o
             WHERE o.symbol = c.symbol AND o.session_date = :day
               AND o.first_received_at >= :end AND o.volume = c.volume
-              AND o.close_price = c.close
+        ) OR EXISTS (
+            SELECT 1 FROM public.kr_candles_1d_revisions AS r
+            WHERE r.symbol = c.symbol AND r.time = c.time AND r.venue = c.venue
+              AND r.kind = 'confirmation' AND r.new_volume = c.volume
+              AND r.new_source = c.source
         )
       )
     ORDER BY c.symbol, c.time DESC
@@ -77,7 +83,10 @@ def _row(data: Mapping[str, Any], market: str, received: datetime) -> dict[str, 
     if not isinstance(symbol, str) or not re.fullmatch(r"[0-9A-Z]{6}", symbol):
         raise ValueError("invalid KR code")
     name, end_type = data["stockName"], data["stockEndType"]
-    if not all(isinstance(value, str) and value.strip() for value in (name, end_type)):
+    if not all(
+        isinstance(value, str) and value.strip() and "\x00" not in value
+        for value in (name, end_type)
+    ):
         raise ValueError("missing stock identity")
     stamp = datetime.fromisoformat(data["localTradedAt"])
     if stamp.tzinfo is None:
@@ -113,38 +122,41 @@ async def _fetch_market(
     url = f"https://m.stock.naver.com/api/stocks/marketValue/{market}"
     rows: dict[str, dict[str, Any]] = {}
     total: int | None = None
-    page = 1
     reason = None
     try:
-        while True:
-            payload = await client.get_json(
-                url,
-                {"page": str(page), "pageSize": str(PAGE_SIZE)},
-                NaverMarketDailyError,
-            )
-            received = datetime.now(UTC)
-            if not isinstance(payload, Mapping):
-                raise ValueError("invalid page")
-            page_total = payload.get("totalCount")
-            if type(page_total) is not int or page_total <= 0:
-                raise ValueError("invalid totalCount")
-            if total is None:
-                total = page_total
-            page_rows = _items(payload, "stocks")
-            if (
-                page_total != total
-                or not page_rows
-                or len(rows) + len(page_rows) > total
-            ):
-                raise ValueError("inconsistent page")
-            parsed = [_row(item, market, received) for item in page_rows]
-            symbols = {row["symbol"] for row in parsed}
-            if len(symbols) != len(parsed) or symbols.intersection(rows):
-                raise ValueError("duplicate symbol")
-            rows.update((row["symbol"], row) for row in parsed)
-            if len(rows) == total:
-                break
-            page += 1
+        async with asyncio.timeout(_MARKET_TIMEOUT_SECONDS):
+            for page in range(1, _MAX_MARKET_PAGES + 1):
+                payload = await client.get_json(
+                    url,
+                    {"page": str(page), "pageSize": str(PAGE_SIZE)},
+                    NaverMarketDailyError,
+                )
+                received = datetime.now(UTC)
+                if not isinstance(payload, Mapping):
+                    raise ValueError("invalid page")
+                page_total = payload.get("totalCount")
+                if type(page_total) is not int or page_total <= 0:
+                    raise ValueError("invalid totalCount")
+                if total is None:
+                    total = page_total
+                page_rows = _items(payload, "stocks")
+                if (
+                    page_total != total
+                    or not page_rows
+                    or len(rows) + len(page_rows) > total
+                ):
+                    raise ValueError("inconsistent page")
+                parsed = [_row(item, market, received) for item in page_rows]
+                symbols = {row["symbol"] for row in parsed}
+                if len(symbols) != len(parsed) or symbols.intersection(rows):
+                    raise ValueError("duplicate symbol")
+                rows.update((row["symbol"], row) for row in parsed)
+                if len(rows) == total:
+                    break
+            else:
+                reason = "provider_budget_exhausted"
+    except TimeoutError:
+        reason = "provider_budget_exhausted"
     except NaverMarketDailyError:
         reason = "provider_request_failed"
     except (ValueError, KeyError, TypeError):

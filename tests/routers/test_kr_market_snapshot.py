@@ -253,3 +253,86 @@ def test_append_only_migration_shape():
         in sql
     )
     assert sql.count("JSONB") == 1  # Normalized status only.
+
+
+@pytest.mark.parametrize("field", ["stockName", "stockEndType"])
+@pytest.mark.asyncio
+async def test_unstorable_provider_text_preserves_healthy_pages(surface, field):
+    client, db, naver = surface
+    row = naver.pages["KOSPI/2"]["stocks"][0]
+    row[field] += "\x00"
+    data = (await client.get(PATH, headers=TOKEN)).json()
+    assert data["market_status"]["KOSPI"]["status"] == "partial"
+    assert data["market_status"]["KOSPI"]["reason"] == "invalid_provider_page"
+    assert data["market_status"]["KOSDAQ"]["status"] == "complete"
+    assert len(db.rows) == 3
+
+
+@pytest.mark.asyncio
+async def test_page_budget_still_publishes_other_market(surface, monkeypatch):
+    client, _, naver = surface
+    monkeypatch.setattr(snapshot, "_MAX_MARKET_PAGES", 1, raising=False)
+    data = (await client.get(PATH, headers=TOKEN)).json()
+    assert naver.calls == ["KOSPI/1", "KOSDAQ/1"]
+    assert data["market_status"]["KOSPI"]["status"] == "partial"
+    assert data["market_status"]["KOSPI"]["reason"] == "provider_budget_exhausted"
+    assert data["market_status"]["KOSDAQ"]["status"] == "complete"
+
+
+@pytest.mark.asyncio
+async def test_market_time_budget_still_publishes_other_market(surface, monkeypatch):
+    client, _, naver = surface
+    get_json = naver.get_json
+
+    async def slow_kospi(url, params, error):
+        if url.endswith("/KOSPI"):
+            await asyncio.sleep(0.05)
+        return await get_json(url, params, error)
+
+    monkeypatch.setattr(naver, "get_json", slow_kospi)
+    monkeypatch.setattr(snapshot, "_MARKET_TIMEOUT_SECONDS", 0.01, raising=False)
+    data = (await client.get(PATH, headers=TOKEN)).json()
+    assert data["market_status"]["KOSPI"]["status"] == "failed"
+    assert data["market_status"]["KOSPI"]["reason"] == "provider_budget_exhausted"
+    assert data["market_status"]["KOSDAQ"]["status"] == "complete"
+
+
+def test_previous_volume_requires_volume_specific_evidence():
+    import sqlite3
+
+    # Run the selection predicates against synthetic facts, adapting only
+    # PostgreSQL's DISTINCT ON and array membership for the SQLite test backend.
+    sql = str(snapshot._PREVIOUS_VOLUMES).replace("DISTINCT ON (c.symbol) ", "")
+    sql = sql.replace(
+        "= ANY(CAST(:symbols AS text[]))", "IN ('005930', '000660', '108490')"
+    )
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+            ATTACH DATABASE ':memory:' AS public;
+            CREATE TABLE public.kr_candles_1d (
+                symbol TEXT, time TEXT, venue TEXT, volume INTEGER, close INTEGER,
+                source TEXT, ingested_at TEXT
+            );
+            INSERT INTO public.kr_candles_1d VALUES
+                ('005930', '2026-12-10', 'KRX', 90, 1000, 'kis', '2026-12-11'),
+                ('000660', '2026-12-10', 'KRX', 80, 1000, 'kis', '2026-12-11'),
+                ('108490', '2026-12-10', 'KRX', 70, 1000, 'kis', '2026-12-11');
+            CREATE TABLE public.krx_official_daily (
+                symbol TEXT, session_date TEXT, first_received_at TEXT,
+                volume INTEGER, close_price INTEGER
+            );
+            INSERT INTO public.krx_official_daily VALUES
+                ('005930', '2026-12-10', '2026-12-11', 99, 1000),
+                ('000660', '2026-12-10', '2026-12-11', 80, 1000);
+            CREATE TABLE public.kr_candles_1d_revisions (
+                symbol TEXT, time TEXT, venue TEXT, kind TEXT,
+                new_volume INTEGER, new_source TEXT
+            );
+            INSERT INTO public.kr_candles_1d_revisions VALUES
+                ('005930', '2026-12-10', 'KRX', 'change', 90, 'kis'),
+                ('108490', '2026-12-10', 'KRX', 'confirmation', 70, 'kis');
+        """)
+        result = db.execute(
+            sql, {"day": "2026-12-10", "start": "2026-12-10", "end": "2026-12-11"}
+        ).fetchall()
+    assert result == [("000660", 80), ("108490", 70)]
