@@ -5,7 +5,7 @@ Rows are natural-grain facts of ``financial_statement_values`` (hk 8730): ``cate
 ``period_scope`` (``annual`` / ``interim``) and ``value``. Within one statement item
 the periods are ranked, newest first: ``A0`` / ``A1`` are the latest and the previous
 fiscal year, ``I0`` the latest interim period (cumulative to its quarter end) and
-``I1`` the interim period one year earlier. These are the same figures the provider
+``I1`` the same quarter one year earlier. These are the same figures the provider
 placed in its third/second annual column and its fourth/fifth period column.
 """
 
@@ -60,9 +60,18 @@ def _slots(
             )
     slots: dict[tuple[str, str, str, date], str] = {}
     for (category, item, scope), months in periods.items():
-        names = ("A0", "A1") if scope == "annual" else ("I0", "I1")
-        for name, month in zip(names, sorted(months, reverse=True), strict=False):
-            slots[category, item, scope, month] = name
+        newest = sorted(months, reverse=True)
+        if scope == "annual":
+            for name, month in zip(("A0", "A1"), newest, strict=False):
+                slots[category, item, scope, month] = name
+            continue
+        # The year-ago comparative is the same quarter one year earlier, not merely
+        # the second-newest period: after a quarter rollover the append-only table
+        # still holds the previous quarter (hk 8730 review).
+        slots[category, item, scope, newest[0]] = "I0"
+        year_ago = newest[0].replace(year=newest[0].year - 1)
+        if year_ago in months:
+            slots[category, item, scope, year_ago] = "I1"
     return slots
 
 

@@ -278,3 +278,15 @@ async def test_grade_v1_inputs_keep_original_roe_and_valuation_basis(
     result = await load_inputs(Reader(), day, cutoff, (probe,), grades=True)
     assert result.universe["000001"]["roe"] == 20
     assert result.universe["000001"]["ev_ebitda"] == 7
+
+
+def test_committed_read_requires_a_provable_commit_and_orders_by_observation_date():
+    query = str(_FNGUIDE)
+    # GREATEST ignores NULL, so the commit time is checked before it is combined.
+    assert "WHEN r.source_committed_at IS NULL" not in query
+    assert "IS NULL THEN NULL" in query
+    assert "WHEN r.backfilled THEN r.source_committed_at" in query
+    assert (
+        "ORDER BY symbol, category, account_code, account_name, account_group," in query
+    )
+    assert query.index("observed_date DESC") < query.index("revision_seq DESC")

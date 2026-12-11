@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -87,14 +87,16 @@ async def test_an_unchanged_fact_is_not_rewritten_and_a_changed_one_gets_a_new_r
     parsed = pages.parse(pages.finance_page(), "724900", "Finance")
     fact = next(f for f in parsed.statements if f.value is not None)
     latest = [
-        (*fact.key, 3, fact.value, fact.value_reason),
+        (*fact.key, parsed.observed_date, 3, fact.value, fact.value_reason),
     ]
     session = FakeSession(latest=latest)
     outcome = await FinancialDataWriter(session).write_page(parsed)
     assert outcome.statements_unchanged == 1
     assert outcome.statement_rows == len(parsed.statements) - 1
 
-    changed = FakeSession(latest=[(*fact.key, 3, fact.value + Decimal(1), None)])
+    changed = FakeSession(
+        latest=[(*fact.key, parsed.observed_date, 3, fact.value + Decimal(1), None)]
+    )
     await FinancialDataWriter(changed).write_page(parsed)
     revised = [
         r
@@ -124,3 +126,40 @@ async def test_backfilled_rows_keep_the_original_times():
 def test_dataset_follows_the_data_type_not_the_provider():
     assert dataset_of("Consensus") == "consensus_estimates"
     assert dataset_of("Finance") == dataset_of("Invest") == "financial_statements"
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_a_symbol_takes_the_symbol_lock_first():
+    statements: list[str] = []
+
+    class Recording(FakeSession):
+        async def execute(self, statement):
+            statements.append(str(statement.compile(dialect=postgresql.dialect())))
+            return await super().execute(statement)
+
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    await FinancialDataWriter(Recording()).write_page(parsed)
+    assert "pg_advisory_xact_lock" in statements[0]
+
+
+@pytest.mark.asyncio
+async def test_an_older_observation_is_judged_against_its_own_date_not_the_last_insert():
+    """A backfilled earlier date must neither vanish nor outrank a later live value."""
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    fact = next(f for f in parsed.statements if f.value is not None)
+    later = parsed.observed_date + timedelta(days=30)
+    # A live write at ``later`` already holds this fact at revision 1 with the SAME value.
+    session = FakeSession(latest=[(*fact.key, later, 1, fact.value, fact.value_reason)])
+    await FinancialDataWriter(session).write_page(parsed, backfilled=True)
+    mine = [
+        r
+        for r in _rows(session, "financial_statement_values")
+        if r["account_name"] == fact.account_name
+        and r["period_end"] == fact.period_end
+        and r["category"] == fact.category
+    ]
+    # Not skipped as "unchanged": nothing was in force on the older date. It takes the
+    # next free revision number; readers order by observation date, not by revision.
+    assert [(r["observed_date"], r["revision_seq"]) for r in mine] == [
+        (parsed.observed_date, 2)
+    ]

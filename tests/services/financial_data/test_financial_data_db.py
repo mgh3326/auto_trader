@@ -84,3 +84,40 @@ async def test_the_tables_are_append_only(db_session):
             await db_session.execute(text(statement))
         await db_session.rollback()
     assert await _count(db_session, CollectionObservation) >= 1
+
+
+async def test_a_backfilled_older_observation_never_outranks_a_later_live_value(
+    db_session,
+):
+    from dataclasses import replace
+
+    from app.services.fnguide_consensus.query import _facts_as_of
+
+    live = pages.parse(pages.finance_page(), CODE, "Finance")
+    await FinancialDataWriter(db_session).write_page(live)
+    await db_session.commit()
+    older_day = live.observed_date - timedelta(days=30)
+    older = replace(
+        live,
+        observed_date=older_day,
+        statements=[
+            replace(f, value=None if f.value is None else f.value + 1)
+            for f in live.statements
+        ],
+    )
+    await FinancialDataWriter(db_session).write_page(older, backfilled=True)
+    await db_session.commit()
+
+    by_name = {
+        (f.category, f.account_name, f.period_end, f.account_group): f.value
+        for f in live.statements
+    }
+    now = await _facts_as_of(db_session, CODE, ["income"], live.observed_date)
+    then = await _facts_as_of(db_session, CODE, ["income"], older_day)
+    for row in now:
+        key = (row.category, row.account_name, row.period_end, row.account_group)
+        if by_name.get(key) is not None:
+            assert row.value == by_name[key]
+    assert {(r.category, r.account_name, r.period_end) for r in then} == {
+        (r.category, r.account_name, r.period_end) for r in now
+    }

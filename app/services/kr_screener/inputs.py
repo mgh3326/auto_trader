@@ -76,17 +76,23 @@ _FACT_KEY = (
     " period_end, period_scope"
 )
 _RECEIVED = "GREATEST(r.first_received_at, r.created_at)"
-#: A committed read also needs the row's commit time (``track_commit_timestamp``) to
-#: precede the cutoff; a backfilled row (original times, written later) is exempt.
-_KNOWN_COMMITTED = f"""CASE
-                   WHEN r.backfilled THEN {_RECEIVED}
+#: The commit time of the row's transaction. A live row's is its own xmin (needs
+#: ``track_commit_timestamp``); a backfilled row's is the legacy snapshot's commit,
+#: stored at backfill time and empty when it could not be proven. NULL means
+#: unprovable, and ``GREATEST`` ignores NULL, so the CASE below returns NULL in that
+#: case instead of falling back to the receive/write times.
+_COMMIT_AT = """CASE
+                   WHEN r.backfilled THEN r.source_committed_at
                    WHEN current_setting('track_commit_timestamp') = 'on'
-                       THEN GREATEST(r.first_received_at, r.created_at,
-                                     pg_xact_commit_timestamp(r.xmin))
+                       THEN pg_xact_commit_timestamp(r.xmin)
                END"""
-#: The latest visible revision of each fact: visible = observed on or before the
-#: session day and received and written before the cutoff (and, when committed,
-#: committed before it).
+_KNOWN_COMMITTED = f"""CASE
+                   WHEN {_COMMIT_AT} IS NULL THEN NULL
+                   ELSE GREATEST(r.first_received_at, r.created_at, {_COMMIT_AT})
+               END"""
+#: The latest visible revision of each fact, by observation date (revision order is
+#: only the tiebreak): visible = observed on or before the session day and received
+#: and written before the cutoff (and, when committed, committed before it).
 _FACT_SQL = """
     WITH visible AS (
         SELECT r.*, {known} AS known_at
@@ -99,7 +105,7 @@ _FACT_SQL = """
         SELECT DISTINCT ON ({key}) *
         FROM visible
         WHERE known_at < :cutoff
-        ORDER BY {key}, revision_seq DESC
+        ORDER BY {key}, observed_date DESC, revision_seq DESC
     )
     SELECT symbol, known_at, category, account_name, account_group, period_end,
            period_scope, value
@@ -527,7 +533,7 @@ _INPUT_FRESHNESS = text("""
                AND GREATEST(fetched_at, created_at) < COALESCE(:cutoff, statement_timestamp())
                AND CASE
                    WHEN CAST(:cutoff AS timestamptz) IS NULL THEN true
-                   WHEN backfilled THEN true
+                   WHEN backfilled THEN source_committed_at < :cutoff
                    WHEN current_setting('track_commit_timestamp') = 'on'
                        THEN pg_xact_commit_timestamp(xmin) < :cutoff
                    ELSE false

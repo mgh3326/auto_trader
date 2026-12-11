@@ -72,6 +72,7 @@ def upgrade() -> None:
             observed_date date NOT NULL,
             first_received_at timestamptz NOT NULL,
             backfilled boolean NOT NULL DEFAULT false,
+            source_committed_at timestamptz,
             created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             CONSTRAINT uq_financial_statement_values_fact_revision UNIQUE (
                 source, symbol, category, account_code, account_name, account_group,
@@ -152,6 +153,7 @@ def upgrade() -> None:
             reason varchar(48),
             row_count integer NOT NULL,
             backfilled boolean NOT NULL DEFAULT false,
+            source_committed_at timestamptz,
             created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             CONSTRAINT uq_collection_observations_page_day
                 UNIQUE (source, dataset, page, symbol, observed_date),

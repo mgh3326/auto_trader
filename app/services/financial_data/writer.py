@@ -4,7 +4,7 @@ One page is one unit of work and the caller owns the transaction. The observatio
 (``collection_observations``) is inserted first with ``ON CONFLICT DO NOTHING``; when
 it already exists the same day's page was written and nothing else is, so a same-day
 rerun writes zero rows. Statement facts are inserted only when their value (or reason)
-differs from the latest stored revision of the same fact, so an unchanged page adds
+differs from the revision in force on the page's own observation date, so an unchanged page adds
 the observation row and nothing more. Consensus estimates are one row per
 (metric, lookback, observation date). Broker reports are inserted once per report.
 """
@@ -13,11 +13,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,26 +76,33 @@ class FinancialDataWriter:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def _latest_statements(
+    async def _history(
         self, symbol: str, categories: Sequence[str]
-    ) -> dict[tuple[Any, ...], tuple[int, tuple[Decimal | None, str | None]]]:
-        latest = (
-            select(
-                *_FACT_KEY,
-                FinancialStatementValue.revision_seq,
-                FinancialStatementValue.value,
-                FinancialStatementValue.value_reason,
+    ) -> dict[
+        tuple[Any, ...], list[tuple[date, int, tuple[Decimal | None, str | None]]]
+    ]:
+        """Every stored revision of each fact: (observed_date, revision_seq, state)."""
+        rows = (
+            await self._session.execute(
+                select(
+                    *_FACT_KEY,
+                    FinancialStatementValue.observed_date,
+                    FinancialStatementValue.revision_seq,
+                    FinancialStatementValue.value,
+                    FinancialStatementValue.value_reason,
+                ).where(
+                    FinancialStatementValue.source == SOURCE,
+                    FinancialStatementValue.symbol == symbol,
+                    FinancialStatementValue.category.in_(categories),
+                )
             )
-            .where(
-                FinancialStatementValue.source == SOURCE,
-                FinancialStatementValue.symbol == symbol,
-                FinancialStatementValue.category.in_(categories),
+        ).all()
+        history: dict[tuple[Any, ...], list[Any]] = {}
+        for row in rows:
+            history.setdefault(tuple(row[:7]), []).append(
+                (row[7], row[8], _state(row[9], row[10]))
             )
-            .distinct(*_FACT_KEY)
-            .order_by(*_FACT_KEY, FinancialStatementValue.revision_seq.desc())
-        )
-        rows = (await self._session.execute(latest)).all()
-        return {tuple(row[:7]): (row[7], _state(row[8], row[9])) for row in rows}
+        return history
 
     async def _write_statements(
         self,
@@ -103,18 +110,25 @@ class FinancialDataWriter:
         *,
         backfilled: bool,
         created_at: datetime | None,
+        source_committed_at: datetime | None,
     ) -> tuple[int, int]:
         facts: Sequence[StatementFact] = parsed.statements
         if not facts:
             return 0, 0
-        latest = await self._latest_statements(
+        history = await self._history(
             parsed.symbol, sorted({fact.category for fact in facts})
         )
         payload: list[dict[str, Any]] = []
         unchanged = 0
         for fact in facts:
-            previous = latest.get(fact.key)
-            if previous is not None and previous[1] == _state(
+            revisions = history.get(fact.key, [])
+            # A fact is unchanged against what was known on its own observation date,
+            # not against whatever was inserted last: a backfill may add dates that
+            # precede rows a live collector already wrote. Readers pick by
+            # observation date, so the revision number only has to stay unique.
+            known = [r for r in revisions if r[0] <= parsed.observed_date]
+            previous = max(known, key=lambda r: (r[0], r[1]), default=None)
+            if previous is not None and previous[2] == _state(
                 fact.value, fact.value_reason
             ):
                 unchanged += 1
@@ -138,10 +152,11 @@ class FinancialDataWriter:
                 "line_level": fact.line_level,
                 "parent_account_code": fact.parent_account_code,
                 "line_seq": fact.line_seq,
-                "revision_seq": (previous[0] + 1) if previous is not None else 1,
+                "revision_seq": max((r[1] for r in revisions), default=0) + 1,
                 "observed_date": parsed.observed_date,
                 "first_received_at": parsed.fetched_at,
                 "backfilled": backfilled,
+                "source_committed_at": source_committed_at,
             }
             if created_at is not None:
                 row["created_at"] = created_at
@@ -233,7 +248,18 @@ class FinancialDataWriter:
         *,
         backfilled: bool = False,
         created_at: datetime | None = None,
+        source_committed_at: datetime | None = None,
     ) -> WriteOutcome:
+        # One writer per symbol at a time. Two pages of the same symbol (or a live
+        # write and a backfill) would otherwise read the same revision state and
+        # allocate the same next revision number.
+        await self._session.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended(f"financial_data:{parsed.symbol}", 0)
+                )
+            )
+        )
         observation: dict[str, Any] = {
             "source": SOURCE,
             "dataset": dataset_of(parsed.page),
@@ -247,6 +273,7 @@ class FinancialDataWriter:
             "reason": parsed.reason,
             "row_count": parsed.value_count,
             "backfilled": backfilled,
+            "source_committed_at": source_committed_at,
         }
         if created_at is not None:
             observation["created_at"] = created_at
@@ -272,7 +299,10 @@ class FinancialDataWriter:
                 report_rows=0,
             )
         statement_rows, unchanged = await self._write_statements(
-            parsed, backfilled=backfilled, created_at=created_at
+            parsed,
+            backfilled=backfilled,
+            created_at=created_at,
+            source_committed_at=source_committed_at,
         )
         return WriteOutcome(
             symbol=parsed.symbol,

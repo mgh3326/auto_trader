@@ -349,7 +349,11 @@ async def _facts_as_of(
             FinancialStatementValue.observed_date <= observed_date,
         )
         .distinct(*key)
-        .order_by(*key, FinancialStatementValue.revision_seq.desc())
+        .order_by(
+            *key,
+            FinancialStatementValue.observed_date.desc(),
+            FinancialStatementValue.revision_seq.desc(),
+        )
     ).subquery()
     fact = aliased(FinancialStatementValue, latest)
     rows = (

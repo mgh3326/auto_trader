@@ -5,6 +5,15 @@ Each legacy snapshot becomes one page write with its original times (``fetched_a
 ``backfilled = true``, so a reader asking about an earlier cutoff sees the same rows it
 saw before. Snapshots are replayed oldest first per symbol, which is what makes the
 revision rule (insert only when the value changed) reproduce the history.
+
+Commit evidence. The committed screener read needs the legacy snapshot's own commit
+time and that its values were written in the same transaction. Both are proven here,
+once, from the legacy rows (``xmin`` and ``pg_xact_commit_timestamp``) and stored as
+``source_committed_at``; a snapshot whose values share its transaction and whose commit
+time is retained gets it, any other gets NULL and stays invisible to the committed read.
+
+``missing_in_target`` counts legacy snapshots that have no observation row yet. A
+dry run that reports 0 after the last backfill is the check that the copy is complete.
 """
 
 from __future__ import annotations
@@ -14,12 +23,13 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.financial_data import CollectionObservation
 from app.models.fnguide import FnguideReport, FnguideSnapshot, FnguideValue
 from app.services.financial_data.facts import cells_to_facts
-from app.services.financial_data.writer import FinancialDataWriter
+from app.services.financial_data.writer import SOURCE, FinancialDataWriter, dataset_of
 from app.services.fnguide_consensus.parser import (
     NO_MAPPED_VALUES,
     ParsedPage,
@@ -33,6 +43,8 @@ class BackfillReport:
     symbols: int = 0
     snapshots: int = 0
     already_present: int = 0
+    missing_in_target: int = 0
+    commit_unproven: int = 0
     cells: int = 0
     statement_facts: int = 0
     estimate_facts: int = 0
@@ -107,6 +119,28 @@ def _to_parsed(
     )
 
 
+async def _commit_evidence(session: AsyncSession, snapshot_id: int) -> Any:
+    """The legacy snapshot's commit time if every value shares its transaction."""
+    row = (
+        await session.execute(
+            select(
+                func.pg_xact_commit_timestamp(literal_column("s.xmin")),
+                select(func.count())
+                .select_from(FnguideValue.__table__.alias("v"))
+                .where(
+                    literal_column("v.snapshot_id") == literal_column("s.id"),
+                    literal_column("v.xmin::text") != literal_column("s.xmin::text"),
+                )
+                .scalar_subquery(),
+            )
+            .select_from(FnguideSnapshot.__table__.alias("s"))
+            .where(literal_column("s.id") == snapshot_id)
+        )
+    ).one()
+    committed_at, foreign_values = row
+    return committed_at if foreign_values == 0 else None
+
+
 async def backfill_symbols(
     session: AsyncSession,
     symbols: Iterable[str],
@@ -148,10 +182,29 @@ async def backfill_symbols(
             report.unplaced_skipped += parsed.unplaced_skipped
             report.derived_skipped += parsed.derived_skipped
             report.unmapped_sections.update(parsed.unmapped_sections)
+            present = (
+                await session.execute(
+                    select(CollectionObservation.id).where(
+                        CollectionObservation.source == SOURCE,
+                        CollectionObservation.dataset == dataset_of(snapshot.page),
+                        CollectionObservation.page == snapshot.page,
+                        CollectionObservation.symbol == snapshot.symbol,
+                        CollectionObservation.observed_date == snapshot.observed_date,
+                    )
+                )
+            ).first()
+            if present is None:
+                report.missing_in_target += 1
             if not commit:
                 continue
+            committed_at = await _commit_evidence(session, snapshot.id)
+            if committed_at is None:
+                report.commit_unproven += 1
             outcome = await writer.write_page(
-                parsed, backfilled=True, created_at=snapshot.created_at
+                parsed,
+                backfilled=True,
+                created_at=snapshot.created_at,
+                source_committed_at=committed_at,
             )
             if not outcome.inserted:
                 report.already_present += 1

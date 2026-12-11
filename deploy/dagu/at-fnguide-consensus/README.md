@@ -10,3 +10,5 @@ session registers it after the PR merges and the migration
 - Pacing: 2 concurrent requests, about 1 request per second overall.
 - Writes (hk 8730): every item the page gives, as item × period values in `financial_statement_values` / `consensus_estimates`, with a per-page `collection_observations` row and `analyst_reports`; insert-only and revisioned; a same-day rerun writes 0 rows. The old `fnguide_*` tables are no longer written; `scripts.backfill_financial_data` copies their history (dry run by default).
 - Manual smoke: `uv run python -m scripts.collect_fnguide_consensus --symbols 005930,000660,028300 --dry-run`.
+
+- Cutover order (hk 8730): migration -> `scripts.backfill_financial_data --commit` (then a dry run must report `missing_in_target: 0`) -> promote the image (the collector then writes only the new tables) -> run the backfill once more as catch-up. Promoting with empty new tables drops the FnGuide inputs.

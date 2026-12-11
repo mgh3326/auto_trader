@@ -129,6 +129,11 @@ class FinancialStatementValue(Base):
     backfilled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+    # A backfilled row's original commit time in the legacy table (NULL: not provable).
+    # A live row's commit time is the row's own xmin; this column stays NULL for it.
+    source_committed_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True)
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )
@@ -239,6 +244,11 @@ class CollectionObservation(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     backfilled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
+    )
+    # A backfilled row's original commit time in the legacy table (NULL: not provable).
+    # A live row's commit time is the row's own xmin; this column stays NULL for it.
+    source_committed_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True)
     )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.clock_timestamp(), nullable=False
