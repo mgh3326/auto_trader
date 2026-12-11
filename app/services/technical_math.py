@@ -22,6 +22,8 @@ from app.core.price_rounding import (
 )
 
 DEFAULT_RSI_PERIOD = 14
+DEFAULT_ATR_PERIOD = 14
+DEFAULT_SMA_PERIODS = [5, 20, 60, 120, 200]
 DEFAULT_BOLLINGER_PERIOD = 20
 DEFAULT_BOLLINGER_STD = 2.0
 
@@ -440,3 +442,34 @@ def calculate_volume_profile(
         },
         "profile": profile,
     }
+
+
+def calculate_sma(
+    close: pd.Series, periods: list[int] | None = None
+) -> dict[str, float | None]:
+    periods = periods or DEFAULT_SMA_PERIODS
+    result: dict[str, float | None] = {}
+    for period in periods:
+        if len(close) >= period:
+            sma_value = close.iloc[-period:].mean()
+            result[str(period)] = float(sma_value) if pd.notna(sma_value) else None
+        else:
+            result[str(period)] = None
+    return result
+
+
+def calculate_atr(
+    high: pd.Series, low: pd.Series, close: pd.Series, period: int = DEFAULT_ATR_PERIOD
+) -> dict[str, float | None]:
+    if len(close) < period + 1:
+        return {str(period): None}
+
+    prev_close = close.shift(1)
+    tr1 = high - low
+    tr2 = (high - prev_close).abs()
+    tr3 = (low - prev_close).abs()
+    true_range = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+
+    atr = true_range.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+    atr_value = atr.iloc[-1]
+    return {str(period): float(atr_value) if pd.notna(atr_value) else None}

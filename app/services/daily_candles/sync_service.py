@@ -139,6 +139,7 @@ class DailyCandleSyncService:
         close_callbacks: list[Callable[[], object]] | None = None,
         kst_today: Callable[[], date] | None = None,
         us_daily_lanes: list[UsDailyLane] | None = None,
+        indicator_builder: Callable[[str, list[str]], Awaitable[int]] | None = None,
     ) -> None:
         self._repository = repository
         self._kis_kr = kis_kr_fetcher
@@ -152,6 +153,7 @@ class DailyCandleSyncService:
         self._close_callbacks = close_callbacks or []
         self._kst_today = kst_today
         self._us_daily_lanes = us_daily_lanes
+        self._indicator_builder = indicator_builder
         self._yahoo_semaphore = asyncio.Semaphore(5)
 
     def _run_date(self) -> date:
@@ -296,9 +298,14 @@ class DailyCandleSyncService:
         """
         targets = await self._resolve_universe(market=market)
         if market == "us":
-            return await self._sync_us_universe(
+            result = await self._sync_us_universe(
                 targets=targets, horizon_bars=horizon_bars
             )
+            if self._indicator_builder is not None:
+                result["daily_indicators_inserted"] = await self._indicator_builder(
+                    market, [target.symbol for target in targets]
+                )
+            return result
         rows_total = 0
         fallback_count = 0
         skipped = 0
@@ -338,12 +345,17 @@ class DailyCandleSyncService:
             if result.skipped_reason:
                 skipped += 1
         official: dict[str, int] | None = None
+        indicators: dict[str, int] = {}
         if market == "kr":
             logger.info(
                 "KR daily sync: dropped %d in-progress bar(s) dated on or after the run's KST date",
                 in_progress_dropped,
             )
             official = await self._reconcile_kr_with_official()
+            if self._indicator_builder is not None:
+                indicators["daily_indicators_inserted"] = await self._indicator_builder(
+                    market, [target.symbol for target in targets]
+                )
         failed_count = len(failed_symbols)
         status = (
             "failed"
@@ -362,6 +374,7 @@ class DailyCandleSyncService:
             "failed_symbols": failed_symbols,
             "failed_count": failed_count,
             **({"official_reconcile": official} if official is not None else {}),
+            **indicators,
         }
 
     async def _reconcile_kr_with_official(self) -> dict[str, int]:
@@ -883,7 +896,30 @@ async def _build_default_service() -> DailyCandleSyncService:
             )
         return pairs
 
+    async def _build_indicators(market: str, symbols: list[str]) -> int:
+        from app.services.daily_indicators import (
+            build_daily_indicators,
+            settled_sessions,
+        )
+
+        now = datetime.now(UTC)
+        if market != "kr" and market != "us":
+            raise ValueError(f"unsupported daily indicator market {market!r}")
+        days = settled_sessions(market, 1, now=now)
+        if not days:
+            return 0
+        try:
+            inserted = await build_daily_indicators(
+                session, market, days[0], symbols=symbols, now=now
+            )
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        return inserted
+
     return DailyCandleSyncService(
+        indicator_builder=_build_indicators,
         repository=DailyCandlesRepository(
             session=session, batch_id=f"daily-sync-{uuid4().hex}"
         ),
