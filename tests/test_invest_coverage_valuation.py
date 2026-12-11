@@ -438,7 +438,7 @@ async def test_us_valuation_partition_computed_at_helper(db_session):
         sa.delete(MarketValuationSnapshot).where(
             MarketValuationSnapshot.market == "us",
             MarketValuationSnapshot.symbol == "ZZ9100",
-            MarketValuationSnapshot.snapshot_date == vd
+            MarketValuationSnapshot.snapshot_date == vd,
         )
     )
     db_session.add(
@@ -466,7 +466,7 @@ async def test_us_valuation_partition_computed_at_helper(db_session):
         sa.delete(MarketValuationSnapshot).where(
             MarketValuationSnapshot.market == "us",
             MarketValuationSnapshot.symbol == "ZZ9100",
-            MarketValuationSnapshot.snapshot_date == vd
+            MarketValuationSnapshot.snapshot_date == vd,
         )
     )
     await db_session.commit()
