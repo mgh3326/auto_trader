@@ -21,10 +21,19 @@ from app.mcp_server.tooling.shared import (
 )
 from app.services.brokers.kis.client import KISClient
 from app.services.technical_math import (
+    DEFAULT_ATR_PERIOD as DEFAULT_ATR_PERIOD,
+)
+from app.services.technical_math import (
     DEFAULT_BOLLINGER_PERIOD,
     DEFAULT_BOLLINGER_STD,
     DEFAULT_RSI_PERIOD,
     FIBONACCI_LEVELS,
+)
+from app.services.technical_math import (
+    DEFAULT_SMA_PERIODS as DEFAULT_SMA_PERIODS,
+)
+from app.services.technical_math import (
+    calculate_atr as _calculate_atr,
 )
 from app.services.technical_math import (
     calculate_bollinger as _calculate_bollinger,
@@ -37,6 +46,9 @@ from app.services.technical_math import (
 )
 from app.services.technical_math import (
     calculate_rsi_series as _calculate_rsi_series,
+)
+from app.services.technical_math import (
+    calculate_sma as _calculate_sma,
 )
 from app.services.technical_math import (
     calculate_volume_profile as _calculate_volume_profile,
@@ -66,12 +78,10 @@ IndicatorType = Literal[
 # Type alias for indicator scalar values (supports string for OBV divergence)
 IndicatorScalar = float | str | None
 
-DEFAULT_SMA_PERIODS = [5, 20, 60, 120, 200]
 DEFAULT_EMA_PERIODS = [5, 20, 60, 120, 200]
 DEFAULT_MACD_FAST = 12
 DEFAULT_MACD_SLOW = 26
 DEFAULT_MACD_SIGNAL = 9
-DEFAULT_ATR_PERIOD = 14
 DEFAULT_ADX_PERIOD = 14
 DEFAULT_STOCH_RSI_PERIOD = 14
 DEFAULT_STOCH_RSI_K_PERIOD = 3
@@ -480,20 +490,6 @@ async def compute_crypto_realtime_rsi_map(
     return dict(results)
 
 
-def _calculate_sma(
-    close: pd.Series, periods: list[int] | None = None
-) -> dict[str, float | None]:
-    periods = periods or DEFAULT_SMA_PERIODS
-    result: dict[str, float | None] = {}
-    for period in periods:
-        if len(close) >= period:
-            sma_value = close.iloc[-period:].mean()
-            result[str(period)] = float(sma_value) if pd.notna(sma_value) else None
-        else:
-            result[str(period)] = None
-    return result
-
-
 def _calculate_ema(
     close: pd.Series, periods: list[int] | None = None
 ) -> dict[str, float | None]:
@@ -533,23 +529,6 @@ def _calculate_macd(
         "signal": float(signal_val) if pd.notna(signal_val) else None,
         "histogram": float(hist_val) if pd.notna(hist_val) else None,
     }
-
-
-def _calculate_atr(
-    high: pd.Series, low: pd.Series, close: pd.Series, period: int = DEFAULT_ATR_PERIOD
-) -> dict[str, float | None]:
-    if len(close) < period + 1:
-        return {str(period): None}
-
-    prev_close = close.shift(1)
-    tr1 = high - low
-    tr2 = (high - prev_close).abs()
-    tr3 = (low - prev_close).abs()
-    true_range = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-
-    atr = true_range.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    atr_value = atr.iloc[-1]
-    return {str(period): float(atr_value) if pd.notna(atr_value) else None}
 
 
 def _calculate_pivot(

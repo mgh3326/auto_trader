@@ -724,6 +724,7 @@ tests/test_yahoo_roe_rob440.py
 tests/test_yfinance_sentry.py
 tests/unit/mcp_server/tooling/test_market_data_indicators_cache_first.py
 tests/unit/services/daily_candles/test_kis_daily_fetcher.py
+tests/unit/services/test_daily_indicators.py
 tests/unit/tasks/test_daily_candles_tasks.py
 tests/upbit_public_read_model/test_read_model_facade.py
 tests/upbit_public_read_model/test_safety_imports.py
