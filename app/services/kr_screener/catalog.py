@@ -231,7 +231,7 @@ for _key, _required in {
         "정의 또는 필요한 시점별 입력을 확보해야 계산할 수 있다.",
     )
 
-_FNGUIDE = "fnguide_snapshots + fnguide_values"
+_FNGUIDE = "financial_statement_values (fnguide)"
 _PROVIDER_PUBLICATION = "no committed-publication evidence (hk 8641)"
 for _key, (_source, _definition) in {
     "per": (

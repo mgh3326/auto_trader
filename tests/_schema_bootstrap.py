@@ -233,7 +233,14 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # hk 8004 CHECKs it replaces.
 # v89 (hk 8219): admit KIS live level-plan intents and their proven-unsent
 # reasons using the production migration after the earlier v3 checks and guard.
-SCHEMA_BOOTSTRAP_VERSION = 90
+# v90 (hk 8730): append-only guard function and triggers of the financial data tables,
+# taken from the production migration 20261211_hk8730_fin_data (the tables come from
+# create_all).
+# v92 (hk 8730 review): the migration also guards financial_statement_confirmations
+# (a new ORM table via create_all) and collection_observations gained
+# source_snapshot_id (ADD COLUMN IF NOT EXISTS mirrored for a persistent test DB); the
+# bump re-runs the bootstrap once on persistent test DBs.
+SCHEMA_BOOTSTRAP_VERSION = 92
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -3769,3 +3776,57 @@ def _hk8200_kofia_freesis_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk8200_kofia_freesis_ddl()
+
+
+def _hk8730_financial_data_ddl() -> tuple[str, ...]:
+    """hk 8730 guard function and triggers, read from the production migration.
+
+    The migration holds only literal ``op.execute`` calls (the expand-contract lint
+    allows nothing else), so its upgrade is run against a recorder and the function
+    and trigger statements are kept; the tables themselves come from ``create_all``.
+    """
+    import importlib.util
+    import re
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic/versions/20261211_hk8730_financial_data.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hk8730_financial_data_migration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    recorded: list[str] = []
+    original = module.op.execute
+    module.op.execute = lambda statement, *args, **kwargs: recorded.append(
+        str(statement)
+    )
+    try:
+        module.upgrade()
+    finally:
+        module.op.execute = original
+    # A persistent test DB bootstrapped before the review round already has the table
+    # without this column; create_all does not add columns to an existing table.
+    statements: list[str] = [
+        "ALTER TABLE public.collection_observations"
+        " ADD COLUMN IF NOT EXISTS source_snapshot_id bigint"
+    ]
+    for statement in recorded:
+        text_ = statement.strip()
+        if text_.startswith("CREATE FUNCTION"):
+            statements.append(
+                text_.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+            )
+        elif text_.startswith("CREATE TRIGGER"):
+            match = re.match(r"CREATE TRIGGER (\w+)\s+.*?ON (public\.\w+)", text_, re.S)
+            assert match is not None
+            statements.append(f"DROP TRIGGER IF EXISTS {match[1]} ON {match[2]}")
+            statements.append(text_)
+    assert statements
+    return tuple(statements)
+
+
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8730_financial_data_ddl()

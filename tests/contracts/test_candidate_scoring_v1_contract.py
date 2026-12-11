@@ -870,7 +870,7 @@ async def test_stale_source_usage_reaches_the_board_without_changing_readiness(
     values = {symbol: {}}
 
     async def fetch(_db, query, _params):
-        if "fnguide_snapshots" in query:
+        if "consensus_estimates" in query:
             return [
                 {
                     "symbol": symbol,

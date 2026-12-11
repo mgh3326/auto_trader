@@ -721,7 +721,7 @@ collectors:
     run_host: "pi"
     relocation: "pi"
     relocation_evidence: null
-    output_location: {"tables": ["public.fnguide_snapshots", "public.fnguide_values", "public.fnguide_reports"], "files": [], "reason": null}
+    output_location: {"tables": ["public.financial_statement_values", "public.financial_statement_confirmations", "public.consensus_estimates", "public.collection_observations", "public.analyst_reports"], "files": [], "reason": null}
     canonical: "db"
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -733,13 +733,15 @@ collectors:
     verdict: KEEP
     outputs: "fnguide_snapshots, fnguide_values, fnguide_reports"
     tables:
-      - {"name": "public.fnguide_snapshots", "timestamp": "created_at"}
-      - {"name": "public.fnguide_values", "timestamp": null}
-      - {"name": "public.fnguide_reports", "timestamp": null}
+      - {"name": "public.financial_statement_values", "timestamp": "created_at"}
+      - {"name": "public.financial_statement_confirmations", "timestamp": "created_at"}
+      - {"name": "public.consensus_estimates", "timestamp": "created_at"}
+      - {"name": "public.collection_observations", "timestamp": "created_at"}
+      - {"name": "public.analyst_reports", "timestamp": "created_at"}
     consumers:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/non_price.py:18–23,"}
       - {"kind": "mcp", "evidence_path": "app/services/fnguide_consensus/query.py:205"}
-    usage_keys: {"strategy": ["fnguide_snapshots"]}
+    usage_keys: {"strategy": ["consensus_estimates"]}
   - job: at-futures-minutes-day.yaml
     run_host: "pi"
     relocation: "pi"

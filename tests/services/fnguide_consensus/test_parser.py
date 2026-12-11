@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.fnguide_consensus.kept_items import is_kept
 from app.services.fnguide_consensus.parser import (
     PageRejected,
     classify_page,
@@ -66,11 +65,6 @@ def test_header_labels_are_kept_as_the_page_gives_them() -> None:
     assert target["VAL5"].column_label == "1년전"
     # The page's own header text for VAL1 is kept verbatim, not reinterpreted.
     assert target["VAL1"].column_label == "당기순이익"
-    assert parsed.headers["cnsTrend"][0] == {
-        "ID": "ACC_NM",
-        "NM": "2026/11/25",
-        "DIGIT": "0",
-    }
 
 
 def test_724902_has_a_reason_and_no_fabricated_consensus_rows() -> None:
@@ -175,17 +169,17 @@ def test_string_values_with_brackets_do_not_break_matching() -> None:
     assert charts["z"].data == [{"NAME": "x[y]", "VAL1": "5"}]
 
 
-def test_raw_embedded_is_never_stored() -> None:
+def test_no_provider_payload_is_kept_on_the_parsed_page() -> None:
     for name, page in (
         ("724900_consensus.html", "Consensus"),
         ("724900_invest.html", "Invest"),
     ):
         parsed = parse_fixture(name, symbol="724900", page=page)
-        assert parsed.raw_embedded is None
-        assert parsed.raw_reason == "not_stored"
+        assert not hasattr(parsed, "raw_embedded")
+        assert not hasattr(parsed, "headers")
 
 
-def test_page_with_values_but_none_kept_is_no_values_with_a_reason() -> None:
+def test_page_with_cells_in_no_mapped_section_is_no_values_with_a_reason() -> None:
     html = (
         "<html><head><title>테스트(724900) | Invest</title></head><body>"
         '<script>w: {"header":[{"ID":"VAL1","NM":"a"}],'
@@ -200,15 +194,19 @@ def test_page_with_values_but_none_kept_is_no_values_with_a_reason() -> None:
         source_url="https://wcomp.fnguide.com/x",
     )
     assert parsed.status == "no_values"
-    assert parsed.reason == "no_kept_items"
+    assert parsed.reason == "no_mapped_values"
     assert parsed.value_count == 0
+    assert parsed.unmapped_sections == {"w": 1}
 
 
-def test_only_kept_cells_are_stored_from_the_invest_fixture() -> None:
+def test_every_figure_of_the_invest_fixture_is_stored() -> None:
     parsed = parse_fixture("724900_invest.html", symbol="724900", page="Invest")
     assert parsed.value_count > 0
-    assert all(is_kept(v.section, v.item_name) for v in parsed.values)
-    # Not read by any reader: the stock-price and retained-earnings rows are dropped.
-    assert not _values(parsed, "invStockIndex", "주가", "ETC=최고|ROW=1|SEQ=1")
-    assert not _values(parsed, "invDividend", "이익유보율")
-    assert {v.item_name for v in parsed.values} == {"EPS", "DPS"}
+    assert {f.account_name for f in parsed.statements} >= {"EPS", "DPS"}
+    # Nothing is dropped for being unread: the stock-price and retained-earnings
+    # rows are stored too (hk 8730, decision dr-8730-1 A).
+    assert {f.category for f in parsed.statements} >= {
+        "valuation_index",
+        "dividend",
+    }
+    assert any(v.item_name == "이익유보율" for v in parsed.values)

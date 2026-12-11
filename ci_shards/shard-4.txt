@@ -242,8 +242,6 @@ tests/services/execution_outcomes/test_static_boundaries.py
 tests/services/fnguide_consensus/test_cli.py
 tests/services/fnguide_consensus/test_client.py
 tests/services/fnguide_consensus/test_collector.py
-tests/services/fnguide_consensus/test_fnguide_db.py
-tests/services/fnguide_consensus/test_kept_items.py
 tests/services/fnguide_consensus/test_migration.py
 tests/services/fnguide_consensus/test_parser.py
 tests/services/fnguide_consensus/test_query.py
@@ -251,8 +249,6 @@ tests/services/fnguide_consensus/test_sink.py
 tests/services/fnguide_consensus/test_static_boundary.py
 tests/services/fnguide_consensus/test_trim_migration.py
 tests/services/fnguide_consensus/test_trim_migration_db.py
-tests/services/fnguide_consensus/test_unchanged_skip.py
-tests/services/fnguide_consensus/test_writer.py
 tests/services/funding_advisory/test_containment.py
 tests/services/funding_advisory/test_router.py
 tests/services/funding_advisory/test_service.py

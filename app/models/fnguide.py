@@ -1,7 +1,9 @@
-"""FnGuide public CompanyInfo snapshots (hk 6508).
+"""Legacy FnGuide snapshot tables (hk 6508). Read-only since hk 8730.
 
-Append-only per (symbol, page, observed_date). All writes must go through
-``app.services.fnguide_consensus.writer``; nothing else inserts into these tables.
+The data now lives in the data-type tables of ``app.models.financial_data``; nothing
+writes here any more. The models stay for the backfill CLI
+(``scripts/backfill_financial_data.py``) and until the tables are dropped by a later
+task, after the readers have run on the new tables for a clean day.
 """
 
 from __future__ import annotations

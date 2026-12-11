@@ -62,12 +62,15 @@ def summarize_page(parsed: ParsedPage) -> dict[str, Any]:
         "company_name": parsed.company_name,
         "status": parsed.status,
         "reason": parsed.reason,
-        "value_rows": parsed.value_count,
+        "statement_facts": len(parsed.statements),
+        "estimate_facts": len(parsed.estimates),
         "report_rows": parsed.report_count,
         "skipped_items": parsed.skipped_items,
         "unparsed_blocks": parsed.unparsed_blocks,
         "duplicate_keys": parsed.duplicate_keys,
-        "raw_reason": parsed.raw_reason,
+        "derived_skipped": parsed.derived_skipped,
+        "unplaced_skipped": parsed.unplaced_skipped,
+        "unmapped_sections": parsed.unmapped_sections,
     }
 
 
