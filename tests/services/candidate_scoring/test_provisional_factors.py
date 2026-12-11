@@ -485,6 +485,8 @@ class FakeDb:
         return _RaisingNested(self.error) if self.error else _Nested()
 
     async def execute(self, statement, params=None):
+        if "public.sector_strength_daily" in str(statement):
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
         if "sector_fingerprint" in str(statement):
             # The reuse probe (hk 8687) is not one of the queued reads.
             return _Rows(

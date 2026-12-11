@@ -18,8 +18,17 @@ def test_daily_candles_cli_prints_job_result_and_succeeds(monkeypatch, capsys) -
         sync_daily_candles, "run_daily_candles_sync", run_daily_candles_sync
     )
 
+    async def refresh_sector_strength_daily(market: str) -> None:
+        calls.append({"refresh_market": market})
+
+    monkeypatch.setattr(
+        sync_daily_candles,
+        "refresh_sector_strength_daily",
+        refresh_sector_strength_daily,
+    )
+
     assert sync_daily_candles.main(["--market", "kr"]) == 0
-    assert calls == [{"market": "kr"}]
+    assert calls == [{"market": "kr"}, {"refresh_market": "kr"}]
     assert json.loads(capsys.readouterr().out) == {
         "status": "ok",
         "market": "kr",
@@ -40,6 +49,8 @@ def test_daily_candles_cli_fails_for_job_failure(monkeypatch, capsys) -> None:
 
 
 def test_daily_candles_cli_exits_3_for_partial_job_result(monkeypatch, capsys) -> None:
+    refreshed_markets: list[str] = []
+
     async def run_daily_candles_sync(*, market: str) -> dict[str, object]:
         return {
             "status": "partial",
@@ -52,7 +63,17 @@ def test_daily_candles_cli_exits_3_for_partial_job_result(monkeypatch, capsys) -
         sync_daily_candles, "run_daily_candles_sync", run_daily_candles_sync
     )
 
+    async def refresh_sector_strength_daily(market: str) -> None:
+        refreshed_markets.append(market)
+
+    monkeypatch.setattr(
+        sync_daily_candles,
+        "refresh_sector_strength_daily",
+        refresh_sector_strength_daily,
+    )
+
     assert sync_daily_candles.main(["--market", "us"]) == 3
+    assert refreshed_markets == ["us"]
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "partial"
     assert result["failed_count"] == 1
