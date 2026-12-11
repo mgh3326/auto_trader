@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
-import logging
 from dataclasses import asdict, is_dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -19,7 +17,7 @@ from app.services import kr_market_temperature, kr_on_demand, technical_rating_s
 from app.services.invest_sector_strength import build_sector_strength
 from app.services.kr_market_daily.snapshot import get_snapshot
 from app.services.kr_screener.catalog import METRICS, PRESETS
-from app.services.kr_screener.inputs import read_input_freshness, session_cutoff
+from app.services.kr_screener.inputs import read_input_freshness
 from app.services.kr_screener.store import (
     read_grade_run,
     read_grade_run_by_cutoff,
@@ -33,7 +31,6 @@ from app.services.market_events.session_calendar import Market
 KR_BOARD_TOOL_NAMES = {
     "get_kr_market_snapshot",
     "get_kr_screener_presets",
-    "run_kr_screener",
     "get_kr_screener_run",
     "get_kr_grades",
     "get_kr_market_temperature",
@@ -45,8 +42,6 @@ KR_BOARD_CANDIDATE_TOOL_NAMES = KR_BOARD_TOOL_NAMES - {
     "get_kr_market_snapshot",
     "get_sector_strength",
 }
-logger = logging.getLogger(__name__)
-_BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
 
 
 def _wire(value: Any) -> Any:
@@ -108,22 +103,6 @@ def _response(
     }
 
 
-def _schedule_process(runs: list[kr_on_demand.Run], latest: date) -> None:
-    """Let committed on-demand receipts outlive the MCP request deadline."""
-    task = asyncio.create_task(kr_on_demand.process(runs, latest))
-    _BACKGROUND_TASKS.add(task)
-
-    def finished(done: asyncio.Task[None]) -> None:
-        _BACKGROUND_TASKS.discard(done)
-        if done.cancelled():
-            return
-        error = done.exception()
-        if error is not None:
-            logger.error("KR on-demand process task failed (%s)", type(error).__name__)
-
-    task.add_done_callback(finished)
-
-
 def _candidate_gate_reason() -> str | None:
     if not settings.candidate_scoring_enabled:
         return "candidate_scoring_disabled"
@@ -183,66 +162,6 @@ async def get_kr_screener_presets() -> dict:
     )
 
 
-async def run_kr_screener(
-    preset: str,
-    session_date: date | None = None,
-    cutoff: datetime | None = None,
-) -> dict:
-    if reason := _candidate_gate_reason():
-        return _feature_unavailable(reason)
-    if preset != "all" and preset not in PRESETS:
-        return _response(
-            {"status": "not_computable", "reason": "unknown_preset"},
-            session_date=session_date,
-            cutoff=cutoff,
-        )
-    from app.core.timezone import KST
-    from app.services.market_events.session_calendar import (
-        is_trading_session,
-        previous_trading_session,
-    )
-
-    now = datetime.now(UTC)
-    latest = previous_trading_session("kr", now.astimezone(KST).date())
-    if latest is None:
-        return _response(
-            {"status": "not_computable", "reason": "calendar_unknown"},
-            session_date=session_date,
-            cutoff=cutoff,
-        )
-    day = session_date or latest
-    if day > latest or not is_trading_session("kr", day):
-        return _response(
-            {"status": "not_computable", "reason": "not_settled_session"},
-            session_date=day,
-            cutoff=cutoff,
-        )
-    try:
-        resolved_cutoff = session_cutoff(day, now, cutoff)
-    except ValueError as error:
-        return _response(
-            {"status": "not_computable", "reason": str(error)},
-            session_date=day,
-            cutoff=cutoff,
-        )
-    producers = tuple(PRESETS) if preset == "all" else (preset,)
-    runs = [kr_on_demand.Run(producer, day, resolved_cutoff) for producer in producers]
-    async with AsyncSessionLocal() as db:
-        receipts = await kr_on_demand.register(db, runs)
-    pending = [
-        kr_on_demand.Run(run.producer, run.day, run.cutoff, receipt["attempt"])
-        for run, receipt in zip(runs, receipts, strict=True)
-        if receipt.get("status") == "pending"
-    ]
-    if pending:
-        _schedule_process(pending, latest)
-    return _response(
-        {"schema_version": "kr-screener/v1", "runs": receipts},
-        session_date=day,
-        cutoff=resolved_cutoff,
-    )
-
-
 async def get_kr_screener_run(
     run_id: UUID | None = None,
     preset: str | None = None,
@@ -283,62 +202,11 @@ async def get_kr_screener_run(
 
 async def get_kr_grades(
     session_date: date,
-    compute: bool = False,
     cutoff: datetime | None = None,
     stored_run_id: UUID | None = None,
 ) -> dict:
     if reason := _candidate_gate_reason():
         return _feature_unavailable(reason)
-    if compute:
-        from app.core.timezone import KST
-        from app.services.market_events.session_calendar import (
-            is_trading_session,
-            previous_trading_session,
-        )
-
-        now = datetime.now(UTC)
-        latest = previous_trading_session("kr", now.astimezone(KST).date())
-        if (
-            latest is None
-            or session_date > latest
-            or not is_trading_session("kr", session_date)
-        ):
-            return _response(
-                {
-                    "schema_version": "kr-grades/v1",
-                    "status": "not_computable",
-                    "reason": "not_settled_session",
-                },
-                session_date=session_date,
-                cutoff=cutoff,
-            )
-        try:
-            resolved_cutoff = session_cutoff(session_date, now, cutoff)
-        except ValueError as error:
-            return _response(
-                {
-                    "schema_version": "kr-grades/v1",
-                    "status": "not_computable",
-                    "reason": str(error),
-                },
-                session_date=session_date,
-                cutoff=cutoff,
-            )
-        run = kr_on_demand.Run(kr_on_demand.GRADES, session_date, resolved_cutoff)
-        async with AsyncSessionLocal() as db:
-            receipts = await kr_on_demand.register(db, [run])
-        receipt = receipts[0]
-        if receipt.get("status") == "pending":
-            pending = kr_on_demand.Run(
-                run.producer, run.day, run.cutoff, receipt["attempt"]
-            )
-            _schedule_process([pending], latest)
-        return _response(
-            {"schema_version": "kr-grades/v1", "run": receipt},
-            session_date=session_date,
-            cutoff=resolved_cutoff,
-            computed_at=receipt.get("computed_at"),
-        )
     async with AsyncSessionLocal() as db:
         if stored_run_id is not None:
             run = await read_grade_run_by_id(db, stored_run_id)
@@ -471,9 +339,8 @@ def register_kr_board_data_tools(
     descriptions = {
         "get_kr_market_snapshot": "한국 시장 스냅샷을 조회합니다. stored_only=true는 저장 결과만 읽습니다.",
         "get_kr_screener_presets": "한국 스크리너 프리셋과 지표 정의를 조회합니다.",
-        "run_kr_screener": "한국 스크리너 계산을 요청합니다. cutoff를 재전송하면 같은 실행을 조회하며, 다음 개장 전 기본 호출은 서로 다른 시점의 스냅샷입니다. run_id로 진행 상태를 조회할 수 있습니다. 주문은 실행하지 않습니다.",
-        "get_kr_screener_run": "한국 스크리너 실행 접수와 결과를 조회합니다. run_id로 계산 상태를 폴링합니다.",
-        "get_kr_grades": "한국 종목 등급 결과를 조회하고 선택적으로 계산합니다. 다음 개장 전 기본 계산 호출은 서로 다른 시점의 스냅샷이며, 응답 cutoff를 재전송하면 같은 실행을 조회합니다.",
+        "get_kr_screener_run": "저장된 한국 스크리너 실행 결과를 조회합니다.",
+        "get_kr_grades": "저장된 한국 종목 등급 결과를 조회합니다.",
         "get_kr_market_temperature": "한국 시장 온도 스냅샷을 기간별로 조회합니다.",
         "get_technical_rating": "시장과 세션별 기술 등급을 조회합니다.",
         "get_kr_signals": "한국 주식 신호와 후보 근거를 조회합니다.",

@@ -169,12 +169,11 @@ def test_remaining_surface_matches_audit_and_reviewed_exceptions(monkeypatch):
     expected["default"].add("get_toss_ai_signals")
     # hk 8013: read-only KR symbol funnel trace over stored data (DEFAULT only).
     expected["default"].add("get_kr_symbol_funnel")
-    # hk 8747: board reads and on-demand screener computation (DEFAULT only).
+    # hk 8747: stored Korean board reads (DEFAULT only).
     expected["default"].update(
         {
             "get_kr_market_snapshot",
             "get_kr_screener_presets",
-            "run_kr_screener",
             "get_kr_screener_run",
             "get_kr_grades",
             "get_kr_market_temperature",

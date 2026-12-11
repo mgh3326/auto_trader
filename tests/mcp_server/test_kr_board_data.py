@@ -131,99 +131,14 @@ def test_response_reports_nested_unknowns_and_metadata() -> None:
 
 
 @pytest.mark.asyncio
-async def test_grades_compute_uses_existing_on_demand_producer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session_date = date(2026, 12, 10)
-    cutoff = datetime(2026, 12, 11, 0, 30, tzinfo=UTC)
-    run_id = uuid4()
-    seen: dict[str, object] = {}
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    class SessionContext:
-        async def __aenter__(self) -> object:
-            return object()
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-    monkeypatch.setattr(kr_board_data, "AsyncSessionLocal", SessionContext)
-    monkeypatch.setattr(kr_board_data.settings, "candidate_scoring_enabled", True)
-    monkeypatch.setattr(kr_board_data.settings, "candidate_scoring_read_token", "set")
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, day: date(2026, 12, 10),
-    )
-    monkeypatch.setattr(
-        kr_board_data, "session_cutoff", lambda day, now, override: override or cutoff
-    )
-
-    async def register(db: object, runs: list[object]) -> list[dict]:
-        seen["producer"] = runs[0].producer
-        return [{"run_id": str(run_id), "attempt": 1, "status": "pending"}]
-
-    async def process(runs: list[object], latest: date) -> None:
-        seen["processed_producer"] = runs[0].producer
-        seen["latest"] = latest
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "register", register)
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "process", process)
-
-    result = await kr_board_data.get_kr_grades(session_date, compute=True)
-    await asyncio.wait_for(started.wait(), timeout=0.1)
-    assert result["run"]["run_id"] == str(run_id)
-    assert result["run"]["status"] == "pending"
-    assert result["computed_at"] is None
-    assert result["unknown_reasons"]["metadata.computed_at"] == "source_value_unknown"
-    assert seen == {
-        "producer": kr_board_data.kr_on_demand.GRADES,
-        "processed_producer": kr_board_data.kr_on_demand.GRADES,
-        "latest": session_date,
-    }
-    assert result["session_date"] == "2026-12-10"
-    assert result["cutoff"] == cutoff.isoformat()
-    release.set()
-    if kr_board_data._BACKGROUND_TASKS:
-        await asyncio.gather(*kr_board_data._BACKGROUND_TASKS)
-
-
-@pytest.mark.asyncio
-async def test_grades_completed_receipt_and_latest_read_paths(
+async def test_grades_latest_read_uses_stored_provenance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _enable_candidate_tools(monkeypatch)
     day = date(2026, 12, 10)
     cutoff = datetime(2026, 12, 11, 0, 30, tzinfo=UTC)
     computed_at = datetime(2026, 12, 11, 1, 0, tzinfo=UTC)
-    monkeypatch.setattr(
-        kr_board_data, "session_cutoff", lambda day, now, override: override or cutoff
-    )
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, date_: day,
-    )
     monkeypatch.setattr(kr_board_data, "AsyncSessionLocal", _SessionContext)
-
-    async def register(db: object, runs: list[object]) -> list[dict]:
-        return [
-            {
-                "run_id": str(uuid4()),
-                "attempt": 1,
-                "status": "computed",
-                "computed_at": computed_at,
-            }
-        ]
-
-    async def forbidden_process(*args: object) -> None:
-        raise AssertionError("computed receipts do not need processing")
-
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "register", register)
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "process", forbidden_process)
-    computed = await kr_board_data.get_kr_grades(day, compute=True, cutoff=cutoff)
-    assert computed["computed_at"] == computed_at.isoformat()
 
     async def latest_run(db: object, session_date: date) -> dict:
         return {
@@ -246,126 +161,6 @@ async def test_grades_completed_receipt_and_latest_read_paths(
 
 
 @pytest.mark.asyncio
-async def test_screener_returns_durable_receipt_before_compute_finishes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session_date = date(2026, 12, 10)
-    run_id = uuid4()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    class SessionContext:
-        async def __aenter__(self) -> object:
-            return object()
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-    monkeypatch.setattr(kr_board_data, "AsyncSessionLocal", SessionContext)
-    monkeypatch.setattr(kr_board_data.settings, "candidate_scoring_enabled", True)
-    monkeypatch.setattr(kr_board_data.settings, "candidate_scoring_read_token", "set")
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, day: session_date,
-    )
-    monkeypatch.setattr(
-        kr_board_data,
-        "session_cutoff",
-        lambda day, now, override: override or default_cutoff,
-    )
-    default_cutoff = datetime(2026, 12, 10, 8, 0, tzinfo=UTC)
-    registered_cutoffs: list[datetime | None] = []
-    registered_ids: list[object] = []
-    processed_cutoffs: list[datetime | None] = []
-
-    async def register(db: object, runs: list[object]) -> list[dict]:
-        registered_cutoffs.append(runs[0].cutoff)
-        registered_ids.append(runs[0].id)
-        return [
-            {
-                "run_id": str(run_id),
-                "attempt": 1,
-                "status": "pending",
-                "producer": runs[0].producer,
-            }
-        ]
-
-    async def process(runs: list[object], latest: date) -> None:
-        processed_cutoffs.append(runs[0].cutoff)
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "register", register)
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "process", process)
-
-    result = await asyncio.wait_for(
-        kr_board_data.run_kr_screener(next(iter(kr_board_data.PRESETS)), session_date),
-        timeout=0.1,
-    )
-    await asyncio.wait_for(started.wait(), timeout=0.1)
-    assert result["runs"][0]["run_id"] == str(run_id)
-    assert result["runs"][0]["status"] == "pending"
-    assert result["cutoff"] == default_cutoff.isoformat()
-
-    retried = await asyncio.wait_for(
-        kr_board_data.run_kr_screener(
-            next(iter(kr_board_data.PRESETS)), session_date, cutoff=default_cutoff
-        ),
-        timeout=0.1,
-    )
-    await asyncio.sleep(0)
-    assert retried["runs"][0]["run_id"] == str(run_id)
-    assert registered_cutoffs == [default_cutoff, default_cutoff]
-    assert registered_ids[0] == registered_ids[1]
-    assert processed_cutoffs == [default_cutoff, default_cutoff]
-    release.set()
-    if kr_board_data._BACKGROUND_TASKS:
-        await asyncio.gather(*kr_board_data._BACKGROUND_TASKS)
-
-
-@pytest.mark.asyncio
-async def test_saturday_default_cutoff_does_not_advance_to_next_open(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _enable_candidate_tools(monkeypatch)
-    friday = date(2026, 12, 11)
-    saturday_now = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
-    seen_now: list[datetime] = []
-
-    class SaturdayDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return saturday_now
-
-    monkeypatch.setattr(kr_board_data, "datetime", SaturdayDateTime)
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, day: friday,
-    )
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.is_trading_session",
-        lambda market, day: True,
-    )
-
-    def resolve_cutoff(day: date, now: datetime, override: datetime | None) -> datetime:
-        seen_now.append(now)
-        return override or now
-
-    monkeypatch.setattr(kr_board_data, "session_cutoff", resolve_cutoff)
-    monkeypatch.setattr(kr_board_data, "AsyncSessionLocal", _SessionContext)
-
-    async def register(db: object, runs: list[object]) -> list[dict]:
-        return [
-            {"run_id": str(uuid4()), "attempt": 1, "status": "computed"} for _ in runs
-        ]
-
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "register", register)
-    result = await kr_board_data.run_kr_screener("all")
-    assert result["cutoff"] == saturday_now.isoformat()
-    assert seen_now == [saturday_now]
-
-
-@pytest.mark.asyncio
 async def test_disabled_feature_gates_precede_snapshot_and_database_services(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -380,15 +175,13 @@ async def test_disabled_feature_gates_precede_snapshot_and_database_services(
     assert snapshot["reason"] == "research_minutes_ingest_disabled"
 
     monkeypatch.setattr(kr_board_data.settings, "candidate_scoring_enabled", False)
-    screener = await kr_board_data.run_kr_screener("all")
-    grades = await kr_board_data.get_kr_grades(date(2026, 12, 10), compute=True)
+    grades = await kr_board_data.get_kr_grades(date(2026, 12, 10))
     status = await kr_board_data.get_kr_screener_run(run_id=uuid4())
     temperature = await kr_board_data.get_kr_market_temperature(
         date(2026, 12, 10), date(2026, 12, 11)
     )
     rating = await kr_board_data.get_technical_rating("kr", date(2026, 12, 10))
     signals = await kr_board_data.get_kr_signals(date(2026, 12, 10))
-    assert screener["reason"] == "candidate_scoring_disabled"
     assert grades["reason"] == "candidate_scoring_disabled"
     assert status["reason"] == "candidate_scoring_disabled"
     assert temperature["reason"] == "candidate_scoring_disabled"
@@ -408,7 +201,7 @@ async def test_disabled_feature_gates_precede_snapshot_and_database_services(
 
 
 @pytest.mark.asyncio
-async def test_screener_presets_and_grades_validation_paths(
+async def test_screener_presets_and_temperature_validation_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _enable_candidate_tools(monkeypatch)
@@ -416,73 +209,10 @@ async def test_screener_presets_and_grades_validation_paths(
     assert presets["schema_version"] == "kr-screener/v1"
     assert presets["presets"]
 
-    day = date(2026, 12, 10)
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, date_: None,
-    )
-    unsettled = await kr_board_data.get_kr_grades(day, compute=True)
-    assert unsettled["reason"] == "not_settled_session"
-
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, date_: day,
-    )
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.is_trading_session",
-        lambda market, date_: False,
-    )
-    weekend = await kr_board_data.get_kr_grades(day, compute=True)
-    assert weekend["reason"] == "not_settled_session"
-
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.is_trading_session",
-        lambda market, date_: True,
-    )
-
-    def invalid_cutoff(*args: object) -> datetime:
-        raise ValueError("cutoff rejected")
-
-    monkeypatch.setattr(kr_board_data, "session_cutoff", invalid_cutoff)
-    rejected = await kr_board_data.get_kr_grades(
-        day, compute=True, cutoff=datetime(2026, 12, 11, 0, 30, tzinfo=UTC)
-    )
-    assert rejected["reason"] == "cutoff rejected"
-
     invalid_range = await kr_board_data.get_kr_market_temperature(
-        date(2026, 12, 11), day
+        date(2026, 12, 11), date(2026, 12, 10)
     )
     assert invalid_range["reason"] == "invalid_date_range"
-
-
-@pytest.mark.asyncio
-async def test_process_task_callback_logs_errors_and_discards_cancelled_tasks(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    async def fail(runs: list[object], latest: date) -> None:
-        raise RuntimeError("detail not logged")
-
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "process", fail)
-    kr_board_data._schedule_process([], date(2026, 12, 10))
-    await asyncio.sleep(0)
-    if kr_board_data._BACKGROUND_TASKS:
-        await asyncio.gather(*kr_board_data._BACKGROUND_TASKS, return_exceptions=True)
-    await asyncio.sleep(0)
-    assert not kr_board_data._BACKGROUND_TASKS
-    assert "KR on-demand process task failed (RuntimeError)" in caplog.text
-
-    async def wait_forever(runs: list[object], latest: date) -> None:
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "process", wait_forever)
-    kr_board_data._schedule_process([], date(2026, 12, 10))
-    await asyncio.sleep(0)
-    for task in tuple(kr_board_data._BACKGROUND_TASKS):
-        task.cancel()
-    if kr_board_data._BACKGROUND_TASKS:
-        await asyncio.gather(*kr_board_data._BACKGROUND_TASKS, return_exceptions=True)
-    await asyncio.sleep(0)
-    assert not kr_board_data._BACKGROUND_TASKS
 
 
 @pytest.mark.asyncio
@@ -667,64 +397,6 @@ async def test_grade_read_cutoff_returns_only_exact_publication(
     assert calls == [(day, cutoff)]
     assert result["run"] is None
     assert result["reason"] == "no_publication_for_cutoff"
-
-
-@pytest.mark.asyncio
-async def test_screener_validation_and_completed_receipt_paths(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _enable_candidate_tools(monkeypatch)
-    day = date(2026, 12, 10)
-    cutoff = datetime(2026, 12, 11, 0, 30, tzinfo=UTC)
-
-    unknown = await kr_board_data.run_kr_screener("missing", day)
-    assert unknown["reason"] == "unknown_preset"
-
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, date_: None,
-    )
-    calendar_unknown = await kr_board_data.run_kr_screener("all", day)
-    assert calendar_unknown["reason"] == "calendar_unknown"
-
-    monkeypatch.setattr(
-        "app.services.market_events.session_calendar.previous_trading_session",
-        lambda market, date_: day,
-    )
-    not_settled = await kr_board_data.run_kr_screener("all", date(2026, 12, 12))
-    assert not_settled["reason"] == "not_settled_session"
-
-    def invalid_cutoff(*args: object) -> datetime:
-        raise ValueError("cutoff rejected")
-
-    monkeypatch.setattr(kr_board_data, "session_cutoff", invalid_cutoff)
-    invalid = await kr_board_data.run_kr_screener("all", day, cutoff)
-    assert invalid["reason"] == "cutoff rejected"
-
-    monkeypatch.setattr(
-        kr_board_data, "session_cutoff", lambda day, now, override: override
-    )
-    monkeypatch.setattr(kr_board_data, "AsyncSessionLocal", _SessionContext)
-
-    async def register(db: object, runs: list[object]) -> list[dict]:
-        return [
-            {
-                "run_id": str(uuid4()),
-                "attempt": 1,
-                "status": "computed",
-                "computed_at": datetime(2026, 12, 11, 1, tzinfo=UTC),
-            }
-            for _ in runs
-        ]
-
-    async def forbidden_process(*args: object) -> None:
-        raise AssertionError("completed receipts must not start compute")
-
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "register", register)
-    monkeypatch.setattr(kr_board_data.kr_on_demand, "process", forbidden_process)
-    completed = await kr_board_data.run_kr_screener("all", day, cutoff)
-    assert len(completed["runs"]) == len(kr_board_data.PRESETS)
-    assert completed["cutoff"] == cutoff.isoformat()
 
 
 @pytest.mark.asyncio

@@ -24,7 +24,6 @@ get_kr_flow_signals	spec:kr-flow-signals
 get_kr_investor_rankings	spec:kr-flow-signals
 get_kr_market_snapshot	spec:kr-board-data
 get_kr_screener_presets	spec:kr-board-data
-run_kr_screener	spec:kr-board-data
 get_kr_screener_run	spec:kr-board-data
 get_kr_grades	spec:kr-board-data
 get_kr_market_temperature	spec:kr-board-data

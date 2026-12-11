@@ -4,8 +4,8 @@ A lane can connect to several profiles: its required tools must exist in their
 UNION. The manifests retain the exact reviewed tool/basis bytes, including the
 intentionally empty shadow-crypto lane. Hashes prevent vacuous contracts after
 accidental row deletion or coordinated edits to both draft and promoted files.
-Rows may only be removed by the operator-approved list in
-``_operator_retired_tools``.
+Rows may only be removed by a reviewed contract update or the operator-approved
+list in ``_operator_retired_tools``.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ LANE_COUNTS = {
     "claude-mock": 10,
     "crypto": 74,
     "fill-handoff": 55,
-    "kr": 85,
+    "kr": 84,
     "orch-live": 54,
     "orch-mock": 10,
     "shadow-crypto": 1,
@@ -52,7 +52,7 @@ LANE_SHA256 = {
     "claude-mock": "e942cf3f43f184fb6c5893e53582ad027d2e9abd50a19126d6e52c1fd905cd36",
     "crypto": "36089cea3700d337dc81e22527a4a3c4372cd59969a50998bfe040ae93c10f17",
     "fill-handoff": "67540b76dabb9f4f6c957fcde0f8c437d1f189802f119ca0da5cc4c25057fad4",
-    "kr": "5972d341686af3e4ea06007e697704ec8a209a103678012a9e3ed3a05d270097",
+    "kr": "c693711b7633326bd7bf156be1376b6ab794666318e5b2a46069eefb76d932d1",
     "orch-live": "7ed64733f151151a62acdb2bb73ec2dbc9ee29416826b69383e4b87de9e6e268",
     "orch-mock": "e942cf3f43f184fb6c5893e53582ad027d2e9abd50a19126d6e52c1fd905cd36",
     "shadow-crypto": "ca565c27d6d8bfb34386f1fa0bc3457afa194961c9a1797d1d1c94e59195500a",
@@ -68,7 +68,7 @@ AUDITED_ROWS_SHA256 = {
     "claude-mock": "6f5072d656d6aa671f80268c91423fcfa5140194c8dbd8ecc56f8706eeb3fd83",
     "crypto": "854208300c550565adf06f9efd577c622a1edfd3f7dfd21647c588736aed02a8",
     "fill-handoff": "35b3aeddfd08342fb85be412a40974c316e7dd3a94cdf4e19d975252a9d1bc30",
-    "kr": "06a805daa00247976d963257b3d5a147e571b27504682a55c80e7fa2ed58dfd2",
+    "kr": "92510b43ae730fd424267920f9fb6a3ca73662587dde15bac3ded7e190e0599a",
     "orch-live": "9fa243f3443a135c9c9d3626328c6376a0f34ade1303032e73b78b45fbf2d2cf",
     "orch-mock": "6f5072d656d6aa671f80268c91423fcfa5140194c8dbd8ecc56f8706eeb3fd83",
     "shadow-crypto": "7c87e18cf88915f4e64bdcccc72af68625cee7c7a8054a1e51b467fc4fa81337",

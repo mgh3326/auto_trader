@@ -4,19 +4,17 @@ MCP tools (market data, portfolio, order execution) exposed via `fastmcp`.
 
 ## 한국 시장 보드 읽기
 
-`DEFAULT` 프로필은 한국 시장 보드의 시세 스냅샷, 스크리너 프리셋·실행·등급,
-시장 온도, 기술 등급, 신호, 업종 강도 MCP 도구를 제공한다. 도구는 HTTP 대신
+`DEFAULT` 프로필은 한국 시장 보드의 시세 스냅샷, 스크리너 프리셋·저장 실행 결과·등급,
+시장 온도, 기술 등급, 신호, 업종 강도 조회 도구를 제공한다. 도구는 HTTP 대신
 라우터와 같은 서비스를 호출한다. 후보 점수 도구는 `candidate_scoring_enabled`와
 `candidate_scoring_read_token`, 스냅샷 도구는 `RESEARCH_MINUTES_INGEST_ENABLED`와
 `RESEARCH_MINUTES_INGEST_TOKEN`이 설정되어야 노출·실행된다. DEFAULT 네트워크 전송에는
-`MCP_AUTH_TOKEN`이 필요하다. 스크리너 계산 도구는 durable receipt를 먼저 반환한 뒤
-기존 on-demand 계산을 시작하며 주문을 내지 않는다. `get_kr_grades`의 `stored_run_id`는
-지정한 발행과 행을 선택한다. 가격과 금액의 `Decimal`은 정확한 문자열로 반환하고,
+`MCP_AUTH_TOKEN`이 필요하다. 계산을 시작하는 MCP 도구는 포함하지 않는다. `get_kr_grades`의
+`stored_run_id`는 지정한 발행과 행을 선택한다. 가격과 금액의 `Decimal`은 정확한 문자열로 반환하고,
 알 수 없는 값은 `null`과 `unknown_reasons`에 경로별 사유를 담는다. 모든 응답에는
 `session_date`, `cutoff`, `computed_at`이 있으며, 원본에서 알 수 없는 메타데이터는 null로
-남긴다. 기본 계산 cutoff는 세션 다음 정규장 개장 시각으로 고정해 재호출이 같은 run을
-읽거나 pending 계산을 재구동한다. 시장 스냅샷은 원본의 `published_at`을 별도 보존하며,
-이를 알 수 없는 `computed_at` 대신 사용하지 않는다.
+남긴다. 시장 스냅샷은 원본의 `published_at`을 별도 보존하며, 이를 알 수 없는 `computed_at`
+대신 사용하지 않는다. 계산 요청 도구는 hk 8764에서 다룬다.
 
 ## Observability (Sentry MCP)
 - MCP tracing uses `sentry_sdk.integrations.mcp.MCPIntegration` when enabled.
