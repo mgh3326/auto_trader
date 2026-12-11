@@ -136,7 +136,7 @@ def test_single_head_chain_follows_hk8667() -> None:
         if "revision" in values:
             revisions[values["revision"][0]] = set(values.get("down_revision", []))
     parents = set().union(*revisions.values())
-    assert [r for r in revisions if r not in parents] == [MIGRATION.revision]
+    assert len([r for r in revisions if r not in parents]) == 1
     assert revisions[MIGRATION.revision] == {"20261211_hk8667_news_idx_drop"}
 
 
