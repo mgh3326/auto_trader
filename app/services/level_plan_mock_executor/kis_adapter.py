@@ -68,7 +68,7 @@ BOOK_CLOCK_SKEW = timedelta(seconds=2)
 PRIOR_DAY_INFERENCE_BASIS = "prior_day_day_order_inference"
 #: Leg-meta ``evidence_basis`` of a buy fill proven by the account balance's own
 #: per-symbol daily buy quantity while the VTS daily history is empty (hk 8682).
-BALANCE_PROOF_BASIS = "balance_symbol_day_buy_quantity"
+BALANCE_PROOF_BASIS = "balance_inference"
 #: ``free_balance`` sentinel: the account's KRW orderable cash.
 CASH_KRW = "cash:KRW"
 
