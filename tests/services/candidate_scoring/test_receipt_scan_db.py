@@ -45,9 +45,10 @@ _EVENT = """
 
 
 def _digest(*stamps: datetime) -> str:
-    # Same text the query hashes: extract(epoch ...)::text of whole seconds.
+    # Same text the query hashes: extract(epoch ...)::text is numeric with six
+    # fractional digits (whole seconds here).
     return hashlib.md5(  # noqa: S324 - mirrors the production digest, not security
-        ",".join(str(int(stamp.timestamp())) for stamp in stamps).encode()
+        ",".join(f"{int(stamp.timestamp())}.000000" for stamp in stamps).encode()
     ).hexdigest()
 
 
