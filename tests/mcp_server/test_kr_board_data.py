@@ -346,6 +346,7 @@ async def test_saturday_default_cutoff_does_not_advance_to_next_open(
         "app.services.market_events.session_calendar.is_trading_session",
         lambda market, day: True,
     )
+
     def resolve_cutoff(day: date, now: datetime, override: datetime | None) -> datetime:
         seen_now.append(now)
         return override or now
@@ -355,8 +356,7 @@ async def test_saturday_default_cutoff_does_not_advance_to_next_open(
 
     async def register(db: object, runs: list[object]) -> list[dict]:
         return [
-            {"run_id": str(uuid4()), "attempt": 1, "status": "computed"}
-            for _ in runs
+            {"run_id": str(uuid4()), "attempt": 1, "status": "computed"} for _ in runs
         ]
 
     monkeypatch.setattr(kr_board_data.kr_on_demand, "register", register)
@@ -864,7 +864,9 @@ def test_registry_respects_feature_registration_switches(
 
     disabled = FakeMcp()
     monkeypatch.setattr(kr_board_data.settings, "candidate_scoring_enabled", False)
-    monkeypatch.setattr(kr_board_data.settings, "RESEARCH_MINUTES_INGEST_ENABLED", False)
+    monkeypatch.setattr(
+        kr_board_data.settings, "RESEARCH_MINUTES_INGEST_ENABLED", False
+    )
     kr_board_data.register_kr_board_data_tools(disabled)
     assert disabled.names == ["get_sector_strength"]
 
