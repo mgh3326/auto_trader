@@ -23,7 +23,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import func, literal_column, select
+from sqlalchemy import case, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.financial_data import CollectionObservation
@@ -124,7 +124,15 @@ async def _commit_evidence(session: AsyncSession, snapshot_id: int) -> Any:
     row = (
         await session.execute(
             select(
-                func.pg_xact_commit_timestamp(literal_column("s.xmin")),
+                # The function raises for an ordinary transaction when commit
+                # timestamps are not tracked; then the evidence is simply absent.
+                case(
+                    (
+                        func.current_setting("track_commit_timestamp") == "on",
+                        func.pg_xact_commit_timestamp(literal_column("s.xmin")),
+                    ),
+                    else_=None,
+                ),
                 select(func.count())
                 .select_from(FnguideValue.__table__.alias("v"))
                 .where(

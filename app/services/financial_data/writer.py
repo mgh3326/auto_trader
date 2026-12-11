@@ -90,6 +90,8 @@ class FinancialDataWriter:
                     FinancialStatementValue.revision_seq,
                     FinancialStatementValue.value,
                     FinancialStatementValue.value_reason,
+                    FinancialStatementValue.backfilled,
+                    FinancialStatementValue.source_committed_at,
                 ).where(
                     FinancialStatementValue.source == SOURCE,
                     FinancialStatementValue.symbol == symbol,
@@ -99,8 +101,12 @@ class FinancialDataWriter:
         ).all()
         history: dict[tuple[Any, ...], list[Any]] = {}
         for row in rows:
+            # A backfilled row without a proven legacy commit is invisible to the
+            # committed read; it cannot stand in for a later observation of the
+            # same value.
+            unproven = bool(row[11]) and row[12] is None
             history.setdefault(tuple(row[:7]), []).append(
-                (row[7], row[8], _state(row[9], row[10]))
+                (row[7], row[8], _state(row[9], row[10]), unproven)
             )
         return history
 
@@ -128,8 +134,11 @@ class FinancialDataWriter:
             # observation date, so the revision number only has to stay unique.
             known = [r for r in revisions if r[0] <= parsed.observed_date]
             previous = max(known, key=lambda r: (r[0], r[1]), default=None)
-            if previous is not None and previous[2] == _state(
-                fact.value, fact.value_reason
+            has_proof = not backfilled or source_committed_at is not None
+            if (
+                previous is not None
+                and previous[2] == _state(fact.value, fact.value_reason)
+                and not (previous[3] and has_proof)
             ):
                 unchanged += 1
                 continue

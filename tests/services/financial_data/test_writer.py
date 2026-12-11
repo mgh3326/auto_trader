@@ -87,7 +87,15 @@ async def test_an_unchanged_fact_is_not_rewritten_and_a_changed_one_gets_a_new_r
     parsed = pages.parse(pages.finance_page(), "724900", "Finance")
     fact = next(f for f in parsed.statements if f.value is not None)
     latest = [
-        (*fact.key, parsed.observed_date, 3, fact.value, fact.value_reason),
+        (
+            *fact.key,
+            parsed.observed_date,
+            3,
+            fact.value,
+            fact.value_reason,
+            False,
+            None,
+        ),
     ]
     session = FakeSession(latest=latest)
     outcome = await FinancialDataWriter(session).write_page(parsed)
@@ -95,7 +103,17 @@ async def test_an_unchanged_fact_is_not_rewritten_and_a_changed_one_gets_a_new_r
     assert outcome.statement_rows == len(parsed.statements) - 1
 
     changed = FakeSession(
-        latest=[(*fact.key, parsed.observed_date, 3, fact.value + Decimal(1), None)]
+        latest=[
+            (
+                *fact.key,
+                parsed.observed_date,
+                3,
+                fact.value + Decimal(1),
+                None,
+                False,
+                None,
+            )
+        ]
     )
     await FinancialDataWriter(changed).write_page(parsed)
     revised = [
@@ -149,7 +167,9 @@ async def test_an_older_observation_is_judged_against_its_own_date_not_the_last_
     fact = next(f for f in parsed.statements if f.value is not None)
     later = parsed.observed_date + timedelta(days=30)
     # A live write at ``later`` already holds this fact at revision 1 with the SAME value.
-    session = FakeSession(latest=[(*fact.key, later, 1, fact.value, fact.value_reason)])
+    session = FakeSession(
+        latest=[(*fact.key, later, 1, fact.value, fact.value_reason, False, None)]
+    )
     await FinancialDataWriter(session).write_page(parsed, backfilled=True)
     mine = [
         r
@@ -163,3 +183,36 @@ async def test_an_older_observation_is_judged_against_its_own_date_not_the_last_
     assert [(r["observed_date"], r["revision_seq"]) for r in mine] == [
         (parsed.observed_date, 2)
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_proven_observation_of_the_same_value_follows_an_unproven_backfilled_one():
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    fact = next(f for f in parsed.statements if f.value is not None)
+    # The earlier row is backfilled and its legacy commit could not be proven.
+    unproven = [
+        (
+            *fact.key,
+            parsed.observed_date - timedelta(days=5),
+            1,
+            fact.value,
+            None,
+            True,
+            None,
+        )
+    ]
+    live = FakeSession(latest=unproven)
+    outcome = await FinancialDataWriter(live).write_page(parsed)
+    assert outcome.statements_unchanged == 0  # proof differs, so it is a new revision
+    again = FakeSession(latest=unproven)
+    await FinancialDataWriter(again).write_page(
+        parsed, backfilled=True, source_committed_at=None
+    )
+    mine = [
+        r
+        for r in _rows(again, "financial_statement_values")
+        if r["account_name"] == fact.account_name and r["category"] == fact.category
+    ]
+    assert not [
+        r for r in mine if r["period_end"] == fact.period_end
+    ]  # both unproven: skipped
