@@ -46,6 +46,7 @@ __all__ = [
     "decide",
     "entry_precheck",
     "level_refusal",
+    "QUOTE_AGE_CEILING",
     "quote_problem",
 ]
 
@@ -278,6 +279,10 @@ def _hold(reason: str) -> Decision:
     return Decision((), reason)
 
 
+#: Oldest quote that may start an order (the plan constant, one definition).
+QUOTE_AGE_CEILING = timedelta(seconds=trigger_rules.QUOTE_MAX_AGE_SECONDS)
+
+
 def quote_problem(
     quote: trigger_rules.Quote | None, plan: PlanView, now: datetime
 ) -> str | None:
@@ -293,7 +298,11 @@ def quote_problem(
     if observed is None or observed.utcoffset() is None or now.utcoffset() is None:
         return "quote_time_unknown"
     try:
-        max_age = timedelta(seconds=int(params["max_quote_age_seconds"]))
+        # One ceiling for every venue: a plan may ask for a fresher quote, never an
+        # older one than the 5 s the venues' send checks accept (hk 8683).
+        max_age = min(
+            timedelta(seconds=int(params["max_quote_age_seconds"])), QUOTE_AGE_CEILING
+        )
     except (KeyError, ValueError):
         return "max_quote_age_unknown"
     age = now - observed

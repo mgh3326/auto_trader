@@ -299,6 +299,73 @@ async def test_a_fresh_krx_quote_authorizes_a_buy():
 
 
 @pytest.mark.asyncio
+async def test_an_authorization_that_only_aged_is_renewed_by_the_send_check():
+    # hk 8683: the decision accepted this book; reads since only aged it.
+    venue = KisVenue()
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+    venue.now += timedelta(seconds=6)
+    assert (
+        await adapter.send_preflight("005930", "buy", D("3"), D("70000"), "cid") is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_never_authorizes_a_book_that_is_itself_stale():
+    venue = KisVenue()
+    venue.book_at = NOW - timedelta(seconds=3)  # fresh when decided
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+    venue.now += timedelta(seconds=6)  # the same book is now 9 s old
+    assert await adapter.send_preflight("005930", "buy", D("3"), D("70000"), "cid") == (
+        "no_authorizing_quote"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_that_cannot_read_the_book_refuses_the_send():
+    venue = KisVenue()
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+    venue.now += timedelta(seconds=6)
+    venue.book_error = RuntimeError("book unreadable")
+    with pytest.raises(RuntimeError):
+        await adapter.send_preflight("005930", "buy", D("3"), D("70000"), "cid")
+
+
+def test_the_adapter_and_the_decision_core_share_one_age_rule():
+    from app.services.level_plan_mock_executor import core
+    from app.services.level_plan_mock_executor.kis_adapter import QUOTE_MAX_AGE
+
+    assert QUOTE_MAX_AGE == core.QUOTE_AGE_CEILING == timedelta(seconds=5)
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_place_keeps_the_service_reason_codes():
+    venue = KisVenue()
+    venue.place_result = {
+        "success": False,
+        "pre_send_blocked": True,
+        "reason_codes": ["ask_above_limit", "quote_unavailable"],
+        "_send_disposition": "not_created",
+    }
+    adapter = venue.adapter()
+    await adapter.quote("005930")
+
+    with pytest.raises(PreDispatchRefusal, match="place_not_created") as caught:
+        await adapter.place_limit(
+            symbol="005930",
+            side="buy",
+            qty=D("3"),
+            price=D("70000"),
+            client_order_id="lpm-e0-0123456789abcdef012345",
+            confirm=True,
+            strategy="level_plan.level-plan-v2-rule-1",
+        )
+    assert caught.value.detail == "ask_above_limit,quote_unavailable"
+
+
+@pytest.mark.asyncio
 async def test_place_requires_confirm_gates_and_an_attribution_strategy():
     venue = KisVenue()
     adapter = venue.adapter()

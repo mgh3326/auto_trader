@@ -59,9 +59,10 @@ SESSION_REGULAR = "krx_regular"
 #: The mock host serves the KRX orderbook under this market division code. SOR
 #: ("UN") and NXT ("NX") are deliberately not read here: this venue is KRX only.
 KRX_MARKET_CODE = "J"
-#: A quote authorizes a buy only while its exchange timestamp is this fresh (the
-#: plan's own ``max_quote_age_seconds`` is the same 5 s).
-QUOTE_MAX_AGE = timedelta(seconds=5)
+#: A quote authorizes a buy only while its exchange timestamp is this fresh. It is
+#: the ceiling ``core.quote_problem`` applies to the plan's ``max_quote_age_seconds``,
+#: so the decision step and the send check judge one rule (hk 8683).
+QUOTE_MAX_AGE = timedelta(seconds=trigger_rules.QUOTE_MAX_AGE_SECONDS)
 #: The broker stamps the book to the second; a stamp ahead of our clock stops.
 BOOK_CLOCK_SKEW = timedelta(seconds=2)
 #: Leg-meta ``evidence_basis`` of a prior-day order closed by inference (hk 8684).
@@ -86,6 +87,23 @@ PRE_SEND_REFUSALS = frozenset(
 
 class KisMockOrderNotFound(LookupError):
     """The mock ledger has no row for this client order id (no proven order)."""
+
+
+class KisMockPreDispatchRefusal(PreDispatchRefusal):
+    """A proven no-POST refusal that keeps the order service's own reason."""
+
+    def __init__(self, code: str, detail: str | None = None):
+        super().__init__(code)
+        self.detail = detail
+
+
+def refusal_detail(result: dict[str, Any]) -> str | None:
+    """The order service's reason of a refused place (closed codes, else error head)."""
+    codes = result.get("reason_codes")
+    if isinstance(codes, (list, tuple)) and codes:
+        return ",".join(str(code) for code in codes)[:120]
+    error = result.get("error")
+    return str(error)[:120] if error else None
 
 
 class KisMockEvidencePending(RuntimeError):
@@ -442,7 +460,16 @@ class KisMockLimitAdapter:
         if side == "buy":
             # last: the reads above may take seconds, so judge the authorization
             # after them.
-            return self._authorization_problem(symbol)
+            problem = self._authorization_problem(symbol)
+            if problem == "quote_authorization_expired":
+                # The decision accepted this book when it was read; the reads since
+                # only aged it. Judge the book as of now instead of refusing it.
+                try:
+                    await self.quote(symbol)
+                except KisMockQuoteRefused:
+                    return "quote_unavailable"
+                problem = self._authorization_problem(symbol)
+            return problem
         return None
 
     # ----- orders -------------------------------------------------------
@@ -499,7 +526,9 @@ class KisMockLimitAdapter:
                 code in PRE_SEND_REFUSALS
                 or result.get("_send_disposition") == "not_created"
             ):
-                raise PreDispatchRefusal(code or "place_not_created")
+                raise KisMockPreDispatchRefusal(
+                    code or "place_not_created", refusal_detail(result)
+                )
             raise KisMockEvidencePending(code or "place_failed")
         return await self.evidence(
             symbol=symbol,
