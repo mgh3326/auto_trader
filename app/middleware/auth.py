@@ -414,20 +414,31 @@ class AuthMiddleware:
         is_scoring_run = scoring_path == scoring_runs or scoring_path.startswith(
             f"{scoring_runs}/"
         )
-        # KR swing (hk 8231) and KR screener (hk 8614) share this read gate.
-        is_scoring_detail = is_scoring_run or scoring_path in (
-            f"{scoring_base}/plan-outcomes",
+        is_kr_producer = scoring_path in (
             "/trading/api/kr-market-temperature",
             "/trading/api/technical-rating",
-            "/trading/api/kr-swing/signals",
-            "/trading/api/kr-screener/presets",
             "/trading/api/kr-screener/runs",
             "/trading/api/kr-screener/grades",
-            # hk 8600: the KR confirmed-signal read shares the same gate.
-            "/trading/api/kr-signals",
+        )
+        # KR swing (hk 8231) and KR screener (hk 8614) share this read gate.
+        is_scoring_detail = (
+            is_scoring_run
+            or is_kr_producer
+            or scoring_path
+            in (
+                f"{scoring_base}/plan-outcomes",
+                "/trading/api/kr-swing/signals",
+                "/trading/api/kr-screener/presets",
+                "/trading/api/kr-screener/run-status",
+                # hk 8600: the KR confirmed-signal read shares the same gate.
+                "/trading/api/kr-signals",
+            )
         )
         if scoring_path == scoring_base or is_scoring_detail:
-            if not settings.candidate_scoring_enabled or request.method != "GET":
+            allowed_method = request.method == "GET" or (
+                is_kr_producer and request.method == "POST"
+            )
+            if not settings.candidate_scoring_enabled or not allowed_method:
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
             expected = settings.candidate_scoring_read_token
             supplied = request.headers.get("X-Candidate-Scoring-Read-Token", "")

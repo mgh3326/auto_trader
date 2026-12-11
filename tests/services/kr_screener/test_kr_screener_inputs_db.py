@@ -11,6 +11,34 @@ from app.services.kr_screener.evaluation import evaluate
 from app.services.kr_screener.inputs import _BARS, load_inputs
 
 
+async def _install_operational_tables(db_session):
+    from pathlib import Path
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    revisions = Path(__file__).resolve().parents[3] / "alembic/versions"
+
+    def install(connection):
+        if connection.exec_driver_sql(
+            "SELECT to_regclass('public.kr_on_demand_runs') IS NOT NULL"
+        ).scalar_one():
+            return
+        connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS research")
+        with Operations.context(MigrationContext.configure(connection)):
+            for revision in (
+                "20261209_hk8611_market_temperature.py",
+                "20261209_hk8614_kr_screener.py",
+                "20261209_hk8615_kr_grades.py",
+                "20261209_hk8628_technical_rating.py",
+                "20261211_hk8727_kr_on_demand.py",
+            ):
+                run_path(str(revisions / revision))["upgrade"]()
+
+    await (await db_session.connection()).run_sync(install)
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_late_arrivals_and_revisions_are_excluded_before_selecting_latest(
@@ -145,34 +173,12 @@ async def test_candle_uses_the_first_revision_at_or_after_exclusive_cutoff(db_se
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session):
-    import importlib.util
-    from pathlib import Path
-
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
     from sqlalchemy.exc import DBAPIError
 
     from app.services.kr_screener.inputs import SessionInputs
     from app.services.kr_screener.store import persist, read_runs
 
-    path = (
-        Path(__file__).resolve().parents[3]
-        / "alembic/versions/20261209_hk8614_kr_screener.py"
-    )
-    spec = importlib.util.spec_from_file_location("hk8614_db_migration", path)
-    assert spec is not None and spec.loader is not None
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-
-    def install(connection):
-        connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS research")
-        if not connection.exec_driver_sql(
-            "SELECT to_regclass('research.kr_screener_runs') IS NOT NULL"
-        ).scalar_one():
-            with Operations.context(MigrationContext.configure(connection)):
-                migration.upgrade()
-
-    await (await db_session.connection()).run_sync(install)
+    await _install_operational_tables(db_session)
     preset = PRESETS["low_per_high_roe"]
     day = date(2090, 1, 6)
     cutoff = datetime(2090, 1, 7, tzinfo=UTC)
@@ -190,7 +196,7 @@ async def test_published_run_cannot_gain_rows_in_a_later_transaction(db_session)
         async with db_session.begin_nested():
             await db_session.execute(
                 text("""
-                INSERT INTO research.kr_screener_rows (run_id, symbol, rank, metric_values)
+                INSERT INTO public.kr_screener_rows (run_id, symbol, rank, metric_values)
                 VALUES (:id, '000003', 2, '{}')
             """),
                 {"id": run_id},
@@ -272,32 +278,13 @@ async def test_grade_preset_uses_only_valuations_known_before_cutoff(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
-    from pathlib import Path
-    from runpy import run_path
-
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
     from sqlalchemy.exc import DBAPIError
 
     from app.services.kr_screener.grades import compute_grades
     from app.services.kr_screener.inputs import SessionInputs
     from app.services.kr_screener.store import persist_grades, read_grade_run
 
-    revisions = Path(__file__).resolve().parents[3] / "alembic/versions"
-
-    def install(connection):
-        connection.exec_driver_sql("CREATE SCHEMA IF NOT EXISTS research")
-        with Operations.context(MigrationContext.configure(connection)):
-            for table, revision in (
-                ("kr_screener_runs", "20261209_hk8614_kr_screener.py"),
-                ("kr_grade_runs", "20261209_hk8615_kr_grades.py"),
-            ):
-                if connection.exec_driver_sql(
-                    f"SELECT to_regclass('research.{table}') IS NULL"
-                ).scalar_one():
-                    run_path(str(revisions / revision))["upgrade"]()
-
-    await (await db_session.connection()).run_sync(install)
+    await _install_operational_tables(db_session)
     day = date(2090, 5, 2)
     cutoff = datetime(2090, 5, 3, tzinfo=UTC)
     values = {"000001": {"sector": "작은 업종"}}
@@ -306,7 +293,7 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
     )
     run_id = await persist_grades(db_session, inputs, computed_at=cutoff)
     extra_row = text("""
-        INSERT INTO research.kr_grade_rows
+        INSERT INTO public.kr_grade_rows
             (run_id, symbol, ordinal, points, letters, missing_inputs, reasons)
         VALUES (:id, '000002', :ordinal, '{}', '{}', '{}', '{}')
     """)
@@ -322,10 +309,10 @@ async def test_grade_run_publishes_once_and_rejects_later_mutation(db_session):
             await db_session.execute(extra_row, {"id": run_id, "ordinal": 2})
     for statement, message in (
         (
-            "UPDATE research.kr_grade_runs SET row_count = 2 WHERE id = :id",
+            "UPDATE public.kr_grade_runs SET row_count = 2 WHERE id = :id",
             "append-only",
         ),
-        ("DELETE FROM research.kr_grade_rows WHERE run_id = :id", "append-only"),
+        ("DELETE FROM public.kr_grade_rows WHERE run_id = :id", "append-only"),
     ):
         with pytest.raises(DBAPIError, match=message):
             async with db_session.begin_nested():
@@ -381,7 +368,7 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
 
     from app.services.fnguide_consensus.parser import ParsedPage, ValueRow
     from app.services.fnguide_consensus.writer import FnguideSnapshotWriter
-    from app.services.kr_screener.inputs import _FNGUIDE
+    from app.services.kr_screener.inputs import _FNGUIDE, read_input_freshness
 
     day = date(2090, 1, 6)
     symbol = "998821"
@@ -443,4 +430,227 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
         assert await read_visible(before_commit) == expected
         await db_session.commit()
         assert await read_visible(before_commit) == expected
+        freshness = await read_input_freshness(reader, day, before_commit)
+        assert freshness["fnguide_latest_observed_date"]["Finance"] == (
+            (day - timedelta(days=1)).isoformat() if tracks_commits else None
+        )
         assert await read_visible(await clock()) == (["20"] if tracks_commits else [])
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_postgres_locks_pending_run_and_commits_one_result(
+    db_session, monkeypatch
+):
+    import asyncio
+    from uuid import uuid4
+
+    from app.services import kr_on_demand
+
+    await _install_operational_tables(db_session)
+    day = date(2090, 5, 2)
+    cutoff = datetime(2090, 5, 3, tzinfo=UTC)
+    run = kr_on_demand.Run("low_per_high_roe", day, cutoff)
+    started, release = asyncio.Event(), asyncio.Event()
+    stored_id = uuid4()
+    writes = 0
+
+    async def produce(db, runs, latest):
+        nonlocal writes
+        writes += 1
+        started.set()
+        await release.wait()
+        return {run.id: {"status": "computed", "stored_run_id": stored_id}}
+
+    async def freshness(*args):
+        return {}
+
+    monkeypatch.setattr(kr_on_demand, "_produce", produce)
+    monkeypatch.setattr(kr_on_demand, "read_input_freshness", freshness)
+    receipts = await kr_on_demand.register(db_session, [run])
+    assert receipts[0]["status"] == "pending"
+    writer = asyncio.create_task(kr_on_demand.process([run], day))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await asyncio.wait_for(kr_on_demand.process([run], day), timeout=5)
+        assert (await kr_on_demand.register(db_session, [run])) == receipts
+    finally:
+        release.set()
+        await writer
+    replay = (await kr_on_demand.register(db_session, [run]))[0]
+    assert replay["run_id"] == run.id
+    assert replay["stored_run_id"] == str(stored_id)
+    assert replay["status"] == "computed"
+    assert writes == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_old_image_writers_and_readers_work_through_compatibility_views(
+    db_session, monkeypatch
+):
+    from uuid import uuid4
+
+    from app.services import kr_market_temperature, technical_rating_store
+    from app.services.kr_screener import store
+    from app.services.kr_screener.inputs import SessionInputs
+
+    await _install_operational_tables(db_session)
+    day = date(2091, 5, 7)
+    cutoff = datetime(2091, 5, 8, tzinfo=UTC)
+    run_id = uuid4()
+    preset = PRESETS["low_per_high_roe"]
+    values = {
+        "000001": {"per": Decimal(5), "roe": Decimal(20), "market_cap": Decimal(100)}
+    }
+
+    def legacy(statement):
+        return text(str(statement).replace("public.", "research.")).bindparams(
+            *statement._bindparams.values()
+        )
+
+    params = {
+        "session_date": day,
+        "computed_at": cutoff,
+        "basis": "{}",
+        "cutoff": cutoff,
+        "id": run_id,
+    }
+    summary = evaluate(
+        preset, SessionInputs(day, cutoff, values, {}).universe
+    ).summary()
+    await db_session.execute(
+        legacy(store._INSERT_RUN),
+        {
+            **params,
+            **summary,
+            "undeterminable": "{}",
+            "missing_metrics": "[]",
+            "caveats": "{}",
+        },
+    )
+    await db_session.execute(
+        legacy(store._INSERT_ROWS),
+        {
+            "run_id": run_id,
+            "symbol": "000001",
+            "rank": 1,
+            "metric_values": "{}",
+        },
+    )
+    from app.services.kr_screener.grades import compute_grades
+
+    for name in (
+        "_INSERT_GRADE_RUN",
+        "_INSERT_GRADE_ROWS",
+        "_READ_GRADE_RUN",
+        "_READ_GRADE_ROWS",
+    ):
+        monkeypatch.setattr(store, name, legacy(getattr(store, name)))
+    grade_inputs = SessionInputs(
+        day, cutoff, values, {}, grades=tuple(compute_grades(values))
+    )
+    grade_id = await store.persist_grades(db_session, grade_inputs, computed_at=cutoff)
+    grade = await store.read_grade_run(db_session, day)
+    assert grade["id"] == grade_id
+    assert grade["rows"][0]["symbol"] == "000001"
+
+    await db_session.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+    stored = await db_session.execute(
+        legacy(store._READ_RUNS), {"day": day, "preset": preset.id}
+    )
+    assert stored.mappings().one()["id"] == run_id
+
+    temperature = dict.fromkeys(
+        (
+            "long_trend",
+            "short_trend",
+            "rising_share",
+            "near_high",
+            "overheat_minus_oversold",
+            "composite",
+        )
+    )
+    temperature.update(
+        session_date=day,
+        definition_version=kr_market_temperature.DEFINITION_VERSION,
+        counts="{}",
+        composite_basis="test",
+        computed_at=cutoff,
+        input_basis_at=cutoff,
+        backfilled=True,
+    )
+    insert_temperature = legacy(kr_market_temperature._INSERT)
+    assert (
+        await db_session.execute(insert_temperature, temperature)
+    ).scalar_one() == day
+    assert (
+        await db_session.execute(insert_temperature, temperature)
+    ).scalar_one_or_none() is None
+
+    rating = {
+        "market": "kr",
+        "symbol": "000001",
+        "listing": "KRX",
+        "session_date": day,
+        "definition_version": technical_rating_store.DEFINITION_VERSION,
+        "input_basis_at": cutoff,
+        "rating_all": None,
+        "rating_ma": None,
+        "rating_other": None,
+        "votes": {},
+        "missing_reasons": {},
+    }
+    insert_rating = legacy(technical_rating_store._INSERT)
+    await db_session.execute(insert_rating, rating)
+    await db_session.execute(insert_rating, rating)
+    rows = await db_session.execute(
+        legacy(technical_rating_store._READ),
+        {
+            "day": day,
+            "market": "kr",
+            "version": technical_rating_store.DEFINITION_VERSION,
+            "symbol": None,
+        },
+    )
+    assert rows.mappings().one()["symbol"] == "000001"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", [None, '{"status":"not_computable"}'])
+async def test_downgrade_refuses_pending_and_completed_receipts(db_session, result):
+    from pathlib import Path
+    from runpy import run_path
+    from uuid import uuid4
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import DBAPIError
+
+    await _install_operational_tables(db_session)
+    id_ = uuid4()
+    await db_session.execute(
+        text("""
+            INSERT INTO public.kr_on_demand_runs
+                (id, run_key, attempt, producer, definition_version, session_date, result)
+            VALUES (:id, :id, 1, 'temperature', 'v1', DATE '2091-05-07', CAST(:result AS jsonb))
+        """),
+        {"id": id_, "result": result},
+    )
+    revision = (
+        Path(__file__).resolve().parents[3]
+        / "alembic/versions/20261211_hk8727_kr_on_demand.py"
+    )
+
+    def downgrade(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            run_path(str(revision))["downgrade"]()
+
+    with pytest.raises(DBAPIError, match="kr_on_demand_runs contains receipts"):
+        async with db_session.begin_nested():
+            await (await db_session.connection()).run_sync(downgrade)
+    remaining = await db_session.execute(
+        text("SELECT id FROM public.kr_on_demand_runs WHERE id = :id"), {"id": id_}
+    )
+    assert remaining.scalar_one() == id_
