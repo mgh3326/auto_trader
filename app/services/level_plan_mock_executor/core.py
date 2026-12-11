@@ -189,6 +189,8 @@ class LegView:
     #: that sets ``cancel_once_per_day`` sends no second cancel while the date and
     #: the proven fill are unchanged.
     cancel_sent: str | None = None
+    #: ``<KST date>:<filled qty>:<n>``: n cancels the service refused that day.
+    cancel_failed: str | None = None
 
     @property
     def working(self) -> bool:

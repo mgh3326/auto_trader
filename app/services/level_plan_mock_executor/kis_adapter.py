@@ -726,7 +726,15 @@ class KisMockLimitAdapter:
         ):
             return None
         order_no = order.broker_order_id.lstrip("0")
-        today = self._clock().astimezone(KST).date()
+        now = self._clock()
+        today = now.astimezone(KST).date()
+        # The balance's "today"/"previous day" columns follow the KRX business
+        # day. Only inside a trading session that has already opened is that day
+        # the calendar day; before the open (or on a holiday) the roll is not
+        # verified, so the order is left unproven.
+        bounds = regular_session_bounds("kr", today)
+        if bounds is None or now.astimezone(UTC) < bounds[0]:
+            return None
         if order.trade_day == today:
             field = "today_buy_qty"
         elif order.trade_day == previous_trading_session("kr", today):
@@ -798,7 +806,11 @@ class KisMockLimitAdapter:
             basis=BALANCE_PROOF_BASIS,
         )
 
-    async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:
+    async def cancel(
+        self, *, symbol: str, client_order_id: str, confirm: bool
+    ) -> bool | None:
+        """Send one cancel. ``True``/``False``: the service accepted/refused it;
+        ``None``: no cancel was due (prior-day, confirmed, rejected or filled)."""
         self._gates()
         if confirm is not True:
             raise PreDispatchRefusal("confirm=True required")
@@ -810,14 +822,12 @@ class KisMockLimitAdapter:
             or row.broker_cancel_confirmed
             or row.status == "rejected"
         ):
-            return  # Reconciliation still requires final order evidence.
+            return None  # Reconciliation still requires final order evidence.
         filled, _ = await self._read_filled(row)
         if filled == row.quantity:
-            return
-        await self._cancel(
-            order_no=row.broker_order_id,
-            symbol=symbol,
-        )
+            return None
+        result = await self._cancel(order_no=row.broker_order_id, symbol=symbol)
+        return result.get("success") is True if isinstance(result, dict) else True
 
     async def confirm_absence(
         self, order: Any, *, window_start: datetime, other_order_ids: frozenset[str]

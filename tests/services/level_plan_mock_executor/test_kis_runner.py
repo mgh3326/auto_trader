@@ -457,41 +457,104 @@ async def test_a_prior_day_zero_fill_entry_is_expired_and_never_cancelled():
     assert venue.cancels == []
 
 
-async def test_a_same_day_cancel_is_sent_once_per_day_until_the_fill_changes():
+async def _expiring_entry():
     venue, recorder = KisVenue(), FakeRecorder()
     venue.auto_fill = False
     batch = kr_batch(kr_plan(expiry=NOW + timedelta(minutes=1)))
     await executor(venue, recorder, batch).run()
-    entry = rows(recorder)[0]
-    sent_calls: list[str] = []
+    return venue, recorder, batch, rows(recorder)[0]
 
-    async def cancel_without_effect(*, order_no, symbol):
-        sent_calls.append(order_no)  # the broker never confirms: evidence unchanged
-        return {"success": False, "error_code": "claim_followup_not_authorized"}
 
-    async def noisy_read_daily_order(symbol, row):
+async def _run_minutes(venue, recorder, batch, cancel, minutes=3, start=2):
+    async def no_history(symbol, row):
         return []
 
-    later = NOW + timedelta(minutes=2)
-    for minute in range(3):
+    for minute in range(minutes):
         manager = executor(
-            venue, recorder, batch, now=later + timedelta(minutes=minute)
+            venue, recorder, batch, now=NOW + timedelta(minutes=start + minute)
         )
-        manager.adapter = venue.adapter(read_daily_order=noisy_read_daily_order)
-        manager.adapter._cancel = cancel_without_effect
+        manager.adapter = venue.adapter(read_daily_order=no_history)
+        manager.adapter._cancel = cancel
         await manager.run()
-    assert len(sent_calls) == 1, "one cancel per leg per KST day"
+
+
+async def test_an_accepted_same_day_cancel_is_sent_once_per_day():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def accepted_without_effect(*, order_no, symbol):
+        calls.append(order_no)  # the broker never settles the order
+        return {"success": True}
+
+    await _run_minutes(venue, recorder, batch, accepted_without_effect)
+    assert len(calls) == 1, "one cancel per leg per KST day"
     assert recorder.rows[entry.client_order_id].meta["cancel_sent"].endswith(":0")
 
-    # the next day the order is a prior-day order: it is never cancelled
-    tomorrow = NOW + timedelta(days=1)
+
+async def test_a_refused_cancel_is_retried_a_bounded_number_of_times_per_day():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def refused(*, order_no, symbol):
+        calls.append(order_no)
+        return {"success": False, "error_code": "claim_followup_not_authorized"}
+
+    await _run_minutes(venue, recorder, batch, refused, minutes=6)
+    assert len(calls) == 3
+    assert "cancel_sent" not in recorder.rows[entry.client_order_id].meta
+    assert recorder.rows[entry.client_order_id].meta["cancel_failed"].endswith(":3")
+
+
+async def test_a_cancel_that_raised_before_the_broker_does_not_spend_the_day():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def transport_error(*, order_no, symbol):
+        calls.append(order_no)
+        raise RuntimeError("transport")
+
+    for minute in (2, 3):
+        manager = executor(venue, recorder, batch, now=NOW + timedelta(minutes=minute))
+        manager.adapter = venue.adapter()
+        manager.adapter._cancel = transport_error
+        report = await manager.run()
+        assert report["errors"]
+    assert len(calls) == 2, "an exception journals no marker, so the cancel retries"
+    meta = recorder.rows[entry.client_order_id].meta
+    assert "cancel_sent" not in meta and "cancel_failed" not in meta
+
+
+async def test_a_stop_triggered_cancel_is_never_suppressed():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    venue.bid = D("65000")  # at or below the stop: the working entry must go
+    calls: list[str] = []
+
+    async def refused(*, order_no, symbol):
+        calls.append(order_no)
+        return {"success": False}
+
+    await _run_minutes(venue, recorder, batch, refused, minutes=5, start=0)
+    assert len(calls) >= 5, "the stop sell waits on this cancel; keep retrying"
+
+
+async def test_the_next_day_the_prior_day_order_is_never_cancelled():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def accepted(*, order_no, symbol):
+        calls.append(order_no)
+        return {"success": True}
+
     venue.orders[entry.client_order_id]["trade_day"] = NOW.astimezone(KST).date()
-    venue.now = tomorrow
-    manager = executor(venue, recorder, batch, now=tomorrow)
-    manager.adapter = venue.adapter(read_daily_order=noisy_read_daily_order)
-    manager.adapter._cancel = cancel_without_effect
+    venue.now = NOW + timedelta(days=1)
+    manager = executor(venue, recorder, batch, now=venue.now)
+    manager.adapter = venue.adapter()
+    manager.adapter._cancel = accepted
     await manager.run()
-    assert len(sent_calls) == 1
+    assert calls == []
 
 
 async def test_prior_day_partial_entry_opens_a_target_after_terminal_proof():

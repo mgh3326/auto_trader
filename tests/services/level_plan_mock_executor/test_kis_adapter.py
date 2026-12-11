@@ -1261,3 +1261,20 @@ async def test_a_non_empty_history_that_does_not_match_never_falls_back_to_the_b
     )
     with pytest.raises(KisMockFinalFillUnproven):
         await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "now",
+    [
+        datetime(2026, 12, 3, 23, 30, tzinfo=UTC),  # 08:30 KST, session not open
+        datetime(2026, 12, 4, 15, 10, tzinfo=UTC),  # Saturday 00:10 KST
+    ],
+)
+async def test_balance_proof_is_refused_outside_an_opened_trading_session(now):
+    venue = _prior_day_venue()
+    venue.now = now
+    venue.orders["cid"]["trade_day"] = datetime(2026, 12, 3).date()
+    adapter = _balance_adapter(venue, lines={"005930": _line(prior_buy_qty=D("3"))})
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_REQUEST)
