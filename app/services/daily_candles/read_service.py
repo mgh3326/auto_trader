@@ -39,7 +39,7 @@ import pandas as pd
 
 from app.core.timezone import KST, now_kst
 from app.services.daily_candles.repository import DailyCandleRow
-from app.services.kis_ohlcv_cache import KRX_DAILY_CACHE_CUTOFF
+from app.services.daily_candles.settlement import KRX_DAILY_CACHE_CUTOFF
 
 logger = logging.getLogger(__name__)
 # hk 6376: request-scoped batch prefetch for get_holdings. When

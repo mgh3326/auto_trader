@@ -70,11 +70,14 @@ async def test_commit_waits_for_all_symbols(record_db, capsys):
 async def test_duplicate_receipt_contains_only_persisted_identity(record_db, capsys):
     insert_result = MagicMock()
     insert_result.scalar_one_or_none.return_value = None
+    indicators = MagicMock()
+    indicators.mappings.return_value = []
     lookup = MagicMock()
     lookup.scalar_one.return_value = False
     record_db.execute.side_effect = [
         lookup,
         [row("early", has_bar=True), row("no-bar", has_bar=False, documented=True)],
+        indicators,
         insert_result,
     ]
     assert await cli.record(DAY, commit=True) == 0

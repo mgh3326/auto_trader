@@ -336,3 +336,40 @@ class TestCacheFirstKrSettlement:
 
         mock_kis.assert_not_awaited()
         assert len(df) == 5
+
+
+@pytest.mark.asyncio
+async def test_short_equity_cache_can_use_matching_stored_indicators():
+    from app.mcp_server.tooling import market_data_indicators as indicators
+    from app.services.daily_indicators import project_indicators
+
+    newest = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    rows = [
+        _make_row("005930", "KRX", newest - timedelta(days=49 - i), 100 + (i % 7))
+        for i in range(50)
+    ]
+    projected = project_indicators(
+        [{"close": row.close, "high": row.high, "low": row.low} for row in rows]
+    )
+    with (
+        patch(
+            "app.services.daily_candles.repository.DailyCandlesRepository.fetch_recent",
+            new=AsyncMock(return_value=rows),
+        ),
+        patch(
+            "app.services.daily_candles.kis_daily_fetcher.fetch_kr_daily_unclamped",
+            new=AsyncMock(side_effect=RuntimeError("provider unavailable")),
+        ),
+        patch.object(
+            indicators,
+            "read_daily_indicators",
+            new=AsyncMock(return_value=[projected | {"venue": "KRX"}]),
+        ) as read,
+    ):
+        frame = await indicators._fetch_ohlcv_for_indicators("005930", "equity_kr")
+        stored = await indicators._stored_equity_indicators(
+            frame, "005930", ["rsi", "atr"]
+        )
+
+    assert stored == indicators._compute_indicators(frame, ["rsi", "atr"])
+    assert read.await_args.args[1:4] == ("kr", ["005930"], newest.date())
