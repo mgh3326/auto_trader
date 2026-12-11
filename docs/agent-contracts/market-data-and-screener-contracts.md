@@ -2757,12 +2757,14 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   모든 KR 행의 `rsi_5m`이 `not_collected`다.
 - **`sector_strength`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1): hk 7325 뷰
   (`app/services/invest_sector_strength.py`)의 정산 스냅샷을 읽는다
-  (`sector_strength_at`, hk 8736). `public.sector_strength_daily`는 시장·정산 세션일·입력
-  지문별 한 행을 추가 전용으로 저장한다. `market_view`는 정렬된 섹터 키·이름·기간별 지표·
-  구성 종목 수를 담고, `scoring_snapshot`은 종목별 점수·관측 시각·커버리지 근거를 담는다.
-  기존 일봉 동기화 CLI와 KRX 공식 일봉 대사 CLI가 커밋 후 계산하며, 같은 지문은 건너뛴다.
-  PIT 조회는 `computed_at < cutoff`와 `session_date <= settled_through`를 함께 만족하는
-  행 중 세션일·계산 시각 내림차순 첫 행을 사용한다. 보드는 시장별 최신 행을 읽는다.
+  (`sector_strength_at`, hk 8736). `public.sector_strength_daily`는 시장·정산 세션일·전체
+  입력 지문별 한 행을 추가 전용으로 저장한다. `market_view`는 정렬된 섹터 키·이름·기간별
+  지표·구성 종목 수를 담고, `scoring_snapshot`은 종목별 점수·관측 시각·커버리지 근거를 담는다.
+  기존 일봉 동기화 CLI와 KRX 공식 일봉 대사 CLI가 커밋 후 시장별로 빌더를 직렬 실행한다.
+  지문은 실제 계산에 쓰는 일봉 쿼리 전체에서 구한다. 현재 지문과 같으면 계산·게시를 생략하고,
+  이전 지문이 돌아오면 기존 결과를 `sector_strength_daily_publications`에 다시 게시한다.
+  PIT 조회는 `published_at < cutoff`와 `session_date <= settled_through`를 함께 만족하는
+  게시 중 세션일·게시 시각·게시 ID 내림차순 첫 행을 사용한다. 보드는 시장별 최신 게시를 읽는다.
   해당 행이 없으면 로그를 남기고 라이브 계산으로 돌아간다. 라이브 계산에서 각 일봉은 **정산 시각**(KR 20:00 KST, US 그 UTC 날짜의
   XNYS 정규장 마감)과 저장 시각(`ingested_at`)이 모두 컷오프보다 엄격히 앞서야
   쓰인다. 정산 경계는 SQL에서 먼저 적용한다 — 컷오프보다 엄격히 앞서 정산된 마지막

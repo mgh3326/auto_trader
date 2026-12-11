@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -139,7 +141,7 @@ def _build_market(market: str, rows: list[Any]) -> SectorStrengthMarket:
     return _market_from_members(market, _read_members(rows))
 
 
-def _read_members(rows: list[Any]) -> dict[str, _Member]:
+def _read_members(rows: Sequence[Any]) -> dict[str, _Member]:
     members: dict[str, _Member] = {}
     for row in rows:
         symbol = str(row["symbol"])
@@ -483,35 +485,56 @@ class SectorStrengthSnapshot:
 
 _SNAPSHOT_ADAPTER = TypeAdapter(SectorStrengthSnapshot)
 
-_LATEST_DAILY_SQL = """
-    SELECT market_view
-    FROM public.sector_strength_daily
-    WHERE market = :market
-    ORDER BY session_date DESC, computed_at DESC
-    LIMIT 1
+_LOCK_DAILY_SQL = """
+    SELECT pg_advisory_xact_lock(hashtextextended('sector_strength_daily:' || :market, 0))
 """
-_PIT_DAILY_SQL = """
-    SELECT scoring_snapshot
-    FROM public.sector_strength_daily
-    WHERE market = :market
-      AND session_date <= :settled_through AND computed_at < :known_at
-    ORDER BY session_date DESC, computed_at DESC
+_PUBLICATION_ORDER = "session_date DESC, published_at DESC, publication_id DESC"
+_LATEST_DAILY_SQL = f"""
+    SELECT d.market_view
+    FROM (
+        SELECT market, session_date, input_fingerprint
+        FROM public.sector_strength_daily_publications
+        WHERE market = :market
+        ORDER BY {_PUBLICATION_ORDER}
+        LIMIT 1
+    ) p
+    JOIN public.sector_strength_daily d USING (market, session_date, input_fingerprint)
+"""
+_PIT_DAILY_SQL = f"""
+    SELECT d.scoring_snapshot
+    FROM (
+        SELECT market, session_date, input_fingerprint
+        FROM public.sector_strength_daily_publications
+        WHERE market = :market
+          AND session_date <= :settled_through AND published_at < :known_at
+        ORDER BY {_PUBLICATION_ORDER}
+        LIMIT 1
+    ) p
+    JOIN public.sector_strength_daily d USING (market, session_date, input_fingerprint)
+"""
+_CURRENT_FINGERPRINT_SQL = f"""
+    SELECT input_fingerprint FROM public.sector_strength_daily_publications
+    WHERE market = :market AND session_date = :session_date
+    ORDER BY {_PUBLICATION_ORDER}
     LIMIT 1
 """
 _DAILY_EXISTS_SQL = """
     SELECT EXISTS (
         SELECT 1 FROM public.sector_strength_daily
         WHERE market = :market AND session_date = :session_date
-          AND input_fingerprint = CAST(:fingerprint AS jsonb)
+          AND input_fingerprint = :fingerprint
     )
 """
 _INSERT_DAILY_SQL = """
     INSERT INTO public.sector_strength_daily
         (market, session_date, input_fingerprint, market_view, scoring_snapshot)
-    VALUES (:market, :session_date, CAST(:fingerprint AS jsonb),
+    VALUES (:market, :session_date, :fingerprint,
             CAST(:view AS jsonb), CAST(:snapshot AS jsonb))
-    ON CONFLICT (market, session_date, input_fingerprint) DO NOTHING
-    RETURNING session_date
+"""
+_PUBLISH_DAILY_SQL = """
+    INSERT INTO public.sector_strength_daily_publications
+        (market, session_date, input_fingerprint)
+    VALUES (:market, :session_date, :fingerprint)
 """
 
 
@@ -540,7 +563,11 @@ async def store_sector_strength_daily(db: AsyncSession, market: str) -> date | N
     """Build the latest settled session in a fresh transaction; caller commits."""
     if market not in _MARKET_SQL:
         raise ValueError(f"unsupported sector strength market: {market}")
-    await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+    # READ COMMITTED takes a new snapshot for the source SELECT after the
+    # lock has been granted. That single query supplies the fingerprint and
+    # the calculation inputs, including mapping and prior-session backfills.
+    await db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+    await db.execute(text(_LOCK_DAILY_SQL), {"market": market})
     clock = await db.execute(text("SELECT clock_timestamp()"))
     known_at = clock.scalar_one()
     through = _settled_through(market, known_at)
@@ -552,25 +579,47 @@ async def store_sector_strength_daily(db: AsyncSession, market: str) -> date | N
     if not sessions:
         return None
     session_date = sessions[-1]
-    fingerprint = await _fingerprint(db, market, known_at, session_date)
-    params = {
-        "market": market,
-        "session_date": session_date,
-        "fingerprint": json.dumps(fingerprint, default=str),
-    }
-    exists = await db.execute(text(_DAILY_EXISTS_SQL), params)
-    if exists.scalar_one():
+    rows = await _read_projection_rows(db, market, known_at, session_date)
+    fingerprint = _projection_fingerprint(rows)
+    key = {"market": market, "session_date": session_date}
+    current = await db.execute(text(_CURRENT_FINGERPRINT_SQL), key)
+    if current.scalar_one_or_none() == fingerprint:
         return None
-    view, snapshot = await _compute_projection(db, market, known_at, session_date)
-    result = await db.execute(
-        text(_INSERT_DAILY_SQL),
-        params
-        | {
-            "view": view.model_dump_json(),
-            "snapshot": _SNAPSHOT_ADAPTER.dump_json(snapshot).decode(),
-        },
+    params = key | {"fingerprint": fingerprint}
+    exists = await db.execute(text(_DAILY_EXISTS_SQL), params)
+    if not exists.scalar_one():
+        view, snapshot = _projection_from_rows(market, rows, known_at)
+        await db.execute(
+            text(_INSERT_DAILY_SQL),
+            params
+            | {
+                "view": view.model_dump_json(),
+                "snapshot": _SNAPSHOT_ADAPTER.dump_json(snapshot).decode(),
+            },
+        )
+    await db.execute(text(_PUBLISH_DAILY_SQL), params)
+    return session_date
+
+
+def _projection_fingerprint(rows: Sequence[Any]) -> str:
+    """Hash the full input multiset, independent of the database row order."""
+    fields = (
+        "symbol",
+        "symbol_name",
+        "sector_key",
+        "sector_name",
+        "session_date",
+        "close_price",
+        "return_price",
+        "ingested_at",
     )
-    return result.scalar_one_or_none()
+    row_hashes = sorted(
+        hashlib.sha256(
+            json.dumps([row[key] for key in fields], default=str).encode()
+        ).digest()
+        for row in rows
+    )
+    return hashlib.sha256(b"".join(row_hashes)).hexdigest()
 
 
 async def refresh_sector_strength_daily(market: str) -> date | None:
@@ -769,13 +818,14 @@ async def sector_strength_at(
 async def _compute(
     db: AsyncSession, market: str, known_at: datetime, settled_through: date
 ) -> SectorStrengthSnapshot:
-    _, snapshot = await _compute_projection(db, market, known_at, settled_through)
+    rows = await _read_projection_rows(db, market, known_at, settled_through)
+    _, snapshot = _projection_from_rows(market, rows, known_at)
     return snapshot
 
 
-async def _compute_projection(
+async def _read_projection_rows(
     db: AsyncSession, market: str, known_at: datetime, settled_through: date
-) -> tuple[SectorStrengthMarket, SectorStrengthSnapshot]:
+) -> Sequence[Any]:
     sql = _MARKET_SQL[market].replace(
         _KNOWN_FILTER,
         "AND c.ingested_at < :known_at "
@@ -785,7 +835,12 @@ async def _compute_projection(
         text(sql),
         {"known_at": known_at, "settled_through": settled_through},
     )
-    rows = result.mappings().all()
+    return result.mappings().all()
+
+
+def _projection_from_rows(
+    market: str, rows: Sequence[Any], known_at: datetime
+) -> tuple[SectorStrengthMarket, SectorStrengthSnapshot]:
     loaded_symbols = frozenset(
         row["symbol"] for row in rows if row["session_date"] is not None
     )

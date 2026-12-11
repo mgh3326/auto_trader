@@ -378,53 +378,63 @@ class DailyDb(FakeDb):
         super().__init__(rows)
         self.clock = cutoff
         self.daily = {}
+        self.publications = []
 
     async def execute(self, statement, params=None):
         sql = str(statement)
-        if sql.startswith("SET TRANSACTION"):
+        if sql.startswith("SET TRANSACTION") or sql == iss._LOCK_DAILY_SQL:
             return _Rows([])
         if sql == "SHOW transaction_read_only":
             return _Rows(["on"])
         if sql == "SELECT clock_timestamp()":
             return _Rows([self.clock])
-        if sql == iss._DAILY_EXISTS_SQL or sql == iss._INSERT_DAILY_SQL:
+        if sql == iss._CURRENT_FINGERPRINT_SQL:
+            fingerprints = [
+                key[2]
+                for key, _ in self.publications
+                if key[:2] == (params["market"], params["session_date"])
+            ]
+            return _Rows(fingerprints[-1:])
+        if sql in (
+            iss._DAILY_EXISTS_SQL,
+            iss._INSERT_DAILY_SQL,
+            iss._PUBLISH_DAILY_SQL,
+        ):
             key = (params["market"], params["session_date"], params["fingerprint"])
             if sql == iss._DAILY_EXISTS_SQL:
                 return _Rows([key in self.daily])
-            self.daily.setdefault(
-                key,
-                (
-                    self.clock,
+            if sql == iss._INSERT_DAILY_SQL:
+                assert key not in self.daily
+                self.daily[key] = (
                     json.loads(params["view"]),
                     json.loads(params["snapshot"]),
-                ),
-            )
-            return _Rows([key[1]])
+                )
+            else:
+                assert key in self.daily
+                self.publications.append((key, self.clock))
+            return _Rows([])
         if sql == iss._PIT_DAILY_SQL or sql == iss._LATEST_DAILY_SQL:
             candidates = [
-                (session_day, stamp, snapshot if sql == iss._PIT_DAILY_SQL else view)
-                for (market, session_day, _), (
-                    stamp,
-                    view,
-                    snapshot,
-                ) in self.daily.items()
-                if market == params["market"]
+                (
+                    (key[1], stamp, index),
+                    self.daily[key][int(sql == iss._PIT_DAILY_SQL)],
+                )
+                for index, (key, stamp) in enumerate(self.publications)
+                if key[0] == params["market"]
                 and (
                     sql == iss._LATEST_DAILY_SQL
                     or (
-                        session_day <= params["settled_through"]
+                        key[1] <= params["settled_through"]
                         and stamp < params["known_at"]
                     )
                 )
             ]
-            return _Rows(
-                [max(candidates, key=lambda entry: entry[:2])[2]] if candidates else []
-            )
+            return _Rows([max(candidates)[1]] if candidates else [])
         return await super().execute(statement, params)
 
 
 @pytest.mark.asyncio
-async def test_daily_publication_matches_live_kr_and_us_and_skips_duplicate_scan():
+async def test_daily_publication_matches_live_kr_and_us_and_skips_duplicate_publication():
     kr = DailyDb(make_rows("kr"), live_cutoff())
     us = DailyDb(
         make_rows("us"), us_settlement(us_sessions()[-1]) + timedelta(minutes=10)
@@ -443,18 +453,19 @@ async def test_daily_publication_matches_live_kr_and_us_and_skips_duplicate_scan
             )
             == expected_pit
         )
-        assert len(db.main_calls) == 1
-        assert len(db.daily) == 1
+        assert len(db.main_calls) == 2
+        assert len(db.daily) == len(db.publications) == 1
         stored_view = await iss._read_daily(db, market)
         assert iss.SectorStrengthMarket.model_validate(stored_view) == expected_view
 
     kr.daily.update(us.daily)
+    kr.publications.extend(us.publications)
     result = await iss.build_sector_strength(kr)
     assert result.markets == [
         iss._build_market("kr", kr.rows),
         iss._build_market("us", us.rows),
     ]
-    assert len(kr.main_calls) == 1
+    assert len(kr.main_calls) == 2
 
 
 @pytest.mark.asyncio
@@ -476,3 +487,75 @@ async def test_daily_pit_excludes_equal_cutoff_and_selects_previous_fingerprint(
     )
     assert old.points["000000"].observed_at < new.points["000000"].observed_at
     assert len(db.main_calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_daily_old_anchor_first_insert_publishes_new_inputs():
+    rows = make_rows("kr")
+    anchor = kr_sessions()[-22]
+    missing = next(
+        row
+        for row in rows
+        if row["symbol"] == "000000" and row["session_date"] == anchor
+    )
+    rows.remove(missing)
+    db = DailyDb(rows, live_cutoff())
+    assert await iss.store_sector_strength_daily(db, "kr") == kr_sessions()[-1]
+    db.clock += timedelta(minutes=5)
+    db.rows.append({**missing, "ingested_at": db.clock - timedelta(seconds=1)})
+    assert await iss.store_sector_strength_daily(db, "kr") == kr_sessions()[-1]
+    expected = await iss._compute(FakeDb(db.rows), "kr", db.clock, kr_sessions()[-1])
+    assert (
+        await iss.sector_strength_at(db, "kr", known_at=db.clock + timedelta(seconds=1))
+        == expected
+    )
+
+
+@pytest.mark.asyncio
+async def test_daily_republishes_restored_mapping_without_losing_pit_generation():
+    rows = make_rows("kr")
+    db = DailyDb(rows, live_cutoff())
+    day = kr_sessions()[-1]
+    assert await iss.store_sector_strength_daily(db, "kr") == day
+    original = await iss._read_daily(db, "kr")
+    db.clock += timedelta(minutes=5)
+    db.rows = [row for row in rows if row["symbol"] != "000000"]
+    db.fingerprint = fingerprint_row(mapping="changed")
+    assert await iss.store_sector_strength_daily(db, "kr") == day
+    middle_cutoff = db.clock + timedelta(seconds=1)
+    assert await iss._read_daily(db, "kr") != original
+    db.clock += timedelta(minutes=5)
+    db.rows = rows
+    db.fingerprint = fingerprint_row()
+    assert await iss.store_sector_strength_daily(db, "kr") == day
+    assert await iss._read_daily(db, "kr") == original
+    middle = await iss.sector_strength_at(db, "kr", known_at=middle_cutoff)
+    latest = await iss.sector_strength_at(
+        db, "kr", known_at=db.clock + timedelta(seconds=1)
+    )
+    assert "000000" not in middle.loaded_symbols
+    assert "000000" in latest.loaded_symbols
+    assert len(db.daily) == 2
+
+
+@pytest.mark.asyncio
+async def test_daily_market_lock_precedes_capture_of_source_inputs():
+    class LockedDb(DailyDb):
+        locked = False
+        read_committed = False
+
+        async def execute(self, statement, params=None):
+            sql = str(statement)
+            if sql == "SET TRANSACTION ISOLATION LEVEL READ COMMITTED":
+                self.read_committed = True
+            if "pg_advisory_xact_lock" in sql:
+                assert self.read_committed
+                assert params == {"market": "kr"}
+                self.locked = True
+                return _Rows([])
+            if sql == "SELECT clock_timestamp()":
+                assert self.locked
+            return await super().execute(statement, params)
+
+    db = LockedDb(make_rows("kr"), live_cutoff())
+    assert await iss.store_sector_strength_daily(db, "kr") == kr_sessions()[-1]
