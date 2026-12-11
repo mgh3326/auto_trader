@@ -509,3 +509,79 @@ async def test_market_valuation_accepts_toss_openapi_market_cap(db_session) -> N
     ]
     assert len(matching) == 1
     assert matching[0].market_cap == Decimal("409239502560000")
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_valuation_coverage_matches_full_history(db_session):
+    from app.services.market_valuation_snapshots.repository import (
+        MarketValuationSnapshotsRepository,
+        ValuationCoverageCounts,
+    )
+
+    fresh_date = dt.date(2026, 12, 10)
+    stale_date = fresh_date - dt.timedelta(days=90)
+    latest_at = dt.datetime(2099, 1, 1, tzinfo=dt.UTC)
+    earlier = latest_at - dt.timedelta(days=1)
+    table = MarketValuationSnapshot
+    db_session.add_all(
+        [
+            table(
+                market="kr",
+                symbol="906871",
+                snapshot_date=fresh_date,
+                source="naver_finance",
+                computed_at=earlier,
+            ),
+            table(
+                market="kr",
+                symbol="906871",
+                snapshot_date=fresh_date,
+                source="toss_openapi",
+                computed_at=earlier,
+            ),
+            table(
+                market="kr",
+                symbol="906871",
+                snapshot_date=stale_date,
+                source="naver_finance",
+                computed_at=latest_at,
+            ),
+            table(
+                market="kr",
+                symbol="906872",
+                snapshot_date=stale_date,
+                source="naver_finance",
+                computed_at=earlier,
+            ),
+        ]
+    )
+    await db_session.flush()
+    history = (
+        sa.select(
+            sa.func.max(table.snapshot_date).label("snapshot_date"),
+            sa.func.max(table.computed_at).label("computed_at"),
+        )
+        .where(table.market == "kr")
+        .group_by(table.symbol)
+        .subquery()
+    )
+    expected = (
+        await db_session.execute(
+            sa.select(
+                sa.func.count().filter(history.c.snapshot_date >= fresh_date),
+                sa.func.count().filter(history.c.snapshot_date < fresh_date),
+                sa.func.max(history.c.snapshot_date),
+                sa.func.max(history.c.computed_at),
+                sa.func.count(),
+            )
+        )
+    ).one()
+    repo = MarketValuationSnapshotsRepository(db_session)
+    assert await repo.coverage_counts(" KR ", fresh_date=fresh_date) == (
+        ValuationCoverageCounts(*expected)
+    )
+    assert expected[3] == latest_at
+    assert await repo.coverage_counts("absent", fresh_date=fresh_date) == (
+        ValuationCoverageCounts(0, 0, None, None, 0)
+    )
