@@ -21,3 +21,6 @@ DAILY_CANDLE_BACKFILL_BARS_CRYPTO: int = 400
 DAILY_CANDLE_SYNC_BARS_KR: int = 10
 DAILY_CANDLE_SYNC_BARS_US: int = 10
 DAILY_CANDLE_SYNC_BARS_CRYPTO: int = 10
+
+# Calendar days that cover the KR sync horizon across long holidays.
+KR_OFFICIAL_RECONCILE_DAYS = 21
