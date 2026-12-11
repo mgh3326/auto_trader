@@ -45,6 +45,7 @@ tests/mcp_server/test_kis_live_reconcile_expiry.py
 tests/mcp_server/test_kis_live_reconcile_window.py
 tests/mcp_server/test_kis_mock_reconciliation_tool.py
 tests/mcp_server/test_kis_mock_shadow_order_history.py
+tests/mcp_server/test_kr_board_data.py
 tests/mcp_server/test_kr_quote_price_kind.py
 tests/mcp_server/test_lane_allowlist_contract.py
 tests/mcp_server/test_operating_briefing_tools.py
