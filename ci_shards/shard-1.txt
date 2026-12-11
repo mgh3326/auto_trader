@@ -276,6 +276,12 @@ tests/services/execution_ledger/test_quarantine_mutants.py
 tests/services/execution_ledger/test_quarantine_readers_db.py
 tests/services/execution_outcomes/test_mapping_catalog.py
 tests/services/fill_watch_context/test_scope_contract.py
+tests/services/financial_data/test_backfill.py
+tests/services/financial_data/test_financial_data_db.py
+tests/services/financial_data/test_interim_rollover.py
+tests/services/financial_data/test_migration_shape.py
+tests/services/financial_data/test_screener_equality.py
+tests/services/financial_data/test_writer.py
 tests/services/funding_advisory/test_external_cash.py
 tests/services/funding_advisory/test_migration.py
 tests/services/instrument_health/test_instrument_health_service.py
