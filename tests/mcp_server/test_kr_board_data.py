@@ -39,11 +39,16 @@ async def test_market_snapshot_keeps_exact_decimals_and_unknown_reasons(
         "data.unknown_value": "source_value_unknown",
         "metadata.session_date": "source_value_unknown",
         "metadata.cutoff": "source_value_unknown",
-        "metadata.computed_at": "source_value_unknown",
+        "metadata.computed_at": "source_has_published_at_only",
     }
     assert result["session_date"] is None
     assert result["cutoff"] is None
     assert result["computed_at"] is None
+    assert result["published_at"] == "2026-12-10T06:30:00+00:00"
+    assert (
+        result["unknown_reasons"]["metadata.computed_at"]
+        == "source_has_published_at_only"
+    )
 
 
 def test_wire_preserves_date_decimal_and_timezone() -> None:
@@ -66,7 +71,7 @@ async def test_grades_compute_uses_existing_on_demand_producer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_date = date(2026, 12, 10)
-    cutoff = datetime(2026, 12, 10, 6, 30, tzinfo=UTC)
+    cutoff = datetime(2026, 12, 11, 0, 30, tzinfo=UTC)
     run_id = uuid4()
     seen: dict[str, object] = {}
     started = asyncio.Event()
@@ -87,7 +92,18 @@ async def test_grades_compute_uses_existing_on_demand_producer(
         lambda market, day: date(2026, 12, 10),
     )
     monkeypatch.setattr(
-        kr_board_data, "session_cutoff", lambda day, now, override: cutoff
+        kr_board_data, "session_cutoff", lambda day, now, override: override
+    )
+    monkeypatch.setattr(
+        "app.services.market_events.session_calendar.next_trading_session",
+        lambda market, day: date(2026, 12, 11),
+    )
+    monkeypatch.setattr(
+        "app.services.market_events.session_calendar.regular_session_bounds",
+        lambda market, day: (
+            datetime(2026, 12, 11, 0, 30, tzinfo=UTC),
+            datetime(2026, 12, 11, 6, 30, tzinfo=UTC),
+        ),
     )
 
     async def register(db: object, runs: list[object]) -> list[dict]:
@@ -115,7 +131,7 @@ async def test_grades_compute_uses_existing_on_demand_producer(
         "latest": session_date,
     }
     assert result["session_date"] == "2026-12-10"
-    assert result["cutoff"] == "2026-12-10T06:30:00+00:00"
+    assert result["cutoff"] == cutoff.isoformat()
     release.set()
     if kr_board_data._BACKGROUND_TASKS:
         await asyncio.gather(*kr_board_data._BACKGROUND_TASKS)
@@ -147,10 +163,27 @@ async def test_screener_returns_durable_receipt_before_compute_finishes(
     monkeypatch.setattr(
         kr_board_data,
         "session_cutoff",
-        lambda day, now, override: datetime(2026, 12, 10, 6, 30, tzinfo=UTC),
+        lambda day, now, override: override,
     )
+    monkeypatch.setattr(
+        "app.services.market_events.session_calendar.next_trading_session",
+        lambda market, day: date(2026, 12, 11),
+    )
+    stable_cutoff = datetime(2026, 12, 11, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(
+        "app.services.market_events.session_calendar.regular_session_bounds",
+        lambda market, day: (
+            stable_cutoff,
+            datetime(2026, 12, 11, 6, 30, tzinfo=UTC),
+        ),
+    )
+    registered_cutoffs: list[datetime | None] = []
+    registered_ids: list[object] = []
+    processed_cutoffs: list[datetime | None] = []
 
     async def register(db: object, runs: list[object]) -> list[dict]:
+        registered_cutoffs.append(runs[0].cutoff)
+        registered_ids.append(runs[0].id)
         return [
             {
                 "run_id": str(run_id),
@@ -161,6 +194,7 @@ async def test_screener_returns_durable_receipt_before_compute_finishes(
         ]
 
     async def process(runs: list[object], latest: date) -> None:
+        processed_cutoffs.append(runs[0].cutoff)
         started.set()
         await release.wait()
 
@@ -174,9 +208,49 @@ async def test_screener_returns_durable_receipt_before_compute_finishes(
     await asyncio.wait_for(started.wait(), timeout=0.1)
     assert result["runs"][0]["run_id"] == str(run_id)
     assert result["runs"][0]["status"] == "pending"
+    assert result["cutoff"] == stable_cutoff.isoformat()
+
+    retried = await asyncio.wait_for(
+        kr_board_data.run_kr_screener(next(iter(kr_board_data.PRESETS)), session_date),
+        timeout=0.1,
+    )
+    await asyncio.sleep(0)
+    assert retried["runs"][0]["run_id"] == str(run_id)
+    assert registered_cutoffs == [stable_cutoff, stable_cutoff]
+    assert registered_ids[0] == registered_ids[1]
+    assert processed_cutoffs == [stable_cutoff, stable_cutoff]
     release.set()
     if kr_board_data._BACKGROUND_TASKS:
         await asyncio.gather(*kr_board_data._BACKGROUND_TASKS)
+
+
+def test_default_session_cutoff_is_stable_and_uses_next_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_date = date(2026, 12, 10)
+    stable_cutoff = datetime(2026, 12, 11, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(
+        "app.services.market_events.session_calendar.next_trading_session",
+        lambda market, day: date(2026, 12, 11),
+    )
+    monkeypatch.setattr(
+        "app.services.market_events.session_calendar.regular_session_bounds",
+        lambda market, day: (
+            stable_cutoff,
+            datetime(2026, 12, 11, 6, 30, tzinfo=UTC),
+        ),
+    )
+    monkeypatch.setattr(
+        kr_board_data, "session_cutoff", lambda day, now, override: override
+    )
+
+    first = kr_board_data._stable_session_cutoff(
+        session_date, datetime(2026, 12, 10, 7, 0, tzinfo=UTC)
+    )
+    second = kr_board_data._stable_session_cutoff(
+        session_date, datetime(2026, 12, 10, 8, 0, tzinfo=UTC)
+    )
+    assert first == second == stable_cutoff
 
 
 @pytest.mark.asyncio

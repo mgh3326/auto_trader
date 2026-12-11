@@ -139,6 +139,21 @@ def _snapshot_gate_reason() -> str | None:
     return None
 
 
+def _stable_session_cutoff(day: date, now: datetime) -> datetime:
+    """Use the next session open as a repeatable default on-demand cutoff."""
+    from app.services.market_events.session_calendar import (
+        next_trading_session,
+        regular_session_bounds,
+    )
+
+    next_session = next_trading_session("kr", day)
+    next_bounds = regular_session_bounds("kr", next_session) if next_session else None
+    if next_bounds is None:
+        raise ValueError("next KR session is unknown")
+    stable_cutoff = next_bounds[0]
+    return session_cutoff(day, max(now, stable_cutoff), stable_cutoff)
+
+
 def _feature_unavailable(reason: str) -> dict[str, Any]:
     return _response({"status": "unavailable", "reason": reason})
 
@@ -150,8 +165,19 @@ async def get_kr_market_snapshot(
     if reason := _snapshot_gate_reason():
         return _feature_unavailable(reason)
     result = await get_snapshot(stored_only=stored_only, limit=limit)
+    published_at = result.get("published_at") if isinstance(result, dict) else None
     computed_at = result.get("computed_at") if isinstance(result, dict) else None
-    return _response(result, computed_at=computed_at, stored_only=stored_only)
+    response = _response(
+        result,
+        computed_at=computed_at,
+        published_at=published_at,
+        stored_only=stored_only,
+    )
+    if computed_at is None and published_at is not None:
+        response["unknown_reasons"]["metadata.computed_at"] = (
+            "source_has_published_at_only"
+        )
+    return response
 
 
 async def get_kr_screener_presets() -> dict:
@@ -203,7 +229,11 @@ async def run_kr_screener(
             cutoff=cutoff,
         )
     try:
-        resolved_cutoff = session_cutoff(day, now, cutoff)
+        resolved_cutoff = (
+            session_cutoff(day, now, cutoff)
+            if cutoff is not None
+            else _stable_session_cutoff(day, now)
+        )
     except ValueError as error:
         return _response(
             {"status": "not_computable", "reason": str(error)},
@@ -291,7 +321,11 @@ async def get_kr_grades(
                 cutoff=cutoff,
             )
         try:
-            resolved_cutoff = session_cutoff(session_date, now, cutoff)
+            resolved_cutoff = (
+                session_cutoff(session_date, now, cutoff)
+                if cutoff is not None
+                else _stable_session_cutoff(session_date, now)
+            )
         except ValueError as error:
             return _response(
                 {

@@ -14,7 +14,9 @@ MCP tools (market data, portfolio, order execution) exposed via `fastmcp`.
 지정한 발행과 행을 선택한다. 가격과 금액의 `Decimal`은 정확한 문자열로 반환하고,
 알 수 없는 값은 `null`과 `unknown_reasons`에 경로별 사유를 담는다. 모든 응답에는
 `session_date`, `cutoff`, `computed_at`이 있으며, 원본에서 알 수 없는 메타데이터는 null로
-남긴다.
+남긴다. 기본 계산 cutoff는 세션 다음 정규장 개장 시각으로 고정해 재호출이 같은 run을
+읽거나 pending 계산을 재구동한다. 시장 스냅샷은 원본의 `published_at`을 별도 보존하며,
+이를 알 수 없는 `computed_at` 대신 사용하지 않는다.
 
 ## Observability (Sentry MCP)
 - MCP tracing uses `sentry_sdk.integrations.mcp.MCPIntegration` when enabled.
