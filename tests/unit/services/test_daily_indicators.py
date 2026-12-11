@@ -152,8 +152,7 @@ async def test_official_collector_builds_after_reconciliation_commit(monkeypatch
     async def commit():
         events.append("commit")
 
-    async def build(session, market, session_date, *, official_session):
-        assert official_session
+    async def build(session, market, session_date):
         assert (session, market, session_date) == (db, "kr", day)
         events.append("build")
         return 4
@@ -254,7 +253,7 @@ async def test_refresh_replays_historical_revision_after_newest_session_advances
         await build(db, "us", newest, symbols=["AAPL"])
     assert [call.args[2] for call in build.await_args_list] == [newest, changed]
     query = str(db.execute.await_args.args[0])
-    assert "us_candles_1d_revisions" in query
+    assert "FROM public.us_candles_1d c" in query
     assert "d.input_receipts" in query
 
 
@@ -276,3 +275,36 @@ def test_migration_refuses_populated_downgrade_before_drop(monkeypatch):
     assert "ACCESS EXCLUSIVE" in issued[0]
     assert "RAISE EXCEPTION" in issued[1]
     assert "DROP TABLE" in issued[2]
+
+
+def test_us_liquidity_does_not_substitute_for_missing_exchange_session(history):
+    from app.services.daily_indicators import project_settled_indicators
+
+    day = date(2026, 12, 10)
+    records = _observations("us", day, history)
+    records.pop(-10)
+    values = project_settled_indicators("us", "AAPL", day, records)
+    for field in ("volume_ratio20", "median_turnover20"):
+        assert values[field] is None
+        assert values["missing_reasons"][field] == "missing_session_bar"
+
+
+@pytest.mark.asyncio
+async def test_kr_refresh_discovers_committed_official_receipt_on_normal_sync(
+    monkeypatch,
+):
+    from app.services import daily_indicators as service
+
+    db = AsyncMock()
+    old_session, newest = date(2026, 12, 8), date(2026, 12, 10)
+    db.execute.side_effect = [None, [("005930", old_session)]]
+    mock_build = AsyncMock(return_value=1)
+    monkeypatch.setattr(service, "build_daily_indicators", mock_build)
+    assert await service.refresh_daily_indicators(db, "kr", newest) == 2
+    query = str(db.execute.await_args.args[0])
+    assert "LEFT JOIN public.krx_official_daily" in query
+    assert "o.first_received_at" in query
+    assert [call.args[2] for call in mock_build.await_args_list] == [
+        newest,
+        old_session,
+    ]

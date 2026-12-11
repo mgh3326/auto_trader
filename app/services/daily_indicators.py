@@ -129,6 +129,13 @@ def _us_close(day: date) -> datetime | None:
     return bounds[1] if bounds is not None else None
 
 
+@lru_cache(maxsize=256)
+def _us_liquidity_sessions(session: date) -> tuple[date, ...]:
+    sessions = get_calendar("XNYS").sessions
+    stop = sessions.get_loc(pd.Timestamp(session)) + 1
+    return tuple(day.date() for day in sessions[max(0, stop - 21) : stop])
+
+
 def project_settled_indicators(
     market: Market, symbol: str, session: date, records: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -218,6 +225,13 @@ def project_settled_indicators(
         for field in ("high52", "low52", "days_since_high52", "days_since_low52"):
             if any(unsettled[-252:]):
                 hide((field,), "unsettled_bar")
+        expected = _us_liquidity_sessions(session)
+        observed = {bar.time.astimezone(UTC).date() for bar in bars}
+        first_observed = min(observed)
+        for field, count in (("volume_ratio20", 21), ("median_turnover20", 20)):
+            required = expected[-count:]
+            if any(day >= first_observed and day not in observed for day in required):
+                hide((field,), "missing_session_bar")
         if any(unsettled[-21:]):
             hide(("volume_ratio20",), "unsettled_bar")
 
@@ -307,8 +321,10 @@ async def build_daily_indicators(
         ), fingerprints AS (
             SELECT symbol, venue, max(ingested_at) AS latest_ingested_at,
                    min(time) AS first_input_at,
-                   jsonb_object_agg(extract(epoch FROM time)::text,
-                                    extract(epoch FROM ingested_at)) AS input_receipts,
+                   jsonb_object_agg(extract(epoch FROM time)::text, jsonb_build_array(
+                       extract(epoch FROM ingested_at),
+                       extract(epoch FROM CAST(official ->> 'first_received_at' AS timestamptz))
+                   )) AS input_receipts,
                    encode(sha256(convert_to(jsonb_agg(
                        jsonb_build_array(extract(epoch FROM time), open, high, low,
                                          close, volume, value, extract(epoch FROM ingested_at), official)
@@ -384,10 +400,9 @@ async def refresh_daily_indicators(
     session: date,
     *,
     symbols: Sequence[str] | None = None,
-    official_session: bool = False,
     now: datetime | None = None,
 ) -> int:
-    """Build the target and retry existing snapshots affected by durable revisions."""
+    """Build the target and retry snapshots affected by newer input receipts."""
     _, timezone, table, partition = MARKETS[market]
     if symbols is not None and not symbols:
         return 0
@@ -396,36 +411,46 @@ async def refresh_daily_indicators(
         {"key": f"daily_indicators:{market}"},
     )
     zone = timezone.key if isinstance(timezone, ZoneInfo) else "UTC"
+    official_join = ""
+    official_changed = ""
+    if market == "kr":
+        official_join = """
+            LEFT JOIN public.krx_official_daily o
+              ON o.symbol = c.symbol
+             AND o.session_date = CAST(c.time AT TIME ZONE 'Asia/Seoul' AS date)
+        """
+        official_changed = """
+            OR extract(epoch FROM o.first_received_at) >
+               coalesce((d.input_receipts -> (extract(epoch FROM c.time)::text) ->> 1)::numeric, 0)
+        """
     result = await db.execute(
         text(f"""
             WITH latest AS (
                 SELECT DISTINCT ON (symbol, venue, session_date)
-                    symbol, venue, session_date, first_input_at, input_receipts
+                    symbol, venue, session_date, first_input_at, bars_used, input_receipts
                 FROM public.daily_indicators
                 WHERE market = :market AND definition_version = :version
                 ORDER BY symbol, venue, session_date, computed_at DESC
             )
             SELECT DISTINCT d.symbol, d.session_date
             FROM latest d
-            WHERE (
-                :official_session AND d.session_date >= :session
-                AND d.first_input_at < :end
-            ) OR EXISTS (
-                SELECT 1 FROM public.{table}_revisions r
-                WHERE r.symbol = d.symbol AND r.{partition} = d.venue
-                  AND r.time >= d.first_input_at
-                  AND r.time < ((d.session_date + 1)::timestamp AT TIME ZONE :zone)
-                  AND extract(epoch FROM r.observed_at) >
-                      coalesce((d.input_receipts ->> (extract(epoch FROM r.time)::text))::numeric, 0)
+            WHERE EXISTS (
+                SELECT 1 FROM public.{table} c
+                {official_join}
+                WHERE c.symbol = d.symbol AND c.{partition} = d.venue
+                  AND (d.bars_used < {LOOKBACK} OR c.time >= d.first_input_at)
+                  AND c.time < ((d.session_date + 1)::timestamp AT TIME ZONE :zone)
+                  AND (
+                    extract(epoch FROM c.ingested_at) >
+                        coalesce((d.input_receipts -> (extract(epoch FROM c.time)::text) ->> 0)::numeric, 0)
+                    {official_changed}
+                  )
             )
         """),
         {
             "market": market,
             "version": DEFINITION_VERSION,
             "zone": zone,
-            "official_session": official_session,
-            "session": session,
-            "end": datetime.combine(session + timedelta(days=1), time.min, timezone),
         },
     )
     affected: dict[date, set[str]] = {}

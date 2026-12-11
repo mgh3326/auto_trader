@@ -177,3 +177,99 @@ async def test_revised_input_appends_and_preserves_as_known_row(
         async with db_session.begin_nested():
             connection = await db_session.connection()
             await connection.run_sync(downgrade)
+
+
+@pytest.mark.parametrize("arrival", ["missing_candle", "official_only"])
+async def test_refresh_replays_first_arrival_without_candle_revision(
+    db_session, indicator_table, arrival
+):
+    from app.services.krx_official_daily.store import insert_official_daily
+
+    symbol = uuid4().hex[:6].upper()
+    session = date(2026, 11, 20)
+    next_session = date(2026, 11, 23)
+    now = datetime(2026, 11, 24, tzinfo=UTC)
+    sessions = trading_sessions_in_range("kr", date(2026, 9, 1), session)[-23:]
+    bars = [
+        DailyCandleRow(
+            time_utc=datetime(day.year, day.month, day.day, tzinfo=UTC),
+            symbol=symbol,
+            partition="KRX",
+            open=100,
+            high=104,
+            low=98,
+            close=102,
+            adj_close=None,
+            volume=1000,
+            value=102000,
+            source="kis",
+        )
+        for day in sessions
+    ]
+    affected_day = sessions[-5]
+    repo = DailyCandlesRepository(session=db_session)
+    if arrival == "missing_candle":
+        missing_bar = bars.pop(-5)
+    await repo.upsert_rows(market=MarketKey.KR, rows=bars)
+    assert (
+        await build_daily_indicators(
+            db_session, "kr", session, now=now, symbols=[symbol]
+        )
+        == 1
+    )
+
+    prior = await db_session.scalar(text("SELECT clock_timestamp()"))
+    (old,) = await read_daily_indicators(db_session, "kr", [symbol], session, prior)
+    if arrival == "missing_candle":
+        assert old["missing_reasons"]["volume_ratio20"] == "missing_session_bar"
+        assert await repo.upsert_rows(market=MarketKey.KR, rows=[missing_bar]) == 1
+    else:
+        assert old["volume_ratio20"] == 1
+        assert (
+            await insert_official_daily(
+                db_session,
+                rows=[
+                    {
+                        "symbol": symbol,
+                        "session_date": affected_day,
+                        "market": "kospi",
+                        "open_price": 100,
+                        "close_price": 103,
+                        "source": "krx_openapi",
+                    }
+                ],
+                first_received_at=prior,
+            )
+            == 1
+        )
+        result = await repo.reconcile_kr_with_official(
+            start=affected_day, end=affected_day
+        )
+        assert result.corrected == 0
+    assert not await db_session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM public.kr_candles_1d_revisions WHERE symbol = :symbol)"
+        ),
+        {"symbol": symbol},
+    )
+    assert (
+        await refresh_daily_indicators(
+            db_session, "kr", next_session, now=now, symbols=[symbol]
+        )
+        == 1
+    )
+    assert (
+        await refresh_daily_indicators(
+            db_session, "kr", next_session, now=now, symbols=[symbol]
+        )
+        == 0
+    )
+    (new,) = await read_daily_indicators(
+        db_session, "kr", [symbol], session, prior + timedelta(seconds=10)
+    )
+    assert new["input_fingerprint"] != old["input_fingerprint"]
+    if arrival == "missing_candle":
+        assert new["volume_ratio20"] == 1
+    else:
+        assert new["volume_ratio20"] is None
+        assert new["missing_reasons"]["volume_ratio20"] == "official_close_conflict"

@@ -79,9 +79,7 @@ async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str
         logger.error("daily candle reconcile failed; official rows are already stored")
         raise
     try:
-        inserted = await refresh_daily_indicators(
-            session, "kr", session_date, official_session=True
-        )
+        inserted = await refresh_daily_indicators(session, "kr", session_date)
         await session.commit()
     except Exception:
         logger.error(
