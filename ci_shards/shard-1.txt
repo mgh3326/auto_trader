@@ -475,6 +475,7 @@ tests/services/test_protected_position_display_projection.py
 tests/services/test_research_run_new_candidates.py
 tests/services/test_research_run_service_safety.py
 tests/services/test_research_run_service_unit.py
+tests/services/test_research_symbol_extras.py
 tests/services/test_sector_strength_reuse.py
 tests/services/test_session_context_market_wide_scope.py
 tests/services/test_session_context_service.py

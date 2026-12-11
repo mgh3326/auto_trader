@@ -220,3 +220,37 @@ DELETE · TRUNCATE를 거부하며 downgrade는 행이 하나라도 있으면 �
 `crypto`)만이며, `forex`·`index` forecast는 연결 없이 기존대로 저장한다. hk 5719 로 같은 기각 판단에 `declined_*` 입력(would-be 지정가·수량 또는 금액, 선택 시세·계좌 모드)을 주면 BUY rung 0 과 `limit` 참조가가 함께 기록된다. 입력이 없으면 종전 기록과 같다. 기존 행
 소급은 없다. 판단의 stop·target 가격, rung의 수량·금액·지정가, 참조 가격은
 `numeric(38,12)`로 원래 제안의 정밀도를 보존한다. 이 정밀도는 downgrade에서도 좁히지 않는다.
+
+### 정산 일봉 파생 지표 (hk 8738)
+
+`public.daily_indicators`는 KR KRX와 US 거래소별 정산 일봉을 세션 단위로 저장한다.
+논리 키는 `(market, symbol, venue, session_date, definition_version)`이다. 전체 입력 봉의
+시각·값·`ingested_at`을 해시한 `input_fingerprint`를 물리 키에 더한다. 같은 입력은
+건너뛰며 수정 입력은 새 행으로 추가한다. `read_daily_indicators`는 지정 세션이 해당
+시장 정산 기준을 충족할 때만 논리 키별로 `computed_at < known_at`인 최신 행을 반환한다.
+RSI14와 ATR14는 MCP와 동일한 최근 250봉을 사용한다. 최대 255봉을 읽고 52주 고저는
+최소 200봉으로 최근 252봉을 평가하며 동률은 가장 최근 봉을 사용한다. 수익률은
+5/21/63/126/252 거래 봉 전 종가 대비 비율이다. 거래대금 중앙값은 현재 포함 최근 20봉,
+거래량 비율은 현재 거래량을 직전 20봉 평균으로 나눈 값이다. 계산할 수 없는 값은
+NULL과 `missing_reasons` 코드(`insufficient_history`, `invalid_input`, `undefined`,
+`no_volume`)로 저장한다. 기존 일봉 동기화와 공식 KRX 대사 끝에서 적재한다.
+`python -m scripts.backfill_daily_indicators --market kr --sessions 5`는 기본 읽기 전용
+미리보기이며 `--commit`을 명시하면 추가한다.
+
+KR 52주 고저와 거래량 비율은 KR 신호의 세션 배열과 공식값 대사·정착·누락 검사를
+공유한다. US는 단축장까지 반영한 정규장 마감 이후 수신한 봉만 확정 입력으로 사용한다.
+이 검사는 위 사유 외에 `missing_session_bar`, `unsettled_bar`,
+`official_close_conflict`, `invalid_bar`, `halted_suspect`를 남길 수 있다.
+각 지표는 해당 시장 세션 배열에서 필요한 구간을 검사한다. 세션 중간에 누락 봉이
+있거나 값에 NaN·무한대가 있으면 영향 지표를 NULL과 사유로 남긴다. 지문은 세션 배열,
+명시된 봉·공식 값, epoch 수신 시각으로 계산한다. 동기화와 공식 대사 실행은 KR 최근
+21일의 정산 세션과 US 동기화 봉 수에 해당하는 정산 세션을 다시 검사한다. KR 대사가
+전체 KRX 봉을 수정할 수 있으므로 적재도 활성 유니버스로 제한하지 않는다. 범위 밖의
+개정 영향을 반영하려면 백필 CLI에서 해당 세션을 포함해 실행한다.
+스냅샷이 하나라도 있으면 마이그레이션 downgrade를 거부한다.
+
+정의 버전 2(hk 8739)는 지표를 새 스케일 없는 `numeric` 열에 저장하며 기존 v1 수치 열은 보존한다. 원본 Decimal
+값은 문자열로 전달해 JSON 숫자 역직렬화에서 생기는 정밀도 손실을 피하고, Wilder
+RSI14는 응답용 반올림 전 값을 저장한다. RSI14와 ATR14의 지문은 계산에 실제 사용한
+순서의 수치 배열을 식별한다. 일치하는 지문과 조회 시점에 유효한 세션 행이 있을 때만
+저장값을 쓰며, 각 소비자는 기존 검증, 출처 표시, 응답 정밀도를 유지한다.

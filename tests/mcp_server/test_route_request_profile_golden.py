@@ -79,6 +79,9 @@ def collect_route_descriptions(monkeypatch: pytest.MonkeyPatch) -> dict[str, str
         for name in type(settings).model_fields:
             if name.lower().endswith("enabled"):
                 gate_patch.setattr(settings, name, True)
+        # Gated tools register only when the call-time gate passes (hk 8747).
+        gate_patch.setattr(settings, "candidate_scoring_read_token", "set")
+        gate_patch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", "set")
         descriptions: dict[str, str] = {}
         for profile in McpProfile:
             recorder = _ListingRecorder()
@@ -98,6 +101,9 @@ def collect_route_responses(
         for name in type(settings).model_fields:
             if name.lower().endswith("enabled"):
                 gate_patch.setattr(settings, name, gates_enabled)
+        if gates_enabled:
+            gate_patch.setattr(settings, "candidate_scoring_read_token", "set")
+            gate_patch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", "set")
         responses: dict[str, dict[str, dict[str, Any]]] = {}
         for profile in McpProfile:
             recorder = _ListingRecorder()
