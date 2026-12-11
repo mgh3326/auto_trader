@@ -149,6 +149,14 @@ class TossReadClient:
             rate_limiter=limiter,
         )
 
+    def observe_requests(self, on_send: Callable[[], None]) -> None:
+        """Observe each market-data HTTP request, including retry attempts."""
+
+        async def observe(_request: httpx.Request) -> None:
+            on_send()
+
+        self._client.event_hooks["request"].append(observe)
+
     async def aclose(self) -> None:
         await self._client.aclose()
 

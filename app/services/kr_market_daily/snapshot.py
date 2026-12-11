@@ -56,6 +56,11 @@ _INSERT_ROWS = text("""
 _READ_ROWS = text("""
     SELECT * FROM public.kr_market_snapshot_rows WHERE snapshot_id = :snapshot_id
 """)
+_ROWS_SUMMARY = text("""
+    SELECT count(*) AS total_count, min(provider_time) AS provider_time_min,
+           max(provider_time) AS provider_time_max
+    FROM public.kr_market_snapshot_rows WHERE snapshot_id = :snapshot_id
+""")
 _PREVIOUS_VOLUMES = text("""
     SELECT DISTINCT ON (c.symbol) c.symbol, c.volume
     FROM public.kr_candles_1d AS c
@@ -318,3 +323,89 @@ async def get_snapshot(*, stored_only: bool, limit: int) -> dict[str, Any] | Non
     # Queued requests in this process do not occupy database connections.
     async with _local_lock:
         return await _stored_or_fetch(fetch=True, limit=limit)
+
+
+_ROW_SORT_COLUMNS = {
+    "change_rate": "change_rate_pct",
+    "traded_value": "accumulated_trading_value_krw",
+    "market_cap": "market_cap_krw",
+    "volume": "accumulated_volume",
+}
+
+
+async def _stored_or_fetch_rows(
+    *, fetch: bool, limit: int, offset: int, sort: str, direction: str
+) -> dict[str, Any] | None:
+    async with AsyncSessionLocal() as db, db.begin():
+        if fetch:
+            await db.execute(_LOCK)
+        header = (await db.execute(_LATEST)).mappings().first()
+        if fetch and (
+            header is None
+            or header["read_at"] - header["published_at"] >= _REUSE_WINDOW
+        ):
+            header = await _publish(db)
+        if header is None:
+            return None
+
+        summary = (
+            (await db.execute(_ROWS_SUMMARY, {"snapshot_id": header["snapshot_id"]}))
+            .mappings()
+            .one()
+        )
+        column = _ROW_SORT_COLUMNS[sort]
+        order = "ASC" if direction == "asc" else "DESC"
+        page_query = text(f"""
+            SELECT * FROM public.kr_market_snapshot_rows
+            WHERE snapshot_id = :snapshot_id
+            ORDER BY {column} {order}, market ASC, symbol ASC
+            LIMIT :limit OFFSET :offset
+        """)
+        page = await db.execute(
+            page_query,
+            {"snapshot_id": header["snapshot_id"], "limit": limit, "offset": offset},
+        )
+        rows = []
+        for row in page.mappings():
+            rows.append(
+                {
+                    key: format(value, "f") if isinstance(value, Decimal) else value
+                    for key, value in row.items()
+                    if key != "snapshot_id"
+                }
+            )
+        return {
+            "snapshot_id": header["snapshot_id"],
+            "source": SOURCE,
+            "total_count": summary["total_count"],
+            "limit": limit,
+            "offset": offset,
+            "sort": sort,
+            "dir": direction,
+            "first_received_at": header["first_received_at"],
+            "published_at": header["published_at"],
+            "provider_time_min": summary["provider_time_min"],
+            "provider_time_max": summary["provider_time_max"],
+            "rows": rows,
+        }
+
+
+async def get_snapshot_rows(
+    *, stored_only: bool, limit: int, offset: int, sort: str, direction: str
+) -> dict[str, Any] | None:
+    if stored_only:
+        return await _stored_or_fetch_rows(
+            fetch=False,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            direction=direction,
+        )
+    async with _local_lock:
+        return await _stored_or_fetch_rows(
+            fetch=True,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            direction=direction,
+        )
