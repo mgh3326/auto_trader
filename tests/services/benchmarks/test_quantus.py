@@ -61,5 +61,7 @@ async def test_quantus_signals_validate_session_and_schema(
         assert (row.symbol, row.rank) == ("000650", None)
         assert row.values["pct"] == {"value": "-0.622800", "unit": "fraction"}
     else:
-        assert capture.status == "failed"
+        assert capture.status == (
+            "session_mismatch" if failure == "session_mismatch" else "failed"
+        )
         assert capture.rows == ()

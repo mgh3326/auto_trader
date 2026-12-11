@@ -6,7 +6,7 @@ from sqlalchemy import text
 from alembic import op
 
 revision = "20261211_hk8731_benchmarks"
-down_revision = "20261211_hk8674_receipt_idx"
+down_revision = "20261211_hk8737_latest_reads"
 branch_labels = None
 depends_on = None
 
@@ -22,23 +22,24 @@ def upgrade() -> None:
                 'quantus_signals', 'quantus_screener', 'tradingview_screener'
             )),
             preset_or_signal_id text NOT NULL,
-            session_date date NOT NULL,
+            requested_date date NOT NULL,
+            session_date date,
             fetched_at timestamptz NOT NULL,
             source_parameters jsonb NOT NULL CHECK (jsonb_typeof(source_parameters) = 'object'),
             session_evidence jsonb NOT NULL CHECK (jsonb_typeof(session_evidence) = 'object'),
-            status text NOT NULL CHECK (status IN ('complete', 'partial', 'failed')),
+            status text NOT NULL CHECK (status IN ('complete', 'partial', 'failed', 'session_mismatch')),
             failure_reason text,
             total integer CHECK (total >= 0),
             observed integer NOT NULL CHECK (observed >= 0 AND (total IS NULL OR observed <= total)),
             truncated boolean NOT NULL,
-            CHECK ((status = 'failed') = (failure_reason IS NOT NULL)),
-            CHECK (status <> 'failed' OR (observed = 0 AND total IS NULL AND NOT truncated)),
+            CHECK ((status IN ('failed', 'session_mismatch')) = (failure_reason IS NOT NULL)),
+            CHECK (status NOT IN ('failed', 'session_mismatch') OR (observed = 0 AND total IS NULL AND NOT truncated)),
             CHECK (status <> 'complete' OR (NOT truncated AND total IS NOT NULL AND observed = total))
         )
     """)
     op.execute("""
         CREATE INDEX ix_benchmark_runs_lookup ON public.benchmark_runs
-        (provider, preset_or_signal_id, session_date, fetched_at DESC, run_id DESC)
+        (provider, preset_or_signal_id, requested_date, fetched_at DESC, run_id DESC)
     """)
     op.execute("""
         CREATE TABLE public.benchmark_rows (

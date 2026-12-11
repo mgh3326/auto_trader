@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 Provider = Literal["quantus_signals", "quantus_screener", "tradingview_screener"]
+BenchmarkStatus = Literal["complete", "partial", "failed", "session_mismatch"]
 
 
 @dataclass(frozen=True)
@@ -32,19 +33,20 @@ class BenchmarkRun:
     fetched_at: datetime
     parameters: dict[str, Any]
     evidence: dict[str, Any]
-    status: Literal["complete", "partial", "failed"]
+    status: BenchmarkStatus
     rows: tuple[BenchmarkRow, ...] = ()
     total: int | None = None
     truncated: bool = False
     failure_reason: str | None = None
+    session: date | None = None
 
 
 _INSERT_RUN = text("""
     INSERT INTO public.benchmark_runs (
-        run_id, provider, preset_or_signal_id, session_date, fetched_at,
+        run_id, provider, preset_or_signal_id, requested_date, session_date, fetched_at,
         source_parameters, session_evidence, status, failure_reason, total, observed, truncated
     ) VALUES (
-        :run_id, :provider, :preset, :day, :fetched_at,
+        :run_id, :provider, :preset, :day, :session, :fetched_at,
         :parameters, :evidence, :status, :failure_reason, :total, :observed, :truncated
     )
 """).bindparams(
@@ -57,10 +59,10 @@ _INSERT_ROW = text("""
 """).bindparams(bindparam("values", type_=JSONB))
 
 _LATEST = text("""
-    SELECT run_id, fetched_at, source_parameters, session_evidence, status,
+    SELECT run_id, session_date, fetched_at, source_parameters, session_evidence, status,
            total, truncated, failure_reason
     FROM public.benchmark_runs
-    WHERE provider = :provider AND preset_or_signal_id = :preset AND session_date = :day
+    WHERE provider = :provider AND preset_or_signal_id = :preset AND requested_date = :day
     ORDER BY fetched_at DESC, run_id DESC
     LIMIT 1
 """)
@@ -81,6 +83,7 @@ async def publish(session: AsyncSession, run: BenchmarkRun) -> None:
             "provider": run.provider,
             "preset": run.preset,
             "day": run.day,
+            "session": run.session,
             "fetched_at": run.fetched_at,
             "parameters": run.parameters,
             "evidence": run.evidence,
@@ -130,5 +133,6 @@ async def latest(
         total=run["total"],
         truncated=run["truncated"],
         failure_reason=run["failure_reason"],
+        session=run["session_date"],
         rows=tuple(BenchmarkRow(**row) for row in result_rows.mappings()),
     )

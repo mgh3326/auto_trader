@@ -65,6 +65,7 @@ def test_capture_requires_own_gate_token_and_explicit_run(monkeypatch):
             "run_id": str(result.run_id),
             "status": "failed",
             "failure_reason": "rate_limited",
+            "session": None,
         }
         assert capture.await_args.args[:4] == (
             fake_db,
@@ -95,6 +96,7 @@ def test_compare_uses_latest_same_session_screener_run(monkeypatch):
         rows=(BenchmarkRow("KOSPI", "005930", "A005930", 10, {}),),
         total=30,
         truncated=True,
+        session=day,
     )
     latest = AsyncMock(return_value=result)
     own_run = uuid4()
@@ -129,3 +131,45 @@ def test_compare_uses_latest_same_session_screener_run(monkeypatch):
     assert response.json()["status"] == "observed_only"
     latest.assert_awaited_once_with(db, result.provider, result.preset, day)
     read_runs.assert_awaited_once_with(db, result.preset, day)
+
+
+def test_compare_rejects_mismatched_and_unassigned_sessions(monkeypatch):
+    from dataclasses import replace
+
+    app = FastAPI()
+    app.include_router(benchmarks.router)
+    app.add_middleware(AuthMiddleware)
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+    day = date(2026, 12, 11)
+    run = BenchmarkRun(
+        uuid4(),
+        "quantus_screener",
+        "low_per_high_roe",
+        day,
+        datetime.now(UTC),
+        {},
+        {},
+        "session_mismatch",
+        failure_reason="session_mismatch",
+        session=date(2026, 12, 10),
+    )
+    fetch = AsyncMock(side_effect=[run, replace(run, status="partial", session=None)])
+    read_runs = AsyncMock()
+    monkeypatch.setattr(benchmarks, "latest", fetch)
+    monkeypatch.setattr(benchmarks, "read_runs", read_runs)
+    monkeypatch.setattr(settings, "candidate_scoring_enabled", True)
+    monkeypatch.setattr(settings, "candidate_scoring_read_token", "fixture-read")
+    with TestClient(app) as client:
+        for expected in ("session_mismatch", "benchmark_session_unavailable"):
+            response = client.get(
+                "/trading/api/benchmarks/compare",
+                params={
+                    "provider": run.provider,
+                    "preset": run.preset,
+                    "date": day.isoformat(),
+                },
+                headers={"X-Candidate-Scoring-Read-Token": "fixture-read"},
+            )
+            assert response.status_code == 409
+            assert response.json() == {"detail": expected}
+    read_runs.assert_not_awaited()

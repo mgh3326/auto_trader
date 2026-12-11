@@ -23,7 +23,9 @@ class InvalidSnapshot(ValueError):
     """Invalid upstream content."""
 
 
-def _decimal(value: object, unit: str) -> dict[str, str]:
+def _decimal(value: object, unit: str) -> dict[str, str | None]:
+    if value is None:
+        return {"value": None, "unit": unit}
     if type(value) is not int and not isinstance(value, Decimal):
         raise InvalidSnapshot
     number = Decimal(value)
@@ -92,6 +94,7 @@ async def fetch_signals(
     parameters = {"board": "hot", "country": "KR", "markets": sorted(_MARKETS)}
     failure = None
     rows = ()
+    close_date = None
     try:
         meta_response = await client.get(f"{_DATA}/meta.json")
         meta_response.raise_for_status()
@@ -153,8 +156,13 @@ async def fetch_signals(
         fetched_at=datetime.now(UTC),
         parameters=parameters,
         evidence=evidence,
-        status="failed" if failure else "partial",
+        status="session_mismatch"
+        if failure == "session_mismatch"
+        else "failed"
+        if failure
+        else "partial",
         rows=rows,
         truncated=failure is None,
         failure_reason=failure,
+        session=close_date,
     )

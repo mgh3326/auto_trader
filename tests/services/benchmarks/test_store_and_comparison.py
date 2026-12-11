@@ -41,6 +41,7 @@ async def test_store_and_replay_preserves_source_ranks_and_values(snapshot):
     read_run = Mock()
     read_run.mappings.return_value.one_or_none.return_value = {
         **run,
+        "session_date": run["session"],
         "source_parameters": run["parameters"],
         "session_evidence": run["evidence"],
     }

@@ -1,13 +1,15 @@
 """On-demand benchmark captures and same-session comparisons."""
 
+import json
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +17,14 @@ from app.core.db import get_db
 from app.services.benchmarks.capture import capture
 from app.services.benchmarks.comparison import compare_membership
 from app.services.benchmarks.quantus import fetch_signals
-from app.services.benchmarks.store import BenchmarkRow, Provider, latest
+from app.services.benchmarks.screeners import (
+    fetch_quantus_screener,
+    fetch_tradingview,
+    preset_parameters,
+    tv_supported,
+)
+from app.services.benchmarks.store import BenchmarkRow, BenchmarkRun, Provider, latest
+from app.services.kr_screener.catalog import METRICS, PRESETS
 from app.services.kr_screener.store import read_runs
 from app.services.kr_signals.reader import read_signals
 
@@ -29,13 +38,24 @@ _SIGNAL_MISSES = text("""
 
 def _is_signal_member(signal: str, row: BenchmarkRow) -> bool:
     if signal == "rs":
-        return Decimal(row.values["rs"]["value"]) >= 90
+        value = row.values["rs"]["value"]
+        return value is not None and Decimal(value) >= 90
     return row.values["stage"] != "none"
 
 
-class CaptureRequest(BaseModel):
+class RunRequest(BaseModel):
     run: Literal[True]
     date: date
+
+    @field_validator("run", mode="before")
+    @classmethod
+    def require_explicit_true(cls, value: object) -> object:
+        if value is not True:
+            raise ValueError("run must be true")
+        return value
+
+
+class CaptureRequest(RunRequest):
     preset: Literal["high52", "vol", "rs"]
 
 
@@ -48,11 +68,87 @@ async def run_quantus_signals(body: CaptureRequest, db: Database) -> dict:
             return await fetch_signals(client, body.preset, body.date)
 
     run = await capture(db, "quantus_signals", body.preset, body.date, fetch)
+    return _run_response(run)
+
+
+def _run_response(run: BenchmarkRun) -> dict:
     return {
         "run_id": run.run_id,
         "status": run.status,
         "failure_reason": run.failure_reason,
+        "session": run.session,
     }
+
+
+MetricName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+FilterNumber = Annotated[float, Field(allow_inf_nan=False)]
+FilterText = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class QuantusFilter(BaseModel):
+    metric: MetricName
+    op: Literal["between", ">", ">=", "<", "<=", "eq", "=="]
+    value: FilterNumber | bool | FilterText | tuple[FilterNumber, FilterNumber]
+
+
+class QuantusScreenerRequest(RunRequest):
+    preset: Annotated[str | None, Field(min_length=1, max_length=120)] = None
+    filters: Annotated[list[QuantusFilter] | None, Field(max_length=20)] = None
+    sort_by: MetricName = "market_cap"
+    sort_dir: Literal["asc", "desc"] = "desc"
+
+
+class TradingViewRequest(RunRequest):
+    preset: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+@router.post("/quantus_screener/runs")
+async def run_quantus_screener(body: QuantusScreenerRequest, db: Database) -> dict:
+    if (body.preset is None) == (body.filters is None):
+        raise HTTPException(422, "Supply a preset or filters")
+    if body.preset is not None:
+        named = PRESETS.get(body.preset)
+        if named is None or named.family != "quantus":
+            raise HTTPException(422, "Unknown Quantus preset")
+        preset = named.id
+        parameters = preset_parameters(named)
+    else:
+        rules = body.filters or []
+        if body.sort_by not in METRICS or any(
+            rule.metric not in METRICS
+            or (rule.op == "between") != isinstance(rule.value, tuple)
+            for rule in rules
+        ):
+            raise HTTPException(422, "Unsupported filter or sort")
+        parameters = {
+            "filters": [rule.model_dump(mode="json") for rule in rules],
+            "sort_by": body.sort_by,
+            "sort_dir": body.sort_dir,
+        }
+        canonical = json.dumps(parameters, sort_keys=True, separators=(",", ":"))
+        preset = "custom-" + sha256(canonical.encode()).hexdigest()
+
+    async def fetch():
+        async with httpx.AsyncClient(
+            timeout=10, follow_redirects=False, trust_env=False
+        ) as client:
+            return await fetch_quantus_screener(client, preset, body.date, parameters)
+
+    run = await capture(db, "quantus_screener", preset, body.date, fetch)
+    return {**_run_response(run), "preset": preset}
+
+
+@router.post("/tradingview_screener/runs")
+async def run_tradingview_screener(body: TradingViewRequest, db: Database) -> dict:
+    preset = PRESETS.get(body.preset)
+    if preset is None or not tv_supported(preset):
+        raise HTTPException(422, "Unsupported TradingView preset")
+
+    async def fetch():
+        return await fetch_tradingview(preset, body.date)
+
+    run = await capture(db, "tradingview_screener", preset.id, body.date, fetch)
+    return _run_response(run)
 
 
 @router.get("/compare")
@@ -66,6 +162,10 @@ async def compare(
     benchmark = await latest(db, provider, preset, session_date)
     if benchmark is None:
         raise HTTPException(404, "Benchmark run not found")
+    if benchmark.status == "session_mismatch":
+        raise HTTPException(409, "session_mismatch")
+    if benchmark.status != "failed" and benchmark.session != session_date:
+        raise HTTPException(409, "benchmark_session_unavailable")
     response = {
         "provider": provider,
         "preset": preset,
