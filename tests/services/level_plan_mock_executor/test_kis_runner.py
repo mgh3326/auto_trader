@@ -16,6 +16,12 @@ from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV, VENUE_KIS_MOCK
 from app.services.level_plan_mock_executor.core import order_style
 from app.services.level_plan_mock_executor.journal import strategy_for
+from app.services.level_plan_mock_executor.kis_adapter import (
+    BALANCE_PROOF_BASIS,
+    BalanceLine,
+    BalanceView,
+    SymbolOrder,
+)
 from app.services.level_plan_mock_executor.runner import Executor, run_paired
 from app.services.level_plans import trigger_rules
 from tests.services.level_plan_mock_executor.helpers import (
@@ -359,7 +365,7 @@ async def test_order_bound_cumulative_fill_opens_target_for_the_whole_entry():
     assert report["errors"] == []
 
 
-async def test_a_prior_day_target_needs_broker_terminal_evidence():
+async def test_a_prior_day_target_needs_a_matching_history_row():
     venue, recorder = KisVenue(), FakeRecorder()
     batch = kr_batch(kr_plan())
     await executor(venue, recorder, batch).run()
@@ -368,7 +374,7 @@ async def test_a_prior_day_target_needs_broker_terminal_evidence():
     order = venue.orders[target.client_order_id]
     order.update(trade_day=friday, lifecycle="stale")
     venue.now = NOW + timedelta(days=3)
-    remaining = "2"
+    mismatch = {"ord_qty": "4"}  # a row that is not this order stays unproven
 
     async def read_daily_order(symbol, row):
         assert (symbol, row.broker_order_id, row.trade_day) == (
@@ -376,9 +382,8 @@ async def test_a_prior_day_target_needs_broker_terminal_evidence():
             order["broker_order_id"],
             friday,
         )
-        return [
-            daily_order(symbol, row, filled="1", remaining=remaining, average="75000")
-        ]
+        base = daily_order(symbol, row, filled="1", remaining="0", average="75000")
+        return [base | mismatch]
 
     monday = executor(venue, recorder, batch, now=venue.now)
     monday.adapter = venue.adapter(read_daily_order=read_daily_order)
@@ -388,12 +393,168 @@ async def test_a_prior_day_target_needs_broker_terminal_evidence():
         "KisMockFinalFillUnproven"
     ]
 
-    remaining = "0"
+    mismatch = {}
     await monday.run()
     sells = [sent for sent in venue.sent if sent["side"] == "sell"]
     assert [sent["qty"] for sent in sells] == [D("3"), D("2")]
     assert sells[1]["client_order_id"].startswith("lpm-t1-")
     assert venue.cancels == []
+
+
+async def test_a_prior_day_target_with_an_open_remainder_is_expired_by_inference():
+    venue, recorder = KisVenue(), FakeRecorder()
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    target = next(row for row in rows(recorder) if row.meta["leg"] == "target")
+    order = venue.orders[target.client_order_id]
+    order.update(trade_day=NOW.astimezone(KST).date(), lifecycle="stale")
+    venue.now = NOW + timedelta(days=3)
+
+    async def read_daily_order(symbol, row):
+        # VTS shows the expired DAY order with a remainder and no cancel marker.
+        return [daily_order(symbol, row, filled="1", remaining="2", average="75000")]
+
+    monday = executor(venue, recorder, batch, now=venue.now)
+    monday.adapter = venue.adapter(read_daily_order=read_daily_order)
+    report = await monday.run()
+
+    saved = recorder.rows[target.client_order_id]
+    assert saved.status == "filled"
+    assert saved.meta["filled_qty"] == "1"
+    assert saved.meta["broker_status"] == "EXPIRED"
+    assert saved.meta["evidence_basis"] == "prior_day_day_order_inference"
+    assert report["errors"] == []
+    # the target is re-sized from the 2 shares the expired order left unsold
+    sells = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert [sent["qty"] for sent in sells] == [D("3"), D("2")]
+    assert venue.cancels == []
+
+
+async def test_a_prior_day_zero_fill_entry_is_expired_and_never_cancelled():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    venue.orders[entry.client_order_id].update(
+        trade_day=NOW.astimezone(KST).date(), lifecycle="stale"
+    )
+    venue.now = NOW + timedelta(days=3)
+
+    async def read_daily_order(symbol, row):
+        return [daily_order(symbol, row, filled="0", remaining="3", average="0")]
+
+    monday = executor(venue, recorder, batch, now=venue.now)
+    monday.adapter = venue.adapter(read_daily_order=read_daily_order)
+    report = await monday.run()
+    await monday.run()
+
+    saved = recorder.rows[entry.client_order_id]
+    assert saved.status == "canceled"
+    assert saved.meta["broker_status"] == "EXPIRED"
+    assert saved.meta["evidence_basis"] == "prior_day_day_order_inference"
+    assert report["errors"] == []
+    assert venue.cancels == []
+
+
+async def _expiring_entry():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan(expiry=NOW + timedelta(minutes=1)))
+    await executor(venue, recorder, batch).run()
+    return venue, recorder, batch, rows(recorder)[0]
+
+
+async def _run_minutes(venue, recorder, batch, cancel, minutes=3, start=2):
+    async def no_history(symbol, row):
+        return []
+
+    for minute in range(minutes):
+        manager = executor(
+            venue, recorder, batch, now=NOW + timedelta(minutes=start + minute)
+        )
+        manager.adapter = venue.adapter(read_daily_order=no_history)
+        manager.adapter._cancel = cancel
+        await manager.run()
+
+
+async def test_an_accepted_same_day_cancel_is_sent_once_per_day():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def accepted_without_effect(*, order_no, symbol):
+        calls.append(order_no)  # the broker never settles the order
+        return {"success": True}
+
+    await _run_minutes(venue, recorder, batch, accepted_without_effect)
+    assert len(calls) == 1, "one cancel per leg per KST day"
+    assert recorder.rows[entry.client_order_id].meta["cancel_sent"].endswith(":0")
+
+
+async def test_a_refused_cancel_is_retried_a_bounded_number_of_times_per_day():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def refused(*, order_no, symbol):
+        calls.append(order_no)
+        return {"success": False, "error_code": "claim_followup_not_authorized"}
+
+    await _run_minutes(venue, recorder, batch, refused, minutes=6)
+    assert len(calls) == 3
+    assert "cancel_sent" not in recorder.rows[entry.client_order_id].meta
+    assert recorder.rows[entry.client_order_id].meta["cancel_failed"].endswith(":3")
+
+
+async def test_a_cancel_that_raised_before_the_broker_does_not_spend_the_day():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def transport_error(*, order_no, symbol):
+        calls.append(order_no)
+        raise RuntimeError("transport")
+
+    for minute in (2, 3):
+        manager = executor(venue, recorder, batch, now=NOW + timedelta(minutes=minute))
+        manager.adapter = venue.adapter()
+        manager.adapter._cancel = transport_error
+        report = await manager.run()
+        assert report["errors"]
+    assert len(calls) == 2, "an exception journals no marker, so the cancel retries"
+    meta = recorder.rows[entry.client_order_id].meta
+    assert "cancel_sent" not in meta and "cancel_failed" not in meta
+
+
+async def test_a_stop_triggered_cancel_is_never_suppressed():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    venue.bid = D("65000")  # at or below the stop: the working entry must go
+    calls: list[str] = []
+
+    async def refused(*, order_no, symbol):
+        calls.append(order_no)
+        return {"success": False}
+
+    await _run_minutes(venue, recorder, batch, refused, minutes=5, start=0)
+    assert len(calls) >= 5, "the stop sell waits on this cancel; keep retrying"
+
+
+async def test_the_next_day_the_prior_day_order_is_never_cancelled():
+    venue, recorder, batch, entry = await _expiring_entry()
+    calls: list[str] = []
+
+    async def accepted(*, order_no, symbol):
+        calls.append(order_no)
+        return {"success": True}
+
+    venue.orders[entry.client_order_id]["trade_day"] = NOW.astimezone(KST).date()
+    venue.now = NOW + timedelta(days=1)
+    manager = executor(venue, recorder, batch, now=venue.now)
+    manager.adapter = venue.adapter()
+    manager.adapter._cancel = accepted
+    await manager.run()
+    assert calls == []
 
 
 async def test_prior_day_partial_entry_opens_a_target_after_terminal_proof():
@@ -678,3 +839,89 @@ async def test_a_retry_hook_requires_proven_no_order_before_checking_freshness(
             pre_send_hook=freshness,
         )
     assert hook_calls == (1 if status == 500 else 2)
+
+
+def _balance_executor(venue, recorder, batch, line, *, now):
+    """Executor whose VTS history is empty and whose balance proves the fill."""
+
+    async def empty_history(symbol, row):
+        return []
+
+    async def balance():
+        return BalanceView(True, {SYMBOL: line} if line else {})
+
+    async def symbol_orders(symbol, since):
+        return [
+            SymbolOrder(
+                o["broker_order_id"],
+                o["side"],
+                "accepted",
+                o.get("trade_day", NOW.astimezone(KST).date()),
+            )
+            for o in venue.orders.values()
+            if o["side"] == "buy"
+        ]
+
+    manager = executor(venue, recorder, batch, now=now)
+    manager.adapter = venue.adapter(read_daily_order=empty_history)
+    manager.adapter._read_balance = balance
+    manager.adapter._read_symbol_orders = symbol_orders
+    return manager
+
+
+async def test_an_empty_vts_history_still_settles_a_prior_day_fill_from_the_balance():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    friday = NOW.astimezone(KST).date()
+    venue.orders[entry.client_order_id].update(trade_day=friday, lifecycle="stale")
+    venue.now = NOW + timedelta(days=3)
+    line = BalanceLine(D("3"), D("69800"), D("0"), D("3"))
+
+    report = await _balance_executor(venue, recorder, batch, line, now=venue.now).run()
+
+    saved = recorder.rows[entry.client_order_id]
+    assert (saved.status, saved.meta["filled_qty"]) == ("filled", "3")
+    assert saved.meta["evidence_basis"] == BALANCE_PROOF_BASIS
+    assert report["errors"] == []
+    (target,) = [sent for sent in venue.sent if sent["side"] == "sell"]
+    assert target["qty"] == D("3")
+    assert venue.cancels == []
+
+
+async def test_an_empty_vts_history_settles_a_same_day_fill_from_the_balance():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    line = BalanceLine(D("3"), D("69800"), D("3"), D("0"))
+
+    report = await _balance_executor(venue, recorder, batch, line, now=NOW).run()
+
+    saved = recorder.rows[entry.client_order_id]
+    assert (saved.status, saved.meta["filled_qty"]) == ("filled", "3")
+    assert report["errors"] == []
+    assert [s["qty"] for s in venue.sent if s["side"] == "sell"] == [D("3")]
+
+
+async def test_an_unfilled_prior_day_entry_is_expired_when_the_balance_has_no_position():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    venue.orders[entry.client_order_id].update(
+        trade_day=NOW.astimezone(KST).date(), lifecycle="stale"
+    )
+    venue.now = NOW + timedelta(days=3)
+
+    report = await _balance_executor(venue, recorder, batch, None, now=venue.now).run()
+
+    saved = recorder.rows[entry.client_order_id]
+    assert (saved.status, saved.meta["filled_qty"]) == ("canceled", "0")
+    assert saved.meta["broker_status"] == "EXPIRED"
+    assert report["errors"] == []
+    assert venue.cancels == []

@@ -48,6 +48,9 @@ class FillEvidence:
     price: Decimal | None
     terminal: bool
     held_qty: Decimal | None = None
+    #: How a terminal verdict was reached when it is not a direct broker
+    #: statement (e.g. ``prior_day_day_order_inference``); ``None`` otherwise.
+    basis: str | None = None
 
 
 class CryptoBroker(Protocol):

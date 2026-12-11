@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -137,6 +138,22 @@ async def _read_plans(market: str) -> dict | None:
 
     async with AsyncSessionLocal() as session:
         return await read_current_v2(session, market)
+
+
+KST = ZoneInfo("Asia/Seoul")
+#: A cancel the service refused is retried this many times per leg per KST day
+#: (outside a stop-triggered cancel, which is never suppressed).
+MAX_FAILED_CANCELS_PER_DAY = 3
+
+
+def _failed_cancels(marker: str | None, day_key: str) -> int:
+    """Failed cancel attempts journaled for ``day_key`` (``<date>:<fill>``)."""
+    if not marker or not marker.startswith(day_key + ":"):
+        return 0
+    try:
+        return int(marker.rsplit(":", 1)[1])
+    except ValueError:
+        return 0
 
 
 async def read_price_ranks(payload: dict | None) -> dict[str, int] | None:
@@ -565,6 +582,11 @@ class Executor:
                 "broker_status": evidence.status,
                 "terminal": evidence.terminal,
                 **(
+                    {"evidence_basis": evidence.basis}
+                    if getattr(evidence, "basis", None)
+                    else {}
+                ),
+                **(
                     {"fill_observed_at": self._now().isoformat()}
                     if evidence.filled_qty > leg.filled_qty
                     else {}
@@ -619,10 +641,28 @@ class Executor:
             await self.recorder.update(
                 cid, status=leg.status, meta={"stop_cancel": True}
             )
+        once = (
+            bool(getattr(self.adapter, "cancel_once_per_day", False))
+            and leg.status != "planned"
+        )
+        day_key = f"{self._now().astimezone(KST).date().isoformat()}:{leg.filled_qty}"
+        failed = _failed_cancels(leg.cancel_failed, day_key)
+        send = True
+        if once:
+            # One cancel per leg per KST day while the proven fill is unchanged. A
+            # marker is journaled only AFTER the cancel service answered, so a
+            # transport error or refused gate never spends the day's cancel; a
+            # stop-triggered cancel is never suppressed (the stop sell waits on it).
+            if leg.cancel_sent == day_key:
+                send = False
+            elif action.reason != "stop" and failed >= MAX_FAILED_CANCELS_PER_DAY:
+                send = False
+        outcome: bool | None = None
         try:
-            await self.adapter.cancel(
-                symbol=plan.symbol, client_order_id=cid, confirm=self.confirm
-            )
+            if send:
+                outcome = await self.adapter.cancel(
+                    symbol=plan.symbol, client_order_id=cid, confirm=self.confirm
+                )
         except Exception as exc:
             code = abort_status(exc)
             if code is not None:
@@ -630,6 +670,14 @@ class Executor:
             if not isinstance(exc, httpx.HTTPStatusError):
                 raise
             # An already-finished order answers an error; the query below decides.
+            outcome = False
+        if once and send and outcome is not None:
+            marker = (
+                {"cancel_sent": day_key}
+                if outcome
+                else {"cancel_failed": f"{day_key}:{failed + 1}"}
+            )
+            await self.recorder.update(cid, status=leg.status, meta=marker)
         try:
             evidence = await self.adapter.evidence(
                 symbol=plan.symbol,
@@ -642,7 +690,7 @@ class Executor:
             self._note_unproven_kis_fill(plan, leg)
             return False
         await self._save(cid, leg, evidence)
-        return True
+        return send and outcome is not False
 
     async def _order_shape(
         self, plan: core.PlanView, action: core.Place
