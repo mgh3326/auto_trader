@@ -22,6 +22,7 @@ from app.mcp_server.tooling.market_data_indicators import (
     _compute_crypto_realtime_rsi_from_frame,
     _compute_indicators,
     _fetch_ohlcv_for_indicators,
+    _stored_equity_indicators,
 )
 from app.mcp_server.tooling.market_data_quotes import (
     _fetch_quote_equity_kr,
@@ -1484,7 +1485,11 @@ async def _get_indicators_impl(
                 current_price = live
                 current_price_source = "yahoo_live"
 
-        indicator_results = _compute_indicators(df, indicators, market_type)
+        stored = await _stored_equity_indicators(df, symbol, indicators)
+        indicator_results = _compute_indicators(
+            df, [item for item in indicators if item not in stored], market_type
+        )
+        indicator_results.update(stored)
 
         if market_type == "crypto" and any(
             str(ind).strip().lower() == "rsi" for ind in indicators

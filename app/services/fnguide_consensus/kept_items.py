@@ -6,7 +6,8 @@ Every reader of ``fnguide_values`` asks for a closed set of (section, item) pair
   ``_FNGUIDE_FINANCE`` (the last takes its names from
   ``financials._FNGUIDE_GRADE_ACCOUNTS``);
 * ``app/services/candidate_scoring/non_price.py`` and
-  ``app/services/fnguide_consensus/query.py``, which read the ``consensus`` section.
+  ``app/services/fnguide_consensus/query.py``, which read the ``consensus`` section. The latter also projects the kept
+  Invest and Finance cells for the symbol context.
 
 Nothing else is read, so nothing else is written. ``tests/services/fnguide_consensus/
 test_kept_items.py`` fails when a reader asks for an item outside this list, and when

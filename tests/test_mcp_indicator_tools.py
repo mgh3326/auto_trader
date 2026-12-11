@@ -18,11 +18,48 @@ from app.mcp_server.tooling import (
     market_data_indicators,
     portfolio_holdings,
 )
+from app.services.daily_indicators import project_indicators
 from tests._mcp_tooling_support import (
     _patch_runtime_attr,
     _single_row_df,
     build_tools,
 )
+
+
+@pytest.mark.asyncio
+async def test_get_indicators_reuses_only_matching_settled_input(monkeypatch):
+    tools = build_tools()
+    close = pd.Series([100 + index % 7 for index in range(250)], dtype=float)
+    frame = pd.DataFrame({"close": close, "high": close + 2, "low": close - 1})
+    day = date(2026, 12, 10)
+    row = project_indicators(frame.to_dict("records")) | {"venue": "KRX"}
+    indicators = ["rsi", "atr", "sma"]
+    fetch = AsyncMock(return_value=frame)
+    _patch_runtime_attr(monkeypatch, "_fetch_ohlcv_for_indicators", fetch)
+    read = AsyncMock(return_value=[row])
+    monkeypatch.setattr(market_data_indicators, "read_daily_indicators", read)
+
+    legacy = await tools["get_indicators"]("005930", indicators=indicators)
+    assert "error" not in legacy
+    read.assert_not_awaited()
+    frame.attrs["daily_indicator_key"] = ("kr", "KRX", day)
+    legacy_rsi = market_data_indicators._calculate_rsi
+    calls = []
+
+    def calculate(close):
+        calls.append(len(close))
+        return legacy_rsi(close)
+
+    monkeypatch.setattr(market_data_indicators, "_calculate_rsi", calculate)
+    assert await tools["get_indicators"]("005930", indicators=indicators) == legacy
+    assert read.await_args.args[1:4] == ("kr", ["005930"], day)
+    assert calls == []
+    frame.loc[249, "close"] = 90
+    revised = await tools["get_indicators"]("005930", indicators=indicators)
+    assert calls == [250]
+    frame.attrs.clear()
+    assert await tools["get_indicators"]("005930", indicators=indicators) == revised
+    assert revised != legacy
 
 
 @pytest.mark.asyncio

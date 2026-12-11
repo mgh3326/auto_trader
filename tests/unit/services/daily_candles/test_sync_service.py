@@ -1001,3 +1001,34 @@ async def test_default_service_constructs_toss_client_only_on_first_fetch(monkey
     await service.close()
     session.close.assert_awaited_once()
     kis.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_kr_indicator_refresh_covers_symbols_outside_active_universe():
+    indicator_builder = AsyncMock(return_value=2)
+    svc = DailyCandleSyncService(
+        repository=_repo_with_session(),
+        kis_kr_fetcher=AsyncMock(),
+        kis_us_fetcher=AsyncMock(),
+        yahoo_us_fetcher=AsyncMock(),
+        upbit_crypto_fetcher=AsyncMock(),
+        indicator_builder=indicator_builder,
+    )
+    svc._resolve_universe = AsyncMock(
+        return_value=[SyncTarget(market=MarketKey.KR, symbol="005930", partition="KRX")]
+    )
+    svc.sync_one = AsyncMock(
+        return_value=SyncOneResult(
+            target=svc._resolve_universe.return_value[0],
+            rows_upserted=0,
+            fallback_used=False,
+        )
+    )
+    reconciled = AsyncMock(return_value={"corrected": 1})
+    svc._reconcile_kr_with_official = reconciled
+
+    result = await svc.sync_market_universe(market="kr", horizon_bars=10)
+
+    reconciled.assert_awaited_once()
+    indicator_builder.assert_awaited_once_with("kr", None, 10)
+    assert result["daily_indicators_inserted"] == 2

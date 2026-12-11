@@ -228,6 +228,12 @@ tests/services/action_report/snapshot_backed/test_no_self_authored_invalidation.
 tests/services/action_report/snapshot_backed/test_pending_orders_collector.py
 tests/services/action_report/snapshot_backed/test_symbol_derivation.py
 tests/services/analysis_snapshot_bundle/test_schemas.py
+tests/services/benchmarks/test_benchmark_capture.py
+tests/services/benchmarks/test_http.py
+tests/services/benchmarks/test_migration_shape.py
+tests/services/benchmarks/test_quantus.py
+tests/services/benchmarks/test_screeners.py
+tests/services/benchmarks/test_store_and_comparison.py
 tests/services/brokers/binance/demo/test_credentials.py
 tests/services/brokers/binance/demo_scalping/test_contract.py
 tests/services/brokers/binance/demo_scalping/test_order_intent.py

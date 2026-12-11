@@ -120,3 +120,84 @@ def test_no_consensus_values_yields_a_reason_and_no_revision() -> None:
     assert view["reason"] == "all_consensus_values_null"
     assert view["items"] == []
     assert view["revision"] == {}
+
+
+@pytest.mark.asyncio
+async def test_fundamentals_keeps_page_dates_and_existing_kept_cells(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.services.fnguide_consensus import query
+
+    consensus = {"revision": {"EPS": {"current": {"value": "12.50"}}}}
+    read_consensus = AsyncMock(return_value=consensus)
+    monkeypatch.setattr(query, "read_latest_consensus", read_consensus)
+
+    def snapshot(snap_id, observed_date):
+        return SimpleNamespace(
+            id=snap_id,
+            observed_date=observed_date,
+            fetched_at=FETCHED,
+            source_url="https://wcomp.fnguide.com",
+            company_name=None,
+            status="parsed",
+            reason=None,
+        )
+
+    def cell(section, item, value, reason=None):
+        return SimpleNamespace(
+            section=section,
+            item_name=item,
+            item_qualifier="GRP_CD=3",
+            unit="(원)",
+            digit=0,
+            column_key="VAL1",
+            column_label="2024/12",
+            value_text=value,
+            value_reason=reason,
+        )
+
+    older = date(2026, 11, 20)
+    session = SimpleNamespace(
+        execute=AsyncMock(
+            side_effect=[
+                SimpleNamespace(scalar_one_or_none=lambda: snapshot(1, OBSERVED)),
+                SimpleNamespace(scalar_one_or_none=lambda: snapshot(2, older)),
+            ]
+        ),
+        scalars=AsyncMock(
+            side_effect=[
+                SimpleNamespace(
+                    all=lambda: [
+                        cell("invValueIndex", "EPS", "12.50"),
+                        cell("invStockIndex", "주가", "100"),
+                    ]
+                ),
+                SimpleNamespace(
+                    all=lambda: [cell("finIncome", "영업이익", None, "provider_null")]
+                ),
+            ]
+        ),
+    )
+    actual = await query.read_latest_fundamentals(session, "005930", OBSERVED)
+    read_consensus.assert_awaited_once_with(session, "005930", through=OBSERVED)
+    assert actual[0] == {"page": "Consensus", **consensus}
+    assert [page["observed_date"] for page in actual[1:]] == [
+        "2026-11-25",
+        "2026-11-20",
+    ]
+    assert actual[1]["items"] == [
+        {
+            "section": "invValueIndex",
+            "item": "EPS",
+            "item_qualifier": "GRP_CD=3",
+            "unit": "(원)",
+            "digit": 0,
+            "column_key": "VAL1",
+            "column_label": "2024/12",
+            "value": "12.50",
+            "reason": None,
+        }
+    ]
+    assert actual[2]["items"][0]["value"] is None
+    assert actual[2]["items"][0]["reason"] == "provider_null"

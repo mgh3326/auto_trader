@@ -74,6 +74,7 @@ class FnguideClient:
         min_interval: float = 1.0,
         retries: int = 2,
         timeout: float = 20.0,
+        on_send: Callable[[], None] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -88,6 +89,7 @@ class FnguideClient:
         self._min_interval = min_interval
         self._next_start = 0.0
         self._retries = retries
+        self._on_send = on_send
         self._sleep = sleep
         self._clock = clock
         self._http = httpx.AsyncClient(
@@ -137,6 +139,8 @@ class FnguideClient:
         ):
             raise FetchError("host_refused")
         await self._pace()
+        if self._on_send is not None:
+            self._on_send()
         try:
             response = await self._http.send(request, stream=False)
         except httpx.TimeoutException as error:
