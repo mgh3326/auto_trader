@@ -185,6 +185,10 @@ class LegView:
     #: A stop trigger was journaled before this leg was cancelled for it, so the
     #: stop stays latched even if the quote that fired it is gone by the next pass.
     stop_cancel: bool = False
+    #: ``<KST date>:<filled qty>`` of the last cancel sent for this leg. A venue
+    #: that sets ``cancel_once_per_day`` sends no second cancel while the date and
+    #: the proven fill are unchanged.
+    cancel_sent: str | None = None
 
     @property
     def working(self) -> bool:

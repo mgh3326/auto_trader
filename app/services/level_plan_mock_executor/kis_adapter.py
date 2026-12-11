@@ -61,6 +61,8 @@ KRX_MARKET_CODE = "J"
 QUOTE_MAX_AGE = timedelta(seconds=5)
 #: The broker stamps the book to the second; a stamp ahead of our clock stops.
 BOOK_CLOCK_SKEW = timedelta(seconds=2)
+#: Leg-meta ``evidence_basis`` of a prior-day order closed by inference (hk 8684).
+PRIOR_DAY_INFERENCE_BASIS = "prior_day_day_order_inference"
 #: ``free_balance`` sentinel: the account's KRW orderable cash.
 CASH_KRW = "cash:KRW"
 
@@ -306,6 +308,9 @@ class KisMockLimitAdapter:
     #: Raised only before the POST boundary; the runner records it as a proven
     #: no-order outcome, never as an ambiguous send.
     pre_dispatch_refusal_types = (PreDispatchRefusal,)
+    #: A same-day cancel is sent at most once per leg per KST day while the proven
+    #: fill is unchanged; the runner journals the marker (hk 8684).
+    cancel_once_per_day = True
     #: Per-order entry cap in KRW (see ``constants.LOCKED_LIMITS``).
     max_entry_notional = LOCKED_LIMITS["max_order_notional_krw"]
 
@@ -614,12 +619,37 @@ class KisMockLimitAdapter:
             and (canceled == 0 or _blank(row.get("cncl_cfrm_qty")))
         )
         terminal = remaining == 0 or canceled_remainder or expired_remainder
+        basis: str | None = None
+        if (
+            not terminal
+            and prior_day
+            and cancel_flag != "Y"
+            and (canceled is None or canceled == 0)
+            and (rejected is None or rejected == 0)
+        ):
+            # hk 8684: a KRX DAY order cannot outlive its session. The complete
+            # daily read matched this order exactly (date, number, symbol, side,
+            # quantity, price) and its cumulative fill is integral and not below
+            # the ledger floor, so on a later trading day the unfilled rest is
+            # expired. This is an inference, not a broker statement: the VTS
+            # history carries no terminal marker for such an order.
+            terminal = True
+            basis = PRIOR_DAY_INFERENCE_BASIS
         if terminal:
-            status = "FILLED" if filled == order.quantity else "CANCELED"
+            if filled == order.quantity:
+                status = "FILLED"
+            else:
+                status = "EXPIRED" if basis else "CANCELED"
         else:
             status = "PARTIALLY_FILLED" if filled else "ACCEPTED"
         return FillEvidence(
-            order.broker_order_id, status, filled, average, terminal, held_qty=filled
+            order.broker_order_id,
+            status,
+            filled,
+            average,
+            terminal,
+            held_qty=filled,
+            basis=basis,
         )
 
     async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:
@@ -906,6 +936,7 @@ __all__ = [
     "KisMockQuoteRefused",
     "KrxVenueRules",
     "MockOrderRow",
+    "PRIOR_DAY_INFERENCE_BASIS",
     "build_kis_mock_adapter",
     "build_reason",
     "book_time",

@@ -10,6 +10,7 @@ import pytest
 
 from app.services.level_plan_mock_executor import constants
 from app.services.level_plan_mock_executor.kis_adapter import (
+    PRIOR_DAY_INFERENCE_BASIS,
     KisMockEvidencePending,
     KisMockFinalFillUnproven,
     KisMockLimitAdapter,
@@ -601,10 +602,12 @@ async def test_a_broker_confirmed_cancel_requires_final_fill_evidence():
         ({"ord_qty": "4"}, None, None),
         ({"ord_unpr": "70100"}, None, None),
         ({"tot_ccld_qty": "2", "rjct_qty": "1"}, None, D("2")),
-        ({"rmn_qty": "2"}, None, None),
+        ({"rmn_qty": "2"}, None, D("1")),  # hk 8684: exact prior-day match -> expired
         ({"rmn_qty": "2", "rjct_qty": "2"}, None, D("1")),
         ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "2"}, None, D("1")),
         ({"rmn_qty": "2", "cncl_yn": "Y", "cncl_cfrm_qty": "1"}, None, None),
+        ({"rmn_qty": "2", "cncl_cfrm_qty": "1"}, None, None),
+        ({"tot_ccld_qty": "1.5"}, None, None),
         ({"avg_prvs": "NaN"}, None, None),
     ],
 )
@@ -667,7 +670,7 @@ async def test_prior_day_target_closes_only_with_order_bound_final_fill_coverage
         evidence.filled_qty,
         evidence.price,
     ) == (
-        "CANCELED",
+        "EXPIRED" if overrides == {"rmn_qty": "2"} else "CANCELED",
         True,
         terminal_fill,
         D("70050"),
@@ -921,5 +924,162 @@ async def test_prior_day_full_ledger_quantity_still_requires_a_daily_terminal_ro
             price=D("70000"),
             client_order_id="cid",
         )
+    await venue.adapter().cancel(symbol="005930", client_order_id="cid", confirm=True)
+    assert venue.cancels == []
+
+
+def _prior_day_venue(*, ledger_filled: str = "0"):
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "0000000001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "accepted",
+        "filled": D(ledger_filled),
+        "trade_day": NOW.astimezone(KST).date() - timedelta(days=1),
+    }
+    return venue
+
+
+def _history_row(order, **overrides):
+    return {
+        "odno": "1",
+        "ord_dt": order.trade_day.strftime("%Y%m%d"),
+        "pdno": "005930",
+        "sll_buy_dvsn_cd": "02",
+        "ord_qty": "3",
+        "ord_unpr": "70000",
+        "tot_ccld_qty": "0",
+        "avg_prvs": "0",
+        "rmn_qty": "3",
+        "rjct_qty": "0",
+        "cncl_cfrm_qty": "0",
+        "cncl_yn": "N",
+    } | overrides
+
+
+_REQUEST = {
+    "symbol": "005930",
+    "side": "buy",
+    "qty": D("3"),
+    "price": D("70000"),
+    "client_order_id": "cid",
+}
+
+
+@pytest.mark.asyncio
+async def test_prior_day_exact_match_with_zero_fill_is_expired_by_inference():
+    venue = _prior_day_venue()
+
+    async def history(symbol, order):
+        return [_history_row(order)]
+
+    evidence = await venue.adapter(read_daily_order=history).evidence(**_REQUEST)
+    assert (evidence.status, evidence.terminal, evidence.filled_qty) == (
+        "EXPIRED",
+        True,
+        D("0"),
+    )
+    assert evidence.basis == PRIOR_DAY_INFERENCE_BASIS
+
+
+@pytest.mark.asyncio
+async def test_prior_day_exact_match_with_partial_fill_keeps_the_fill_and_average():
+    venue = _prior_day_venue(ledger_filled="1")
+
+    async def history(symbol, order):
+        return [_history_row(order, tot_ccld_qty="2", avg_prvs="69900", rmn_qty="1")]
+
+    evidence = await venue.adapter(read_daily_order=history).evidence(**_REQUEST)
+    assert (
+        evidence.status,
+        evidence.terminal,
+        evidence.filled_qty,
+        evidence.price,
+    ) == (
+        "EXPIRED",
+        True,
+        D("2"),
+        D("69900"),
+    )
+    assert evidence.held_qty == D("2")
+    assert evidence.basis == PRIOR_DAY_INFERENCE_BASIS
+
+
+@pytest.mark.asyncio
+async def test_a_direct_broker_terminal_row_carries_no_inference_basis():
+    venue = _prior_day_venue(ledger_filled="1")
+
+    async def history(symbol, order):
+        return [_history_row(order, tot_ccld_qty="1", avg_prvs="70000", rmn_qty="0")]
+
+    evidence = await venue.adapter(read_daily_order=history).evidence(**_REQUEST)
+    assert evidence.terminal is True
+    assert evidence.basis is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "history",
+    [
+        [],  # no row for the order
+        "mismatch",  # another quantity
+        "below_floor",
+    ],
+)
+async def test_prior_day_inference_needs_a_matching_complete_read(history):
+    venue = _prior_day_venue(ledger_filled="2" if history == "below_floor" else "0")
+
+    async def read(symbol, order):
+        if history == []:
+            return []
+        if history == "mismatch":
+            return [_history_row(order, ord_qty="4")]
+        return [_history_row(order, tot_ccld_qty="1", rmn_qty="2")]
+
+    with pytest.raises(KisMockFinalFillUnproven):
+        await venue.adapter(read_daily_order=read).evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_history_read_never_settles_a_prior_day_order():
+    venue = _prior_day_venue()
+
+    async def incomplete(symbol, order):
+        raise RuntimeError("KIS daily order history incomplete")
+
+    with pytest.raises(RuntimeError, match="incomplete"):
+        await venue.adapter(read_daily_order=incomplete).evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_a_same_day_order_is_never_expired_by_inference():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": "0000000001",
+        "side": "buy",
+        "qty": D("3"),
+        "price": D("70000"),
+        "status": "accepted",
+        "lifecycle": "accepted",
+        "filled": D("0"),
+    }
+
+    async def history(symbol, order):
+        return [_history_row(order)]
+
+    evidence = await venue.adapter(read_daily_order=history).evidence(**_REQUEST)
+    assert (evidence.terminal, evidence.status, evidence.basis) == (
+        False,
+        "ACCEPTED",
+        None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_is_never_sent_for_a_prior_day_order():
+    venue = _prior_day_venue()
     await venue.adapter().cancel(symbol="005930", client_order_id="cid", confirm=True)
     assert venue.cancels == []

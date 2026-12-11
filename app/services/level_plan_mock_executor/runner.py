@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -137,6 +138,9 @@ async def _read_plans(market: str) -> dict | None:
 
     async with AsyncSessionLocal() as session:
         return await read_current_v2(session, market)
+
+
+KST = ZoneInfo("Asia/Seoul")
 
 
 async def read_price_ranks(payload: dict | None) -> dict[str, int] | None:
@@ -565,6 +569,11 @@ class Executor:
                 "broker_status": evidence.status,
                 "terminal": evidence.terminal,
                 **(
+                    {"evidence_basis": evidence.basis}
+                    if getattr(evidence, "basis", None)
+                    else {}
+                ),
+                **(
                     {"fill_observed_at": self._now().isoformat()}
                     if evidence.filled_qty > leg.filled_qty
                     else {}
@@ -619,10 +628,28 @@ class Executor:
             await self.recorder.update(
                 cid, status=leg.status, meta={"stop_cancel": True}
             )
-        try:
-            await self.adapter.cancel(
-                symbol=plan.symbol, client_order_id=cid, confirm=self.confirm
+        send = True
+        if (
+            getattr(self.adapter, "cancel_once_per_day", False)
+            and leg.status != "planned"
+        ):
+            # One cancel per leg per KST day until the proven fill changes: a
+            # cancel that leaves the evidence unchanged is not worth repeating
+            # every cycle. The marker is journaled before the send.
+            marker = (
+                f"{self._now().astimezone(KST).date().isoformat()}:{leg.filled_qty}"
             )
+            if leg.cancel_sent == marker:
+                send = False
+            else:
+                await self.recorder.update(
+                    cid, status=leg.status, meta={"cancel_sent": marker}
+                )
+        try:
+            if send:
+                await self.adapter.cancel(
+                    symbol=plan.symbol, client_order_id=cid, confirm=self.confirm
+                )
         except Exception as exc:
             code = abort_status(exc)
             if code is not None:
@@ -642,7 +669,7 @@ class Executor:
             self._note_unproven_kis_fill(plan, leg)
             return False
         await self._save(cid, leg, evidence)
-        return True
+        return send
 
     async def _order_shape(
         self, plan: core.PlanView, action: core.Place

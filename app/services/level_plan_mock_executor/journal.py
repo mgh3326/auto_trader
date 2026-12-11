@@ -186,6 +186,7 @@ def _leg_view(row: Any) -> LegView:
         # retired (the recorder commits that as retired_reason="stop")
         stop_cancel=bool(meta.get("stop_cancel"))
         or meta.get("retired_reason") == "stop",
+        cancel_sent=meta.get("cancel_sent"),
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"
