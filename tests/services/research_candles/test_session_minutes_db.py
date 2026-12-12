@@ -438,8 +438,11 @@ async def test_rsi_reader_excludes_cache_even_if_it_has_a_clock(conn):  # noqa: 
         {"live": T1, "cache": T1 + timedelta(minutes=1), "day": day, "clock": T2},
     )
     async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
-        minutes = await read_minutes(db, day, ["RSI-8715"], T2)
+        # The cutoff precedes the live minute's receipt (T2): hk 8713 keeps a
+        # late-received minute visible so its bucket reads as unproven.
+        minutes = await read_minutes(db, day, ["RSI-8715"], T1 + timedelta(minutes=2))
     assert [minute.time_utc for minute in minutes] == [T1]
+    assert [minute.retrieved_at for minute in minutes] == [T2]
 
 
 async def test_newer_cache_cannot_displace_a_collected_us_mark(conn):  # noqa: F811
