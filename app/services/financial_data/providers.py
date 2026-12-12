@@ -69,6 +69,7 @@ def dart_page(
         raise ProviderError("dart_filing_identity")
     receipt = receipts.pop()
     facts: dict[tuple, StatementFact] = {}
+    missing_facts: dict[tuple, StatementFact] = {}
     for row in rows:
         sheet = row.get("sj_div")
         if sheet not in CATEGORIES or not isinstance(row.get("account_nm"), str):
@@ -106,6 +107,7 @@ def dart_page(
                 # No cross-period inference for equity movements.
                 columns = columns[:1]
         parsed = [(y, m, scope, *_amount(row.get(key))) for y, m, scope, key in columns]
+        all_missing = all(value is None for _, _, _, value, _ in parsed)
         for y, m, scope, value, reason in parsed:
             label = f"{y}/{m:02d}"
             end = period_end(label)
@@ -128,9 +130,14 @@ def dart_page(
                 None,
                 None,
             )
+            if all_missing:
+                missing_facts.setdefault(fact.key, fact)
+                continue
             prior = facts.setdefault(fact.key, fact)
             if prior.state != fact.state:
                 raise ProviderError("dart_conflicting_account")
+    for key, fact in missing_facts.items():
+        facts.setdefault(key, fact)
     url = f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}"
     page = _page(symbol, f"DART:{year}:{report}", received, url, len(facts))
     page.statements.extend(facts.values())

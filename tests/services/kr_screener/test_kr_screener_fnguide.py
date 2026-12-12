@@ -305,60 +305,8 @@ def test_committed_read_requires_a_provable_commit_and_orders_by_observation_dat
         "confirmation_id DESC"
     )
     assert (
-        "ORDER BY source, symbol, category, account_code, account_name, account_group,"
-        in query
+        "ORDER BY symbol, category, account_code, account_name, account_group," in query
     )
     # Every statement reader goes through the confirmations, not the revision rows.
     for statement in (_FNGUIDE, _FNGUIDE_ROE, _FNGUIDE_FINANCE):
         assert "financial_statement_confirmations" in str(statement)
-
-
-def test_opendart_resolves_canonical_filing_before_provider_fallback():
-    query = str(_FNGUIDE)
-    assert "ORDER BY direct DESC, filing DESC NULLS LAST, confirmed_date DESC" in query
-    assert "CASE WHEN count(DISTINCT value) = 1 THEN min(value) END AS value" in query
-    assert "HAVING count(DISTINCT value)" not in query
-
-
-def test_trailing_financials_do_not_mix_reporting_bases():
-    facts = natural_rows(
-        [
-            fact("finIncome", "영업이익", "VAL3", "2025/12", "100"),
-            fact("finIncome", "영업이익", "VAL4", "2026/09 (최근분기)", "70"),
-            fact("finIncome", "영업이익", "VAL5", "2025/09 (전년동기)", "40"),
-        ]
-    )
-    annual, current, prior = facts
-    rows = [
-        {**annual, "basis": "OFS"},
-        {**current, "basis": "CFS"},
-        {**prior, "basis": "CFS"},
-    ]
-    day = date(2026, 12, 8)
-    assert fnguide_metrics(rows, day, None)["op_income"] == Decimal(100)
-    assert fnguide_metrics(
-        [*rows, {**annual, "basis": "CFS", "value": Decimal(120)}], day, None
-    )["op_income"] == Decimal(150)
-
-
-def test_unresolved_latest_cfs_eps_allows_fnguide_yoy():
-    annual = [
-        ("CFS", 2023, Decimal(100)),
-        ("CFS", 2024, Decimal(150)),
-        ("CFS", 2025, None),
-        ("fnguide", 2024, Decimal(100)),
-        ("fnguide", 2025, Decimal(75)),
-    ]
-    rows = [
-        {
-            "category": "valuation_index",
-            "account_name": "EPS",
-            "account_group": "3",
-            "period_scope": "annual",
-            "period_end": date(year, 12, 31),
-            "basis": basis,
-            "value": value,
-        }
-        for basis, year, value in annual
-    ]
-    assert fnguide_metrics(rows, date(2026, 12, 12), None)["eps_growth"] == Decimal(-25)

@@ -215,37 +215,3 @@ async def test_fundamentals_lists_every_stored_figure_with_page_dates(monkeypatc
     assert actual[2]["items"][0]["reason"] == "missing"
     # Each page lists the facts as they stood on that page's own observation date.
     assert [d for _, d in as_of] == [OBSERVED, older]
-
-
-@pytest.mark.asyncio
-async def test_target_specific_query_filters_pages_before_provider_selection():
-    from app.services.fnguide_consensus.query import read_latest_consensus
-
-    class Reader:
-        async def scalar(self, statement):
-            query = str(statement)
-            assert "consensus_estimates.metric" in query
-            assert "consensus_estimates.first_received_at" in query
-            assert query.index("consensus_estimates.value") < query.index(
-                "ORDER BY collection_observations"
-            )
-            return None
-
-    assert (
-        await read_latest_consensus(
-            Reader(), "724900", through=OBSERVED, cutoff=FETCHED, require_target=True
-        )
-        is None
-    )
-
-
-def test_financial_readers_use_one_normalized_fnguide_timeline():
-    import inspect
-
-    from app.services.candidate_scoring.non_price import _CONSENSUS
-    from app.services.fnguide_consensus import query
-    from app.services.kr_screener.inputs import _FNGUIDE
-
-    for reader in (_CONSENSUS, str(_FNGUIDE), inspect.getsource(query)):
-        assert "fnguide_snapshots" not in reader
-        assert "fnguide_values" not in reader

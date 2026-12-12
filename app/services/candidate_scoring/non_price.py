@@ -15,25 +15,18 @@ from app.services.collection_usage import record_collection_reader_hits
 _DIRECTION = {"positive": Decimal(1), "neutral": Decimal(0), "negative": Decimal(-1)}
 
 _CONSENSUS = """
-    WITH candidates AS (
-        SELECT e.symbol, e.source, e.observed_date, e.first_received_at AS fetched_at,
-               e.created_at, CAST(e.value AS text) AS value_text, e.revision_seq
+    SELECT symbol, fetched_at, created_at, value_text
+    FROM (
+        SELECT DISTINCT ON (e.symbol, e.observed_date)
+               e.id, e.symbol, e.observed_date, e.first_received_at AS fetched_at,
+               e.created_at, CAST(e.value AS text) AS value_text
         FROM public.consensus_estimates e
-        WHERE e.source IN ('naver', 'fnguide') AND e.symbol IN :symbols
+        WHERE e.source = 'fnguide' AND e.symbol IN :symbols
           AND e.metric = '목표주가' AND e.lookback = 'current' AND e.value IS NOT NULL
-          AND e.observed_date <= :day
           AND e.first_received_at < :cutoff AND e.created_at < :cutoff
-    ), latest AS (
-        SELECT DISTINCT ON (symbol, source, observed_date) *
-        FROM candidates
-        ORDER BY symbol, source, observed_date, revision_seq DESC
-    ), ranked AS (
-        SELECT *, count(*) OVER (PARTITION BY symbol, source) AS days
-        FROM latest
-    )
-    SELECT symbol, source, fetched_at, created_at, value_text
-    FROM ranked WHERE days >= 2
-    ORDER BY symbol, (source = 'naver') DESC, (fetched_at >= :floor) DESC, observed_date DESC
+        ORDER BY e.symbol, e.observed_date, e.revision_seq DESC
+    ) s
+    ORDER BY s.symbol, (s.fetched_at >= :floor) DESC, s.observed_date DESC, s.id DESC
 """
 _EVENTS = """
     SELECT symbol, event_date, category, source, published_at, provider_created_at,
@@ -103,20 +96,16 @@ async def add_non_price(
     common = {"symbols": sorted(values), "market": market, "cutoff": cutoff}
     if market == "kr":
         floor = cutoff - timedelta(days=30)
-        recent = await _fetch(db, _CONSENSUS, {**common, "floor": floor, "day": day})
+        recent = await _fetch(db, _CONSENSUS, {**common, "floor": floor})
         if recent:
             await record_collection_reader_hits("consensus_estimates", kind="strategy")
         latest = {}
         for row in recent:
             symbol = row["symbol"]
-            source = row.get("source", "fnguide")
-            current = latest.setdefault((symbol, source), row)
-            stale = min(row["fetched_at"], current["fetched_at"]) < floor
-            existing = values[symbol].get("consensus_revision")
-            if current is row or (
-                existing is not None and (not existing.stale or stale)
-            ):
+            current = latest.setdefault(symbol, row)
+            if current is row or "consensus_revision" in values[symbol]:
                 continue
+            stale = row["fetched_at"] < floor
             try:
                 before = Decimal(row["value_text"])
                 after = Decimal(current["value_text"])
@@ -134,7 +123,7 @@ async def add_non_price(
                         current["fetched_at"],
                         current["created_at"],
                     ),
-                    f"{source}:target_price",
+                    "fnguide:target_price",
                     stale=stale,
                 )
 

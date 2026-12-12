@@ -174,6 +174,41 @@ def test_dart_all_missing_amendment_preserves_original_fact_keys():
     assert all(f.value is None and f.value_reason for f in amended.statements)
 
 
+@pytest.mark.parametrize("missing_first", [True, False])
+def test_dart_prefers_populated_duplicate_statement_row(missing_first):
+    received = datetime(2026, 12, 12, tzinfo=UTC)
+    populated = {
+        **DART_PAYLOAD["list"][0],
+        "ord": "2",
+        "frmtrm_amount": "200",
+        "bfefrmtrm_amount": "100",
+    }
+    missing = {
+        **populated,
+        "ord": "1",
+        "thstrm_amount": "-",
+        "frmtrm_amount": "-",
+        "bfefrmtrm_amount": "-",
+    }
+    rows = [missing, populated] if missing_first else [populated, missing]
+    page = dart_page("005930", 2025, "11011", "CFS", rows, received)
+    assert {f.period_label: f.value for f in page.statements} == {
+        "2025/12": Decimal(300),
+        "2024/12": Decimal(200),
+        "2023/12": Decimal(100),
+    }
+    assert len(page.statements) == 3
+    with pytest.raises(ProviderError, match="dart_conflicting_account"):
+        dart_page(
+            "005930",
+            2025,
+            "11011",
+            "CFS",
+            [populated, {**populated, "thstrm_amount": "301"}],
+            received,
+        )
+
+
 def test_budget_rotation_moves_the_entire_batch_on_later_runs():
     from datetime import timedelta
 

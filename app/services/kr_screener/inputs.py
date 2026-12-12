@@ -26,7 +26,7 @@ from .financials import (
     fnguide_annual_roe,
     fnguide_grade_metrics,
 )
-from .fnguide import fnguide_metrics, reporting_series
+from .fnguide import fnguide_metrics
 from .grades import COMPONENTS, GRADE_METRICS, GradeRow, compute_grades
 from .technicals import BAR_METRICS, add_rs_rank, technical_metrics
 
@@ -99,92 +99,31 @@ _KNOWN_COMMITTED = f"""CASE
 #: the confirming observation is dated on or before the session day, was received and
 #: written before the cutoff and (committed reads) committed before it. The eligibility
 #: filter runs before the latest confirmation per fact is chosen, so a newer confirmation
-#: that is not yet provable never hides an older one that is. Keep each OpenDART receipt
-#: until the mapped facts can be ranked by filing; FnGuide uses observation order alone.
+#: that is not yet provable never hides an older one that is. Order is the confirming
+#: observation's date (the confirmation id only breaks a tie), never the revision number.
 _FACT_SQL = """
-    WITH dart_accounts(sheet, code, category, account_name, account_group) AS (VALUES
-            ('IS', 'ifrs-full_Revenue', 'income', '매출액(수익)', ''),
-            ('IS', 'ifrs-full_GrossProfit', 'income', '매출총이익', ''),
-            ('IS', 'dart_OperatingIncomeLoss', 'income', '영업이익', ''),
-            ('IS', 'ifrs-full_ProfitLoss', 'income', '당기순이익', ''),
-            ('OFS/IS', 'ifrs-full_ProfitLoss', 'income', '(지배주주지분)당기순이익', ''),
-            ('OFS/IS', 'ifrs-full_ProfitLoss', 'valuation_index', '당기순이익(지배)', ''),
-            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'income', '(지배주주지분)당기순이익', ''),
-            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'valuation_index', '당기순이익(지배)', ''),
-            ('IS', 'ifrs-full_ProfitLossBeforeTax', 'income', '법인세비용차감전계속사업이익', ''),
-            ('IS', 'ifrs-full_IncomeTaxExpenseContinuingOperations', 'income', '법인세비용', ''),
-            ('IS', 'ifrs-full_BasicEarningsLossPerShare', 'valuation_index', 'EPS', '3'),
-            ('BS', 'ifrs-full_Assets', 'balance', '자산총계', ''),
-            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'balance', '지배주주지분', ''),
-            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'valuation_index', '자본총계(지배)', ''),
-            ('BS', 'ifrs-full_Equity', 'balance', '자본총계', ''),
-            ('OFS/BS', 'ifrs-full_Equity', 'balance', '지배주주지분', ''),
-            ('OFS/BS', 'ifrs-full_Equity', 'valuation_index', '자본총계(지배)', ''),
-            ('BS', 'ifrs-full_Liabilities', 'balance', '부채총계', ''),
-            ('BS', 'ifrs-full_CurrentAssets', 'balance', '유동자산', ''),
-            ('BS', 'ifrs-full_CurrentLiabilities', 'balance', '유동부채', ''),
-            ('BS', 'ifrs-full_CashAndCashEquivalents', 'balance', '현금및현금성자산', ''),
-            ('CF', 'ifrs-full_CashFlowsFromUsedInOperatingActivities', 'cashflow', '영업활동으로인한현금흐름', '')
-    ), visible AS (
+    WITH visible AS (
         SELECT r.symbol, r.category, r.account_code, r.account_name, r.account_group,
-               r.qualifier, r.period_end, r.period_scope, r.value, r.source, r.unit,
+               r.qualifier, r.period_end, r.period_scope, r.value,
                o.observed_date AS confirmed_date, c.id AS confirmation_id,
-               CASE WHEN r.source = 'opendart'
-                    THEN substring(o.source_url from '[?]rcpNo=([0-9]{{14}})$') END AS filing,
                {known} AS known_at
         FROM public.financial_statement_confirmations AS c
         JOIN public.collection_observations AS o ON o.id = c.observation_id
         JOIN public.financial_statement_values AS r ON r.id = c.value_id
-        WHERE o.source = r.source AND r.source IN ('fnguide', 'opendart')
+        WHERE o.source = 'fnguide' AND r.source = 'fnguide'
           AND r.symbol = ANY(:symbols)
           AND o.observed_date <= :day
           AND {received} < :cutoff
-          AND ((r.source = 'fnguide' AND ({where}))
-               OR (r.source = 'opendart'
-                   AND split_part(r.qualifier, '|', 3) IN (SELECT code FROM dart_accounts)))
+          AND ({where})
     ), latest AS (
-        SELECT DISTINCT ON (source, {key}, filing) *
+        SELECT DISTINCT ON ({key}) *
         FROM visible
         WHERE known_at < :cutoff
-        ORDER BY source, {key}, filing, confirmed_date DESC, confirmation_id DESC
-    ), dart_mapped AS (
-        SELECT r.symbol, r.known_at, m.category, m.account_name, m.account_group,
-               r.period_end, r.period_scope,
-               CASE WHEN r.unit IS DISTINCT FROM 'KRW' THEN NULL
-                    WHEN m.account_name = 'EPS' THEN r.value
-                    ELSE r.value * 0.00000001 END AS value,
-               split_part(r.qualifier, '|', 1) AS division,
-               split_part(r.qualifier, '|', 4) NOT LIKE 'comparative/%' AS direct,
-               r.filing, r.confirmed_date
-        FROM latest r
-        JOIN dart_accounts m
-          ON m.code = split_part(r.qualifier, '|', 3)
-         AND (m.sheet = split_part(r.qualifier, '|', 2)
-              OR (m.sheet = 'IS' AND split_part(r.qualifier, '|', 2) = 'CIS')
-              OR (split_part(r.qualifier, '|', 1) = 'OFS'
-                  AND m.sheet = 'OFS/' || CASE split_part(r.qualifier, '|', 2)
-                           WHEN 'CIS' THEN 'IS' ELSE split_part(r.qualifier, '|', 2) END))
-        WHERE r.source = 'opendart'
-    ), dart_ranked AS (
-        SELECT *, dense_rank() OVER (
-            PARTITION BY symbol, category, account_name, account_group, period_end, period_scope, division
-            ORDER BY direct DESC, filing DESC NULLS LAST, confirmed_date DESC
-        ) AS filing_rank
-        FROM dart_mapped
-    ), dart AS (
-        SELECT symbol, max(known_at) AS known_at, category, account_name,
-               account_group, period_end, period_scope,
-               CASE WHEN count(DISTINCT value) = 1 THEN min(value) END AS value, division
-        FROM dart_ranked WHERE filing_rank = 1
-        GROUP BY symbol, category, account_name, account_group, period_end, period_scope, division
+        ORDER BY {key}, confirmed_date DESC, confirmation_id DESC
     )
     SELECT symbol, known_at, category, account_name, account_group, period_end,
-           period_scope, value, 'fnguide' AS basis
-    FROM latest WHERE source = 'fnguide'
-    UNION ALL
-    SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
-           r.period_end, r.period_scope, r.value, r.division AS basis
-    FROM dart r WHERE ({where})
+           period_scope, value
+    FROM latest
 """
 
 
@@ -540,18 +479,7 @@ async def load_inputs(
             for row in await read("financial_statement_values:roe", _FNGUIDE_ROE):
                 annual_roe[row["symbol"]].append(row)
             for symbol, facts in annual_roe.items():
-                _put(
-                    universe[symbol],
-                    "roe",
-                    next(
-                        (
-                            roe
-                            for series in reporting_series(facts)
-                            if (roe := fnguide_annual_roe(series)) is not None
-                        ),
-                        None,
-                    ),
-                )
+                _put(universe[symbol], "roe", fnguide_annual_roe(facts))
             params["symbols"] = list(universe)
 
     # hk 8615 v1 uses its original observations before new raw metrics.
@@ -591,11 +519,10 @@ async def load_inputs(
         for symbol, facts in finance.items():
             values = grade_inputs[symbol]
             cap = values.get("market_cap")
-            for series in reporting_series(facts):
-                for key, value in fnguide_grade_metrics(
-                    series, cap if isinstance(cap, Decimal) else None
-                ).items():
-                    values.setdefault(key, value)
+            for key, value in fnguide_grade_metrics(
+                facts, cap if isinstance(cap, Decimal) else None
+            ).items():
+                values.setdefault(key, value)
         grade_rows = tuple(compute_grades(grade_inputs))
         for row in grade_rows:
             universe[row.symbol].update(

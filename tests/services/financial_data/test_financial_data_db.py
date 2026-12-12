@@ -27,8 +27,7 @@ from app.models.financial_data import (
 )
 from app.models.fnguide import FnguideSnapshot, FnguideValue
 from app.services.financial_data.backfill import BackfillReport, backfill_symbols
-from app.services.financial_data.facts import EstimateFact, StatementFact
-from app.services.financial_data.providers import dart_page
+from app.services.financial_data.facts import StatementFact
 from app.services.financial_data.writer import FinancialDataWriter
 from app.services.fnguide_consensus.parser import ParsedPage
 from app.services.fnguide_consensus.query import (
@@ -36,7 +35,6 @@ from app.services.fnguide_consensus.query import (
     read_latest_consensus,
     read_latest_fundamentals,
 )
-from app.services.kr_screener.fnguide import fnguide_metrics
 from app.services.kr_screener.inputs import _facts_sql, read_input_freshness
 from tests.services.financial_data import _pages as pages
 
@@ -472,20 +470,12 @@ async def test_two_pages_of_one_symbol_written_at_once_keep_every_fact(db_sessio
     assert observations == confirmations == 2
 
 
-async def _legacy_snapshot(
-    session,
-    code,
-    observed,
-    *,
-    extra_value_later=False,
-    page="Finance",
-):
+async def _legacy_snapshot(session, code, observed, *, extra_value_later=False):
     """A legacy fnguide snapshot with its values, written like the old collector."""
-    fixture = pages.finance_page if page == "Finance" else pages.consensus_page
-    parsed = pages.parse(fixture(code), code, page)
+    parsed = pages.parse(pages.finance_page(code), code, "Finance")
     snapshot = FnguideSnapshot(
         symbol=code,
-        page=page,
+        page="Finance",
         observed_date=observed,
         fetched_at=parsed.fetched_at,
         source_url=parsed.source_url,
@@ -614,196 +604,3 @@ async def test_a_live_claim_of_the_page_day_is_a_conflict_not_a_replay(db_sessio
         )
     ).scalar_one()
     assert imported is None
-
-
-async def test_statement_reader_prefers_opendart_only_after_its_receipt_and_write(
-    db_session,
-):
-    code = _symbol()
-    await _write(db_session, code, "Finance", pages.finance_page(code), D1)
-    before = await _clock(db_session)
-
-    async def read(cutoff):
-        rows = await db_session.execute(
-            _facts_sql(
-                "r.account_name = '영업이익' AND r.period_end = DATE '2025-12-31' AND r.period_scope = 'annual'",
-                committed=False,
-            ),
-            {"day": D2, "symbols": [code], "cutoff": cutoff},
-        )
-        return list(rows.mappings())
-
-    old = await read(before)
-    assert {(row["basis"], row["value"]) for row in old} == {("fnguide", Decimal(300))}
-    assert fnguide_metrics(old, D2, None)["op_income"] == Decimal(300)
-    parsed = await _page(
-        db_session,
-        code,
-        D2,
-        [
-            replace(
-                _fact("영업이익", 123_000_000),
-                qualifier="CFS|IS|dart_OperatingIncomeLoss|-",
-                period_end=date(2025, 12, 31),
-                period_label="2025/12",
-                unit="KRW",
-            )
-        ],
-        fetched_at=before + timedelta(minutes=1),
-    )
-    await FinancialDataWriter(db_session, source="opendart").write_page(parsed)
-    await db_session.commit()
-    assert await read(before) == old
-    after = await read(before + timedelta(minutes=2))
-    assert {(row["basis"], row["value"]) for row in after} == {
-        ("fnguide", Decimal(300)),
-        ("CFS", Decimal("1.23")),
-    }
-    assert fnguide_metrics(after, D2, None)["op_income"] == Decimal("1.23")
-
-
-def _dart_annual_eps(code, clock, receipt, amounts, currency="KRW"):
-    current, prior, earlier = amounts
-    return dart_page(
-        code,
-        2088,
-        "11011",
-        "CFS",
-        [
-            {
-                "rcept_no": receipt,
-                "sj_div": "IS",
-                "account_id": "ifrs-full_BasicEarningsLossPerShare",
-                "account_nm": "EPS",
-                "currency": currency,
-                "thstrm_amount": current,
-                "frmtrm_amount": prior,
-                "bfefrmtrm_amount": earlier,
-            }
-        ],
-        clock,
-    )
-
-
-@pytest.mark.parametrize(
-    ("amended_amount", "original_seen_later", "expected"),
-    [(None, False, None), ("75", True, Decimal(75))],
-    ids=["missing-current-period", "amendment-before-original-observation"],
-)
-async def test_opendart_eps_reader_preserves_the_winning_period(
-    db_session, amended_amount, original_seen_later, expected
-):
-    code = _symbol()
-    clock = await _clock(db_session)
-    filings = [(D1, "20890104000002", amended_amount)]
-    if original_seen_later:
-        filings.append((D2, "20890103000001", "200"))
-    for observed_date, receipt, amount in filings:
-        page = _dart_annual_eps(code, clock, receipt, (amount, "150", "100"))
-        await FinancialDataWriter(db_session, source="opendart").write_page(
-            replace(page, observed_date=observed_date)
-        )
-    await db_session.commit()
-    rows = await db_session.execute(
-        _facts_sql("r.account_name = 'EPS'", committed=False),
-        {"day": D2, "symbols": [code], "cutoff": await _clock(db_session)},
-    )
-    assert {row["period_end"]: row["value"] for row in rows.mappings()} == {
-        date(2086, 12, 31): Decimal(100),
-        date(2087, 12, 31): Decimal(150),
-        PERIOD: expected,
-    }
-
-
-@pytest.mark.parametrize(
-    (
-        "original_currency",
-        "amended_currency",
-        "amended_amounts",
-        "before_growth",
-        "after_growth",
-    ),
-    [
-        ("USD", "KRW", ("150", "100", "50"), None, Decimal(50)),
-        ("KRW", "USD", ("150", "100", "50"), Decimal(50), None),
-        ("KRW", None, ("-", "-", "-"), Decimal(50), None),
-    ],
-    ids=["amended-to-krw", "amended-away-from-krw", "all-missing-amendment"],
-)
-async def test_opendart_eps_reader_uses_the_amended_observation_at_its_cutoff(
-    db_session,
-    original_currency,
-    amended_currency,
-    amended_amounts,
-    before_growth,
-    after_growth,
-):
-    code = _symbol()
-    writer = FinancialDataWriter(db_session, source="opendart")
-    original = _dart_annual_eps(
-        code,
-        await _clock(db_session),
-        "20890103000001",
-        ("150", "100", "50"),
-        original_currency,
-    )
-    await writer.write_page(replace(original, observed_date=D1))
-    await db_session.commit()
-    before = await _clock(db_session)
-    amended = _dart_annual_eps(
-        code,
-        before + timedelta(minutes=1),
-        "20890104000002",
-        amended_amounts,
-        amended_currency,
-    )
-    await writer.write_page(replace(amended, observed_date=D2))
-    await db_session.commit()
-
-    async def read(cutoff):
-        result = await db_session.execute(
-            _facts_sql("r.account_name = 'EPS'", committed=False),
-            {"day": D2, "symbols": [code], "cutoff": cutoff},
-        )
-        return list(result.mappings())
-
-    assert (
-        fnguide_metrics(await read(before), D2, None).get("eps_growth") == before_growth
-    )
-    rows = await read(before + timedelta(minutes=2))
-    assert len(rows) == 3
-    assert fnguide_metrics(rows, D2, None).get("eps_growth") == after_growth
-    if after_growth is None:
-        assert all(row["value"] is None for row in rows)
-
-
-async def test_consensus_uses_normalized_fnguide_before_cutoff_and_never_compares_across_providers(
-    db_session,
-):
-    code = _symbol()
-    await _write(db_session, code, "Consensus", pages.consensus_page(code), D1)
-    before = await _clock(db_session)
-    old = await read_latest_consensus(db_session, code, through=D2, cutoff=before)
-    assert old is not None
-    assert old["observed_date"] == D1.isoformat()
-    parsed = replace(
-        await _page(db_session, code, D2, [], fetched_at=before + timedelta(minutes=1)),
-        page="Consensus",
-        source_url="https://m.stock.naver.com",
-        estimates=[
-            EstimateFact(
-                "목표주가", "current", None, Decimal(314159), None, "KRW", None
-            )
-        ],
-    )
-    await FinancialDataWriter(db_session, source="naver").write_page(parsed)
-    await db_session.commit()
-    assert (
-        await read_latest_consensus(db_session, code, through=D2, cutoff=before) == old
-    )
-    new = await read_latest_consensus(
-        db_session, code, through=D2, cutoff=before + timedelta(minutes=2)
-    )
-    assert new["observed_date"] == D2.isoformat()
-    assert new["revision"]["목표주가"]["current"]["value"] == "314159"
-    assert new["revision"]["목표주가"]["vs_previous_day"] is None
