@@ -1,6 +1,7 @@
 """Read and on-demand build for Upbit KRW market temperature."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from datetime import date as Date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,14 +20,14 @@ router = APIRouter(tags=["crypto-market-temperature"])
 
 class RunRequest(BaseModel):
     run: bool
-    date: date | None = None
+    date: Date | None = None
 
 
 @router.get("/trading/api/crypto-market-temperature")
 async def get_crypto_market_temperature(
     db: Annotated[AsyncSession, Depends(get_db)],
-    start: Annotated[date, Query(alias="from")],
-    end: Annotated[date, Query(alias="to")],
+    start: Annotated[Date, Query(alias="from")],
+    end: Annotated[Date, Query(alias="to")],
 ) -> dict[str, Any]:
     if start > end:
         raise HTTPException(status_code=422, detail="invalid_date_range")
