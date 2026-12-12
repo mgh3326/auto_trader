@@ -103,7 +103,26 @@ def _trailing(
     return base + current - previous
 
 
+def reporting_series(
+    rows: Sequence[Mapping[str, Any]],
+) -> list[list[Mapping[str, Any]]]:
+    by_basis: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_basis[row.get("basis", "fnguide")].append(row)
+    return [by_basis[basis] for basis in ("CFS", "OFS", "fnguide") if basis in by_basis]
+
+
 def fnguide_metrics(
+    rows: Sequence[Mapping[str, Any]], day: date, cap: Decimal | None
+) -> dict[str, Decimal]:
+    result: dict[str, Decimal] = {}
+    for series in reporting_series(rows):
+        for metric, value in _series_metrics(series, day, cap).items():
+            result.setdefault(metric, value)
+    return result
+
+
+def _series_metrics(
     rows: Sequence[Mapping[str, Any]], day: date, cap: Decimal | None
 ) -> dict[str, Decimal]:
     """Use the latest visible revision of each fact. Reject ambiguous facts and forecasts."""

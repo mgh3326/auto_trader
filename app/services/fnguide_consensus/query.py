@@ -22,7 +22,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import literal_column, select
+from sqlalchemy import Numeric, cast, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -34,6 +34,7 @@ from app.models.financial_data import (
     FinancialStatementValue,
 )
 from app.models.fnguide import FnguideSnapshot, FnguideValue
+from app.services.financial_data.legacy_visibility import legacy_cell_visible
 from app.services.financial_data.providers import NAVER_SOURCE
 from app.services.financial_data.writer import (
     DATASET_ESTIMATES,
@@ -290,6 +291,8 @@ async def _legacy_consensus(
     symbol: str,
     through: date | None,
     cutoff: datetime | None,
+    *,
+    require_target: bool = False,
 ) -> dict[str, Any] | None:
     filters = [FnguideSnapshot.symbol == symbol, FnguideSnapshot.page == "Consensus"]
     if through is not None:
@@ -297,6 +300,28 @@ async def _legacy_consensus(
     if cutoff is not None:
         filters.extend(
             (FnguideSnapshot.fetched_at < cutoff, FnguideSnapshot.created_at < cutoff)
+        )
+    visible = (
+        text("true")
+        if cutoff is None
+        else text(
+            legacy_cell_visible(
+                "fnguide_values.xmin", "fnguide_snapshots.xmin", ":legacy_cutoff"
+            )
+        ).bindparams(legacy_cutoff=cutoff)
+    )
+    if require_target:
+        filters.append(
+            select(FnguideValue.id)
+            .where(
+                FnguideValue.snapshot_id == FnguideSnapshot.id,
+                FnguideValue.section == "consensus",
+                FnguideValue.item_name == "목표주가",
+                FnguideValue.column_key == "VAL1",
+                cast(FnguideValue.value_text, Numeric) > 0,
+                visible,
+            )
+            .exists()
         )
     snaps = list(
         (
@@ -317,8 +342,7 @@ async def _legacy_consensus(
             select(FnguideValue)
             .join(FnguideSnapshot, FnguideSnapshot.id == FnguideValue.snapshot_id)
             .where(
-                literal_column("fnguide_values.xmin")
-                == literal_column("fnguide_snapshots.xmin"),
+                visible,
                 FnguideValue.snapshot_id == snapshot_id,
                 FnguideValue.section == "consensus",
                 FnguideValue.column_key.in_(LOOKBACK_COLUMN.values()),
@@ -366,6 +390,7 @@ async def read_latest_consensus(
     *,
     through: date | None = None,
     cutoff: datetime | None = None,
+    require_target: bool = False,
 ) -> dict[str, Any] | None:
     """Newest eligible observation of the preferred provider, with same-source revisions."""
     if cutoff is None and through is not None:
@@ -383,6 +408,29 @@ async def read_latest_consensus(
                     CollectionObservation.created_at < cutoff,
                 )
             )
+        if require_target:
+            target_filters = [
+                ConsensusEstimate.source == source,
+                ConsensusEstimate.symbol == symbol,
+                ConsensusEstimate.observed_date == CollectionObservation.observed_date,
+                ConsensusEstimate.metric == "목표주가",
+                ConsensusEstimate.lookback == "current",
+            ]
+            if cutoff is not None:
+                target_filters.extend(
+                    (
+                        ConsensusEstimate.first_received_at < cutoff,
+                        ConsensusEstimate.created_at < cutoff,
+                    )
+                )
+            target = (
+                select(ConsensusEstimate.value)
+                .where(*target_filters)
+                .order_by(ConsensusEstimate.revision_seq.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+            filters.append(target > 0)
         snap = await session.scalar(
             select(CollectionObservation)
             .where(*filters)
@@ -430,7 +478,9 @@ async def read_latest_consensus(
             snap.reason,
         )
         return build_consensus_view(meta, [_to_value_meta(r) for r in rows], previous)
-    return await _legacy_consensus(session, symbol, through, cutoff)
+    return await _legacy_consensus(
+        session, symbol, through, cutoff, require_target=require_target
+    )
 
 
 async def _facts_as_of(

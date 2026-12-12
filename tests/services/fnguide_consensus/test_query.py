@@ -240,3 +240,40 @@ async def test_legacy_consensus_binds_child_transaction_to_snapshot():
 
     result = await _legacy_consensus(Reader(), "724900", OBSERVED, FETCHED)
     assert result["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_target_specific_query_filters_pages_before_provider_selection():
+    from app.services.fnguide_consensus.query import read_latest_consensus
+
+    class Reader:
+        async def scalar(self, statement):
+            query = str(statement)
+            assert "consensus_estimates.metric" in query
+            assert "consensus_estimates.first_received_at" in query
+            assert query.index("consensus_estimates.value") < query.index(
+                "ORDER BY collection_observations"
+            )
+            return None
+
+        async def scalars(self, statement):
+            query = str(statement)
+            assert "fnguide_values.item_name" in query
+            assert "pg_xact_commit_timestamp(fnguide_values.xmin)" in query
+            return type("Rows", (), {"all": lambda self: []})()
+
+    assert (
+        await read_latest_consensus(
+            Reader(), "724900", through=OBSERVED, cutoff=FETCHED, require_target=True
+        )
+        is None
+    )
+
+
+def test_trimmed_consensus_can_use_independent_child_commit_time():
+    from app.services.financial_data.legacy_visibility import legacy_cell_visible
+
+    proof = legacy_cell_visible("v.xmin", "s.xmin", ":cutoff")
+    assert "v.xmin = s.xmin OR (CASE" in proof
+    assert "WHEN current_setting('track_commit_timestamp') = 'on'" in proof
+    assert "pg_xact_commit_timestamp(v.xmin) END) < :cutoff" in proof

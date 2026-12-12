@@ -742,3 +742,22 @@ async def test_legacy_consensus_filters_cells_from_other_transactions(db_session
     assert view is not None
     assert view["items"]
     assert "추가추정" not in {row["item"] for row in view["items"]}
+
+
+async def test_legacy_consensus_recovers_trimmed_snapshot_with_proven_child_commit(
+    db_session,
+):
+    code = _symbol()
+    snapshot_id = await _legacy_snapshot(db_session, code, D1, page="Consensus")
+    # The trim replaces the parent tuple and leaves the retained value tuples alone.
+    await db_session.execute(
+        text(
+            "UPDATE public.fnguide_snapshots SET raw_embedded=NULL, raw_reason='not_stored' WHERE id=:id"
+        ),
+        {"id": snapshot_id},
+    )
+    await db_session.commit()
+    cutoff = await _clock(db_session)
+    view = await read_latest_consensus(db_session, code, through=D1, cutoff=cutoff)
+    assert view is not None
+    assert bool(view["items"]) == await _tracks_commits(db_session.bind)

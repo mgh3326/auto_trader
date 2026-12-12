@@ -26,7 +26,7 @@ from .financials import (
     fnguide_annual_roe,
     fnguide_grade_metrics,
 )
-from .fnguide import fnguide_metrics
+from .fnguide import fnguide_metrics, reporting_series
 from .grades import COMPONENTS, GRADE_METRICS, GradeRow, compute_grades
 from .technicals import BAR_METRICS, add_rs_rank, technical_metrics
 
@@ -184,7 +184,9 @@ _FACT_SQL = """
           AND s.observed_date <= :day AND {legacy_received} < :cutoff
           {legacy_commit_filter}
     ), legacy_cells AS (
-        SELECT s.symbol, s.known_at, s.observed_date, s.id, v.item_code, v.item_qualifier,
+        SELECT s.symbol, s.known_at, s.observed_date, s.id, v.item_code,
+               btrim(regexp_replace('|' || v.item_qualifier || '|',
+                     '[|](SEQ|GRP_CD)=[^|]*(?=[|])', '', 'g'), '|') AS item_qualifier,
                CASE v.section WHEN 'finIncome' THEN 'income' WHEN 'finBalance' THEN 'balance'
                     WHEN 'finCashFlow' THEN 'cashflow' WHEN 'invValueIndex' THEN 'valuation_index'
                     WHEN 'invDividend' THEN 'dividend' END AS category,
@@ -199,32 +201,30 @@ _FACT_SQL = """
         JOIN public.fnguide_values v ON v.snapshot_id = s.id AND v.xmin = s.page_xid
         WHERE v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4', 'VAL5')
           AND v.column_label ~ '^[1-9][0-9]{{3}}/(0[1-9]|1[0-2])( [(](최근분기|전년동기)[)])?$'
-          AND NOT (v.section = 'invDividend' AND v.column_key = 'VAL5')
     ), legacy AS (
-        SELECT DISTINCT ON (symbol, category, account_name, item_code, item_qualifier, period_end, period_scope)
+        SELECT DISTINCT ON (symbol, category, account_name, item_code, account_group, item_qualifier, period_end, period_scope)
                symbol, known_at, category, account_name, account_group, period_end, period_scope, value
         FROM legacy_cells r WHERE ({where})
-        ORDER BY symbol, category, account_name, item_code, item_qualifier, period_end, period_scope,
+        ORDER BY symbol, category, account_name, item_code, account_group, item_qualifier, period_end, period_scope,
                  observed_date DESC, id DESC
     ), candidates AS (
         SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
-               r.period_end, r.period_scope, r.value, 1 AS priority
+               r.period_end, r.period_scope, r.value, 'fnguide' AS basis, 1 AS priority
         FROM latest r WHERE r.source = 'fnguide'
         UNION ALL
-        SELECT r.*, 0 AS priority FROM legacy r WHERE ({where})
+        SELECT r.*, 'fnguide' AS basis, 0 AS priority FROM legacy r WHERE ({where})
         UNION ALL
         SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
-               r.period_end, r.period_scope, r.value,
-               CASE r.division WHEN 'CFS' THEN 3 ELSE 2 END AS priority
+               r.period_end, r.period_scope, r.value, r.division AS basis, 1 AS priority
         FROM dart r WHERE ({where})
     ), preferred AS (
         SELECT *, max(priority) OVER (
-            PARTITION BY symbol, category, account_name, account_group, period_end, period_scope
+            PARTITION BY symbol, category, account_name, account_group, period_end, period_scope, basis
         ) AS best
         FROM candidates
     )
     SELECT symbol, known_at, category, account_name, account_group, period_end,
-           period_scope, value
+           period_scope, value, basis
     FROM preferred WHERE priority = best
 """
 
@@ -588,7 +588,18 @@ async def load_inputs(
             for row in await read("financial_statement_values:roe", _FNGUIDE_ROE):
                 annual_roe[row["symbol"]].append(row)
             for symbol, facts in annual_roe.items():
-                _put(universe[symbol], "roe", fnguide_annual_roe(facts))
+                _put(
+                    universe[symbol],
+                    "roe",
+                    next(
+                        (
+                            roe
+                            for series in reporting_series(facts)
+                            if (roe := fnguide_annual_roe(series)) is not None
+                        ),
+                        None,
+                    ),
+                )
             params["symbols"] = list(universe)
 
     # hk 8615 v1 uses its original observations before new raw metrics.
@@ -628,10 +639,11 @@ async def load_inputs(
         for symbol, facts in finance.items():
             values = grade_inputs[symbol]
             cap = values.get("market_cap")
-            for key, value in fnguide_grade_metrics(
-                facts, cap if isinstance(cap, Decimal) else None
-            ).items():
-                values.setdefault(key, value)
+            for series in reporting_series(facts):
+                for key, value in fnguide_grade_metrics(
+                    series, cap if isinstance(cap, Decimal) else None
+                ).items():
+                    values.setdefault(key, value)
         grade_rows = tuple(compute_grades(grade_inputs))
         for row in grade_rows:
             universe[row.symbol].update(

@@ -776,7 +776,11 @@ async def _consensus_upside(
 
     try:
         view = await read_latest_consensus(
-            db, symbol, through=local_date("kr", cutoff), cutoff=cutoff
+            db,
+            symbol,
+            through=local_date("kr", cutoff),
+            cutoff=cutoff,
+            require_target=True,
         )
     except Exception as exc:  # noqa: BLE001 - a missing input is not an error
         logger.warning(
