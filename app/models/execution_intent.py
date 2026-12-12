@@ -40,7 +40,8 @@ INTENT_ACCOUNT_BY_VERSION_SQL = (
     "OR (schema_version = 3 AND account = 'kis_mock' AND venue = 'krx') "
     "OR (schema_version = 3 AND account = 'kis_live' AND venue IN ('krx', 'nxt')) "
     "OR (schema_version = 3 AND account = 'toss_live' AND venue = 'us') "
-    "OR (schema_version = 3 AND account = 'upbit_live' AND venue = 'upbit')"
+    "OR (schema_version = 3 AND account = 'upbit_live' AND venue = 'upbit') "
+    "OR (schema_version = 3 AND account = 'alpaca_paper' AND venue = 'us')"
 )
 INTENT_V1_SHAPE_SQL = (
     "schema_version <> 1 OR ("
@@ -251,6 +252,22 @@ INTENT_V3_WITH_UPBIT_SQL = (
     + UPBIT_LEVEL_PLAN_BRANCH_SQL
     + ")"
 )
+ALPACA_PAPER_LEVEL_PLAN_SQL = (
+    "account = 'alpaca_paper' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
+    "AND level_plan_id IS NOT NULL AND venue = 'us' AND plan_venue = 'US' "
+    "AND plan_session IN ('us_pre', 'us_regular', 'us_post') "
+    "AND max_notional_krw >= max_quantity * limit_price_krw "
+    "AND (level_plan_side <> 'buy' OR "
+    "(min_position_after = position_at_authorization "
+    "AND max_position_after = position_at_authorization + max_quantity))"
+)
+INTENT_V3_WITH_ALPACA_SQL = (
+    "(account <> 'alpaca_paper' AND ("
+    + INTENT_V3_WITH_UPBIT_SQL
+    + ")) OR ("
+    + ALPACA_PAPER_LEVEL_PLAN_SQL
+    + ")"
+)
 INTENT_PLAN_COLUMNS_V3_ONLY_SQL = (
     "schema_version = 3 OR (plan_head_id IS NULL AND plan_version IS NULL "
     "AND plan_row_key IS NULL AND plan_account_ref IS NULL "
@@ -285,7 +302,7 @@ class ExecutionIntent(Base):
         ),
         CheckConstraint(INTENT_V1_SHAPE_SQL, name="v1_shape"),
         CheckConstraint(INTENT_V2_SHAPE_SQL, name="v2_shape"),
-        CheckConstraint(INTENT_V3_WITH_UPBIT_SQL, name="v3_shape"),
+        CheckConstraint(INTENT_V3_WITH_ALPACA_SQL, name="v3_shape"),
         CheckConstraint(INTENT_PLAN_COLUMNS_V3_ONLY_SQL, name="plan_columns_v3_only"),
         CheckConstraint(
             "cap_remaining_quantity_decimal IS NULL OR "

@@ -24,7 +24,6 @@ from uuid import UUID
 
 from app.schemas.execution_intent import AmendChild, CancelChild, SubmitChild
 from app.services.execution_intent_gateway.decisions import (
-    MOCK_ACCOUNTS,
     ChildSnapshot,
     ChildState,
     IntentSnapshot,
@@ -128,7 +127,7 @@ def followup_refusal(
     The ledger correlation is what keeps every other origin closed: a coordinated
     or J2B-origin row was not written by this gateway's submit.
     """
-    if intent.account not in MOCK_ACCOUNTS:
+    if intent.account != "kis_mock":
         return FollowupRefusal.ACCOUNT_NOT_MOCK
     if journal is None or journal.intent.intent_id != intent.intent_id:
         return FollowupRefusal.INTENT_NOT_IN_JOURNAL

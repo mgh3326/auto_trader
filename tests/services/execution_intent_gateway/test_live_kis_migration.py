@@ -18,8 +18,7 @@ SPEC = importlib.util.spec_from_file_location("hk8219_for_test", PATH)
 assert SPEC is not None and SPEC.loader is not None
 MIGRATION = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MIGRATION)
-# hk 8354 added the Toss live branch on top of these checks: the model and the
-# bootstrap carry that newest text, this module keeps hk 8219's own.
+# hk 8354 added the Toss live branch to hk 8219's checks.
 NEWEST = VERSIONS / "20261204_hk8354_toss_live_intent.py"
 NEWEST_SPEC = importlib.util.spec_from_file_location("hk8354_for_test", NEWEST)
 assert NEWEST_SPEC is not None and NEWEST_SPEC.loader is not None
@@ -113,6 +112,7 @@ def test_model_and_migration_use_the_same_checks():
     assert INTENT_ACCOUNT_BY_VERSION_SQL == (
         TOSS.INTENT_ACCOUNT_BY_VERSION_SQL
         + " OR (schema_version = 3 AND account = 'upbit_live' AND venue = 'upbit')"
+        + " OR (schema_version = 3 AND account = 'alpaca_paper' AND venue = 'us')"
     )
     assert TOSS.INTENT_V3_WITH_LIVE_SQL == INTENT_V3_WITH_LIVE_KIS_SQL
     # hk 8219's own definition is this one with the Toss account taken back out.
