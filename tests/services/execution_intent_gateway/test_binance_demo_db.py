@@ -89,6 +89,51 @@ async def _registry(_cleanup) -> Any:
                 await connection.run_sync(apply, migration.downgrade)
 
 
+@pytest_asyncio.fixture
+async def _roundtrip_strategy(_registry):
+    from app.services.level_plans import trigger_rules
+    from app.services.strategy_registry import StrategyEvent, append_strategy_event
+
+    async with AsyncSessionLocal.begin() as session:
+        version = await append_strategy_event(
+            session,
+            StrategyEvent(
+                strategy_id=f"level_plan_e1.{trigger_rules.RULE_VERSION}",
+                code_sha="a" * 40,
+                markets=["binance"],
+                price_inputs=[],
+                non_price_inputs=[],
+                stage="mock_running",
+                evidence_refs=["test/hk-8823"],
+                metrics={},
+            ),
+        )
+    try:
+        yield
+    finally:
+        # Registry history is append-only. Remove only this synthetic fixture
+        # event before _registry downgrades the migration in the run-owned DB.
+        async with engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "ALTER TABLE public.strategy_stage_events "
+                    "DISABLE TRIGGER reject_history_mutation"
+                )
+            )
+            await connection.execute(
+                text(
+                    "DELETE FROM public.strategy_stage_events WHERE version = :version"
+                ),
+                {"version": version},
+            )
+            await connection.execute(
+                text(
+                    "ALTER TABLE public.strategy_stage_events "
+                    "ENABLE TRIGGER reject_history_mutation"
+                )
+            )
+
+
 def _values(intent_id: UUID, **overrides: Any) -> dict[str, Any]:
     now = datetime.now(UTC)
     values: dict[str, Any] = {
@@ -775,7 +820,9 @@ def _buy_plan_for_test(now, symbol, *, target=Decimal("52")):
 
 
 @pytest.mark.parametrize("scenario", ["zero", "partial", "target", "stop"])
-async def test_e1_ioc_entry_and_exit_over_signed_demo_http(monkeypatch, scenario):
+async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
+    monkeypatch, scenario, _roundtrip_strategy
+):
     from dataclasses import replace
 
     import httpx
@@ -790,10 +837,9 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(monkeypatch, scenario
     from app.services.execution_intent_gateway.binance_demo_reads import (
         SqlBinanceDemoReads,
     )
-    from app.services.level_plans import trigger_rules, v2
+    from app.services.level_plans import v2
     from app.services.level_plans.producer import MarketPlans
     from app.services.level_plans.store import insert_batch
-    from app.services.strategy_registry import StrategyEvent, append_strategy_event
     from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
         FakeBinance,
         build_client,
@@ -863,21 +909,6 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(monkeypatch, scenario
     account = await reads.account_ref()
     assert account is not None
     now = datetime.now(UTC)
-    async with AsyncSessionLocal() as session:
-        await append_strategy_event(
-            session,
-            StrategyEvent(
-                strategy_id=f"level_plan_e1.{trigger_rules.RULE_VERSION}",
-                code_sha="a" * 40,
-                markets=["binance"],
-                price_inputs=[],
-                non_price_inputs=[],
-                stage="mock_running",
-                evidence_refs=["test/hk-8823"],
-                metrics={},
-            ),
-        )
-        await session.commit()
 
     async def publish(plan):
         published = datetime.now(UTC)
