@@ -108,6 +108,21 @@ remove the two research AFTER INSERT triggers and their bridge functions.
 The direct writer must preserve the one-time receipt enrichment on cache
 collisions. Factortrail reads move separately in hk 8720.
 
+Migration hk 8857 grants `at_marketdata_writer` column-only `UPDATE` on
+`public.kr_candles_1m` (`session_date_kst`, `session_segment`, `source`,
+`retrieved_at`, `batch_id`, `receipt_ohlcv`) and `public.us_candles_1m`
+(`session_date` in place of `session_date_kst`, plus the same five columns).
+These are the columns the hk 8715 bridge's `ON CONFLICT (...) DO UPDATE`
+rewrites; the guard triggers are unchanged. The grant has no table-wide
+`UPDATE` and no grant on the OHLCV or `value` columns, so the writer cannot
+`UPDATE` those columns directly. A `receipt_ohlcv` upgrade does pass through the
+hk 8715 guard trigger, which can overwrite the OHLCV and `value` of an unproven
+row (`batch_id` NULL, or `backfill`/`promote-`) once the bar is on or after
+2026-11-17 UTC. That is the reconcile behaviour the guard was written for. The grant is conditional on the group:
+when `at_marketdata_writer` is absent the migration warns `Market-data grants
+skipped` and grants nothing, and the DBA replays the hk 8857 DO block as
+described above. Downgrade revokes exactly these column grants.
+
 The old image can insert an unproven cache row at a missing key after the
 minute ends. Each public base rejects unbatched inserts for open minutes and
 unbatched inserts carrying receipt evidence. The update fence allows one-time
