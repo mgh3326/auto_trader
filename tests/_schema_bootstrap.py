@@ -3830,3 +3830,56 @@ def _hk8730_financial_data_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk8730_financial_data_ddl()
+
+
+# Plain PostgreSQL equivalents of the production equity hypertables. Migration
+# tests exercise the bridge separately against the pre-cutover table shape.
+_DDL_STATEMENTS += tuple(
+    f"""
+    CREATE TABLE IF NOT EXISTS public.{market}_candles_1m (
+        time timestamptz NOT NULL,
+        symbol text NOT NULL,
+        {venue} text NOT NULL,
+        open numeric NOT NULL,
+        high numeric NOT NULL,
+        low numeric NOT NULL,
+        close numeric NOT NULL,
+        volume numeric NOT NULL,
+        value numeric,
+        {day} date,
+        session_segment text,
+        source text,
+        retrieved_at timestamptz,
+        batch_id text,
+        receipt_ohlcv jsonb,
+        UNIQUE (time, symbol, {venue})
+    )
+    """
+    for market, venue, day in (
+        ("kr", "venue", "session_date_kst"),
+        ("us", "exchange", "session_date"),
+    )
+)
+
+
+_DDL_STATEMENTS += tuple(
+    f"""
+    CREATE OR REPLACE VIEW public.{market}_candles_1m_evidence AS
+        SELECT time, symbol, {venue}, {projection},
+               {day}, session_segment, source, retrieved_at, batch_id
+        FROM public.{market}_candles_1m
+    """
+    for market, venue, day in (
+        ("kr", "venue", "session_date_kst"),
+        ("us", "exchange", "session_date"),
+    )
+    for projection in (
+        ", ".join(
+            f"CASE WHEN receipt_ohlcv IS NULL THEN {column} "
+            f"ELSE (receipt_ohlcv ->> {i})::numeric END AS {column}"
+            for i, column in enumerate(
+                ("open", "high", "low", "close", "volume", "value")
+            )
+        ),
+    )
+)

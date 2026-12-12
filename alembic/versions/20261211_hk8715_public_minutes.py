@@ -5,7 +5,7 @@
 from alembic import op
 
 revision = "20261211_hk8715_public_minutes"
-down_revision = "20261211_hk8736_sector_daily"
+down_revision = "20261211_hk8730_fin_data"
 branch_labels = None
 depends_on = None
 

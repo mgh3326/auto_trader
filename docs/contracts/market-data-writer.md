@@ -116,12 +116,36 @@ When first receipts arrive for unproven rows dated November 17, 2026 UTC or
 later, the fence copies the proven prices into the chart base to repair any
 legacy forming bar. Earlier chart values remain intact.
 
-For application rollback, stop both app images and the minute writers.
-Use the authorized migration connection and assume the effective role
-`at_migration_owner` in the same psql session before running
-`scripts/sql/hk8715_rollback_minutes.sql` with `ON_ERROR_STOP=1`.
-The transaction reconciles first receipts under locks. The earliest genuine
-receipt wins when OHLCV agrees and any two known trade values agree. Research
+Before stopping services for application rollback, open the authorized
+migration connection in psql with `ON_ERROR_STOP=1`. Check who owns both
+minute guards and which role the session is using.
+
+```sql
+SELECT p.oid::regprocedure AS guard,
+       pg_catalog.pg_get_userbyid(p.proowner) AS guard_owner,
+       session_user AS login_role,
+       current_user AS effective_role
+FROM pg_catalog.pg_proc AS p
+WHERE p.oid IN (
+    'public.guard_kr_candles_1m_update()'::regprocedure,
+    'public.guard_us_candles_1m_update()'::regprocedure
+);
+```
+
+Both guards must have the same owner. If the cutover used the pre-Stage 4
+migration login, connect as that login and use its own role. If the cutover
+used the split Stage 4 migration runner and the guards are owned by
+`at_migration_owner`, connect as the authorized migration runner and run
+`SET ROLE at_migration_owner`. Repeat the check and require `effective_role`
+to match both owners before stopping services. If the owners differ or the
+authorized connection cannot use their role, leave services running and have
+the operator resolve the ownership or access issue.
+
+Stop both app images and the minute writers, then run
+`\i scripts/sql/hk8715_rollback_minutes.sql` in that same psql session from
+the repository root. The transaction checks ownership again under lock.
+The earliest genuine receipt wins when OHLCV agrees and any two known trade
+values agree. Research
 wins a timestamp tie. The transaction copies the winning receipt to both
 stores, including its original trade value when unknown. The guard owner can
 reconcile public evidence to a matching research receipt while preserving the
