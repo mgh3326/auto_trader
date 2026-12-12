@@ -233,9 +233,18 @@ RSI14와 ATR14는 MCP와 동일한 최근 250봉을 사용한다. 최대 255봉�
 5/21/63/126/252 거래 봉 전 종가 대비 비율이다. 거래대금 중앙값은 현재 포함 최근 20봉,
 거래량 비율은 현재 거래량을 직전 20봉 평균으로 나눈 값이다. 계산할 수 없는 값은
 NULL과 `missing_reasons` 코드(`insufficient_history`, `invalid_input`, `undefined`,
-`no_volume`)로 저장한다. 기존 일봉 동기화와 공식 KRX 대사 끝에서 적재한다.
+`no_volume`)로 저장한다. KR은 기존 일봉 동기화와 공식 KRX 대사 끝에서 적재한다. US의
+`fillwire-daily-candles-us`는 `us_candles_1d` 봉을 기록한다. Python 경로
+`scripts.sync_daily_candles --market us`도 실행되면 `DailyCandleSyncService`가
+`refresh_daily_indicators`를 호출해 `DAILY_CANDLE_SYNC_BARS_US` 정산 세션의 지표를 기록한다.
+새 스케줄 구성에서는 `at-batch2-daily-indicators-us`가 Fillwire DAG를 child run으로 성공
+완료한 뒤 최신 정산 XNYS 세션의 지표를 기록한다. 설계 세션은 이 orchestration을 등록하기
+전에 기존 TaskIQ 및 `at-batch2-daily-candles-us` Python sync 일정을 비활성화해 두 경로가
+겹쳐 쓰지 않도록 한다. Dagu 등록 자체는 저장소가 하지 않는다.
 `python -m scripts.backfill_daily_indicators --market kr --sessions 5`는 기본 읽기 전용
-미리보기이며 `--commit`을 명시하면 추가한다.
+미리보기이며 `--commit`을 명시하면 추가한다. 심볼은 기본 100개씩 묶고 묶음 사이 1초 쉬며,
+각 INSERT 문은 최대 100행이다. `--batch-size`, `--pause-seconds`, `--max-rows`로 이 한도를
+조정할 수 있다.
 
 KR 52주 고저와 거래량 비율은 KR 신호의 세션 배열과 공식값 대사·정착·누락 검사를
 공유한다. US는 단축장까지 반영한 정규장 마감 이후 수신한 봉만 확정 입력으로 사용한다.
