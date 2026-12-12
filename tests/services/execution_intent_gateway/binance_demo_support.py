@@ -150,11 +150,13 @@ def plan_row(**overrides: Any) -> LevelPlanRow:
             "max_quote_age_seconds": "5",
         },
         "price_method": "limit_at_plan",
-        "price_lower": Decimal("50000.004"),
+        "price_lower": Decimal("50000"),
         "price_upper": Decimal("50100"),
         "quantity": Decimal("0.0021234"),
         "valid_until": NOW + timedelta(days=2),
-        "invalidation_price": Decimal("48000.009"),
+        "invalidation_price": Decimal("47000"),
+        "stop_price": Decimal("48000"),
+        "sell_target_price": Decimal("52000"),
         "mock_only": True,
         "data_cutoff": NOW - timedelta(hours=1),
     }
@@ -202,6 +204,7 @@ class FakeReads:
         self.account = ACCOUNT_REF
         self.filters_value = FILTERS
         self.usdt = Holding(free=Decimal("10000"), locked=Decimal("0"))
+        self.reserved = 0
         self.base = Holding(free=Decimal("0.01"), locked=Decimal("0"))
         self.unsettled = False
         self.owned = False
@@ -222,6 +225,11 @@ class FakeReads:
 
     async def holding(self, asset: str) -> Holding:
         return self.usdt if asset == "USDT" else self.base
+
+    async def reserved_notional_e8(
+        self, account_ref: str, *, now: datetime, exclude: UUID
+    ) -> int:
+        return self.reserved
 
     async def strategy_authorized(self, strategy: str) -> bool:
         return self.authorized
@@ -252,5 +260,7 @@ class FakeWriter:
     def __init__(self) -> None:
         self.stored: list[Any] = []
 
-    async def store_intent(self, intent: Any, *, now: datetime) -> None:
+    async def store_intent(
+        self, intent: Any, *, now: datetime, account_lock: tuple[int, int] | None = None
+    ) -> None:
         self.stored.append(intent)

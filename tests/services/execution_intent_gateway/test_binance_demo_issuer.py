@@ -33,6 +33,7 @@ from tests.services.execution_intent_gateway.binance_demo_support import (
     reduce_intent,
     reduce_plan_row,
 )
+from tests.services.execution_intent_gateway.level_plan_support import FakeLock
 
 pytestmark = pytest.mark.unit
 
@@ -51,6 +52,7 @@ async def _issue(row, request=None, *, reads=None, source=None, writer=None):
             else BinanceIssueRequest(plan_id=row.plan_id)
         ),
         now=NOW,
+        lock=FakeLock(),
     )
     return result, writer
 
@@ -72,17 +74,36 @@ def quote(bid: str, depth: str = "1", *, age: int = 1) -> trigger_rules.Quote:
 
 
 @pytest.mark.asyncio
-async def test_new_buy_issuance_is_closed_even_with_sufficient_cash() -> None:
-    writer = FakeWriter()
-    refusal = await _refused(plan_row(), writer=writer)
-    assert refusal.code == "binance_demo_exit_unverified"
-    assert not writer.stored
+async def test_buy_issuance_floors_lot_size_and_accounts_for_held_cash() -> None:
+    cash = Holding(Decimal("107"), Decimal(0))
+    result, writer = await _issue(
+        plan_row(), reads=FakeReads(usdt=cash, reserved=10**8)
+    )
+    assert Decimal(result.max_quantity_decimal) == Decimal("0.00212")
+    assert Decimal(result.order_price_usdt) == Decimal("50000")
+    assert writer.stored[0].max_notional_usdt_e8 == 106 * 10**8
+    refusal = await _refused(plan_row(), reads=FakeReads(usdt=cash, reserved=10**8 + 1))
+    assert refusal.code == "insufficient_cash"
 
 
 @pytest.mark.asyncio
-async def test_buy_replay_cannot_authorize_a_new_child() -> None:
-    refusal = await _refused(plan_row(), reads=FakeReads(existing=binance_intent()))
-    assert refusal.code == "binance_demo_exit_unverified"
+async def test_buy_reissue_returns_the_existing_authorization() -> None:
+    result, writer = await _issue(
+        plan_row(), reads=FakeReads(existing=binance_intent())
+    )
+    assert not result.created and result.order_price_usdt is None
+    assert writer.stored == []
+
+
+@pytest.mark.parametrize("field", ["price_lower", "sell_target_price"])
+@pytest.mark.asyncio
+async def test_buy_refuses_its_off_grid_plan_prices(field) -> None:
+    row = plan_row()
+    writer = FakeWriter()
+    off_grid = getattr(row, field) + Decimal("0.001")
+    refusal = await _refused(plan_row(**{field: off_grid}), writer=writer)
+    assert refusal.code == "plan_price_off_exchange_grid"
+    assert writer.stored == []
 
 
 @pytest.mark.parametrize(

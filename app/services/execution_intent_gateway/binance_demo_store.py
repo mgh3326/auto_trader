@@ -43,7 +43,6 @@ from app.schemas.execution_intent import (
     BinanceDemoSubmitChild,
     contract_digest,
 )
-from app.services.execution_intent_gateway import binance_demo_decisions
 from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceDecision,
     BinanceFacts,
@@ -508,8 +507,6 @@ class BinanceDemoStore:
         inventory = intent.inventory
         root_id = bound_root(intent.authorization_ref)
         if intent.side == "buy":
-            if refusal := binance_demo_decisions.buy_release_refusal():
-                raise IntentNotStorable(refusal.value)
             if account_lock is None:
                 raise IntentNotStorable("account_lock_lost")
         else:

@@ -65,15 +65,10 @@ def not_sent_reason(reason: str | None) -> str:
     return reason if reason in NOT_SENT_REASONS else "lower_guard_refused"
 
 
-def buy_release_refusal() -> Refusal | None:
-    """Keep E1 entries closed pending the PostgreSQL round-trip proof."""
-    return Refusal.BINANCE_DEMO_EXIT_UNVERIFIED
-
-
 def release_refusal(intent: IntentSnapshot) -> Refusal | None:
     """An exit must still be triggered and bound to its proven root."""
     if intent.side == "buy":
-        return buy_release_refusal()
+        return None
     if intent.level_plan_delivery != "trigger" or intent.level_plan_leg not in {
         "target",
         "stop",

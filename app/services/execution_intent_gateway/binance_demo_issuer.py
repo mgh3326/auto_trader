@@ -48,7 +48,6 @@ from app.schemas.execution_intent import (
     e8_to_usdt,
     usdt_to_e8,
 )
-from app.services.execution_intent_gateway import binance_demo_decisions
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
 from app.services.execution_intent_gateway.level_plan_funding import (
     AccountLock,
@@ -107,7 +106,6 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "delivery_mode_required",
         "delivery_mode_conflict",
         "binance_demo_symbol_has_manual_root",
-        "binance_demo_exit_unverified",
         "binance_demo_root_unbound",
         "delivery_not_applicable",
         "trigger_required",
@@ -320,10 +318,7 @@ async def issue_binance_intent(
     """Issue one intent. Raises :class:`BinanceIssueRefused` and stores nothing."""
     _check_row(row, request, now)
     buy = row.side == "buy"
-    if buy:
-        if refusal := binance_demo_decisions.buy_release_refusal():
-            raise BinanceIssueRefused(refusal.value)
-    elif request.delivery != "trigger":
+    if not buy and request.delivery != "trigger":
         raise BinanceIssueRefused("delivery_not_applicable")
     latest = await source.latest_version(market=PLAN_MARKET, symbol=row.symbol)
     if latest != row.plan_version or not await reads.plan_is_current(

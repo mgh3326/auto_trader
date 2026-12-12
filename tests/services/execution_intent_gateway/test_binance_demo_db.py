@@ -833,7 +833,6 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
     from app.models.level_plan import plans
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
     from app.services.brokers.binance.spot_demo import mcp_orders
-    from app.services.execution_intent_gateway import binance_demo_decisions
     from app.services.execution_intent_gateway.binance_demo_reads import (
         SqlBinanceDemoReads,
     )
@@ -845,8 +844,6 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
         build_client,
     )
 
-    # Exercise the exact restored path while production entry is still closed.
-    monkeypatch.setattr(binance_demo_decisions, "buy_release_refusal", lambda: None)
     monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED", True)
     monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_TOKEN", "test-token")
     monkeypatch.setattr(

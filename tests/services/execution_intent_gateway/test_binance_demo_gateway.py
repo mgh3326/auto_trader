@@ -42,6 +42,7 @@ from tests.services.execution_intent_gateway.binance_demo_support import (
     reduce_plan_row,
     submit_request,
 )
+from tests.services.execution_intent_gateway.level_plan_support import FakeLock
 
 pytestmark = pytest.mark.unit
 
@@ -246,7 +247,7 @@ def _deps(
             return row
 
     binance = BinanceDemoIssueDeps(
-        source=Source(), reads=reads or FakeReads(), writer=writer
+        source=Source(), reads=reads or FakeReads(), writer=writer, lock=FakeLock()
     )
     deps = IssueDeps(
         source=Source(),
@@ -263,11 +264,13 @@ def _deps(
 
 
 @pytest.mark.asyncio
-async def test_buy_router_returns_closed_reason_and_stores_nothing() -> None:
+async def test_buy_router_issues_one_decimal_intent() -> None:
     deps, writer = _deps()
     answer = await issue_version(deps, plan_id=9, version=4, body=IssueBody())
-    assert answer["intents"][0]["reason"] == "binance_demo_exit_unverified"
-    assert writer.stored == []
+    (item,) = answer["intents"]
+    assert item["status"] == "issued"
+    assert Decimal(item["order_price_usdt"]) == Decimal("50000")
+    assert writer.stored[0].side == "buy"
 
 
 @pytest.mark.asyncio
