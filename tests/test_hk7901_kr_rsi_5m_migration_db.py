@@ -2,12 +2,12 @@
 
 Static checks need no database. The DB part is CI only: it runs the migration
 upgrade/downgrade inside one rolled-back transaction on the pytest-owned
-database, then exercises the recorder's writer against the migrated table.
+database, then exercises the table's own constraints and triggers with raw SQL.
+The table keeps its rows after hk 8713 but has no application writer or reader.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import importlib.util
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,11 +22,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.research_candles.rsi_5m import (
-    POLICY_VERSION,
-    RsiObservation,
-    append_observations,
-)
 from scripts.export_market_data_schema import offline_sql
 
 REPO = Path(__file__).resolve().parents[1]
@@ -36,6 +31,7 @@ PARENT_REVISION = "20261201_hk7857_toss_ai"
 TABLE = "research.kr_rsi_5m"
 FUNCTION = "research.kr_rsi_5m_reject_mutation"
 BUCKET = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+POLICY_VERSION = "v1"
 
 
 def _load(name: str):
@@ -164,19 +160,6 @@ async def conn():
             await connection.rollback()
 
 
-def _observation(**overrides) -> RsiObservation:
-    base = RsiObservation(
-        symbol="005930",
-        venue="KRX",
-        bucket_start=BUCKET,
-        rsi=62.5,
-        reason=None,
-        first_received_at=BUCKET + timedelta(minutes=6),
-        late=False,
-    )
-    return dataclasses.replace(base, **overrides)
-
-
 async def _insert_raw(
     session: AsyncSession,
     *,
@@ -184,6 +167,8 @@ async def _insert_raw(
     venue: str = "KRX",
     rsi: float | None = 50.0,
     reason: str | None = None,
+    bucket: datetime = BUCKET,
+    received: datetime = BUCKET,
 ) -> None:
     await session.execute(
         text(
@@ -194,18 +179,18 @@ async def _insert_raw(
         {
             "symbol": symbol,
             "venue": venue,
-            "bucket": BUCKET,
+            "bucket": bucket,
             "policy": POLICY_VERSION,
             "rsi": rsi,
             "reason": reason,
-            "received": BUCKET,
+            "received": received,
         },
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_round_trip_writer_checks_trigger_and_downgrade_refusal(conn) -> None:
+async def test_round_trip_checks_trigger_and_downgrade_refusal(conn) -> None:
     # An empty downgrade works; upgrade again for the populated checks.
     await conn.run_sync(_run_step, "upgrade")
     await conn.run_sync(_run_step, "downgrade")
@@ -216,17 +201,21 @@ async def test_round_trip_writer_checks_trigger_and_downgrade_refusal(conn) -> N
 
     session = AsyncSession(bind=conn, join_transaction_mode="create_savepoint")
 
-    first = _observation()
-    second = _observation(
+    await _insert_raw(
+        session, symbol="005930", rsi=62.5, received=BUCKET + timedelta(minutes=6)
+    )
+    await _insert_raw(
+        session,
+        symbol="005930",
         venue="NTX",
         rsi=None,
         reason="insufficient_bars",
-        bucket_start=BUCKET + timedelta(minutes=5),
+        bucket=BUCKET + timedelta(minutes=5),
     )
-    assert await append_observations(session, [first, second]) == 2
-    # ON CONFLICT DO NOTHING keeps the first stored observation.
-    later = _observation(rsi=1.0, first_received_at=BUCKET + timedelta(hours=1))
-    assert await append_observations(session, [later]) == 0
+    # The primary key keeps the first stored observation.
+    with pytest.raises(IntegrityError):
+        async with session.begin_nested():
+            await _insert_raw(session, symbol="005930", rsi=1.0)
     kept = (
         await session.execute(
             text(

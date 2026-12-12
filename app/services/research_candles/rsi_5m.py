@@ -1,67 +1,60 @@
-"""Record-only RSI(14) observations from stored KR research minutes."""
+"""5-minute RSI(14) of stored KR research minutes, computed at read time.
+
+``observe_day`` is the pure reference: it turns one KST session day of stored
+minutes into the confirmed 5-minute buckets and their Wilder RSI as a recorder
+running at ``as_of`` would have seen them. The candidate scoring factor
+``rsi_5m`` applies the point-in-time rule on top of it at read time (hk 8713),
+so nothing is stored any more; ``research.kr_rsi_5m`` (hk 7790/7901) keeps its
+historical rows but has no writer or reader.
+"""
 
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pandas as pd
-from sqlalchemy import (
-    Boolean,
-    Date,
-    DateTime,
-    Float,
-    Text,
-    bindparam,
-    column,
-    literal_column,
-    table,
-    text,
-)
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Date, DateTime, Text, bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.technical_math import DEFAULT_RSI_PERIOD, calculate_rsi_series
 
-POLICY_VERSION = "v1"
 BUCKET_WIDTH = timedelta(minutes=5)
 GRACE = timedelta(seconds=180)
 MINUTE = timedelta(minutes=1)
+#: A minute row whose ``retrieved_at`` is not a first receipt (hk 6145).
+_NOT_FIRST_RECEIPT = (
+    "batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'"
+)
 
-_READ_MINUTES = text("""
+# Every first-receipt minute of one KST session day that starts before the
+# cutoff, whenever it was received: a bucket whose minutes arrive after the
+# cutoff must stay visible so it reads as unproven instead of vanishing.
+_READ_MINUTES = text(f"""
     SELECT symbol, venue, time, close, retrieved_at
     FROM public.kr_candles_1m_evidence
     WHERE session_date_kst = :day AND symbol IN :symbols
-      AND venue IN ('KRX', 'NTX')
-      AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
-      AND retrieved_at <= :as_of
+      AND venue IN ('KRX', 'NTX') AND time < :cutoff
+      AND {_NOT_FIRST_RECEIPT}
 """).bindparams(
     bindparam("symbols", expanding=True, type_=Text),
     bindparam("day", type_=Date),
-    bindparam("as_of", type_=DateTime(timezone=True)),
+    bindparam("cutoff", type_=DateTime(timezone=True)),
 )
 
-_OBSERVATIONS = table(
-    "kr_rsi_5m",
-    column("symbol", Text),
-    column("venue", Text),
-    column("bucket_start", DateTime(timezone=True)),
-    column("policy_version", Text),
-    column("rsi", Float),
-    column("reason", Text),
-    column("first_received_at", DateTime(timezone=True)),
-    column("late", Boolean),
-    schema="research",
-)
-
-_INSERT = (
-    insert(_OBSERVATIONS)
-    .on_conflict_do_nothing(
-        index_elements=["symbol", "venue", "bucket_start", "policy_version"]
+# Symbols that have first-receipt minutes in [floor, before), probed one symbol
+# at a time so the scan stops at the first hit.
+_EARLIER_SYMBOLS = text("""
+    SELECT s.symbol
+    FROM unnest(CAST(:symbols AS text[])) AS s(symbol)
+    WHERE EXISTS (
+        SELECT 1 FROM public.kr_candles_1m_evidence AS b
+        WHERE b.symbol = s.symbol AND b.venue IN ('KRX', 'NTX')
+          AND b.time >= :floor AND b.time < :before
+          AND b.retrieved_at < :cutoff
+          AND b.batch_id NOT ILIKE '%backfill%' AND b.batch_id NOT ILIKE 'promote-%'
     )
-    .returning(literal_column("1"))
-)
-_INSERT_BATCH_SIZE = 1000
+""")
 
 
 @dataclass(frozen=True)
@@ -82,7 +75,6 @@ class RsiObservation:
     reason: str | None
     first_received_at: datetime
     late: bool
-    policy_version: str = POLICY_VERSION
 
 
 def observe_day(
@@ -141,20 +133,27 @@ def observe_day(
 
 
 async def read_minutes(
-    session: AsyncSession, day: date, symbols: list[str], as_of: datetime
+    session: AsyncSession, day: date, symbols: list[str], cutoff: datetime
 ) -> list[ResearchMinute]:
+    """The KST session day's first-receipt minutes starting before ``cutoff``."""
     result = await session.execute(
-        _READ_MINUTES, {"day": day, "symbols": symbols, "as_of": as_of}
+        _READ_MINUTES, {"day": day, "symbols": symbols, "cutoff": cutoff}
     )
     return [ResearchMinute(*row) for row in result]
 
 
-async def append_observations(
-    session: AsyncSession, observations: list[RsiObservation]
-) -> int:
-    inserted = 0
-    for offset in range(0, len(observations), _INSERT_BATCH_SIZE):
-        batch = observations[offset : offset + _INSERT_BATCH_SIZE]
-        result = await session.execute(_INSERT.values([asdict(row) for row in batch]))
-        inserted += len(result.all())
-    return inserted
+async def read_symbols_with_minutes_between(
+    session: AsyncSession,
+    symbols: list[str],
+    floor: datetime,
+    before: datetime,
+    cutoff: datetime,
+) -> set[str]:
+    """Symbols with a first-receipt minute in ``[floor, before)`` received before ``cutoff``."""
+    if not symbols:
+        return set()
+    result = await session.execute(
+        _EARLIER_SYMBOLS,
+        {"symbols": symbols, "floor": floor, "before": before, "cutoff": cutoff},
+    )
+    return {row[0] for row in result}
