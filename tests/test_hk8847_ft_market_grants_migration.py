@@ -47,9 +47,12 @@ def test_revision_chains_after_the_current_head() -> None:
     assert migration.revision == REVISION
 
 
-def test_the_revision_is_the_single_alembic_head() -> None:
-    heads = ScriptDirectory(str(ROOT / "alembic")).get_heads()
-    assert heads == [REVISION]
+def test_the_revision_is_in_the_single_alembic_line() -> None:
+    # Later migrations may extend the chain; it must stay one line through this one.
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    heads = directory.get_heads()
+    assert len(heads) == 1
+    assert REVISION in {r.revision for r in directory.iterate_revisions(heads[0], None)}
 
 
 def test_upgrade_grants_exactly_select_on_the_twelve_tables() -> None:
