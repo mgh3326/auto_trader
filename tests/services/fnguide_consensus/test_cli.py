@@ -104,9 +104,9 @@ def test_commit_report_counts_existing_daily_keys_separately(
     capsys, mock_transport, monkeypatch
 ) -> None:
     outcomes = {
-        ("724900", "Consensus"): (False, False),
-        ("724900", "Invest"): (False, False),
-        ("724901", "Consensus"): (False, True),
+        ("724900", "Consensus"): False,
+        ("724900", "Invest"): False,
+        ("724901", "Consensus"): True,
     }
 
     @asynccontextmanager
@@ -114,13 +114,13 @@ def test_commit_report_counts_existing_daily_keys_separately(
         assert enabled
 
         async def write(parsed):
-            inserted, unchanged = outcomes[(parsed.symbol, parsed.page)]
             written.append(
                 {
                     "symbol": parsed.symbol,
                     "page": parsed.page,
-                    "inserted": inserted,
-                    "skipped_unchanged": unchanged,
+                    "inserted": outcomes[(parsed.symbol, parsed.page)],
+                    "statement_rows_written": 3,
+                    "statements_unchanged": 1,
                 }
             )
 
@@ -140,4 +140,5 @@ def test_commit_report_counts_existing_daily_keys_separately(
 
     assert report["totals"]["existing_daily_skipped_pages"] == 2
     assert report["totals"]["existing_daily_skipped_symbols"] == 1
-    assert report["totals"]["unchanged_skipped_pages"] == 1
+    assert report["totals"]["statement_rows_written"] == 9
+    assert report["totals"]["statements_unchanged"] == 3

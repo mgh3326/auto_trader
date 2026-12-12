@@ -6,8 +6,8 @@ import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 import scripts.collect_fnguide_consensus as cli
+from app.services.financial_data.writer import WriteOutcome
 from app.services.fnguide_consensus.collector import SinkAborted
-from app.services.fnguide_consensus.writer import WriteOutcome
 from tests.services.fnguide_consensus._helpers import parse_fixture
 
 pytestmark = pytest.mark.unit
@@ -43,7 +43,9 @@ class FakeWriter:
             page=parsed.page,
             observed_date=parsed.observed_date.isoformat(),
             inserted=True,
-            value_rows=parsed.value_count,
+            statement_rows=len(parsed.statements),
+            statements_unchanged=0,
+            estimate_rows=len(parsed.estimates),
             report_rows=parsed.report_count,
         )
 

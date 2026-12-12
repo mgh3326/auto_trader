@@ -134,7 +134,9 @@ def test_declared_seam_modules_share_one_original_identity(
     assert mismatched == {}
 
 
-def test_seam_targets_cover_every_binding_module(allow_external_providers) -> None:
+def test_seam_targets_cover_every_binding_module(
+    allow_external_providers, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No module may hold a seam's function while its siblings are seamed.
 
     A half-patched seam is worse than none: the leak just moves to whichever
@@ -147,6 +149,9 @@ def test_seam_targets_cover_every_binding_module(allow_external_providers) -> No
     """
 
     _ = allow_external_providers
+    # The import sweep doesn't exercise auth; provide a dummy network token so
+    # importing DEFAULT main satisfies the listener's startup guard.
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "test-mcp-auth-token")
     failures = _import_entire_app()
     assert failures == [], f"could not import app modules to check: {failures}"
 

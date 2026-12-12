@@ -15,8 +15,10 @@ Default universe is active KR stocks on KOSPI/KOSDAQ (``kr_symbol_universe``,
 ``security_type='STOCK'``). ``--symbols`` skips the database entirely, so a dry run
 with explicit symbols needs no DB. ``--dry-run`` (default) fetches and parses only.
 ``--commit`` writes one transaction per page; a same-day rerun writes zero rows.
-Only the cells a reader asks for are stored, and a Finance page equal to the latest
-stored snapshot is not stored again (hk 8654).
+Every figure the page gives is stored in the data-type tables
+(``financial_statement_values``, ``consensus_estimates``, ``collection_observations``,
+``analyst_reports``; hk 8730); a statement fact is stored again only when its value
+changed. The old ``fnguide_*`` tables are no longer written.
 
 Output: one JSON object on stdout (per-page status, reason, counts; failures by
 closed kind and HTTP status only, no response bodies). Each page is committed as
@@ -125,7 +127,7 @@ def build_page_sink(
 ) -> PageSink:
     """One transaction per attempt. Transient errors retry; others record at once.
 
-    Retrying is safe: ``write_page`` is idempotent on all three natural keys.
+    Retrying is safe: ``write_page`` is idempotent on every natural key.
     ``failure_limit`` consecutive failures raise :class:`SinkAborted`.
     """
     state = _WriteState()
@@ -159,8 +161,9 @@ def build_page_sink(
                     "symbol": parsed.symbol,
                     "page": parsed.page,
                     "inserted": outcome.inserted,
-                    "skipped_unchanged": outcome.skipped_unchanged,
-                    "value_rows_written": outcome.value_rows,
+                    "statement_rows_written": outcome.statement_rows,
+                    "statements_unchanged": outcome.statements_unchanged,
+                    "estimate_rows_written": outcome.estimate_rows,
                     "report_rows_written": outcome.report_rows,
                     "attempts": attempt,
                 }
@@ -179,11 +182,11 @@ async def _page_sink(
         yield None
         return
     from app.core.db import AsyncSessionLocal
-    from app.services.fnguide_consensus.writer import FnguideSnapshotWriter
+    from app.services.financial_data.writer import FinancialDataWriter
 
     async with AsyncSessionLocal() as session:
         yield build_page_sink(
-            session, FnguideSnapshotWriter(session), written, write_errors
+            session, FinancialDataWriter(session), written, write_errors
         )
 
 
@@ -240,11 +243,7 @@ async def _run(args: argparse.Namespace) -> int:
             if aborted.partial is not None:
                 collected = aborted.partial
 
-    existing_daily_keys = [
-        entry
-        for entry in written
-        if not entry["inserted"] and not entry["skipped_unchanged"]
-    ]
+    existing_daily_keys = [entry for entry in written if not entry["inserted"]]
     report = {
         "mode": "commit" if args.commit else "dry-run",
         "observed_date": observed.isoformat(),
@@ -270,16 +269,16 @@ async def _run(args: argparse.Namespace) -> int:
             "no_values_pages": sum(
                 1 for s in collected.summaries if s["status"] == "no_values"
             ),
-            "value_rows": sum(s["value_rows"] for s in collected.summaries),
+            "statement_facts": sum(s["statement_facts"] for s in collected.summaries),
+            "estimate_facts": sum(s["estimate_facts"] for s in collected.summaries),
             "report_rows": sum(s["report_rows"] for s in collected.summaries),
             "failed_pages": len(collected.failures),
             "existing_daily_skipped_pages": len(existing_daily_keys),
             "existing_daily_skipped_symbols": len(
                 {entry["symbol"] for entry in existing_daily_keys}
             ),
-            "unchanged_skipped_pages": sum(
-                1 for w in written if w.get("skipped_unchanged")
-            ),
+            "statement_rows_written": sum(w["statement_rows_written"] for w in written),
+            "statements_unchanged": sum(w["statements_unchanged"] for w in written),
         },
     }
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)

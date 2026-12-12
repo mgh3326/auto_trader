@@ -15,13 +15,17 @@ from app.services.collection_usage import record_collection_reader_hits
 _DIRECTION = {"positive": Decimal(1), "neutral": Decimal(0), "negative": Decimal(-1)}
 
 _CONSENSUS = """
-    SELECT s.symbol, s.fetched_at, s.created_at, v.value_text
-    FROM public.fnguide_snapshots s
-    JOIN public.fnguide_values v ON v.snapshot_id = s.id
-    WHERE s.symbol IN :symbols AND s.page = 'Consensus' AND s.status = 'parsed'
-      AND s.fetched_at < :cutoff AND s.created_at < :cutoff
-      AND v.section = 'consensus' AND v.item_name = '목표주가'
-      AND v.column_key = 'VAL1' AND v.item_qualifier = '' AND v.value_text IS NOT NULL
+    SELECT symbol, fetched_at, created_at, value_text
+    FROM (
+        SELECT DISTINCT ON (e.symbol, e.observed_date)
+               e.id, e.symbol, e.observed_date, e.first_received_at AS fetched_at,
+               e.created_at, CAST(e.value AS text) AS value_text
+        FROM public.consensus_estimates e
+        WHERE e.source = 'fnguide' AND e.symbol IN :symbols
+          AND e.metric = '목표주가' AND e.lookback = 'current' AND e.value IS NOT NULL
+          AND e.first_received_at < :cutoff AND e.created_at < :cutoff
+        ORDER BY e.symbol, e.observed_date, e.revision_seq DESC
+    ) s
     ORDER BY s.symbol, (s.fetched_at >= :floor) DESC, s.observed_date DESC, s.id DESC
 """
 _EVENTS = """
@@ -94,7 +98,7 @@ async def add_non_price(
         floor = cutoff - timedelta(days=30)
         recent = await _fetch(db, _CONSENSUS, {**common, "floor": floor})
         if recent:
-            await record_collection_reader_hits("fnguide_snapshots", kind="strategy")
+            await record_collection_reader_hits("consensus_estimates", kind="strategy")
         latest = {}
         for row in recent:
             symbol = row["symbol"]

@@ -33,6 +33,13 @@ from .execution_mandates import (
     ExecutionOperatorExit,
 )
 from .fill_watch_context_outcome import FillWatchContextOutcome
+from .financial_data import (
+    AnalystReport,
+    CollectionObservation,
+    ConsensusEstimate,
+    FinancialStatementConfirmation,
+    FinancialStatementValue,
+)
 from .financial_fundamentals_snapshot import FinancialFundamentalsSnapshot
 from .fnguide import FnguideReport, FnguideSnapshot, FnguideValue
 from .funding_advisory import (
@@ -366,6 +373,11 @@ __all__ = [
     "InvalidSampleCleanupLifecycleEvent",
     "SampleEligibilityDecision",
     "InvestCryptoScreenerSnapshot",
+    "AnalystReport",
+    "CollectionObservation",
+    "ConsensusEstimate",
+    "FinancialStatementConfirmation",
+    "FinancialStatementValue",
     "FnguideReport",
     "FnguideSnapshot",
     "FnguideValue",

@@ -366,12 +366,14 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
 ):
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from app.services.fnguide_consensus.parser import ParsedPage, ValueRow
-    from app.services.fnguide_consensus.writer import FnguideSnapshotWriter
+    from app.services.financial_data.facts import StatementFact
+    from app.services.financial_data.writer import FinancialDataWriter
+    from app.services.fnguide_consensus.parser import ParsedPage
     from app.services.kr_screener.inputs import _FNGUIDE, read_input_freshness
 
     day = date(2090, 1, 6)
-    symbol = "998821"
+    # Insert-only table: a symbol of its own per run instead of cleaning up.
+    symbol = str(__import__("random").SystemRandom().randrange(100000, 999999))
     async with AsyncSession(bind=db_session.bind) as reader:
         tracks_commits = (
             await reader.execute(
@@ -386,10 +388,10 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
             result = await reader.execute(
                 _FNGUIDE, {"day": day, "symbols": [symbol], "cutoff": cutoff}
             )
-            return [row["value_text"] for row in result.mappings()]
+            return [row["value"] for row in result.mappings()]
 
         async def write_page(observed, amount):
-            writer = FnguideSnapshotWriter(db_session)
+            writer = FinancialDataWriter(db_session)
             await writer.write_page(
                 ParsedPage(
                     symbol=symbol,
@@ -401,22 +403,25 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
                     company_name=None,
                     status="parsed",
                     reason=None,
-                    headers={},
+                    values=[],
                     reports=[],
-                    raw_embedded={},
-                    raw_reason=None,
-                    values=[
-                        ValueRow(
-                            section="finIncome",
-                            item_name="영업이익",
-                            item_code="",
-                            item_qualifier="",
-                            column_key="VAL3",
-                            column_label="2089/12",
-                            value_text=amount,
+                    statements=[
+                        StatementFact(
+                            category="income",
+                            account_code="",
+                            account_name="영업이익",
+                            account_group="",
+                            qualifier="",
+                            period_end=date(2089, 12, 31),
+                            period_scope="annual",
+                            period_label="2089/12",
+                            value=Decimal(amount),
                             value_reason=None,
                             unit=None,
                             digit=None,
+                            line_level=None,
+                            parent_account_code=None,
+                            line_seq=None,
                         )
                     ],
                 )
@@ -426,7 +431,7 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
         await db_session.commit()
         await write_page(day, "20")
         before_commit = await clock()
-        expected = ["10"] if tracks_commits else []
+        expected = [Decimal("10")] if tracks_commits else []
         assert await read_visible(before_commit) == expected
         await db_session.commit()
         assert await read_visible(before_commit) == expected
@@ -434,7 +439,9 @@ async def test_fnguide_page_commit_must_precede_cutoff_before_latest_selection(
         assert freshness["fnguide_latest_observed_date"]["Finance"] == (
             (day - timedelta(days=1)).isoformat() if tracks_commits else None
         )
-        assert await read_visible(await clock()) == (["20"] if tracks_commits else [])
+        assert await read_visible(await clock()) == (
+            [Decimal("20")] if tracks_commits else []
+        )
 
 
 @pytest.mark.integration

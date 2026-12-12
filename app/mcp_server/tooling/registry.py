@@ -355,6 +355,9 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
     # default operator surface. Other broad profiles are not evidence of this
     # role binding, so the persistence coordinator stays fail-closed here.
     if profile is McpProfile.DEFAULT:
+        from app.mcp_server.tooling.kr_board_data import register_kr_board_data_tools
+
+        register_kr_board_data_tools(mcp)
         register_decision_table_apply_tools(mcp)
         # hk 7203 — anonymous TradingView US peers and option IV reads.
         register_us_peers_iv_tools(mcp)

@@ -92,17 +92,16 @@ def test_cutoff_clamps_at_next_session_open_and_rejects_future_override():
 
 
 def test_fnguide_annual_roe_uses_controlling_equity_and_rejects_conflicts():
+    def fact(period_end, name, value):
+        return {"period_end": period_end, "account_name": name, "value": Decimal(value)}
+
     rows = [
-        {"column_label": "2024/12", "item_name": "자본총계(지배)", "value_text": "100"},
-        {"column_label": "2025/12", "item_name": "자본총계(지배)", "value_text": "120"},
-        {
-            "column_label": "2025/12",
-            "item_name": "당기순이익(지배)",
-            "value_text": "22",
-        },
+        fact(date(2024, 12, 31), "자본총계(지배)", "100"),
+        fact(date(2025, 12, 31), "자본총계(지배)", "120"),
+        fact(date(2025, 12, 31), "당기순이익(지배)", "22"),
     ]
     assert fnguide_annual_roe([*rows, rows[-1]]) == Decimal("20")
-    assert fnguide_annual_roe([*rows, {**rows[-1], "value_text": "23"}]) is None
+    assert fnguide_annual_roe([*rows, {**rows[-1], "value": Decimal("23")}]) is None
     assert fnguide_annual_roe(rows[1:]) is None
 
 
