@@ -8,13 +8,17 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.benchmarks.store import BenchmarkRun, Provider, publish
+from app.services.kr_signals.store import SignalMarket
 
 _PROVIDER_LOCK = {
     "quantus_signals": 1,
     "quantus_screener": 2,
     "tradingview_screener": 3,
+    "toss_screener": 4,
 }
-_ACTIVE: dict[Provider, tuple[str, date, asyncio.Future[BenchmarkRun]]] = {}
+_ACTIVE: dict[
+    Provider, tuple[SignalMarket, str, date, asyncio.Future[BenchmarkRun]]
+] = {}
 
 
 class CaptureBusy(Exception):
@@ -27,17 +31,19 @@ async def capture(
     preset: str,
     day: date,
     fetch: Callable[[], Awaitable[BenchmarkRun]],
+    *,
+    market: SignalMarket = "kr",
 ) -> BenchmarkRun:
     """Share identical in-process requests and reject contention across workers."""
     active = _ACTIVE.get(provider)
     if active is not None:
-        active_preset, active_day, result = active
-        if (preset, day) != (active_preset, active_day):
+        active_market, active_preset, active_day, result = active
+        if (market, preset, day) != (active_market, active_preset, active_day):
             raise CaptureBusy
         return await asyncio.shield(result)
 
     result = asyncio.get_running_loop().create_future()
-    _ACTIVE[provider] = (preset, day, result)
+    _ACTIVE[provider] = (market, preset, day, result)
     try:
         async with db.begin():
             lock = await db.execute(

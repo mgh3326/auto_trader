@@ -167,6 +167,21 @@ def _precheck(inp: SymbolInput, day: date) -> str | None:
     return None
 
 
+def _short_closed_history(
+    inp: SymbolInput, sessions: Sequence[date], params: Mapping[str, Any]
+) -> bool:
+    minimum = int(params.get("minimum_closed_sessions", 0))
+    return (
+        bool(minimum)
+        and sum(
+            bar.settled
+            for session in sessions
+            if (bar := inp.bars.get(session)) is not None
+        )
+        < minimum
+    )
+
+
 def evaluate_high52(
     inp: SymbolInput, sessions: Sequence[date], definition: Definition
 ) -> Outcome:
@@ -179,6 +194,8 @@ def evaluate_high52(
     early = _precheck(inp, day)
     if early is not None:
         return Outcome(HIGH52, reason=early)
+    if _short_closed_history(inp, sessions, params):
+        return Outcome(HIGH52, reason="insufficient_history")
     first_bar = min(inp.bars) if inp.bars else None
     if first_bar is None:
         return Outcome(HIGH52, reason="insufficient_history")
@@ -287,6 +304,8 @@ def evaluate_rs_blend(
     early = _precheck(inp, day)
     if early is not None:
         return Outcome(RS, reason=early)
+    if _short_closed_history(inp, sessions, params):
+        return Outcome(RS, reason="insufficient_history")
     anchor_indexes = [
         bisect_right(sessions, target) - 1 for target in rs_anchor_dates(day, horizons)
     ]

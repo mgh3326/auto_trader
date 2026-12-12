@@ -11,7 +11,11 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-Provider = Literal["quantus_signals", "quantus_screener", "tradingview_screener"]
+from app.services.kr_signals.store import SignalMarket
+
+Provider = Literal[
+    "quantus_signals", "quantus_screener", "tradingview_screener", "toss_screener"
+]
 BenchmarkStatus = Literal["complete", "partial", "failed", "session_mismatch"]
 
 
@@ -63,6 +67,7 @@ _LATEST = text("""
            total, truncated, failure_reason
     FROM public.benchmark_runs
     WHERE provider = :provider AND preset_or_signal_id = :preset AND requested_date = :day
+      AND COALESCE(source_parameters ->> 'market', 'kr') = :market
     ORDER BY fetched_at DESC, run_id DESC
     LIMIT 1
 """)
@@ -112,10 +117,15 @@ async def publish(session: AsyncSession, run: BenchmarkRun) -> None:
 
 
 async def latest(
-    session: AsyncSession, provider: Provider, preset: str, day: date
+    session: AsyncSession,
+    provider: Provider,
+    preset: str,
+    day: date,
+    *,
+    market: SignalMarket = "kr",
 ) -> BenchmarkRun | None:
     result = await session.execute(
-        _LATEST, {"provider": provider, "preset": preset, "day": day}
+        _LATEST, {"provider": provider, "preset": preset, "day": day, "market": market}
     )
     run = result.mappings().one_or_none()
     if run is None:

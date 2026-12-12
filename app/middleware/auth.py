@@ -426,6 +426,7 @@ class AuthMiddleware:
             f"{benchmark_routes}/quantus_signals/runs",
             f"{benchmark_routes}/quantus_screener/runs",
             f"{benchmark_routes}/tradingview_screener/runs",
+            f"{benchmark_routes}/toss_screener/runs",
         ):
             if not settings.benchmark_capture_enabled or request.method != "POST":
                 return JSONResponse(status_code=404, content={"detail": "Not Found"})
