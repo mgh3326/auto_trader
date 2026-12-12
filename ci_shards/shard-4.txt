@@ -105,6 +105,7 @@ tests/routers/test_research_minutes_targets_cache.py
 tests/routers/test_strategy_events_router.py
 tests/routers/test_trade_journals_router.py
 tests/routers/test_tradingview_alerts.py
+tests/routers/test_upbit_market_temperature_routes.py
 tests/schemas/test_pagination.py
 tests/schemas/test_session_context_schemas.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_coordination_wiring.py
@@ -411,6 +412,7 @@ tests/services/test_alpaca_paper_snapshot_attestation.py
 tests/services/test_alpaca_paper_submit_coordinator.py
 tests/services/test_analyst_consensus_cache.py
 tests/services/test_b0x_source_event.py
+tests/services/test_crypto_market_temperature.py
 tests/services/test_deployment_cap.py
 tests/services/test_downside_watch_service_no_broker_imports.py
 tests/services/test_enrichment_negative_cache.py
@@ -468,6 +470,7 @@ tests/services/test_trader_page_service.py
 tests/services/test_trading_decision_service_committee.py
 tests/services/test_underwater_support_net.py
 tests/services/test_upbit_market_event.py
+tests/services/test_upbit_market_snapshot.py
 tests/services/test_upbit_wallet_status.py
 tests/services/test_us_peers_iv.py
 tests/services/test_us_symbol_universe_names.py
