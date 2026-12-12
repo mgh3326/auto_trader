@@ -47,7 +47,9 @@ def test_revision_follows_current_alembic_head() -> None:
     assert migration.revision == REVISION
     heads = directory.get_heads()
     assert len(heads) == 1
-    assert REVISION in {step.revision for step in directory.iterate_revisions(heads[0], None)}
+    assert REVISION in {
+        step.revision for step in directory.iterate_revisions(heads[0], None)
+    }
 
 
 def test_upgrade_grants_exactly_select_on_the_explicit_minute_relations() -> None:
