@@ -585,6 +585,29 @@
           "report_sha256": "9177a347a27bd3139e6ba74923e0716d7b64d7ffb131f537069e0f4dfd4ca6de"
         }
       ]
+    },
+    {
+      "id": "HK-8853-entry-confirm",
+      "title": "Touch entry vs bar-close confirmation entry at retracement levels (Binance spot 1h/4h)",
+      "tracker": "hk-8853",
+      "markets": [
+        "crypto"
+      ],
+      "status": "closed",
+      "registered_at": "2026-12-13",
+      "manifest": "research/experiments/manifests/hk-8853-entry-confirm.json",
+      "manifest_sha256": "943dfa3e16b551c6af884647ffb838ee42cb7c03dd34c367172d5b2b34f25bb0",
+      "previous_manifest_sha256": [],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-13",
+          "manifest_sha256": "943dfa3e16b551c6af884647ffb838ee42cb7c03dd34c367172d5b2b34f25bb0",
+          "report": "research/experiments/reports/hk-8853-entry-confirm.md",
+          "report_sha256": "76ec777a9e80a364f84bd7609dd067d150cdc6402e20558718479ba379933859"
+        }
+      ]
     }
   ]
 }
