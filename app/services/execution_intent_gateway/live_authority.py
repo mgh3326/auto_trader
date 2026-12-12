@@ -165,6 +165,16 @@ class StrategyReader(Protocol):
     async def current(self, strategy: str) -> StrategyStage | None: ...
 
 
+async def check_alpaca_paper_strategy(reader: StrategyReader, strategy: str) -> bool:
+    row = await reader.current(strategy)
+    return (
+        row is not None
+        and row.strategy_id == strategy
+        and row.stage == "mock_running"
+        and "us" in row.markets
+    )
+
+
 class SqlStrategyReader:
     """One READ COMMITTED transaction, held by its caller through its boundary.
 

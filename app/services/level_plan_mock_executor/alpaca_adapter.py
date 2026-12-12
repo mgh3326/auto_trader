@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from itertools import pairwise
@@ -32,7 +33,7 @@ from app.services.brokers.alpaca.endpoints import DATA_BASE_URL
 from app.services.brokers.alpaca.exceptions import (
     AlpacaPaperRequestError,
 )
-from app.services.brokers.alpaca.schemas import Order, OrderRequest
+from app.services.brokers.alpaca.schemas import Fill, Order, OrderRequest
 from app.services.level_plan_mock_executor.adapter import VenueRules
 from app.services.level_plan_mock_executor.constants import VENUE_ALPACA_PAPER
 from app.services.level_plan_mock_executor.entry_ab import BAR_LENGTH, Bar
@@ -193,7 +194,14 @@ def time_in_force_for(client_order_id: str) -> str:
 
 
 def _order_evidence(
-    order: Order, *, symbol: str, side: str, qty: Decimal, price: Decimal, cid: str
+    order: Order,
+    *,
+    symbol: str,
+    side: str,
+    qty: Decimal,
+    price: Decimal,
+    cid: str,
+    tif: str | None = None,
 ) -> FillEvidence:
     status = order.status
     if status not in NONTERMINAL | TERMINAL:
@@ -202,7 +210,7 @@ def _order_evidence(
         order.symbol != symbol
         or order.side != side
         or order.type != "limit"
-        or order.time_in_force != time_in_force_for(cid)
+        or order.time_in_force != (tif or time_in_force_for(cid))
         or order.client_order_id != cid
         or not order.id
     ):
@@ -222,6 +230,11 @@ def _order_evidence(
             raise ValueError("filled order without average price")
         average = positive(order.filled_avg_price)
     return FillEvidence(order.id, status.upper(), filled, average, status in TERMINAL)
+
+
+@dataclass(frozen=True)
+class AlpacaFillEvidence(FillEvidence):
+    activities: tuple[Fill, ...] = ()
 
 
 class AlpacaPaperLimitAdapter:
@@ -372,6 +385,8 @@ class AlpacaPaperLimitAdapter:
         client_order_id: str,
         *,
         sibling_targets: frozenset[str] = frozenset(),
+        plan_session: str | None = None,
+        resting_target: bool = False,
     ) -> str | None:
         """Typed no-POST refusal reason; ``None`` when the order may be sent.
 
@@ -388,8 +403,10 @@ class AlpacaPaperLimitAdapter:
         except PreDispatchRefusal:
             return "alpaca_paper_gates_off"
         leg = leg_of_client_order_id(client_order_id)
-        quote_driven = leg != "target"
+        quote_driven = leg != "target" if plan_session is None else not resting_target
         session = us_session(self._clock())
+        if plan_session is not None and plan_session != session:
+            return "us_session_closed"
         if quote_driven:
             if session is None:
                 return "us_session_closed"
@@ -415,7 +432,14 @@ class AlpacaPaperLimitAdapter:
         ):
             return "paper_account_not_active"
         asset = await self.service.get_asset(symbol)
-        if asset.status != "active" or not asset.tradable:
+        if (
+            asset.status != "active"
+            or not asset.tradable
+            or (
+                plan_session is not None
+                and (asset.symbol != symbol or asset.asset_class != "us_equity")
+            )
+        ):
             return "asset_not_tradable"
         if side == "buy":
             # Netting guard: a resting opposite-side order (another executor's short)
@@ -425,8 +449,30 @@ class AlpacaPaperLimitAdapter:
                 for order in await self._opposite_open_orders(symbol, side)
             ):
                 return "opposite_open_order"
+            if plan_session is not None:
+                position = await self.service.get_position(symbol)
+                if position is not None and (
+                    position.symbol != symbol
+                    or position.side != "long"
+                    or not position.qty.is_finite()
+                    or position.qty < 0
+                ):
+                    return "opposite_account_position"
             if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"
+        if plan_session is not None and side == "sell":
+            if await self._opposite_open_orders(symbol, side):
+                return "opposite_open_order"
+            position = await self.service.get_position(symbol)
+            if (
+                position is None
+                or position.symbol != symbol
+                or position.side != "long"
+                or position.qty_available is None
+                or not position.qty_available.is_finite()
+                or qty > position.qty_available
+            ):
+                return "insufficient_sellable_quantity"
         if quote_driven:
             # last: the reads above may have taken seconds, so the wall-clock window
             # and the authorization are both judged after them
@@ -446,6 +492,8 @@ class AlpacaPaperLimitAdapter:
         client_order_id: str,
         confirm: bool,
         strategy: str | None = None,
+        plan_session: str | None = None,
+        resting_target: bool = False,
     ) -> FillEvidence:
         del strategy  # this venue takes its attribution from the journal
         require_enabled()
@@ -454,6 +502,10 @@ class AlpacaPaperLimitAdapter:
         if qty != qty.to_integral_value():
             raise PreDispatchRefusal("whole shares required")
         tif = time_in_force_for(client_order_id)
+        if plan_session is not None:
+            if us_session(self._clock()) != plan_session:
+                raise PreDispatchRefusal("US plan session changed")
+            tif = "gtc" if resting_target and plan_session == SESSION_REGULAR else "day"
         extended: bool | None = None
         if tif == "day":
             # quote-driven (entry, stop): the session must still be the quote's own
@@ -461,11 +513,14 @@ class AlpacaPaperLimitAdapter:
             session = us_session(now)
             if session is None:
                 raise PreDispatchRefusal("us session closed")
-            if not _in_quote_window(now):
-                raise PreDispatchRefusal("outside the IEX quote window")
-            problem = self._authorization_problem(symbol, check_age=False)
-            if problem is not None:
-                raise PreDispatchRefusal(problem)
+            if not resting_target:
+                if not _in_quote_window(now):
+                    raise PreDispatchRefusal("outside the IEX quote window")
+                problem = self._authorization_problem(
+                    symbol, check_age=plan_session is not None
+                )
+                if problem is not None:
+                    raise PreDispatchRefusal(problem)
             extended = True if session != SESSION_REGULAR else None
         request = OrderRequest(
             symbol=symbol,
@@ -487,6 +542,7 @@ class AlpacaPaperLimitAdapter:
                 qty=qty,
                 price=price,
                 cid=client_order_id,
+                tif=tif,
             ),
         )
 
@@ -498,6 +554,7 @@ class AlpacaPaperLimitAdapter:
         qty: Decimal,
         price: Decimal,
         client_order_id: str,
+        tif: str | None = None,
     ) -> FillEvidence:
         order = await self.service.get_order_by_client_order_id(
             client_order_id, report_not_found=True
@@ -514,6 +571,7 @@ class AlpacaPaperLimitAdapter:
                 qty=qty,
                 price=price,
                 cid=client_order_id,
+                tif=tif,
             ),
         )
 
@@ -531,7 +589,14 @@ class AlpacaPaperLimitAdapter:
             total += fill.qty
         if total != evidence.filled_qty:
             raise ValueError("fill coverage incomplete")
-        return evidence
+        return AlpacaFillEvidence(
+            evidence.broker_order_id,
+            evidence.status,
+            evidence.filled_qty,
+            evidence.price,
+            evidence.terminal,
+            activities=tuple(fills),
+        )
 
     async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:
         require_enabled()

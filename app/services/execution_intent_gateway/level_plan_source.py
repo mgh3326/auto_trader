@@ -676,6 +676,27 @@ class SqlTossFacts:
                 await session.rollback()
 
 
+class SqlAlpacaPaperFacts:
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def strategy_live(self, strategy: str, *, market: str) -> bool:
+        from app.services.execution_intent_gateway.live_authority import (
+            SqlStrategyReader,
+            check_alpaca_paper_strategy,
+        )
+
+        if market != "us":
+            return False
+        async with self._session_factory() as session:
+            return await check_alpaca_paper_strategy(
+                SqlStrategyReader(session), strategy
+            )
+
+    async def settled(self, orders: Mapping[str, str]) -> Mapping[str, Any]:
+        raise RuntimeError("Alpaca paper uses paper journal evidence")
+
+
 async def _prior_intents(
     session: AsyncSession, rows: Sequence[ExecutionIntent]
 ) -> list[PriorIntent]:

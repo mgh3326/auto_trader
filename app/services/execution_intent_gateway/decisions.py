@@ -18,7 +18,7 @@ from app.schemas.execution_intent import AmendChild, CancelChild, SubmitChild
 from app.services.kis_mock_runner.control import KillMode
 from app.services.kis_mock_runner.envelope import LOCKED_ENVELOPE
 
-MOCK_ACCOUNTS: Final[frozenset[str]] = frozenset({"kis_mock"})
+MOCK_ACCOUNTS: Final[frozenset[str]] = frozenset({"kis_mock", "alpaca_paper"})
 
 Child = SubmitChild | AmendChild | CancelChild
 
@@ -383,6 +383,18 @@ def decide(
     live = live_kis or live_toss
     if intent.account not in MOCK_ACCOUNTS and not live:
         return Decision(refusal=Refusal.ACCOUNT_NOT_MOCK)
+
+    if intent.account == "alpaca_paper":
+        if intent.schema_version != 3 or intent.level_plan_id is None:
+            return Decision(refusal=Refusal.ACCOUNT_NOT_MOCK)
+        if isinstance(request, AmendChild):
+            return Decision(refusal=Refusal.AMEND_UNSUPPORTED_FOR_ACCOUNT)
+        if isinstance(request, SubmitChild) and (
+            request.idempotency_key != f"lps:{intent.intent_id}"
+            or request.quantity != intent.max_quantity
+        ):
+            return Decision(refusal=Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
+
     if intent.account not in forwarder_accounts:
         return Decision(refusal=Refusal.FORWARDER_UNAVAILABLE)
 
