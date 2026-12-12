@@ -39,15 +39,15 @@ US_CUTOFF = datetime(2026, 11, 30, 16, tzinfo=UTC)  # 11:00 ET, US regular
 CRYPTO_CUTOFF = datetime(2026, 11, 30, 18, tzinfo=UTC)
 
 KR_MINUTE = text("""
-    INSERT INTO research.kr_candles_1m
-        (time_utc, session_date_kst, symbol, venue, session_segment, source,
+    INSERT INTO public.kr_candles_1m
+        (time, session_date_kst, symbol, venue, session_segment, source,
          open, high, low, close, volume, value, retrieved_at, batch_id)
     VALUES (:time, :day, '000660', 'KRX', 'KRX_REGULAR', 'KIS',
             :close, :close, :close, :close, :volume, NULL, :received, :batch)
 """)
 US_MINUTE = text("""
-    INSERT INTO research.us_candles_1m
-        (time_utc, session_date, symbol, venue, session_segment, source,
+    INSERT INTO public.us_candles_1m
+        (time, session_date, symbol, exchange, session_segment, source,
          open, high, low, close, volume, value, retrieved_at, batch_id)
     VALUES (:time, :day, 'HK7912', 'NASD', 'US_REGULAR', 'KIS',
             :close, :close, :close, :close, 100, 1000, :received, :batch)
@@ -150,8 +150,8 @@ async def test_kr_move_reads_the_minute_rows_and_the_official_close(db):
         await db.execute(
             text(
                 """
-                INSERT INTO research.kr_candles_1m
-                    (time_utc, session_date_kst, symbol, venue, session_segment,
+                INSERT INTO public.kr_candles_1m
+                    (time, session_date_kst, symbol, venue, session_segment,
                      source, open, high, low, close, volume, value, retrieved_at,
                      batch_id)
                 VALUES (:time, :day, :symbol, 'KRX', 'KRX_REGULAR', 'KIS',
@@ -205,8 +205,8 @@ async def test_stale_coverage_needs_a_bar_received_before_the_cutoff(db):
         await db.execute(
             text(
                 """
-                INSERT INTO research.kr_candles_1m
-                    (time_utc, session_date_kst, symbol, venue, session_segment,
+                INSERT INTO public.kr_candles_1m
+                    (time, session_date_kst, symbol, venue, session_segment,
                      source, open, high, low, close, volume, value, retrieved_at,
                      batch_id)
                 VALUES (:time, :day, :symbol, 'KRX', 'KRX_REGULAR', 'KIS',

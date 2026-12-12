@@ -34,17 +34,17 @@ _MINUTES = text("""
         SELECT day, venue, count(*) AS expected_count
         FROM expected GROUP BY day, venue
     ), bars AS (
-        SELECT b.symbol, b.venue, b.session_date_kst, b.time_utc, b.retrieved_at,
+        SELECT b.symbol, b.venue, b.session_date_kst, b.time AS time_utc, b.retrieved_at,
                count(*) OVER day_venue = c.expected_count AS complete,
                sum(volume) OVER day_venue AS volume,
                max(high) OVER day_venue AS high,
                close
-        FROM research.kr_candles_1m b
-        JOIN expected e ON e.minute = b.time_utc AND e.day = b.session_date_kst
+        FROM public.kr_candles_1m_evidence b
+        JOIN expected e ON e.minute = b.time AND e.day = b.session_date_kst
             AND e.venue = b.venue
         JOIN coverage c ON c.day = e.day AND c.venue = e.venue
         WHERE b.session_date_kst = ANY(:days)
-          AND b.time_utc >= :start AND b.time_utc < :cutoff
+          AND b.time >= :start AND b.time < :cutoff
           AND b.retrieved_at <= :observed_at
           AND NOT (b.batch_id ILIKE ANY(CAST(:excluded_batches AS text[])))
         WINDOW day_venue AS (PARTITION BY b.symbol, b.venue, b.session_date_kst)

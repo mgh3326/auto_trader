@@ -1,4 +1,4 @@
-"""Read a bounded equity candle range from one research venue and session."""
+"""Read a bounded equity candle range from one venue and session."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
+from app.core.market_data_receipt import is_first_receipt_batch
 from app.schemas.research_minute_read import (
     LatestBar,
     LatestMinutes,
@@ -65,6 +66,7 @@ async def _rows(
     latest: bool = False,
 ) -> list[dict]:
     table = collector.KR_TABLE if key.market == "kr" else collector.US_TABLE
+    venue_column = "venue" if key.market == "kr" else "exchange"
     # Before hk 7625, the KIS NX bars at 15:40–15:59 were labeled UNKNOWN.
     legacy_nxt = key.market == "kr" and key.venue == "NTX" and key.session == "NXT_POST"
     legacy_start = datetime.combine(
@@ -72,14 +74,14 @@ async def _rows(
     )
     result = await db.execute(
         text(f"""
-            SELECT time_utc, open, high, low, close, volume, value, source, retrieved_at
-            FROM {table}
-            WHERE symbol = :symbol AND venue = :venue
+            SELECT time AS time_utc, open, high, low, close, volume, value, source, retrieved_at, batch_id
+            FROM {table}_evidence
+            WHERE symbol = :symbol AND {venue_column} = :venue
               AND (session_segment = :segment
                    OR (:legacy_nxt AND session_segment = 'UNKNOWN' AND source = 'KIS'
-                       AND time_utc >= :legacy_start AND time_utc < :legacy_end))
-              AND time_utc >= :start AND time_utc < :end
-            ORDER BY time_utc
+                       AND time >= :legacy_start AND time < :legacy_end))
+              AND time >= :start AND time < :end
+            ORDER BY time
         """),
         {
             "symbol": key.symbol,
@@ -297,7 +299,11 @@ async def _read_range(
                 bars=[
                     LatestBar(
                         market_time=row["time_utc"],
-                        first_received_at=row["retrieved_at"],
+                        first_received_at=(
+                            row["retrieved_at"]
+                            if is_first_receipt_batch(row.get("batch_id"))
+                            else None
+                        ),
                         **{
                             name: row[name]
                             for name in (

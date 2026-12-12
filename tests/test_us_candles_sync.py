@@ -315,10 +315,8 @@ class _RecordingSession:
         if statement is svc._CURSOR_SQL:
             value = self.cursor_values.pop(0) if self.cursor_values else None
             return _ScalarResult(value)
-        if statement is svc._EXISTING_ROWS_SQL:
-            return _ScalarResult(None, mapping_rows=self.existing_rows)
-        if statement is svc._UPSERT_SQL:
-            return _ScalarResult(None, rowcount=self.upsert_rowcount)
+        if statement is svc._INSERT_SQL:
+            return SimpleNamespace(all=lambda: [None] * self.upsert_rowcount)
         raise AssertionError(f"Unexpected statement: {statement!r}")
 
     async def commit(self):
@@ -1201,6 +1199,13 @@ async def test_normalize_minute_page_and_upsert_payload_are_utc() -> None:
 
     assert inserted == 1
     _, payload = fake_session.executed[-1]
+    assert isinstance(payload, list)
+    row = payload[0]
+    assert row.pop("session_date") == datetime(2026, 3, 9).date()
+    assert row.pop("session_segment") == "US_REGULAR"
+    assert row.pop("source") == "KIS"
+    assert row.pop("batch_id").startswith("backfill-legacy-minute-")
+    assert row.pop("retrieved_at") is None
     assert payload == [
         {
             "time": datetime(2026, 3, 9, 13, 30, tzinfo=UTC),
@@ -1250,7 +1255,7 @@ async def test_upsert_rows_returns_actual_affected_rowcount() -> None:
 
 
 @pytest.mark.asyncio
-async def test_upsert_rows_skips_matching_existing_row_without_upsert() -> None:
+async def test_insert_rows_relies_on_database_conflict_without_a_preread() -> None:
     import app.services.us_candles_sync_service as svc
 
     frame = pd.DataFrame(
@@ -1274,20 +1279,7 @@ async def test_upsert_rows_skips_matching_existing_row_without_upsert() -> None:
         upper_bound_utc=datetime(2026, 3, 9, 13, 30, tzinfo=UTC),
     )
 
-    fake_session = _RecordingSession(
-        existing_rows=[
-            {
-                "time": datetime(2026, 3, 9, 13, 30, tzinfo=UTC),
-                "open": 100.0,
-                "high": 101.0,
-                "low": 99.0,
-                "close": 100.5,
-                "volume": 250.0,
-                "value": 25000.0,
-            }
-        ],
-        upsert_rowcount=1,
-    )
+    fake_session = _RecordingSession(upsert_rowcount=0)
 
     inserted = await svc._upsert_rows(
         cast(AsyncSession, cast(object, fake_session)), rows
@@ -1295,7 +1287,7 @@ async def test_upsert_rows_skips_matching_existing_row_without_upsert() -> None:
 
     assert inserted == 0
     assert len(fake_session.executed) == 1
-    assert fake_session.executed[0][0] is svc._EXISTING_ROWS_SQL
+    assert fake_session.executed[0][0] is svc._INSERT_SQL
 
 
 @pytest.mark.asyncio

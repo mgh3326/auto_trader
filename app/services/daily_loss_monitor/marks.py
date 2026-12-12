@@ -42,10 +42,10 @@ MarkFn = Callable[
     [AsyncSession, AccountScope, Sequence[str], datetime],
     Awaitable[dict[str, Mark | None]],
 ]
-#: (session, scope, symbols, until) -> newest bar per symbol that closed at or
-#: before ``until`` and no more than QUOTE_MAX_AGE earlier.
+#: (session, scope, symbols, until, observed_at) -> newest bar per symbol
+#: closed by ``until`` within QUOTE_MAX_AGE and available at ``observed_at``.
 BarFn = Callable[
-    [AsyncSession, AccountScope, Sequence[str], datetime],
+    [AsyncSession, AccountScope, Sequence[str], datetime, datetime],
     Awaitable[dict[str, Mark | None]],
 ]
 BoundsFn = Callable[[str, date], "tuple[datetime, datetime] | None"]
@@ -134,7 +134,7 @@ def marks_at(
                 session, scope, symbols, at
             )
         else:
-            found = await bar_fn(session, scope, symbols, cutoff)
+            found = await bar_fn(session, scope, symbols, min(cutoff, at), at)
             found = {
                 s: None
                 if m is None

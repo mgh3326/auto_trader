@@ -15,13 +15,12 @@ Acceptance 4. What is pinned:
    listed explicitly, the router wraps the client in a holdings-only view, and a
    *new* order module reached anywhere else still fails this test.
 3. SQL surface — the only writer this router touches inserts into the two
-   ``research`` minute tables, never ``public.*`` and never another table.
+   public equity minute tables and no other base table.
 """
 
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 import pytest
@@ -228,18 +227,21 @@ def test_the_targets_reader_exposes_only_the_two_holdings_reads() -> None:
         assert forbidden not in source
 
 
-def test_the_only_writer_statements_target_the_research_minute_tables() -> None:
+def test_the_only_writer_statements_target_the_public_minute_tables() -> None:
     sql = {
         "kr": str(sc._KR_INSERT),
         "us": str(sc._US_INSERT),
     }
-    assert "INSERT INTO research.kr_candles_1m" in sql["kr"]
-    assert "INSERT INTO research.us_candles_1m" in sql["us"]
-    for statement in sql.values():
-        assert "public." not in statement
+    assert "INSERT INTO public.kr_candles_1m" in sql["kr"]
+    assert "INSERT INTO public.us_candles_1m" in sql["us"]
+    for market, statement in sql.items():
+        partition = "venue" if market == "kr" else "exchange"
         assert statement.count("INSERT INTO") == 1
-        assert "ON CONFLICT (time_utc, symbol, venue) DO NOTHING" in statement
-        assert not re.search(r"\b(UPDATE|DELETE)\b", statement)
+        assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in statement
+        assert "receipt_ohlcv = jsonb_build_array(" in statement
+        assert "batch_id IS NULL" in statement
+        assert "EXCLUDED.batch_id NOT ILIKE" in statement
+        assert "DELETE" not in statement
 
 
 def test_the_guard_would_catch_a_new_direct_order_import() -> None:

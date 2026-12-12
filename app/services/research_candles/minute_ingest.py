@@ -67,7 +67,7 @@ from app.services.research_candles.session_segment import (
     us_session_date,
 )
 
-#: Stock markets (``research.kr_candles_1m`` / ``research.us_candles_1m``).
+#: Stock markets (``public.kr_candles_1m`` / ``public.us_candles_1m``).
 StockMarket = Literal["kr", "us"]
 #: Every market the ingest surface accepts. ``futures`` lands in
 #: ``research.kr_futures_candles_1m`` (hk 6148 contract, hk 6424 POST).
@@ -88,7 +88,7 @@ MAX_CLOCK_SKEW = timedelta(seconds=5)
 MIN_BAR_START = datetime(2000, 1, 1, tzinfo=UTC)
 
 #: Closed ``source`` vocabulary per market — exactly what the storage CHECKs of
-#: ``research.kr_candles_1m`` / ``research.us_candles_1m`` admit. Extending this
+#: ``public.kr_candles_1m`` / ``public.us_candles_1m`` admit. Extending this
 #: to a new source (KIWOOM US, NH_MOCK, UPBIT, …) needs its own additive
 #: migration, so this surface never accepts a value the table would reject.
 SOURCES_BY_MARKET: dict[str, frozenset[str]] = {
@@ -355,7 +355,7 @@ def decide_bar(
 
     if value is None:
         if market == "us":
-            # research.us_candles_1m.value is NOT NULL: the US per-bar value is
+            # This feed requires US per-bar value, which is
             # part of the row, so a US bar without it cannot be stored.
             return BarDecision(reason=REASON_VALUE_REQUIRED)
         traded_value = None  # KR: NULL when the per-minute value is unproven

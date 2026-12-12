@@ -306,26 +306,26 @@ def aggregate(rows: Iterable[OutcomeRow]) -> list[OutcomeGroup]:
 
 
 _KR_BARS = """
-    SELECT c.time_utc AS start, c.retrieved_at AS received_at,
+    SELECT c.time AS start, c.retrieved_at AS received_at,
            coalesce(r.low, c.low) AS low, coalesce(r.high, c.high) AS high,
            coalesce(r.close, c.close) AS close, coalesce(r.volume, c.volume) AS volume
-    FROM research.kr_candles_1m c
+    FROM public.kr_candles_1m_evidence c
     LEFT JOIN research.kr_auction_minute_revisions r
-      ON (r.symbol, r.venue, r.time_utc) = (c.symbol, c.venue, c.time_utc)
+      ON (r.symbol, r.venue, r.time_utc) = (c.symbol, c.venue, c.time)
      AND r.revised_at <= :evaluated_at
     WHERE c.symbol = p.symbol AND c.venue = :venue
       AND c.session_segment = ANY(CAST(:segments AS text[]))
-      AND c.time_utc >= p.cutoff_at AND c.time_utc <= p.last_minute
+      AND c.time >= p.cutoff_at AND c.time <= p.last_minute
       AND c.retrieved_at <= :evaluated_at
       AND c.batch_id NOT ILIKE '%backfill%' AND c.batch_id NOT ILIKE 'promote-%'
 """
 _US_BARS = """
-    SELECT c.time_utc AS start, c.retrieved_at AS received_at,
+    SELECT c.time AS start, c.retrieved_at AS received_at,
            c.low, c.high, c.close, c.volume
-    FROM research.us_candles_1m c
-    WHERE c.symbol = p.symbol AND c.venue = p.listing_venue
-      AND c.session_segment = 'US_REGULAR' AND c.time_utc >= p.cutoff_at
-      AND c.time_utc <= p.last_minute AND c.retrieved_at <= :evaluated_at
+    FROM public.us_candles_1m_evidence c
+    WHERE c.symbol = p.symbol AND c.exchange = p.listing_venue
+      AND c.session_segment = 'US_REGULAR' AND c.time >= p.cutoff_at
+      AND c.time <= p.last_minute AND c.retrieved_at <= :evaluated_at
       AND c.batch_id NOT ILIKE '%backfill%' AND c.batch_id NOT ILIKE 'promote-%'
 """
 _UPBIT_BARS = """

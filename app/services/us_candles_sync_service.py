@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
 import pandas as pd
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import AsyncSessionLocal
@@ -20,13 +19,18 @@ from app.services.brokers.kis.client import KISClient
 from app.services.candles_sync_common import (
     SyncTableConfig,
     build_cursor_sql,
+    build_insert_sql,
     build_symbol_union,
-    build_upsert_sql,
     normalize_mode,
     parse_float,
     read_cursor_utc,
 )
 from app.services.manual_holdings_service import ManualHoldingsService
+from app.services.minute_candles.equity_cache import (
+    is_closed_for_legacy_write,
+    legacy_batch,
+    legacy_metadata,
+)
 from app.services.us_symbol_universe_service import (
     USSymbolInactiveError,
     USSymbolNotRegisteredError,
@@ -55,10 +59,6 @@ class MinuteChartPage(Protocol):
     next_keyb: str | None
 
 
-class _RowcountResult(Protocol):
-    rowcount: int | None
-
-
 class MinuteChartSource(Protocol):
     async def inquire_overseas_minute_chart(
         self,
@@ -71,18 +71,7 @@ class MinuteChartSource(Protocol):
 
 _TABLE_CFG = SyncTableConfig(table_name="us_candles_1m", partition_col="exchange")
 _CURSOR_SQL = build_cursor_sql(_TABLE_CFG)
-_UPSERT_SQL = build_upsert_sql(_TABLE_CFG)
-
-_EXISTING_ROWS_SQL = text(
-    """
-    SELECT time, open, high, low, close, volume, value
-    FROM public.us_candles_1m
-    WHERE symbol = :symbol
-      AND exchange = :exchange
-      AND time >= :start_time
-      AND time <= :end_time
-    """
-)
+_INSERT_SQL = build_insert_sql(_TABLE_CFG)
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,66 +332,29 @@ async def _upsert_rows(session: AsyncSession, rows: list[MinuteCandleRow]) -> in
     if not rows:
         return 0
 
-    symbol = rows[0].symbol
-    exchange = rows[0].exchange
-    start_time = min(row.time_utc for row in rows)
-    end_time = max(row.time_utc for row in rows)
-
-    existing_result = await session.execute(
-        _EXISTING_ROWS_SQL,
+    batch = legacy_batch()
+    payload = [
         {
-            "symbol": symbol,
-            "exchange": exchange,
-            "start_time": start_time,
-            "end_time": end_time,
-        },
-    )
-    existing_rows = {
-        mapping["time"]: (
-            float(mapping["open"]),
-            float(mapping["high"]),
-            float(mapping["low"]),
-            float(mapping["close"]),
-            float(mapping["volume"]),
-            float(mapping["value"]),
-        )
-        for mapping in existing_result.mappings().all()
-    }
-
-    payload = []
-    for row in rows:
-        current_values = (
-            row.open,
-            row.high,
-            row.low,
-            row.close,
-            row.volume,
-            row.value,
-        )
-        if existing_rows.get(row.time_utc) == current_values:
-            continue
-
-        payload.append(
-            {
-                "time": row.time_utc,
-                "symbol": row.symbol,
-                "exchange": row.exchange,
-                "open": row.open,
-                "high": row.high,
-                "low": row.low,
-                "close": row.close,
-                "volume": row.volume,
-                "value": row.value,
-            }
-        )
+            "time": row.time_utc,
+            "symbol": row.symbol,
+            "exchange": row.exchange,
+            "open": row.open,
+            "high": row.high,
+            "low": row.low,
+            "close": row.close,
+            "volume": row.volume,
+            "value": row.value,
+            **legacy_metadata(row.time_utc, "us", row.exchange, "KIS", batch),
+        }
+        for row in rows
+        if is_closed_for_legacy_write(row.time_utc, batch[0])
+    ]
 
     if not payload:
         return 0
 
-    result = cast(
-        _RowcountResult, cast(object, await session.execute(_UPSERT_SQL, payload))
-    )
-    return max(int(result.rowcount or 0), 0)
+    result = await session.execute(_INSERT_SQL, payload)
+    return len(result.all())
 
 
 async def _collect_window_rows(
@@ -419,6 +371,7 @@ async def _collect_window_rows(
 
     while True:
         page_calls += 1
+        requested_at = datetime.now(UTC)
         page = await kis.inquire_overseas_minute_chart(
             symbol,
             exchange_code=exchange,
@@ -436,7 +389,8 @@ async def _collect_window_rows(
             lower_bound_utc=lower_bound_utc,
             upper_bound_utc=upper_bound_utc,
         ):
-            merged[row.time_utc] = row
+            if is_closed_for_legacy_write(row.time_utc, requested_at):
+                merged[row.time_utc] = row
 
         earliest_utc = _extract_earliest_utc(page.frame)
         if earliest_utc is not None and earliest_utc <= lower_bound_utc:

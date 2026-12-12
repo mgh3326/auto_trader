@@ -1,8 +1,8 @@
 """hk 6145: closed 1-minute bars -> research minute tables, insert-only.
 
 KR (venues KRX via KIS market ``J`` and NTX via ``NX``) goes to
-``research.kr_candles_1m``; US (KIS overseas minute chart, 04:00-20:00 ET) goes
-to ``research.us_candles_1m``. ``public.*_candles_1m`` are never written.
+``public.kr_candles_1m``; US (KIS overseas minute chart, 04:00-20:00 ET) goes
+to ``public.us_candles_1m``.
 
 Rules (design hk:doc design/2026-11-24/at-session-timeline §4):
 
@@ -111,8 +111,8 @@ TOSS_VENUE_ERROR = TOSS_US_VENUE
 _KST = ZoneInfo("Asia/Seoul")
 _ET = ZoneInfo("America/New_York")
 
-KR_TABLE = "research.kr_candles_1m"
-US_TABLE = "research.us_candles_1m"
+KR_TABLE = "public.kr_candles_1m"
+US_TABLE = "public.us_candles_1m"
 #: KIS market codes for the two KR venues.
 KR_VENUE_MARKET_CODE = {"KRX": "J", "NTX": "NX"}
 US_PICK_LOOKBACK = timedelta(hours=24)
@@ -466,26 +466,43 @@ class MinuteWriter(Protocol):
         ...
 
 
+def _receipt_conflict(table: str, venue: str, day: str) -> str:
+    return f"""
+    ON CONFLICT (time, symbol, {venue}) DO UPDATE SET
+        {day} = EXCLUDED.{day}, session_segment = EXCLUDED.session_segment,
+        source = EXCLUDED.source, retrieved_at = EXCLUDED.retrieved_at,
+        batch_id = EXCLUDED.batch_id,
+        receipt_ohlcv = jsonb_build_array(
+            EXCLUDED.open, EXCLUDED.high, EXCLUDED.low,
+            EXCLUDED.close, EXCLUDED.volume, EXCLUDED.value
+        )
+    WHERE {table}.batch_id IS NULL
+       OR (({table}.batch_id ILIKE '%backfill%' OR {table}.batch_id ILIKE 'promote-%')
+           AND EXCLUDED.batch_id NOT ILIKE '%backfill%'
+           AND EXCLUDED.batch_id NOT ILIKE 'promote-%')
+    """
+
+
 _KR_INSERT = text(
     f"""
     INSERT INTO {KR_TABLE}
-        (time_utc, session_date_kst, symbol, venue, session_segment, source,
+        (time, session_date_kst, symbol, venue, session_segment, source,
          open, high, low, close, volume, value, retrieved_at, batch_id)
     VALUES
         (:time_utc, :session_date, :symbol, :venue, :session_segment, :source,
          :open, :high, :low, :close, :volume, :value, :retrieved_at, :batch_id)
-    ON CONFLICT (time_utc, symbol, venue) DO NOTHING
+     {_receipt_conflict(KR_TABLE, "venue", "session_date_kst")}
     """
 )
 _US_INSERT = text(
     f"""
     INSERT INTO {US_TABLE}
-        (time_utc, session_date, symbol, venue, session_segment, source,
+        (time, session_date, symbol, exchange, session_segment, source,
          open, high, low, close, volume, value, retrieved_at, batch_id)
     VALUES
         (:time_utc, :session_date, :symbol, :venue, :session_segment, :source,
          :open, :high, :low, :close, :volume, :value, :retrieved_at, :batch_id)
-    ON CONFLICT (time_utc, symbol, venue) DO NOTHING
+     {_receipt_conflict(US_TABLE, "exchange", "session_date")}
     """
 )
 
@@ -493,9 +510,9 @@ _US_INSERT = text(
 _KR_AUCTION_REVISION = text("""
     INSERT INTO research.kr_auction_minute_revisions
         (time_utc, symbol, venue, open, high, low, close, volume, value, revised_at)
-    SELECT time_utc, symbol, venue, :open, :high, :low, :close, :volume, :value, :revised_at
-    FROM research.kr_candles_1m
-    WHERE (time_utc, symbol, venue) = (:time_utc, :symbol, :venue)
+    SELECT time, symbol, venue, :open, :high, :low, :close, :volume, :value, :revised_at
+    FROM public.kr_candles_1m
+    WHERE (time, symbol, venue) = (:time_utc, :symbol, :venue)
       AND retrieved_at < :observed_before
       AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
     ON CONFLICT (time_utc, symbol, venue) DO NOTHING
@@ -1583,8 +1600,8 @@ async def load_symbols_with_rows_today(
 ) -> set[str]:
     """Symbols that already have at least one minute row for today.
 
-    KR: ``research.kr_candles_1m.session_date_kst`` on today's KST date.
-    US (hk 6510): ``research.us_candles_1m.session_date`` on today's ET trading day.
+    KR: ``public.kr_candles_1m.session_date_kst`` on today's KST date.
+    US (hk 6510): ``public.us_candles_1m.session_date`` on today's ET trading day.
     """
     if not symbols:
         return set()
@@ -1631,16 +1648,16 @@ async def load_earliest_rows_today(
         return {}
     if market == "kr":
         statement = (
-            f"SELECT symbol, MIN(time_utc) FROM {KR_TABLE} "
+            f"SELECT symbol, MIN(time) FROM {KR_TABLE} "
             "WHERE symbol = ANY(:symbols) AND session_date_kst = :day "
             "GROUP BY symbol"
         )
         day = now.astimezone(_KST).date()
     else:
         statement = (
-            f"SELECT symbol, MIN(time_utc) FROM {US_TABLE} "
+            f"SELECT symbol, MIN(time) FROM {US_TABLE} "
             "WHERE symbol = ANY(:symbols) AND session_date = :day "
-            f"AND source = '{SOURCE}' AND venue IN ('NASD', 'NYSE', 'AMEX') "
+            f"AND source = '{SOURCE}' AND exchange IN ('NASD', 'NYSE', 'AMEX') "
             "GROUP BY symbol"
         )
         day = now.astimezone(_ET).date()

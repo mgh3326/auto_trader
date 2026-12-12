@@ -197,3 +197,110 @@ def test_market_events_export_contains_dart_columns():
     for name in ("first_received_at", "published_at"):
         assert columns[name] == {"type": "timestamp with time zone", "nullable": True}
     assert {"kind": "primary_key", "columns": ["id"]} in table["keys"]
+
+
+@pytest.mark.parametrize(
+    ("market", "partition", "day"),
+    [("kr", "venue", "session_date_kst"), ("us", "exchange", "session_date")],
+)
+def test_operational_minute_cutover_preserves_keys_and_receipts(market, partition, day):
+    from scripts.export_market_data_schema import PUBLIC_MINUTES_REVISION
+
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    sql = offline_sql(directory.get_revision(PUBLIC_MINUTES_REVISION).module)
+    minute = f"{market}_candles_1m"
+    public = f"public.{minute}"
+    snapshot = build_snapshot()[public]
+    for column in (
+        "value",
+        day,
+        "session_segment",
+        "source",
+        "retrieved_at",
+        "batch_id",
+        "receipt_ohlcv",
+    ):
+        assert snapshot["columns"][column]["nullable"]
+    assert {"kind": "unique", "columns": ["time", "symbol", partition]} in snapshot[
+        "keys"
+    ]
+    assert f"CREATE INDEX ix_{minute}_session_symbol ON {public} ({day}, symbol)" in sql
+    assert (
+        f"CREATE INDEX ix_{minute}_source_batch ON {public} (source, batch_id)" in sql
+    )
+    assert f"CREATE INDEX ix_{minute}_retrieved_at ON {public} (retrieved_at)" in sql
+    assert f"GRANT SELECT, INSERT ON {public} TO at_app" in sql
+    assert "WHERE rolname = 'at_app'" in sql
+    bridge = f"AFTER INSERT ON research.{minute}"
+    copy = (
+        f"FROM research.{minute}\n"
+        "                WHERE time_utc >= CURRENT_TIMESTAMP - INTERVAL '90 days'"
+    )
+    assert sql.index(bridge) < sql.index(copy)
+    assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in sql
+    assert f"CREATE VIEW {public}_evidence AS" in sql
+    assert (
+        f"CREATE TRIGGER guard_{minute}_update BEFORE INSERT OR UPDATE ON {public}"
+        in sql
+    )
+    assert "IF TG_OP = 'INSERT' THEN" in sql
+    assert "IF NEW.batch_id IS NULL AND (" in sql
+    assert "NEW.time + INTERVAL '1 minute' > statement_timestamp()" in sql
+    assert "OR NEW.retrieved_at IS NOT NULL" in sql
+    assert "OR NEW.receipt_ohlcv IS NOT NULL" in sql
+    assert "NEW.close := (NEW.receipt_ohlcv ->> 3)::numeric;" in sql
+    assert f"GRANT SELECT ON {public}_evidence TO at_app;" in sql
+    assert (
+        f"GRANT UPDATE ({day}, session_segment, source, retrieved_at, batch_id, receipt_ohlcv)"
+        f"\n                        ON {public} TO at_app;" in sql
+    )
+    assert "NEW.value)" in sql and "OLD.value)" in sql
+    assert "RETURN NULL;" in sql
+    assert "LEAST((SELECT max(time)" not in sql
+    segments = {
+        "kr": "'KRX_REGULAR', 'KRX_AFTER', 'NXT_PRE', 'NXT_OVERLAP', 'NXT_POST', 'UNKNOWN'",
+        "us": "'US_PRE', 'US_REGULAR', 'US_POST', 'US_DAY', 'UNKNOWN'",
+    }
+    sources = {
+        "kr": "'KIWOOM', 'KIS', 'TOSS', 'UNKNOWN'",
+        "us": "'KIS', 'TOSS', 'YAHOO', 'UNKNOWN'",
+    }
+    assert (
+        f"ALTER TABLE {public} ADD CHECK (session_segment IN ({segments[market]}));"
+        in sql
+    )
+    assert f"ALTER TABLE {public} ADD CHECK (source IN ({sources[market]}));" in sql
+    assert f"NEW.{day}" in sql
+    assert "NEW.retrieved_at, NEW.batch_id" in sql
+    assert (
+        "CHECK (exchange IN ('NASD', 'NYSE', 'AMEX', 'TOSS_INTEGRATED', 'KIS_DAY'))"
+        in sql
+    )
+    assert "DROP MATERIALIZED VIEW" not in sql
+    assert "remove_retention_policy" not in sql
+
+
+def test_app_uses_only_public_equity_minute_tables():
+    forbidden = re.compile(r"research\.(?:kr|us|\{market\})_candles_1m\b")
+    assert [
+        str(path.relative_to(ROOT))
+        for path in (ROOT / "app").rglob("*.py")
+        if forbidden.search(path.read_text(encoding="utf-8"))
+    ] == []
+
+
+def test_rollback_reconciles_both_equity_receipt_views():
+    sql = (ROOT / "scripts/sql/hk8715_rollback_minutes.sql").read_text()
+    for market in ("kr", "us"):
+        assert f"INSERT INTO research.{market}_candles_1m" in sql
+        assert f"FROM public.{market}_candles_1m_evidence" in sql
+    assert sql.count("ON CONFLICT (time_utc, symbol, venue) DO UPDATE SET") == 2
+    assert sql.count("retrieved_at IS NOT NULL") == 4
+    assert (
+        sql.count("p.value IS NOT NULL AND r.value IS NOT NULL AND p.value <> r.value")
+        == 2
+    )
+    assert sql.count("r.retrieved_at <= p.retrieved_at") == 2
+    assert "Application rollback requires the minute guard owner" in sql
+    assert "Research and public receipts disagree; application rollback blocked" in sql
+    assert sql.endswith("COMMIT;\n")

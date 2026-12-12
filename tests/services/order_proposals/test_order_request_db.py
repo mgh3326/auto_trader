@@ -373,7 +373,7 @@ async def test_the_stored_quote_statements_read_the_real_candle_tables() -> None
             ):
                 await session.execute(
                     text(
-                        "INSERT INTO research.kr_candles_1m (time_utc, "
+                        "INSERT INTO public.kr_candles_1m (time, "
                         "session_date_kst, symbol, venue, session_segment, source, "
                         "open, high, low, close, volume, value, retrieved_at, "
                         "batch_id) VALUES (:t, :d, 'Z84710', 'KRX', 'KRX_REGULAR', "

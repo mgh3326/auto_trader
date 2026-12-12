@@ -120,7 +120,7 @@ SECTOR_MAX_AGE = timedelta(days=7)
 # lag have passed; a trade older than INTRADAY_MAX_AGE is not the current move.
 MINUTE_CLOSE_LAG = timedelta(minutes=1, seconds=10)
 INTRADAY_MAX_AGE = timedelta(minutes=15)
-#: Listing-exchange venues of ``research.us_candles_1m`` (KIS windows).
+#: Listing-exchange venues of ``public.us_candles_1m`` (KIS windows).
 US_EXCHANGE_VENUES: tuple[str, ...] = ("NASD", "NYSE", "AMEX")
 #: The day-market venues, read only under a ``US_DAY`` label (hk 6322/hk 7037).
 US_DAY_VENUES: tuple[str, ...] = (TOSS_US_VENUE, KIS_DAY_VENUE)
@@ -159,26 +159,26 @@ _RSI_5M_FIRST = text("""
 
 _KR_MINUTES = text(
     f"""
-    SELECT b.symbol, b.time_utc AS start, b.venue, b.close, b.volume,
+    SELECT b.symbol, b.time AS start, b.venue, b.close, b.volume,
            b.retrieved_at, r.close AS revised_close,
            r.volume AS revised_volume, r.revised_at
-      FROM research.kr_candles_1m AS b
+      FROM public.kr_candles_1m_evidence AS b
       LEFT JOIN research.kr_auction_minute_revisions AS r
-             ON r.time_utc = b.time_utc AND r.symbol = b.symbol
+             ON r.time_utc = b.time AND r.symbol = b.symbol
             AND r.venue = b.venue
      WHERE b.symbol IN :symbols AND b.venue = :venue
-       AND b.time_utc >= :lo AND b.time_utc < :hi
+       AND b.time >= :lo AND b.time < :hi
        AND {_NOT_FIRST_RECEIPT}
     """
 ).bindparams(bindparam("symbols", expanding=True))
 _US_MINUTES = text(
     f"""
-    SELECT b.symbol, b.time_utc AS start, b.venue, b.close, b.volume,
+    SELECT b.symbol, b.time AS start, b.exchange AS venue, b.close, b.volume,
            b.retrieved_at, NULL::numeric AS revised_close,
            NULL::numeric AS revised_volume, NULL::timestamptz AS revised_at
-      FROM research.us_candles_1m AS b
+      FROM public.us_candles_1m_evidence AS b
      WHERE b.symbol IN :symbols AND b.session_segment = ANY(:segments)
-       AND b.time_utc >= :lo AND b.time_utc < :hi
+       AND b.time >= :lo AND b.time < :hi
        AND {_NOT_FIRST_RECEIPT}
     """
 ).bindparams(bindparam("symbols", expanding=True))
@@ -213,18 +213,18 @@ _MINUTE_COLLECTIONS = {
 _TRADE_BARS_KR = text(
     f"""
     SELECT DISTINCT b.symbol, b.venue
-      FROM research.kr_candles_1m AS b
+      FROM public.kr_candles_1m_evidence AS b
      WHERE b.symbol IN :symbols AND b.venue = :venue
-       AND b.session_date_kst = :day AND b.time_utc < :cutoff
+       AND b.session_date_kst = :day AND b.time < :cutoff
        AND b.volume > 0 AND b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
     """
 ).bindparams(bindparam("symbols", expanding=True))
 _TRADE_BARS_US = text(
     f"""
-    SELECT DISTINCT b.symbol, b.venue
-      FROM research.us_candles_1m AS b
+    SELECT DISTINCT b.symbol, b.exchange AS venue
+      FROM public.us_candles_1m_evidence AS b
      WHERE b.symbol IN :symbols AND b.session_segment = ANY(:segments)
-       AND b.session_date = :day AND b.time_utc < :cutoff AND b.volume > 0
+       AND b.session_date = :day AND b.time < :cutoff AND b.volume > 0
        AND b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
     """
 ).bindparams(bindparam("symbols", expanding=True))
@@ -245,11 +245,11 @@ _TRADE_BARS_UPBIT = text("""
 # board's candidate rotation must not move it, and a promote/backfill row is
 # never the source's start.
 _FIRST_KR_MINUTE = text(f"""
-    SELECT min(b.session_date_kst) FROM research.kr_candles_1m AS b
+    SELECT min(b.session_date_kst) FROM public.kr_candles_1m_evidence AS b
      WHERE b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
 """)
 _FIRST_US_MINUTE = text(f"""
-    SELECT min(b.session_date) FROM research.us_candles_1m AS b
+    SELECT min(b.session_date) FROM public.us_candles_1m_evidence AS b
      WHERE b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
 """)
 _FIRST_UPBIT_MINUTE = text("""

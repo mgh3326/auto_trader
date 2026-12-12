@@ -655,10 +655,10 @@ class _RecordingSession:
 
 @pytest.mark.parametrize(
     ("market", "table"),
-    [("kr", "research.kr_candles_1m"), ("us", "research.us_candles_1m")],
+    [("kr", "public.kr_candles_1m"), ("us", "public.us_candles_1m")],
 )
 @pytest.mark.asyncio
-async def test_sql_writer_targets_only_the_research_table(
+async def test_sql_writer_targets_only_the_public_table(
     market: str, table: str
 ) -> None:
     session = _RecordingSession()
@@ -676,24 +676,24 @@ async def test_sql_writer_targets_only_the_research_table(
     assert (inserted, present) == (1, 0)
     (statement,) = session.statements
     assert f"INSERT INTO {table}" in statement
-    assert "ON CONFLICT (time_utc, symbol, venue) DO NOTHING" in statement
-    assert "public." not in statement and "UPDATE" not in statement.upper().replace(
-        "DO NOTHING", ""
-    )
+    partition = "venue" if market == "kr" else "exchange"
+    assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in statement
+    assert "receipt_ohlcv = jsonb_build_array(" in statement
+    assert "batch_id IS NULL" in statement
+    assert "EXCLUDED.batch_id NOT ILIKE" in statement
     assert session.commits == 1
 
 
-def test_collector_sources_never_write_public_candle_tables() -> None:
+def test_collector_sources_never_mutate_public_candle_tables() -> None:
     for relative in (
         "app/services/research_candles/session_minutes_collector.py",
         "scripts/collect_session_minutes.py",
     ):
         source = (REPO / relative).read_text()
-        assert "INSERT INTO public" not in source
         assert "UPDATE public" not in source
         assert (
-            "public.kr_candles_1m" not in source
-            and "public.us_candles_1m" not in source
+            "research.kr_candles_1m" not in source
+            and "research.us_candles_1m" not in source
         )
 
 
@@ -862,12 +862,13 @@ async def test_auction_replay_preserves_first_receipt_and_revision() -> None:
         async def execute(self, statement, params):
             sql = str(statement)
             key = (params["time_utc"], params["symbol"], params["venue"])
-            assert "ON CONFLICT (time_utc, symbol, venue) DO NOTHING" in sql
-            if "INSERT INTO research.kr_candles_1m" in sql:
+            if "INSERT INTO public.kr_candles_1m" in sql:
+                assert "ON CONFLICT (time, symbol, venue) DO UPDATE SET" in sql
                 created = key not in self.originals
                 self.originals.setdefault(key, params)
                 return SimpleNamespace(rowcount=int(created))
             assert "INSERT INTO research.kr_auction_minute_revisions" in sql
+            assert "ON CONFLICT (time_utc, symbol, venue) DO NOTHING" in sql
             assert "retrieved_at < :observed_before" in sql
             assert "batch_id NOT ILIKE '%backfill%'" in sql
             assert self.originals[key]["retrieved_at"] < params["observed_before"]

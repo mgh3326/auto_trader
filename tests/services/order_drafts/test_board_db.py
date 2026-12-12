@@ -63,7 +63,7 @@ async def _prepare(connection) -> None:
 async def _minute(connection, start: datetime, *, low: str, close: str) -> None:
     await connection.execute(
         text(
-            "INSERT INTO research.kr_candles_1m (time_utc, session_date_kst, symbol,"
+            "INSERT INTO public.kr_candles_1m (time, session_date_kst, symbol,"
             " venue, session_segment, source, open, high, low, close, volume, value,"
             " retrieved_at, batch_id) VALUES (:t, '2026-12-09', '005930', 'KRX',"
             " 'KRX_REGULAR', 'KIS', :close, 70500, :low, :close, 1, NULL, :seen,"
@@ -155,7 +155,7 @@ async def test_every_stored_read_runs_against_the_real_schema(conn) -> None:  # 
     # is not a first receipt.
     await conn.execute(
         text(
-            "INSERT INTO research.kr_candles_1m (time_utc, session_date_kst, symbol,"
+            "INSERT INTO public.kr_candles_1m (time, session_date_kst, symbol,"
             " venue, session_segment, source, open, high, low, close, volume, value,"
             " retrieved_at, batch_id) VALUES (:t, '2026-12-09', '005930', 'KRX',"
             " 'KRX_REGULAR', 'KIS', 70100, 70100, 70100, 70100, 1, NULL, :t,"

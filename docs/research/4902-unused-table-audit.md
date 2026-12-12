@@ -7,10 +7,10 @@
 | 분류 | 개수 | 이 PR 의 처리 |
 |---|---:|---|
 | DROP-now | 4 | 마이그레이션 `20261116_hk4902_drop_unused` 가 지운다(적용은 운영자 승인 뒤) |
-| KEEP-live | 68 | 유지 |
+| KEEP-live | 66 | 유지 |
 | KEEP-hypertable | 8 | 유지 |
 | DEAD-code | 8 | 유지. 코드·테이블 삭제는 후속 |
-| REVIEW | 6 | 유지. 운영자 결정용 |
+| REVIEW | 8 | 유지. 운영자 결정용 |
 | 합계 | 94 | |
 
 ## 2. 분류 기준과 방법
@@ -65,7 +65,7 @@ public.user_research_notes
 
 **적용 안전장치.** 마이그레이션은 테이블이 있으면 `ACCESS EXCLUSIVE` 잠금을 잡고(ORM 메타데이터로 만든 CI·테스트 DB 처럼 테이블이 없으면 건너뛴다) 행이 하나라도 있으면 `hk4902_<table>_rows_retained` 로 거부한다. `DROP TABLE` 은 `CASCADE` 없이 실행해 모르는 의존 객체가 있으면 실패한다. downgrade 는 네 테이블을 마지막 스키마(컬럼·제약·인덱스) 그대로 빈 채로 `IF NOT EXISTS` 로 다시 만들고, `at_app` 역할이 있으면 DML·시퀀스 권한을 조건부로 부여한다(하드룰 18). 운영 적용은 pi 이전 뒤 최종 덤프 다음 운영자 승인으로만 한다.
 
-## 5. KEEP-live (68)
+## 5. KEEP-live (66)
 
 근거 열은 그 테이블을 쓰거나 읽는 코드 위치이고, 비고의 진입점은 도달 그래프에서 그 모듈에 닿는 진입점(`app.main`=라우터, `app.mcp_server`=MCP 레지스트리, `app.tasks.*`=TaskIQ, `scripts.*`=CLI)이다. 진입점 이름이 `?` 이면 도달 그래프 밖의 SQL 문자열 참조다.
 
@@ -100,8 +100,6 @@ public.user_research_notes
 | `research.backtest_pairs` | -1 | 0 | app/services/research_ingestion_service.py:115 | 진입점 `scripts.ingest_freqtrade_report` |
 | `research.backtest_runs` | -1 | 0 | app/services/paper_cohort/cohort_service.py:66, app/services/research_campaign_bridge.py:256, app/services/research_ingestion_service.py:80 | 진입점 `app.tasks.paper_cohort_tasks` |
 | `research.canonical_market_snapshots` | -1 | 0 | app/services/paper_cohort/provenance.py:154, app/services/paper_cohort/runner.py:416 | 진입점 `app.tasks.paper_cohort_tasks` |
-| `research.kr_candle_promotion_conflicts` | -1 | 0 | app/services/research_candles/promotion.py:219 | 진입점 `scripts.promote_kr_candles_to_research` |
-| `research.kr_candle_promotion_watermark` | -1 | 0 | app/services/research_candles/promotion.py:99, app/services/research_candles/promotion.py:283 | 진입점 `scripts.promote_kr_candles_to_research` |
 | `research.paper_cohort_decisions` | -1 | 0 | app/jobs/paper_cohort.py:104, app/services/paper_cohort/provenance.py:149, app/services/paper_cohort/runner.py:429 | 진입점 `app.tasks.paper_cohort_tasks` |
 | `research.paper_cohort_run_claims` | -1 | 0 | app/jobs/paper_cohort.py:104, app/services/paper_cohort/runner.py:156, app/services/paper_cohort/runner.py:171 | 진입점 `app.tasks.paper_cohort_tasks` |
 | `research.paper_cohort_target_reservations` | -1 | 0 | app/services/paper_cohort/runner.py:690, app/services/paper_cohort/runner.py:699 | 진입점 `app.tasks.paper_cohort_tasks` |
@@ -176,9 +174,11 @@ public.user_research_notes
 
 진입점이 없다는 근거(공통): `app/mcp_server/tooling/registry.py` 가 `paper_validation*`·`paper_cohort_control*` 등록 함수를 부르지 않고(grep 0), `app/tasks/*`·`scripts/*` 가 `paper_evaluation`·`instrument_health`·`sell_conditions_service` 를 import 하지 않는다. 테스트(`tests/services/paper_evaluation/`, `tests/mcp_server/tooling/test_paper_cohort_control_registration.py` 등)만 이 코드를 부른다.
 
-## 8. REVIEW (6)
+## 8. REVIEW (8)
 
 지우지 않는다. 운영자가 결정할 것: (a) 행이 있는 4개(`asset_profiles` 12, `profile_change_log` 14, `portfolio_decision_runs` 3, `prompt_results` 36)는 덤프 후 DROP 할지, (b) `buy_gate_ab_collection_epoch_v2` 는 하드룰 12 영역이라 별도 결정, (c) `exchanges` 는 `instruments` 와 같이 결정.
+
+hk 8715에서 월별 분봉 승격 CLI를 퇴역시켰다. 승격 표 두 개의 행수는 감사 당시 값이다. 현재 데이터의 보존 여부를 검토할 수 있도록 두 표를 유지한다.
 
 | 테이블 | reltuples | 정확 행수 | 위치 (path:line) | 비고 |
 |---|---:|---:|---|---|
@@ -187,6 +187,8 @@ public.user_research_notes
 | `public.portfolio_decision_runs` | -1 | 3 | app/models/portfolio_decision_run.py:17 (모델만), tests/test_portfolio_decision_run_model.py | 런타임 참조 0. rob-1488 정확 행수 3건. |
 | `public.profile_change_log` | -1 | 14 | app/models/trade_profile.py:110 (모델만), tests/models/test_trade_profile.py | 런타임 참조 0. rob-1488 정확 행수 14건(2026-03-13). |
 | `public.prompt_results` | -1 | 36 | app/models/prompt.py:8 (모델만) | 런타임 참조 0. rob-1488 정확 행수 36건(2026-01-05). |
+| `research.kr_candle_promotion_conflicts` | -1 | 0 | alembic/versions/20260803_research_kr_candles.py:215 | 퇴역한 승격 CLI의 충돌 기록. 현재 앱·CLI에서 읽거나 쓰는 경로가 없다. |
+| `research.kr_candle_promotion_watermark` | -1 | 0 | alembic/versions/20260803_research_kr_candles.py:187 | 퇴역한 승격 CLI의 진행 기록. 현재 앱·CLI에서 읽거나 쓰는 경로가 없다. |
 | `review.buy_gate_ab_collection_epoch_v2` | -1 | 0 | app/models/buy_gate_ab_experiment_lifecycle.py:112 (모델만), alembic/versions/20260907_rob1351_buy_gate_lifecycle.py:91 | 런타임 참조 0, 행 0. 그러나 append-only 트리거(tests/_schema_bootstrap.py:1985-1993)가 걸린 불변 singleton 이고 런북 docs/runbooks/buy-gate-ab-shadow.md:31 이 "등록됐고 아직 무장 전" 으로 서술한다. 하드룰 12(매수 게이트 A/B shadow) 영역이라 지우지 않는다. |
 
 ## 9. 계약 문서·원장·트리거 보호와 DROP-now 의 관계

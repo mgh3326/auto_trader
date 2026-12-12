@@ -60,13 +60,13 @@ the login with no other application memberships or inherited write grants.
 | `public.crypto_candles_1m`, `public.crypto_candles_1d` | `(instrument_id, time)` |
 | `public.kr_candles_1m`, `public.kr_candles_1d` | `(time, symbol, venue)` |
 | `public.us_candles_1m`, `public.us_candles_1d` | `(time, symbol, exchange)` |
-| `research.kr_candles_1m`, `research.us_candles_1m`, `research.kr_auction_minute_revisions` | `(time_utc, symbol, venue)` |
+| `research.kr_candles_1m`, `research.us_candles_1m` (temporary bridge inputs), `research.kr_auction_minute_revisions` | `(time_utc, symbol, venue)` |
 | `research.kr_futures_candles_1m`, `research.kr_candles_1m_toss` | `(time_utc, symbol)` |
 | `research.kr_auction_observations` | `(symbol, session_date, phase, venue, tr_id, frame_sha256)` |
 | `public.{kr,us,crypto}_candles_1d_revisions` | Generated `id` only. See daily revisions below. |
 
 Insert base bars with `ON CONFLICT (<target>) DO NOTHING` under the listed
-key. A retry, provider overlap or historical catch-up preserves the first
+key. The equity minute receipt enrichment below attaches evidence to an existing key. A retry, provider overlap or historical catch-up preserves the first
 committed row and its receipt metadata. Keep provenance and venue identity per
 bar. Keep prices, sizes and values as exact decimals. Preserve NULL where a
 provider supplies no optional value, and leave missing or unproven intervals
@@ -78,15 +78,111 @@ For Upbit spot, these are `upbit`, `spot` and an exchange symbol such as
 `ON CONFLICT (venue, product, venue_symbol) DO NOTHING`. Let the database
 assign the ID, then resolve it using the same key. Reuse existing rows without
 changing their metadata. For Binance and other lookup-only writer paths, report
-and skip unresolvable identity. The legacy public KR/US minute
-tables have no source or receipt columns. Active KR/US minute collection targets
-the research tables.
+and skip unresolvable identity. Operational KR/US minute collection targets the public tables. The US base
+table uses `exchange` for the stored venue identity, including
+`TOSS_INTEGRATED` and `KIS_DAY`.
+
+## Operational equity minute cutover (hk 8715)
+
+The public bases keep their original keys and UTC `time` column. The new
+columns are `session_date_kst` (KR) or `session_date` (US), `session_segment`,
+`source`, `retrieved_at`, and `batch_id`. NULL in these columns marks a legacy
+row whose metadata is unknown. NULL `value` means no proven per-bar amount.
+Chart cache fills use INSERT with DO NOTHING. They mark writes without
+response-page evidence with a `backfill-legacy-minute-` batch. The collector
+and HTTP ingest can attach a first evidenced receipt to an existing cache
+or legacy key. The historical base OHLCV stays intact. When a collision occurs, the
+evidenced OHLCV and value are stored as an exact numeric array in
+`receipt_ohlcv`, paired with the source, session and receipt fields.
+Receipt-aware readers use `public.{kr,us}_candles_1m_evidence`, which projects
+those values together and hides synthetic cache receipt times.
+
+The migration reconciles all research keys within the 90-day retention
+window, including symbol/venue gaps before a market's latest public bar.
+Install the cutover in a maintenance window because the copy holds source
+writer locks until commit. The temporary bridges relay new research inserts
+with the same receipt rules. The bridge functions run with their migration
+owner and fixed search path. Their only writes are the two public bases.
+Once hk 8719 switches Fillwire and both markets have verified public receipts,
+remove the two research AFTER INSERT triggers and their bridge functions.
+The direct writer must preserve the one-time receipt enrichment on cache
+collisions. Factortrail reads move separately in hk 8720.
+
+The old image can insert an unproven cache row at a missing key after the
+minute ends. Each public base rejects unbatched inserts for open minutes and
+unbatched inserts carrying receipt evidence. The update fence allows one-time
+receipt enrichment and discards other updates.
+When first receipts arrive for unproven rows dated November 17, 2026 UTC or
+later, the fence copies the proven prices into the chart base to repair any
+legacy forming bar. Earlier chart values remain intact.
+
+Before stopping services for application rollback, open the authorized
+migration connection in psql with `ON_ERROR_STOP=1`. Check who owns both
+minute guards and which role the session is using.
+
+```sql
+SELECT p.oid::regprocedure AS guard,
+       pg_catalog.pg_get_userbyid(p.proowner) AS guard_owner,
+       session_user AS login_role,
+       current_user AS effective_role
+FROM pg_catalog.pg_proc AS p
+WHERE p.oid IN (
+    'public.guard_kr_candles_1m_update()'::regprocedure,
+    'public.guard_us_candles_1m_update()'::regprocedure
+);
+```
+
+Both guards must have the same owner. If the cutover used the pre-Stage 4
+migration login, connect as that login and use its own role. If the cutover
+used the split Stage 4 migration runner and the guards are owned by
+`at_migration_owner`, connect as the authorized migration runner and run
+`SET ROLE at_migration_owner`. Repeat the check and require `effective_role`
+to match both owners before stopping services. If the owners differ or the
+authorized connection cannot use their role, leave services running and have
+the operator resolve the ownership or access issue.
+
+Stop both app images and the minute writers, then run
+`\i scripts/sql/hk8715_rollback_minutes.sql` in that same psql session from
+the repository root. The transaction checks ownership again under lock.
+The earliest genuine receipt wins when OHLCV agrees and any two known trade
+values agree. Research
+wins a timestamp tie. The transaction copies the winning receipt to both
+stores, including its original trade value when unknown. The guard owner can
+reconcile public evidence to a matching research receipt while preserving the
+chart values. A public first receipt replaces a synthetic research row
+regardless of price or timestamp. Distinct OHLCV or conflicting known trade
+values between genuine receipts abort the transaction before copying. Keep the public-reading image until that
+conflict is reconciled. Resume the old image and Fillwire after a successful
+commit. Keep the expanded schema and bridge installed. Schema downgrade refuses once receipt-bearing data exists.
+
+All eight public continuous aggregates keep their definitions and policies.
+After the backfill commits, refresh the copied windows before serving
+historical charts. In psql with autocommit, run as the continuous-aggregate
+owner. Each generated CALL runs in its own transaction.
+
+```sql
+\set ON_ERROR_STOP on
+SELECT format(
+    'CALL refresh_continuous_aggregate(%L, %L::timestamptz, %L::timestamptz)',
+    format('public.%s_candles_%s', market, width),
+    date_trunc('day', now() - interval '90 days', 'UTC'),
+    now()
+)
+FROM (VALUES ('kr'), ('us')) AS markets(market)
+CROSS JOIN (VALUES ('5m'), ('15m'), ('30m'), ('1h')) AS widths(width)
+\gexec
+```
+
+Verify the continuous aggregates through `timescaledb_information.continuous_aggregates`
+and compare qualifying public base rows with the refreshed buckets, including
+US 2026-11-30 09:16–09:30 UTC. The US hourly chart retains its regular-session
+filter. A bucket's `SUM(value)` can be partial when any base value is NULL.
+The existing 90-day retention policies remain in effect.
 
 ## Minute bars
 
 Persist timezone-aware, minute-aligned UTC bar starts. The Toss combined
-historical corpus has its own bar-end convention below. For research equities
-and futures, require bar start + 60 seconds + 10 seconds at or before the
+historical corpus has its own bar-end convention below. For equities and research futures, require bar start + 60 seconds + 10 seconds at or before the
 collector request start. For incoming bars with receipt time, follow the HTTP
 ingest check against the earlier of receipt time and writer time. Reject minute
 starts before 2000-01-01 UTC and receipts that predate the start or are more than
@@ -94,7 +190,7 @@ five seconds ahead of the writer clock. The Upbit REST writer uses a two-second
 margin, so bar start + 62 seconds must be at or before request start. Persist
 only closed crypto bars with `is_closed = true`. Leave no-trade minutes absent.
 
-Research `retrieved_at` records first receipt, including on retries. Crypto
+Equity and research futures `retrieved_at` records first receipt, including on retries. Crypto
 `source_event_at` records first response-page receipt for Upbit REST, and
 `ingested_at` records database write time. The exchange's last trade
 timestamp is distinct from both. Crypto minutes have no batch ID. The current
@@ -116,7 +212,7 @@ insert. PostgreSQL enforces the storage constraints in the schema snapshot.
 The existing HTTP ingest still computes and validates its own fields when that
 endpoint is used.
 
-Use the source vocabularies from the research table checks. KR uses
+Use the source vocabularies from the table checks. KR uses
 `KIWOOM|KIS|TOSS|UNKNOWN`, US uses `KIS|TOSS|YAHOO|UNKNOWN`, and KR futures
 uses `KIS|UNKNOWN`. KIS KR cumulative value cannot stand in for an unproven
 per-minute value. The integrated Toss US feed stores NULL for value. Futures
@@ -161,7 +257,7 @@ Use one provenance batch ID per run. Existing conventions are
 `futures-minutes-{UTCcompact}-{8hex}`, and `t1086-candles-1m:{run_id}`.
 `UTCcompact` has format `YYYYMMDDTHHMMSSZ`. Producer IDs use 1–100 characters
 from `[A-Za-z0-9._:-]`. Include `backfill` for historical backfills and preserve
-the `promote-` prefix for promotions. Research readers withhold first-receipt
+the `promote-` prefix for promotions. Receipt-aware readers withhold first-receipt
 claims for those batches.
 
 ## Revisions and daily bars
