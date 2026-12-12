@@ -14,11 +14,16 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.binance_demo_ids import (
+    client_order_id_sql,
+    credential_fingerprint,
+)
+from app.core.binance_demo_lifecycle import OwnedPosition
 from app.models.binance_demo_order_ledger import (
     BLOCKING_ROOT_LIFECYCLE_STATES,
     BinanceDemoOrderLedger,
@@ -85,6 +90,81 @@ class RootReservationResult:
     status: str
     row: BinanceDemoOrderLedger | None = None
     reason: str | None = None
+
+
+_E1_POSITION = text(
+    f"""
+    WITH children AS (
+        SELECT c.quantity_decimal, i.side,
+               NULLIF(split_part(i.authorization_ref, :root_marker, 2), '') AS bound_root,
+               l.id AS ledger_id, l.client_order_id, l.parent_client_order_id,
+               l.lifecycle_state, l.broker_order_id, l.metadata, l.instrument_id,
+               l.metadata -> 'fill_evidence' ->> 'source'
+                   IN ('order_query+myTrades', 'cancel_receipt+myTrades') AS verified_fill,
+               p.sell_target_price AS exit_price_ceiling, p.id AS exit_plan_id
+          FROM review.execution_child_requests c
+          JOIN review.execution_intents i ON i.id = c.intent_id
+          LEFT JOIN public.level_plans p
+            ON i.side = 'buy' AND p.id = i.level_plan_id AND p.batch_id = i.level_plan_batch_id
+           AND p.plan_version = i.plan_version AND p.market = 'binance'
+           AND p.symbol = i.symbol AND p.side = 'buy' AND p.state = 'active'
+           AND p.venue = i.plan_venue AND p.session = i.plan_session
+           AND p.created_at <= i.created_at
+           AND p.mock_only AND p.account_type = 'demo' AND p.quote_currency = 'USDT'
+           AND p.stop_price > 0 AND p.sell_target_price > p.stop_price
+          LEFT JOIN public.binance_demo_order_ledger l
+            ON l.client_order_id = {client_order_id_sql("c")}
+           AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
+           AND (
+                (l.metadata ->> 'operation_owner' = 'e1'
+                 AND l.metadata ->> 'execution_intent_id' = CAST(i.id AS text)
+                 AND l.metadata ->> 'execution_child_id' = CAST(c.id AS text)
+                 AND l.metadata ->> 'execution_child_key' = c.idempotency_key)
+                OR l.metadata -> 'e1_claim' = 'true'::jsonb
+           )
+           AND l.metadata ->> 'credential_fingerprint' = :fingerprint
+           AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
+           AND l.side = upper(i.side)
+           AND EXISTS (SELECT FROM public.crypto_instruments k WHERE k.id = l.instrument_id
+                       AND k.venue = 'binance' AND k.product = 'spot' AND k.venue_symbol = :symbol)
+         WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
+           AND i.plan_account_ref = :account_ref AND c.action = 'submit'
+           AND c.state IN ('sending', 'uncertain', 'accepted')
+           AND c.idempotency_key <> :exclude_key
+    ), roots AS (
+        SELECT client_order_id, CAST(metadata ->> 'base_net_quantity' AS numeric) AS acquired,
+               exit_price_ceiling, exit_plan_id
+          FROM children
+         WHERE side = 'buy' AND parent_client_order_id IS NULL
+           AND lifecycle_state = 'filled' AND broker_order_id IS NOT NULL
+           AND verified_fill
+           AND (CAST(:root_id AS text) IS NULL OR client_order_id = CAST(:root_id AS text))
+    ), debits AS (
+        SELECT r.client_order_id, c.quantity_decimal,
+               CASE
+                   WHEN c.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                    AND c.broker_order_id IS NOT NULL
+                    AND c.verified_fill
+                   THEN CAST(c.metadata ->> 'base_net_quantity' AS numeric)
+                   WHEN c.lifecycle_state = 'cancelled'
+                    AND (c.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send', 'absent_at_broker')
+                         OR (c.broker_order_id IS NOT NULL
+                             AND c.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0'))
+                   THEN 0
+               END AS settled
+          FROM roots r JOIN children c ON c.side = 'sell'
+           AND (c.parent_client_order_id = r.client_order_id
+                OR (c.ledger_id IS NULL AND (c.bound_root IS NULL OR c.bound_root = r.client_order_id)))
+    )
+    SELECT r.client_order_id AS root_id, r.acquired, r.exit_price_ceiling, r.exit_plan_id,
+           COALESCE(SUM(d.settled), 0) AS settled,
+           COALESCE(SUM(d.quantity_decimal) FILTER (WHERE d.settled IS NULL), 0) AS working,
+           COALESCE(BOOL_OR(d.settled IS NULL) FILTER (WHERE d.client_order_id IS NOT NULL), false)
+             AS unresolved
+      FROM roots r LEFT JOIN debits d ON d.client_order_id = r.client_order_id
+     GROUP BY r.client_order_id, r.acquired, r.exit_price_ceiling, r.exit_plan_id
+    """
+)
 
 
 class BinanceDemoLedgerRepository:
@@ -348,6 +428,58 @@ class BinanceDemoLedgerRepository:
         )
         return (count or 0) > 0
 
+    async def open_spot_mcp_root(
+        self, instrument_id: int
+    ) -> BinanceDemoOrderLedger | None:
+        row = BinanceDemoOrderLedger
+        return await self._session.scalar(
+            select(row).where(
+                row.instrument_id == instrument_id,
+                row.product == "spot",
+                row.venue_host == "demo-api.binance.com",
+                row.parent_client_order_id.is_(None),
+                row.lifecycle_state.in_(OPEN_LIFECYCLE_STATES),
+                row.extra_metadata["source"].astext == MCP_SPOT_TAG,
+            )
+        )
+
+    async def e1_position(
+        self,
+        *,
+        symbol: str,
+        account_ref: str,
+        root_id: str | None = None,
+        exclude_key: str = "",
+    ) -> OwnedPosition | None:
+        """Read proven inventory and active debits using the same root identity."""
+        row = (
+            await self._session.execute(
+                _E1_POSITION,
+                {
+                    "symbol": symbol,
+                    "account_ref": account_ref,
+                    "fingerprint": credential_fingerprint(account_ref),
+                    "root_id": root_id,
+                    "root_marker": ":root:",
+                    "exclude_key": exclude_key,
+                },
+            )
+        ).one_or_none()
+        if row is None or row.acquired is None:
+            return None
+        ceiling = row.exit_price_ceiling
+        if ceiling is not None and (not ceiling.is_finite() or ceiling <= 0):
+            ceiling = None
+        return OwnedPosition(
+            row.root_id,
+            row.acquired,
+            row.settled,
+            row.working,
+            row.unresolved,
+            exit_price_ceiling=ceiling,
+            exit_plan_id=row.exit_plan_id if ceiling is not None else None,
+        )
+
     async def get_by_client_order_id(
         self, client_order_id: str, *, for_update: bool = False
     ) -> BinanceDemoOrderLedger | None:
@@ -518,6 +650,41 @@ class BinanceDemoLedgerRepository:
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
+    async def e1_recovery_rows(
+        self, *, older_than: dt.datetime, now: dt.datetime, fingerprint: str, limit: int
+    ) -> list[BinanceDemoOrderLedger]:
+        ledger = BinanceDemoOrderLedger
+        metadata = ledger.extra_metadata
+        rows = await self._session.scalars(
+            select(ledger)
+            .where(
+                ledger.product == "spot",
+                ledger.venue_host == "demo-api.binance.com",
+                metadata["source"].as_string() == MCP_SPOT_TAG,
+                metadata["credential_fingerprint"].as_string() == fingerprint,
+                or_(
+                    metadata["operation_owner"].as_string() == "e1",
+                    metadata["e1_claim"].as_boolean().is_(True),
+                ),
+                or_(
+                    and_(
+                        ledger.lifecycle_state.in_(("planned", "previewed")),
+                        ledger.updated_at <= older_than,
+                        metadata["send_state"].as_string() == "claimed",
+                    ),
+                    and_(
+                        ledger.lifecycle_state == "filled",
+                        ledger.side == "BUY",
+                        ledger.parent_client_order_id.is_(None),
+                        metadata["dust_retry_at"].as_integer() <= int(now.timestamp()),
+                    ),
+                ),
+            )
+            .order_by(ledger.updated_at, ledger.id)
+            .limit(limit)
+        )
+        return list(rows.all())
+
     async def stale_open_roots(
         self, *, older_than: dt.datetime, limit: int
     ) -> list[BinanceDemoOrderLedger]:
@@ -554,6 +721,7 @@ class BinanceDemoLedgerRepository:
         broker_order_id: str | None = None,
         anomaly_reason: str | None = None,
         extra_metadata_merge: dict[str, Any] | None = None,
+        stamp_state: bool = True,
     ) -> BinanceDemoOrderLedger:
         """Mutate ``row`` in place to reflect a lifecycle state transition."""
 
@@ -578,7 +746,7 @@ class BinanceDemoLedgerRepository:
                 "reconciled": "reconciled_at",
                 "anomaly": "anomaly_at",
             }.get(new_state)
-            if timestamp_col_for_state is not None:
+            if stamp_state and timestamp_col_for_state is not None:
                 setattr(row, timestamp_col_for_state, now)
             # ``reconciled`` additionally stamps ``last_reconciled_at`` so
             # repeat reconciliations can refresh the freshness signal.

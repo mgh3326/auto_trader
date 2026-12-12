@@ -50,6 +50,10 @@ class Refusal(StrEnum):
     SUBMISSIONS_KILLED = "submissions_killed"
     PRICE_OUTSIDE_BOUND = "price_outside_bound"
     QUANTITY_CAP_EXCEEDED = "quantity_cap_exceeded"
+    BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT = "binance_demo_symbol_has_manual_root"
+    BINANCE_DEMO_EXIT_UNVERIFIED = "binance_demo_exit_unverified"
+    BINANCE_DEMO_ROOT_UNBOUND = "binance_demo_root_unbound"
+    DELIVERY_NOT_APPLICABLE = "delivery_not_applicable"
     NOTIONAL_CAP_EXCEEDED = "notional_cap_exceeded"
     LOCKED_ENVELOPE_CAP_EXCEEDED = "locked_envelope_cap_exceeded"
     INVENTORY_CONSTRAINT_EXCEEDED = "inventory_constraint_exceeded"
@@ -173,6 +177,7 @@ class IntentSnapshot:
     # (``target`` or ``stop``) and how its plan version is delivered.
     level_plan_leg: str | None = None
     level_plan_delivery: str | None = None
+    authorization_ref: str = ""
 
 
 def upbit_cap_detail(intent: IntentSnapshot) -> dict[str, str] | None:

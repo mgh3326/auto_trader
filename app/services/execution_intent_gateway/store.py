@@ -151,7 +151,7 @@ async def shadow_child_key_exists(session: AsyncSession, key: str) -> bool:
 
 
 def _intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
-    if row.account == "upbit_live":
+    if row.account in ("upbit_live", "binance_spot_demo"):
         return _v2_intent_snapshot(row)
     plan: dict[str, Any] = {}
     if row.schema_version == 3:
@@ -214,6 +214,9 @@ def _v2_intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
             "level_plan_side": row.level_plan_side,
             "level_plan_leg": row.level_plan_leg,
             "level_plan_delivery": row.level_plan_delivery,
+            "authorization_ref": row.authorization_ref
+            if row.account == "binance_spot_demo"
+            else "",
         }
     return IntentSnapshot(
         intent_id=row.id,

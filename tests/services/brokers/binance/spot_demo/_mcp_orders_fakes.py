@@ -25,9 +25,11 @@ from typing import Any
 
 import httpx
 
+from app.core.binance_demo_lifecycle import OwnedPosition, is_e1
 from app.services.brokers.binance.demo.errors import (
     BinanceDemoInvalidStateTransition,
 )
+from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 from app.services.brokers.binance.demo.ledger.repository import (
     RESERVATION_EXPOSURE_SLOT_TAKEN,
     RESERVATION_IDEMPOTENCY_COLLISION,
@@ -41,6 +43,7 @@ from app.services.brokers.binance.spot_demo.execution_client import (
     BinanceSpotDemoExecutionClient,
 )
 from app.services.brokers.binance.spot_demo.mcp_orders import (
+    METADATA_SOURCE,
     LedgerScope,
     SpotDemoOrderService,
 )
@@ -85,6 +88,7 @@ def make_row(**kwargs: Any) -> SimpleNamespace:
         "qty": Decimal("0.001"),
         "price": Decimal("50000"),
         "lifecycle_state": "planned",
+        "updated_at": None,
         "broker_order_id": None,
         "anomaly_reason": None,
         "extra_metadata": {},
@@ -95,6 +99,7 @@ def make_row(**kwargs: Any) -> SimpleNamespace:
 
 class FakeLedger:
     def __init__(self) -> None:
+        self._repo = self
         self.rows: dict[str, SimpleNamespace] = {}
         self.committed: dict[str, SimpleNamespace] = {}
         self.events: list[str] = []
@@ -122,7 +127,9 @@ class FakeLedger:
         return row
 
     # -- service surface -------------------------------------------------
-    async def get_by_client_order_id(self, cid: str) -> SimpleNamespace | None:
+    async def get_by_client_order_id(
+        self, cid: str, *, for_update: bool = False
+    ) -> SimpleNamespace | None:
         return self.rows.get(cid)
 
     async def rows_with_instruments_by_ids(
@@ -155,6 +162,8 @@ class FakeLedger:
         return rows[:limit]
 
     async def reserve_root_planned(self, **kw: Any) -> RootReservationResult:
+        if before_claim := kw.get("before_claim"):
+            await before_claim(self)
         cid = kw["client_order_id"]
         existing = self.rows.get(cid)
         if existing is not None:
@@ -208,7 +217,52 @@ class FakeLedger:
         self.events.append("reserved")
         return RootReservationResult(status=RESERVATION_RESERVED, row=row)
 
+    async def e1_recovery_rows(self, *, older_than, now, fingerprint, limit):
+        return [
+            row
+            for row in self.rows.values()
+            if is_e1(row.extra_metadata)
+            and row.extra_metadata.get("credential_fingerprint") == fingerprint
+            and (
+                (
+                    row.lifecycle_state in {"planned", "previewed"}
+                    and row.updated_at is not None
+                    and row.updated_at <= older_than
+                    and row.extra_metadata.get("send_state") == "claimed"
+                )
+                or (
+                    row.lifecycle_state == "filled"
+                    and row.side == "BUY"
+                    and row.parent_client_order_id is None
+                    and row.extra_metadata.get("dust_retry_at") is not None
+                    and row.extra_metadata["dust_retry_at"] <= int(now.timestamp())
+                )
+            )
+        ][:limit]
+
+    async def update_state(
+        self,
+        row,
+        *,
+        new_state,
+        now,
+        broker_order_id=None,
+        extra_metadata_merge,
+        stamp_state=True,
+    ):
+        row.lifecycle_state = new_state
+        row.updated_at = now
+        if broker_order_id is not None:
+            row.broker_order_id = broker_order_id
+        row.extra_metadata.update(extra_metadata_merge)
+        return row
+
+    record_e1_partial_cancel = BinanceDemoLedgerService.record_e1_partial_cancel
+    set_e1_dust_retry = BinanceDemoLedgerService.set_e1_dust_retry
+
     async def record_planned(self, **kw: Any) -> SimpleNamespace:
+        if before_claim := kw.get("before_claim"):
+            await before_claim(self)
         row = make_row(
             instrument_id=kw["instrument_id"],
             client_order_id=kw["client_order_id"],
@@ -217,6 +271,7 @@ class FakeLedger:
             order_type=kw["order_type"],
             qty=kw["qty"],
             price=kw["price"],
+            updated_at=kw["now"],
             extra_metadata=dict(kw.get("extra_metadata") or {}),
         )
         row.id = self._next_id
@@ -248,9 +303,11 @@ class FakeLedger:
         return row
 
     async def record_previewed(self, *, client_order_id: str, now: Any, **kw: Any):
-        return self._transition(
+        row = self._transition(
             client_order_id, "previewed", merge=kw.get("extra_metadata_merge")
         )
+        row.updated_at = now
+        return row
 
     async def record_validated(self, *, client_order_id: str, now: Any, **kw: Any):
         return self._transition(
@@ -277,9 +334,66 @@ class FakeLedger:
             client_order_id, "closed", merge=kw.get("extra_metadata_merge")
         )
 
+    async def open_spot_mcp_root(self, instrument_id):
+        return next(
+            (
+                row
+                for row in self.rows.values()
+                if row.instrument_id == instrument_id
+                and row.product == "spot"
+                and row.extra_metadata.get("source") == METADATA_SOURCE
+                and row.parent_client_order_id is None
+                and row.lifecycle_state in BLOCKING
+            ),
+            None,
+        )
+
+    async def e1_position(self, *, symbol, account_ref, root_id, exclude_key=""):
+        from app.core.binance_demo_ids import (
+            e1_client_order_id,
+        )
+
+        root = self.rows.get(root_id)
+        if (
+            root is None
+            or root.lifecycle_state != "filled"
+            or not is_e1(root.extra_metadata)
+        ):
+            return None
+        fingerprint = account_ref.split(":", 1)[1]
+        if root.extra_metadata.get("credential_fingerprint") != fingerprint:
+            return None
+        settled = working = Decimal(0)
+        for row in self.rows.values():
+            if (
+                row.parent_client_order_id != root_id
+                or not is_e1(row.extra_metadata)
+                or row.client_order_id == e1_client_order_id(exclude_key)
+                or row.extra_metadata.get("credential_fingerprint") != fingerprint
+            ):
+                continue
+            if row.lifecycle_state == "filled":
+                settled += Decimal(row.extra_metadata["base_net_quantity"])
+            elif row.lifecycle_state != "cancelled":
+                working += row.qty
+        return OwnedPosition(
+            root_id,
+            Decimal(root.extra_metadata["base_net_quantity"]),
+            settled,
+            working,
+            bool(working),
+            exit_price_ceiling=getattr(root, "exit_price_ceiling", None),
+            exit_plan_id=getattr(root, "exit_plan_id", None),
+        )
+
+    settle_owned_root = BinanceDemoLedgerService.settle_owned_root
+
     async def record_cancelled(self, *, client_order_id: str, now: Any, **kw: Any):
         return self._transition(
-            client_order_id, "cancelled", merge=kw.get("extra_metadata_merge")
+            client_order_id,
+            "cancelled",
+            broker_order_id=kw.get("broker_order_id"),
+            merge=kw.get("extra_metadata_merge"),
         )
 
 
@@ -379,7 +493,7 @@ class FakeBinance:
                     400, json={"code": -2011, "msg": "Unknown order sent."}
                 )
             order["status"] = "CANCELED"
-            return httpx.Response(200, json=order)
+            return httpx.Response(200, json={**order, "origClientOrderId": cid})
         if method == "GET" and path == "/api/v3/myTrades":
             if "orderId" in params:
                 return httpx.Response(
@@ -410,6 +524,7 @@ class FakeBinance:
         self.trades.append(
             {
                 "id": 9001 + len(self.trades),
+                "symbol": order["symbol"],
                 "orderId": order["orderId"],
                 "price": price,
                 "qty": qty,
@@ -442,7 +557,10 @@ def build_service(
     @asynccontextmanager
     async def scope():
         yield LedgerScope(
-            ledger=ledger, commit=_acommit(ledger), rollback=_arollback(ledger)
+            ledger=ledger,
+            commit=_acommit(ledger),
+            rollback=_arollback(ledger),
+            session=ledger,
         )
 
     return SpotDemoOrderService(

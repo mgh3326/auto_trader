@@ -35,15 +35,24 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
+from app.core.binance_demo_ids import e1_client_order_id
+from app.core.binance_demo_lifecycle import (
+    UNSENT_SEND_STATES,
+    E1Operation,
+    OperationReceipt,
+    OperationState,
+    floor_exit_price,
+    is_e1,
+)
 from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.brokers.binance.spot_demo.dto import SpotDemoOrderSubmitResult
 from app.services.brokers.binance.spot_demo.execution_client import (
@@ -55,6 +64,9 @@ from app.services.brokers.client_order_ids import (
     BrokerClientOrderIdConstraintViolation,
     assert_broker_client_order_id,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +119,11 @@ class OrderRefused(Exception):
         }
 
 
+#: hk 8793: returns a refusal reason to stop a claimed order just before the POST.
+PreSendGuard = Callable[["AsyncSession"], Awaitable[str | None]]
+ClaimAuthorization = Callable[["AsyncSession"], Awaitable[str | None]]
+
+
 @dataclass(frozen=True)
 class LedgerScope:
     """One DB session's ledger service plus its transaction controls."""
@@ -114,6 +131,7 @@ class LedgerScope:
     ledger: Any
     commit: Callable[[], Any]
     rollback: Callable[[], Any]
+    session: AsyncSession | None = None
 
 
 ClientFactory = Callable[[], Any]
@@ -401,7 +419,8 @@ def validate_against_rules(
             rules.max_price > 0 and intent.price > rules.max_price
         ):
             raise OrderRefused(
-                "price_out_of_range", "price is outside PRICE_FILTER bounds"
+                "price_out_of_range",
+                "price is outside PRICE_FILTER bounds",
             )
     notional = intent.qty * reference_price
     if notional < rules.min_notional:
@@ -666,6 +685,120 @@ class SpotDemoOrderService:
         confirm: bool = False,
         **order: Any,
     ) -> dict[str, Any]:
+        """Preview or send a manual Spot Demo order."""
+        return await self._submit(
+            approval_hash=approval_hash, dry_run=dry_run, confirm=confirm, **order
+        )
+
+    async def submit_e1(
+        self,
+        operation: E1Operation,
+        *,
+        approval_hash: str,
+        confirm: bool,
+        authorize: ClaimAuthorization,
+        pre_send_guard: PreSendGuard,
+        **order: Any,
+    ) -> OperationReceipt:
+        """Admit an E1 exit through the same durable Spot Demo lifecycle."""
+        if (
+            order.get("side") != "SELL"
+            or order.get("time_in_force") != "IOC"
+            or order.get("order_type") != "LIMIT"
+        ):
+            return OperationReceipt(
+                OperationState.NOT_SENT, {}, reason="lower_guard_refused"
+            )
+        reply = await self._submit(
+            approval_hash=approval_hash,
+            dry_run=False,
+            confirm=confirm,
+            operation=operation,
+            authorize=authorize,
+            pre_send_guard=pre_send_guard,
+            **order,
+        )
+        return self._operation_receipt(reply)
+
+    @staticmethod
+    def _operation_receipt(reply: dict[str, Any]) -> OperationReceipt:
+        order_id = reply.get("broker_order_id")
+        if (
+            reply.get("submitted") is True
+            and isinstance(order_id, str)
+            and order_id.isascii()
+            and order_id.isdecimal()
+        ):
+            return OperationReceipt(
+                OperationState.ACCEPTED, reply, broker_order_id=order_id
+            )
+        code = reply.get("error_code")
+        if reply.get("status") in ("rejected", "rejected_pre_send"):
+            return OperationReceipt(
+                OperationState.NOT_SENT, reply, reason=reply.get("reason")
+            )
+        if (
+            isinstance(code, str)
+            and code
+            in {
+                "approval_expired",
+                "approval_hash_mismatch",
+                "approval_hash_required",
+                "invalid_approval_hash",
+                "invalid_client_order_id",
+                "invalid_intent_key",
+                "invalid_number",
+                "invalid_order_type",
+                "invalid_side",
+                "invalid_time_in_force",
+                "unsupported_symbol",
+                "symbol_not_trading",
+                "symbol_unavailable",
+                "symbol_rules_incomplete",
+                "order_type_not_allowed",
+                "broker_read_failed",
+                "qty_required",
+                "qty_below_min",
+                "qty_above_max",
+                "qty_not_step_aligned",
+                "price_required",
+                "price_out_of_range",
+                "price_outside_bound",
+                "price_not_tick_aligned",
+                "below_min_notional",
+                "above_notional_cap",
+                "account_mismatch",
+                "balance_not_sufficient",
+                "balance_unverified",
+                "demo_unavailable",
+                "exposure_slot_taken",
+                "quantity_cap_exceeded",
+                "root_unproven",
+                "base_commission_unproven",
+                "claim_ownership_lost",
+                "binance_demo_symbol_has_manual_root",
+                "authorization_expired",
+                "strategy_not_live",
+                "strategy_unavailable",
+                "plan_version_stale",
+                "binance_demo_root_unbound",
+            }
+            or reply.get("blocked_reason") == "confirmation_required"
+        ):
+            return OperationReceipt(OperationState.NOT_SENT, reply, reason=code)
+        return OperationReceipt(OperationState.UNRESOLVED, reply)
+
+    async def _submit(
+        self,
+        *,
+        approval_hash: str | None,
+        dry_run: bool,
+        confirm: bool,
+        operation: E1Operation | None = None,
+        authorize: ClaimAuthorization | None = None,
+        pre_send_guard: PreSendGuard | None = None,
+        **order: Any,
+    ) -> dict[str, Any]:
         try:
             intent = normalize_intent(**order)
             if dry_run:
@@ -700,7 +833,11 @@ class SpotDemoOrderService:
             now = self._clock()
             canonical = intent.canonical()
             verify_approval_token(approval_hash, canonical, now=now)
-            client_order_id = derive_client_order_id(canonical, now=now)
+            client_order_id = (
+                derive_client_order_id(canonical, now=now)
+                if operation is None
+                else operation.client_order_id
+            )
             try:
                 assert_broker_client_order_id(
                     target=BrokerClientIdTarget.BINANCE_SPOT_DEMO,
@@ -712,8 +849,20 @@ class SpotDemoOrderService:
                 ) from None
             client = self._open_client()
             try:
+                if operation is not None and (
+                    getattr(client, "credential_fingerprint", None)
+                    != operation.fingerprint
+                ):
+                    raise OrderRefused("account_mismatch", "demo account changed")
                 return await self._submit_confirmed(
-                    client, intent, canonical, client_order_id, now
+                    client,
+                    intent,
+                    canonical,
+                    client_order_id,
+                    now,
+                    operation=operation,
+                    authorize=authorize,
+                    pre_send_guard=pre_send_guard,
                 )
             finally:
                 await client.aclose()
@@ -727,6 +876,10 @@ class SpotDemoOrderService:
         canonical: dict[str, Any],
         client_order_id: str,
         now: datetime,
+        *,
+        operation: E1Operation | None = None,
+        authorize: ClaimAuthorization | None = None,
+        pre_send_guard: PreSendGuard | None = None,
     ) -> dict[str, Any]:
         rules, _reference, notional, balance = await self._validated_context(
             client, intent
@@ -746,7 +899,38 @@ class SpotDemoOrderService:
             ledger = scope.ledger
             existing = await ledger.get_by_client_order_id(client_order_id)
             if existing is not None:
+                if operation is None:
+                    return self._replay_result(existing)
+                if not self._same_e1_claim(existing, operation, digest):
+                    return self._uncertain_result(
+                        client_order_id, "OperationIdentityUnproven"
+                    )
+                state = (existing.extra_metadata or {}).get("send_state")
+                if existing.broker_order_id:
+                    return {
+                        "submitted": True,
+                        "replayed": True,
+                        "status": existing.lifecycle_state,
+                        "broker_order_id": existing.broker_order_id,
+                        "client_order_id": client_order_id,
+                    }
+                if (
+                    existing.lifecycle_state == "cancelled"
+                    and state in UNSENT_SEND_STATES
+                ):
+                    return {
+                        "status": "rejected_pre_send",
+                        "replayed": True,
+                        "client_order_id": client_order_id,
+                    }
                 return self._replay_result(existing)
+            if operation is not None:
+                if authorize is None or scope.session is None:
+                    raise RuntimeError(
+                        "E1 admission requires a transaction and authorization"
+                    )
+                if reason := await authorize(scope.session):
+                    raise OrderRefused(reason, "E1 authorization refused")
             instrument_id = await ledger.resolve_or_create_instrument(
                 venue="binance",
                 product=PRODUCT,
@@ -754,12 +938,57 @@ class SpotDemoOrderService:
                 base_asset=rules.base_asset,
                 quote_asset=rules.quote_asset,
             )
-            parent = (
-                await self._find_filled_buy_root(ledger, instrument_id)
-                if intent.side == "SELL"
-                else None
-            )
             fingerprint = getattr(client, "credential_fingerprint", None)
+            if operation is not None and rules.base_asset == "BNB":
+                raise OrderRefused(
+                    "base_commission_unproven", "BNB fee debit could consume the base"
+                )
+            parent = None
+            if operation is not None:
+                parent = await ledger.get_by_client_order_id(
+                    operation.root_id, for_update=True
+                )
+                position = await ledger.e1_position(
+                    symbol=intent.symbol,
+                    account_ref=f"binance_spot_demo:{operation.fingerprint}",
+                    root_id=operation.root_id,
+                    exclude_key=operation.child_key,
+                )
+                if (
+                    parent is None
+                    or parent.instrument_id != instrument_id
+                    or position is None
+                    or position.unresolved
+                    or position.available < intent.qty
+                ):
+                    raise OrderRefused(
+                        "quantity_cap_exceeded", "the bound root cannot cover the exit"
+                    )
+                if position.exit_price_ceiling is not None:
+                    ceiling = floor_exit_price(
+                        position.exit_price_ceiling,
+                        min_price=rules.min_price,
+                        tick_size=rules.tick_size,
+                    )
+                    if (
+                        ceiling is None
+                        or intent.price is None
+                        or intent.price > ceiling
+                    ):
+                        raise OrderRefused(
+                            "price_outside_bound",
+                            "the bound root exit price ceiling is lower",
+                        )
+            elif intent.side == "SELL":
+                root = await ledger.open_spot_mcp_root(instrument_id)
+                if root is not None and is_e1(root.extra_metadata or {}):
+                    raise OrderRefused("e1_root_not_manual", "E1 root owns this symbol")
+                if (
+                    root is not None
+                    and root.side == "BUY"
+                    and root.lifecycle_state == "filled"
+                ):
+                    parent = root
             metadata: dict[str, Any] = {
                 "source": METADATA_SOURCE,
                 "role": "close" if parent is not None else "open",
@@ -769,6 +998,13 @@ class SpotDemoOrderService:
             }
             if isinstance(fingerprint, str) and fingerprint:
                 metadata["credential_fingerprint"] = fingerprint
+            if operation is not None:
+                metadata.update(
+                    operation_owner="e1",
+                    execution_intent_id=str(operation.intent_id),
+                    execution_child_id=operation.child_id,
+                    execution_child_key=operation.child_key,
+                )
             claim_error = await self._claim(
                 scope,
                 intent=intent,
@@ -782,7 +1018,28 @@ class SpotDemoOrderService:
             )
             if claim_error is not None:
                 return claim_error
-            return await self._send_claimed(scope, client, intent, client_order_id)
+            return await self._send_claimed(
+                scope,
+                client,
+                intent,
+                client_order_id,
+                operation=operation,
+                pre_send_guard=pre_send_guard,
+                rules=rules,
+            )
+
+    @staticmethod
+    def _same_e1_claim(row: Any, operation: E1Operation, digest: str) -> bool:
+        meta = row.extra_metadata or {}
+        return (
+            meta.get("operation_owner") == "e1"
+            and meta.get("execution_intent_id") == str(operation.intent_id)
+            and meta.get("execution_child_id") == operation.child_id
+            and meta.get("execution_child_key") == operation.child_key
+            and meta.get("credential_fingerprint") == operation.fingerprint
+            and meta.get("canonical_sha256") == digest
+            and row.parent_client_order_id == operation.root_id
+        )
 
     @staticmethod
     def _replay_result(row: Any) -> dict[str, Any]:
@@ -809,22 +1066,6 @@ class SpotDemoOrderService:
             "uncertain": uncertain,
             "ledger": _row_summary(row),
         }
-
-    async def _find_filled_buy_root(
-        self, ledger: Any, instrument_id: int
-    ) -> Any | None:
-        rows = await ledger.list_recent(limit=200, lifecycle_state="filled")
-        for row in rows:
-            meta = row.extra_metadata or {}
-            if (
-                row.product == PRODUCT
-                and int(row.instrument_id) == int(instrument_id)
-                and row.side == "BUY"
-                and row.parent_client_order_id is None
-                and meta.get("source") == METADATA_SOURCE
-            ):
-                return row
-        return None
 
     async def _claim(
         self,
@@ -889,6 +1130,8 @@ class SpotDemoOrderService:
                 now=now,
             )
             await scope.commit()
+        except OrderRefused:
+            raise
         except Exception as exc:  # noqa: BLE001 - e.g. a concurrent identical claim
             await scope.rollback()
             raise OrderRefused(
@@ -898,14 +1141,37 @@ class SpotDemoOrderService:
             ) from None
         return None
 
+    async def _pre_send_interruption(
+        self, scope: LedgerScope, operation: E1Operation | None, intent: OrderIntent
+    ) -> dict[str, Any] | None:
+        if operation is None:
+            return None
+        cid = operation.client_order_id
+        row = await scope.ledger.get_by_client_order_id(cid, for_update=True)
+        if row is None or not self._same_e1_claim(
+            row, operation, canonical_sha256(intent.canonical())
+        ):
+            return self._uncertain_result(cid, "SendingClaimChanged")
+        send_state = (row.extra_metadata or {}).get("send_state")
+        if row.lifecycle_state == "cancelled" and send_state in UNSENT_SEND_STATES:
+            return {"status": "rejected_pre_send", "client_order_id": cid}
+        return None
+
     async def _send_claimed(
         self,
         scope: LedgerScope,
         client: Any,
         intent: OrderIntent,
         client_order_id: str,
+        *,
+        operation: E1Operation | None = None,
+        pre_send_guard: PreSendGuard | None = None,
+        rules: SymbolRules | None = None,
     ) -> dict[str, Any]:
         ledger = scope.ledger
+        row = None
+        if interrupted := await self._pre_send_interruption(scope, operation, intent):
+            return interrupted
         await ledger.record_previewed(
             client_order_id=client_order_id, now=self._clock()
         )
@@ -920,6 +1186,10 @@ class SpotDemoOrderService:
                 time_in_force=intent.time_in_force,
             )
         except Exception as exc:  # noqa: BLE001 - /order/test never places an order
+            if interrupted := await self._pre_send_interruption(
+                scope, operation, intent
+            ):
+                return interrupted
             await ledger.record_cancelled(
                 client_order_id=client_order_id,
                 now=self._clock(),
@@ -941,6 +1211,8 @@ class SpotDemoOrderService:
                 "message": "Binance /order/test refused the order; nothing was placed. "
                 "Use a new intent_key to retry.",
             }
+        if interrupted := await self._pre_send_interruption(scope, operation, intent):
+            return interrupted
         started = self._clock()
         await ledger.record_validated(
             client_order_id=client_order_id,
@@ -952,6 +1224,61 @@ class SpotDemoOrderService:
         )
         # The row is durably "sending" before the POST leaves the process.
         await scope.commit()
+        if operation is not None:
+            # Absence recovery locks this exact row before asking the broker.
+            row = await ledger.get_by_client_order_id(client_order_id, for_update=True)
+            if row is None or not self._same_e1_claim(
+                row, operation, canonical_sha256(intent.canonical())
+            ):
+                return self._uncertain_result(client_order_id, "SendingClaimChanged")
+            send_state = (row.extra_metadata or {}).get("send_state")
+            if row.lifecycle_state == "cancelled" and send_state in UNSENT_SEND_STATES:
+                return {
+                    "status": "rejected_pre_send",
+                    "client_order_id": client_order_id,
+                }
+            if row.lifecycle_state != "validated" or send_state != "sending":
+                return self._uncertain_result(client_order_id, "SendingClaimChanged")
+        if pre_send_guard is not None and scope.session is not None:
+            try:
+                balance = (
+                    await self._balance_check(
+                        client, intent, rules, notional=Decimal(0)
+                    )
+                    if rules is not None
+                    else {}
+                )
+                if balance.get("state") == "sufficient":
+                    refusal = await pre_send_guard(scope.session)
+                else:
+                    refusal = (
+                        "balance_not_sufficient"
+                        if balance.get("state") == "insufficient"
+                        else "balance_unverified"
+                    )
+            except Exception as exc:  # noqa: BLE001 - an unreadable guard never sends
+                refusal = f"guard_unreadable:{type(exc).__name__}"
+            if refusal is not None:
+                await ledger.record_cancelled(
+                    client_order_id=client_order_id,
+                    now=self._clock(),
+                    extra_metadata_merge={
+                        "send_state": "rejected_pre_send",
+                        "reject_stage": "pre_send_guard",
+                        "reject_reason": refusal,
+                    },
+                )
+                await scope.commit()
+                return {
+                    "success": False,
+                    "source": VENUE,
+                    "submitted": False,
+                    "status": "rejected_pre_send",
+                    "error_code": "pre_send_guard_refused",
+                    "reason": refusal,
+                    "client_order_id": client_order_id,
+                    "message": "the caller's pre-send guard refused; nothing was placed.",
+                }
         try:
             result = await client.submit_order(
                 symbol=intent.symbol,
@@ -990,6 +1317,12 @@ class SpotDemoOrderService:
         except Exception as exc:  # noqa: BLE001 - timeout/transport/parse = unknown
             return self._uncertain_result(client_order_id, type(exc).__name__)
         assert isinstance(result, SpotDemoOrderSubmitResult)
+        if row is not None and (
+            not _matches_order(
+                row, result.raw_response_redacted, intent.symbol, result.broker_order_id
+            )
+        ):
+            return self._uncertain_result(client_order_id, "SubmitIdentityUnproven")
         if not result.broker_order_id:
             return self._uncertain_result(client_order_id, "MissingBrokerOrderId")
         try:
@@ -1088,6 +1421,20 @@ class SpotDemoOrderService:
         symbol: str,
         client_order_id: str,
     ) -> dict[str, Any]:
+        metadata = row.extra_metadata or {}
+        e1_order = is_e1(metadata)
+        if e1_order:
+            if metadata.get("credential_fingerprint") != getattr(
+                client, "credential_fingerprint", None
+            ):
+                raise OrderRefused("account_mismatch", "demo account changed")
+            row = await scope.ledger.get_by_client_order_id(
+                client_order_id, for_update=True
+            )
+            if row is None or row.lifecycle_state not in _RECONCILE_STATES:
+                raise OrderRefused("not_cancellable", "the order is already settled")
+            if (row.extra_metadata or {}).get("partial_cancel_receipt") is not None:
+                return await self._resume_partial_cancel(scope, client, row, symbol)
         try:
             result = await client.cancel_order(
                 symbol=symbol, client_order_id=client_order_id, confirm=True
@@ -1118,20 +1465,87 @@ class SpotDemoOrderService:
             }
         raw = result.raw_response_redacted
         executed = _safe_decimal(raw.get("executedQty"))
-        if result.status == "CANCELED" and executed == 0:
-            await scope.ledger.record_cancelled(
-                client_order_id=client_order_id,
-                now=self._clock(),
-                extra_metadata_merge={
-                    "send_state": "cancelled",
-                    "cancel_evidence": {
-                        "broker_status": result.status,
-                        "executed_qty": "0",
+        if e1_order:
+            if (
+                not _matches_order(
+                    row, raw, symbol, result.broker_order_id, cancel=True
+                )
+                or raw.get("status") != "CANCELED"
+                or executed is None
+                or executed < 0
+            ):
+                return self._uncertain_result(
+                    client_order_id, "CancelIdentityUnproven"
+                ) | {"cancelled": False}
+            if executed > 0:
+                original = _safe_decimal(raw.get("origQty"))
+                quote = _safe_decimal(raw.get("cummulativeQuoteQty"))
+                if (
+                    original != row.qty
+                    or executed > row.qty
+                    or quote is None
+                    or quote <= 0
+                ):
+                    return self._uncertain_result(
+                        client_order_id, "CancelQuantityUnproven"
+                    ) | {"cancelled": False}
+                receipt = {
+                    "origClientOrderId": client_order_id,
+                    "symbol": symbol,
+                    "side": row.side,
+                    "status": "CANCELED",
+                    "orderId": result.broker_order_id,
+                    "origQty": format(original, "f"),
+                    "executedQty": format(executed, "f"),
+                    "cummulativeQuoteQty": format(quote, "f"),
+                }
+                try:
+                    await scope.ledger.record_e1_partial_cancel(
+                        client_order_id,
+                        broker_order_id=result.broker_order_id,
+                        receipt=receipt,
+                        now=self._clock(),
+                    )
+                    await scope.commit()
+                except Exception as exc:  # noqa: BLE001 - the broker already confirmed DELETE
+                    await scope.rollback()
+                    return {
+                        "success": False,
+                        "source": VENUE,
+                        "cancelled": True,
+                        "status": "cancel_confirmed_unrecorded",
+                        "client_order_id": client_order_id,
                         "broker_order_id": result.broker_order_id,
+                        "error_class": type(exc).__name__,
+                    }
+                return await self._resume_partial_cancel(scope, client, row, symbol)
+        if result.status == "CANCELED" and executed == 0:
+            if e1_order:
+                await self._apply_cancelled(
+                    scope,
+                    row,
+                    result.status,
+                    result.broker_order_id,
+                    {},
+                    self._clock(),
+                    apply=True,
+                    client=client,
+                    symbol=symbol,
+                )
+            else:
+                await scope.ledger.record_cancelled(
+                    client_order_id=client_order_id,
+                    now=self._clock(),
+                    extra_metadata_merge={
+                        "send_state": "cancelled",
+                        "cancel_evidence": {
+                            "broker_status": result.status,
+                            "executed_qty": "0",
+                            "broker_order_id": result.broker_order_id,
+                        },
                     },
-                },
-            )
-            await scope.commit()
+                )
+                await scope.commit()
             return {
                 "success": True,
                 "source": VENUE,
@@ -1151,6 +1565,19 @@ class SpotDemoOrderService:
             "ledger_state": row.lifecycle_state,
             "message": "the broker reports executed quantity; run "
             "binance_demo_reconcile_orders to book the fill evidence",
+        }
+
+    async def _resume_partial_cancel(
+        self, scope: LedgerScope, client: Any, row: Any, symbol: str
+    ) -> dict[str, Any]:
+        cid = row.client_order_id
+        evidence = await self._reconcile_row(scope, client, row, symbol, apply=True)
+        return {
+            "success": True,
+            "source": VENUE,
+            "cancelled": True,
+            "client_order_id": cid,
+            "evidence": evidence,
         }
 
     # -- reads -----------------------------------------------------------
@@ -1296,9 +1723,15 @@ class SpotDemoOrderService:
         try:
             async with self._ledger_scope_factory() as scope:
                 targets = await self._reconcile_targets(
-                    scope.ledger, client_order_id, capped
+                    scope.ledger,
+                    client_order_id,
+                    capped,
+                    fingerprint=getattr(client, "credential_fingerprint", ""),
                 )
-                for row, symbol in targets:
+                for cid, symbol in targets:
+                    row = await scope.ledger.get_by_client_order_id(cid)
+                    if row is None:
+                        continue
                     results.append(
                         await self._reconcile_row(
                             scope, client, row, symbol, apply=not dry_run
@@ -1317,32 +1750,42 @@ class SpotDemoOrderService:
         }
 
     async def _reconcile_targets(
-        self, ledger: Any, client_order_id: str | None, limit: int
-    ) -> list[tuple[Any, str]]:
+        self, ledger: Any, client_order_id: str | None, limit: int, *, fingerprint: str
+    ) -> list[tuple[str, str]]:
         if client_order_id is not None:
             row, symbol = await self._owned_pair(ledger, client_order_id)
-            return [(row, symbol)]
+            return [(row.client_order_id, symbol)]
+        now = self._clock()
+        recovery = await ledger.e1_recovery_rows(
+            older_than=now - timedelta(seconds=ABSENCE_MIN_AGE_SECONDS),
+            now=now,
+            fingerprint=fingerprint,
+            limit=limit,
+        )
         rows: list[Any] = []
         for state in _RECONCILE_STATES:
             rows.extend(await ledger.list_recent(limit=200, lifecycle_state=state))
-        owned = [
+        eligible = recovery + [
             row
             for row in rows
-            if row.product == PRODUCT
+            if row.venue_host == VENUE_HOST
+            and row.product == PRODUCT
             and (row.extra_metadata or {}).get("source") == METADATA_SOURCE
             and (
                 row.lifecycle_state == "submitted"
                 or (row.extra_metadata or {}).get("send_state") == "sending"
             )
-        ][:limit]
+        ]
+        unique = {row.client_order_id: row for row in eligible}
+        owned = list(unique.values())[:limit]
         if not owned:
             return []
         pairs = await ledger.rows_with_instruments_by_ids([int(r.id) for r in owned])
-        targets: list[tuple[Any, str]] = []
+        targets: list[tuple[str, str]] = []
         for row in owned:
             pair = pairs.get(int(row.id))
             if pair is not None and pair[1] is not None:
-                targets.append((row, str(pair[1].venue_symbol)))
+                targets.append((row.client_order_id, str(pair[1].venue_symbol)))
         return targets
 
     async def _reconcile_row(
@@ -1360,8 +1803,158 @@ class SpotDemoOrderService:
             "symbol": symbol,
             "ledger_state_before": row.lifecycle_state,
         }
+        meta = row.extra_metadata or {}
+        if is_e1(meta) and (
+            not meta.get("credential_fingerprint")
+            or getattr(client, "credential_fingerprint", None)
+            != meta["credential_fingerprint"]
+        ):
+            out.update(action="no_change", reason="account_mismatch")
+            return out
+        if not is_e1(meta):
+            return await self._reconcile_evidence(
+                scope, client, row, symbol, out, apply=apply
+            )
+        try:
+            if apply:
+                row = await scope.ledger.get_by_client_order_id(cid, for_update=True)
+            if row is None:
+                out.update(action="no_change", reason="claim_already_settled")
+                return out
+            return await self._reconcile_e1_locked(
+                scope, client, row, symbol, out, apply=apply
+            )
+        except Exception as exc:  # noqa: BLE001 - leave durable evidence available to retry
+            if apply:
+                await scope.rollback()
+            out.update(
+                action="error",
+                reason="reconcile_failed",
+                error_class=type(exc).__name__,
+            )
+            return out
+        finally:
+            if apply:
+                await scope.commit()
+
+    async def _reconcile_e1_locked(
+        self,
+        scope: LedgerScope,
+        client: Any,
+        row: Any,
+        symbol: str,
+        out: dict[str, Any],
+        *,
+        apply: bool,
+    ) -> dict[str, Any]:
+        metadata = row.extra_metadata or {}
+        cid = row.client_order_id
+        child_key = metadata.get("execution_child_key")
+        if (
+            not is_e1(metadata)
+            or row.product != PRODUCT
+            or row.venue_host != VENUE_HOST
+            or metadata.get("source") != METADATA_SOURCE
+            or not metadata.get("credential_fingerprint")
+            or metadata["credential_fingerprint"]
+            != getattr(client, "credential_fingerprint", None)
+            or (
+                metadata.get("operation_owner") == "e1"
+                and (
+                    not isinstance(child_key, str)
+                    or e1_client_order_id(child_key) != cid
+                )
+            )
+        ):
+            out.update(action="no_change", reason="ownership_unproven")
+            return out
+        now = self._clock()
+        if row.lifecycle_state in {"planned", "previewed"}:
+            if (
+                metadata.get("send_state") != "claimed"
+                or row.broker_order_id is not None
+                or metadata.get("send_started_at") is not None
+                or not isinstance(row.updated_at, datetime)
+                or now - row.updated_at < timedelta(seconds=ABSENCE_MIN_AGE_SECONDS)
+            ):
+                out.update(action="no_change", reason="pre_send_abandonment_unproven")
+                return out
+            out.update(action="record_cancelled", reason="aged_pre_send_claim")
+            if apply:
+                await scope.ledger.record_cancelled(
+                    client_order_id=cid,
+                    now=now,
+                    extra_metadata_merge={
+                        "send_state": "rejected_pre_send",
+                        "reject_stage": "abandoned_claim",
+                    },
+                )
+                out["applied"] = True
+            return out
+        if (
+            row.lifecycle_state == "filled"
+            and row.side == "BUY"
+            and row.parent_client_order_id is None
+        ):
+            out.update(action="settle_owned_root", reason="retry_root_settlement")
+            if apply:
+                await self._settle_position(
+                    scope, client, row, symbol, out, now, retry=True
+                )
+                out["applied"] = out["parent"]["closed"]
+            return out
+        if row.lifecycle_state not in _RECONCILE_STATES and not _legacy_cancel_id(row):
+            out.update(action="no_change", reason="claim_already_settled")
+            return out
+        return await self._reconcile_evidence(
+            scope, client, row, symbol, out, apply=apply
+        )
+
+    async def _reconcile_evidence(
+        self,
+        scope: LedgerScope,
+        client: Any,
+        row: Any,
+        symbol: str,
+        out: dict[str, Any],
+        *,
+        apply: bool,
+    ) -> dict[str, Any]:
+        cid = row.client_order_id
+        meta = row.extra_metadata or {}
         now = self._clock()
         try:
+            receipt = meta.get("partial_cancel_receipt")
+            if is_e1(meta) and receipt is not None:
+                broker_id = row.broker_order_id
+                executed = (
+                    _safe_decimal(receipt.get("executedQty"))
+                    if isinstance(receipt, dict)
+                    else None
+                )
+                if (
+                    not isinstance(receipt, dict)
+                    or not isinstance(broker_id, str)
+                    or receipt.get("orderId") != broker_id
+                    or receipt.get("status") != "CANCELED"
+                    or not _matches_order(row, receipt, symbol, broker_id, cancel=True)
+                    or executed is None
+                    or executed <= 0
+                ):
+                    out.update(action="no_change", reason="partial_cancel_unproven")
+                    return out
+                return await self._apply_filled(
+                    scope,
+                    client,
+                    row,
+                    symbol,
+                    receipt,
+                    executed,
+                    broker_id,
+                    out,
+                    now,
+                    apply=apply,
+                )
             try:
                 order = await client.get_order_status(
                     symbol=symbol, client_order_id=cid
@@ -1375,8 +1968,33 @@ class SpotDemoOrderService:
             broker_order_id = str(order.get("orderId", ""))
             out["broker_status"] = status
             out["executed_qty"] = None if executed is None else format(executed, "f")
-            if executed is None or not broker_order_id:
+            if (
+                executed is None
+                or executed < 0
+                or not broker_order_id
+                or (
+                    is_e1(meta)
+                    and not _matches_order(row, order, symbol, broker_order_id)
+                )
+            ):
                 out.update(action="no_change", reason="broker_payload_unreadable")
+                return out
+            if row.lifecycle_state == "cancelled" and is_e1(meta):
+                if (
+                    status != "CANCELED"
+                    or executed != 0
+                    or _legacy_cancel_id(row) != broker_order_id
+                ):
+                    out.update(action="no_change", reason="legacy_cancel_unproven")
+                    return out
+                out.update(action="repair_cancel_id", reason="legacy_cancel_reverified")
+                if apply:
+                    await scope.ledger.repair_e1_cancel_id(
+                        cid, broker_order_id=broker_order_id, now=now
+                    )
+                    await self._settle_position(scope, client, row, symbol, out, now)
+                    await scope.commit()
+                    out["applied"] = True
                 return out
             if status in _OPEN_BROKER_STATUSES:
                 if row.lifecycle_state == "validated":
@@ -1392,8 +2010,22 @@ class SpotDemoOrderService:
                 if status == "FILLED":
                     out.update(action="no_change", reason="filled_without_quantity")
                     return out
+                e1_order = is_e1(meta)
+                if e1_order and not (
+                    broker_order_id.isascii() and broker_order_id.isdecimal()
+                ):
+                    out.update(action="no_change", reason="broker_payload_unreadable")
+                    return out
                 return await self._apply_cancelled(
-                    scope, row, status, out, now, apply=apply
+                    scope,
+                    row,
+                    status,
+                    broker_order_id if e1_order else None,
+                    out,
+                    now,
+                    apply=apply,
+                    client=client,
+                    symbol=symbol,
                 )
             return await self._apply_filled(
                 scope,
@@ -1467,6 +2099,8 @@ class SpotDemoOrderService:
                     },
                 },
             )
+            if is_e1(meta):
+                await self._settle_position(scope, client, row, symbol, out, now)
             await scope.commit()
             out["applied"] = True
         return out
@@ -1504,10 +2138,13 @@ class SpotDemoOrderService:
         scope: LedgerScope,
         row: Any,
         status: str,
+        broker_order_id: str | None,
         out: dict[str, Any],
         now: datetime,
         *,
         apply: bool,
+        client: Any,
+        symbol: str,
     ) -> dict[str, Any]:
         out["action"] = "record_cancelled"
         out["reason"] = f"broker_status_{status.lower()}_without_fill"
@@ -1515,11 +2152,14 @@ class SpotDemoOrderService:
             await scope.ledger.record_cancelled(
                 client_order_id=row.client_order_id,
                 now=now,
+                broker_order_id=broker_order_id,
                 extra_metadata_merge={
                     "send_state": "cancelled",
                     "cancel_evidence": {"broker_status": status, "executed_qty": "0"},
                 },
             )
+            if is_e1(row.extra_metadata or {}):
+                await self._settle_position(scope, client, row, symbol, out, now)
             await scope.commit()
             out["applied"] = True
         return out
@@ -1541,13 +2181,22 @@ class SpotDemoOrderService:
         status = str(order.get("status"))
         orig = _safe_decimal(order.get("origQty"))
         quote_qty = _safe_decimal(order.get("cummulativeQuoteQty"))
-        if status == "FILLED" and orig is not None and executed != orig:
+        metadata = row.extra_metadata or {}
+        e1_order = is_e1(metadata)
+        if (status == "FILLED" and orig is not None and executed != orig) or (
+            e1_order and (orig is None or not 0 < executed <= orig or orig != row.qty)
+        ):
             out.update(action="no_change", reason="filled_quantity_mismatch")
             return out
         if quote_qty is None or quote_qty <= 0:
             out.update(action="no_change", reason="fill_value_unreadable")
             return out
         trades = await client.get_order_trades(symbol=symbol, order_id=broker_order_id)
+        if e1_order:
+            trades = _exact_trades(trades, symbol, broker_order_id)
+            if trades is None:
+                out.update(action="no_change", reason="evidence_incomplete")
+                return out
         traded = sum(
             (_safe_decimal(t.get("qty")) or Decimal("0") for t in trades), Decimal("0")
         )
@@ -1561,7 +2210,9 @@ class SpotDemoOrderService:
         avg_price = quote_qty / executed
         fee = _spot_fee_usdt({"fills": trades}, symbol=symbol)
         evidence = {
-            "source": "order_query+myTrades",
+            "source": "cancel_receipt+myTrades"
+            if e1_order and "origClientOrderId" in order
+            else "order_query+myTrades",
             "broker_status": status,
             "trade_count": len(trades),
             "trade_ids": [str(t.get("id")) for t in trades[:20]],
@@ -1573,6 +2224,24 @@ class SpotDemoOrderService:
             "filled_avg_price": format(avg_price, "f"),
             "fill_evidence": evidence,
         }
+        if e1_order:
+            base = symbol.removesuffix("USDT")
+            base_fee = Decimal(0)
+            for trade in trades:
+                commission = _safe_decimal(trade.get("commission"))
+                asset = trade.get("commissionAsset")
+                if commission is None or commission < 0 or not asset:
+                    out.update(
+                        action="no_change", reason="commission_evidence_incomplete"
+                    )
+                    return out
+                if asset == base:
+                    base_fee += commission
+            net = executed - base_fee if row.side == "BUY" else executed + base_fee
+            if net <= 0:
+                out.update(action="no_change", reason="base_quantity_unproven")
+                return out
+            merge["base_net_quantity"] = format(net, "f")
         if fee is not None:
             merge["fee_usdt"] = format(fee, "f")
         out.update(
@@ -1595,13 +2264,59 @@ class SpotDemoOrderService:
         await scope.ledger.record_filled(
             client_order_id=row.client_order_id, now=now, extra_metadata_merge=merge
         )
+        parent_cid = row.parent_client_order_id
+        if e1_order:
+            await self._settle_position(scope, client, row, symbol, out, now)
         await scope.commit()
         out["applied"] = True
-        if row.parent_client_order_id is not None:
+        if parent_cid is not None and not e1_order:
             out["parent"] = await self._maybe_close_parent(
-                scope, row.parent_client_order_id, executed, now
+                scope, parent_cid, executed, now
             )
         return out
+
+    async def _settle_position(
+        self,
+        scope: LedgerScope,
+        client: Any,
+        row: Any,
+        symbol: str,
+        out: dict[str, Any],
+        now: datetime,
+        *,
+        retry: bool = False,
+    ) -> None:
+        meta = row.extra_metadata or {}
+        root_id = row.parent_client_order_id or row.client_order_id
+        rules = None
+        try:
+            rules = await self._rules(client, symbol)
+        except (
+            Exception
+        ):  # The terminal order evidence still settles without a dust proof.
+            pass
+        reason = await scope.ledger.settle_owned_root(
+            root_id,
+            symbol=symbol,
+            fingerprint=meta["credential_fingerprint"],
+            now=now,
+            step_size=None if rules is None else rules.step_size,
+            min_qty=None if rules is None else rules.min_qty,
+            min_notional=None if rules is None else rules.min_notional,
+            max_price=None if rules is None else rules.max_price,
+            min_price=None if rules is None else rules.min_price,
+            tick_size=None if rules is None else rules.tick_size,
+        )
+        if reason is not None and reason != "not_filled":
+            retry_at = (
+                now + timedelta(seconds=60 if retry else 0)
+                if reason == "residual_unproven"
+                else None
+            )
+            await scope.ledger.set_e1_dust_retry(root_id, retry_at=retry_at, now=now)
+        out["parent"] = {"client_order_id": root_id, "closed": reason is None}
+        if reason is not None:
+            out["parent"]["reason"] = reason
 
     async def _maybe_close_parent(
         self, scope: LedgerScope, parent_cid: str, sold: Decimal, now: datetime
@@ -1633,6 +2348,64 @@ class SpotDemoOrderService:
         )
         await scope.commit()
         return {"client_order_id": parent_cid, "closed": True}
+
+
+def _legacy_cancel_id(row: Any) -> str | None:
+    meta = row.extra_metadata or {}
+    evidence = meta.get("cancel_evidence", {})
+    if (
+        row.lifecycle_state == "cancelled"
+        and row.broker_order_id is None
+        and is_e1(meta)
+    ):
+        if evidence.get("executed_qty") == "0":
+            return evidence.get("broker_order_id")
+    return None
+
+
+def _matches_order(
+    row: Any,
+    payload: dict[str, Any],
+    symbol: str,
+    order_id: str,
+    *,
+    cancel: bool = False,
+) -> bool:
+    return (
+        payload.get("symbol") == symbol
+        and payload.get("side") == row.side
+        and payload.get("origClientOrderId" if cancel else "clientOrderId")
+        == row.client_order_id
+        and order_id.isascii()
+        and order_id.isdecimal()
+        and int(order_id) > 0
+        and (row.broker_order_id is None or row.broker_order_id == order_id)
+    )
+
+
+def _exact_trades(
+    trades: list[dict[str, Any]],
+    symbol: str,
+    order_id: str,
+) -> list[dict[str, Any]] | None:
+    if len(trades) >= 1000:
+        return None
+    unique = {}
+    for trade in trades:
+        trade_id = str(trade.get("id", ""))
+        qty = _safe_decimal(trade.get("qty"))
+        if (
+            not trade_id.isascii()
+            or not trade_id.isdecimal()
+            or trade.get("symbol") != symbol
+            or str(trade.get("orderId")) != order_id
+            or qty is None
+            or qty <= 0
+            or (trade_id in unique and unique[trade_id] != trade)
+        ):
+            return None
+        unique[trade_id] = trade
+    return list(unique.values())
 
 
 def _validate_client_order_id(client_order_id: str) -> None:

@@ -43,11 +43,37 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 8793 — the E1 gateway's ``binance_spot_demo`` account. These files
+        # name Binance as an account/venue label and hold decisions, ids, store
+        # reads and the closed child shapes. None defines an HTTP/WS client,
+        # signing, credential or endpoint: the one send goes through hk 8701's
+        # ``SpotDemoOrderService.submit_e1`` inside the Spot Demo package. That
+        # service owns the durable claim, signed send and broker evidence.
+        "app/models/execution_intent.py",
+        "app/routers/execution_intent_gateway.py",
+        "app/schemas/execution_intent.py",
+        "app/services/execution_intent_gateway/binance_demo_decisions.py",
+        "app/services/execution_intent_gateway/binance_demo_forwarder.py",
+        "app/services/execution_intent_gateway/binance_demo_gateway.py",
+        # Shared, pure identity and receipt vocabulary used by the ledger and E1.
+        "app/core/binance_demo_ids.py",
+        "app/core/binance_demo_lifecycle.py",
+        "app/services/execution_intent_gateway/binance_demo_issuer.py",
+        "app/services/execution_intent_gateway/binance_demo_reads.py",
+        "app/services/execution_intent_gateway/binance_demo_resolver.py",
+        "app/services/execution_intent_gateway/binance_demo_store.py",
+        "app/services/execution_intent_gateway/decisions.py",  # closed refusal code only
+        "app/services/execution_intent_gateway/gateway.py",
+        "app/services/execution_intent_gateway/level_plan_issue_http.py",
+        "app/services/execution_intent_gateway/store.py",
         # hk 7906 — the plan candidate module names "binance" only as the
         # scoring-market label it skips (USD-M scoring vs the spot plan). It
         # has no HTTP/WS client or signed endpoint; the level-plan package's
         # one broker import is the public daily-kline reader in producer.py.
         "app/services/level_plans/scoring.py",
+        # hk 8793 — the writer uses Binance only as the market and advisory
+        # lock key for publication. No transport or broker imports.
+        "app/services/level_plans/store.py",
         # hk 8002 — the plan v2 venue/market vocabulary names ``BINANCE`` and
         # ``binance`` as closed labels (plan market, venue, demo account type).
         # Neither file has an HTTP/WS client, a signed endpoint or a broker import.

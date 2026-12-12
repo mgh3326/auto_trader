@@ -27,8 +27,9 @@ writes only ``"spot"`` rows; PR 2 will activate ``"usdm_futures"``.
 from __future__ import annotations
 
 import datetime as dt
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
@@ -37,6 +38,12 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
 )
 
+from app.core.binance_demo_lifecycle import (
+    LedgerEvidence,
+    OwnedPosition,
+    floor_exit_price,
+    is_e1,
+)
 from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
 from app.models.crypto_instruments import CryptoInstrument
 from app.services.brokers.binance.demo.errors import (
@@ -53,7 +60,7 @@ from app.services.brokers.binance.demo.ledger.repository import (
 
 _ALLOWED_PRODUCTS = frozenset({"spot", "usdm_futures"})
 _IMMUTABLE_FILL_METADATA_KEYS = frozenset(
-    {"filled_qty", "filled_avg_price", "fee_usdt"}
+    {"filled_qty", "filled_avg_price", "fee_usdt", "base_net_quantity"}
 )
 
 # Locked transition table — single source of truth for legal moves.
@@ -149,9 +156,11 @@ class BinanceDemoLedgerService:
         return self._get_reservation_session_factory()
 
     async def get_by_client_order_id(
-        self, client_order_id: str
+        self, client_order_id: str, *, for_update: bool = False
     ) -> BinanceDemoOrderLedger | None:
-        return await self._repo.get_by_client_order_id(client_order_id)
+        return await self._repo.get_by_client_order_id(
+            client_order_id, for_update=for_update
+        )
 
     async def rows_with_instruments_by_ids(
         self, ids: list[int], *, for_update: bool = False
@@ -466,6 +475,14 @@ class BinanceDemoLedgerService:
                 f"{row.lifecycle_state!r} → {new_state!r} not allowed "
                 f"(allowed from {row.lifecycle_state!r}: {sorted(allowed)})"
             )
+        if (
+            new_state == "cancelled"
+            and broker_order_id is not None
+            and row.broker_order_id not in (None, broker_order_id)
+        ):
+            raise BinanceDemoInvalidStateTransition(
+                "cancel evidence has a different order id"
+            )
         self._validate_fill_metadata_merge(
             row,
             new_state=new_state,
@@ -552,17 +569,249 @@ class BinanceDemoLedgerService:
             extra_metadata_merge=extra_metadata_merge,
         )
 
+    async def open_spot_mcp_root(
+        self, instrument_id: int
+    ) -> BinanceDemoOrderLedger | None:
+        return await self._repo.open_spot_mcp_root(instrument_id)
+
+    async def e1_evidence(
+        self,
+        cid: str,
+        *,
+        intent_id: UUID,
+        child_id: int,
+        child_key: str,
+        fingerprint: str,
+    ) -> LedgerEvidence | None:
+        row = await self.get_by_client_order_id(cid)
+        if row is None:
+            return None
+        meta = row.extra_metadata or {}
+        if meta.get("credential_fingerprint") != fingerprint:
+            return LedgerEvidence("account_mismatch", None, None, None)
+        if (
+            not is_e1(meta)
+            or meta.get("source") != "hk8701-binance-demo-mcp"
+            or row.product != "spot"
+            or row.venue_host != "demo-api.binance.com"
+            or (
+                meta.get("operation_owner") == "e1"
+                and (
+                    meta.get("execution_intent_id") != str(intent_id)
+                    or meta.get("execution_child_id") != child_id
+                    or meta.get("execution_child_key") != child_key
+                )
+            )
+        ):
+            return LedgerEvidence("ownership_unproven", None, None, None)
+        return LedgerEvidence(
+            row.lifecycle_state,
+            row.broker_order_id,
+            meta.get("send_state"),
+            fingerprint,
+            legacy_cancel_id=meta.get("cancel_evidence", {}).get("broker_order_id")
+            if row.lifecycle_state == "cancelled"
+            and meta.get("cancel_evidence", {}).get("executed_qty") == "0"
+            else None,
+        )
+
+    async def record_e1_partial_cancel(
+        self,
+        cid: str,
+        *,
+        broker_order_id: str,
+        receipt: dict[str, str],
+        now: dt.datetime,
+    ) -> None:
+        """Preserve a verified terminal cancel while its trades remain unsettled."""
+        row = await self.get_by_client_order_id(cid, for_update=True)
+        meta = (row.extra_metadata or {}) if row is not None else {}
+        if (
+            row is None
+            or row.product != "spot"
+            or row.venue_host != "demo-api.binance.com"
+            or not is_e1(meta)
+            or row.lifecycle_state not in {"validated", "submitted"}
+            or row.broker_order_id not in (None, broker_order_id)
+            or meta.get("partial_cancel_receipt") not in (None, receipt)
+        ):
+            raise BinanceDemoInvalidStateTransition(
+                "partial cancellation identity changed"
+            )
+        await self._repo.update_state(
+            row,
+            new_state="submitted",
+            now=now,
+            broker_order_id=broker_order_id,
+            stamp_state=row.lifecycle_state == "validated",
+            extra_metadata_merge={"partial_cancel_receipt": receipt},
+        )
+
+    async def e1_recovery_rows(
+        self, *, older_than: dt.datetime, now: dt.datetime, fingerprint: str, limit: int
+    ) -> list[BinanceDemoOrderLedger]:
+        return await self._repo.e1_recovery_rows(
+            older_than=older_than, now=now, fingerprint=fingerprint, limit=limit
+        )
+
+    async def set_e1_dust_retry(
+        self, cid: str, *, retry_at: dt.datetime | None, now: dt.datetime
+    ) -> None:
+        root = await self.get_by_client_order_id(cid, for_update=True)
+        if (
+            root is None
+            or root.lifecycle_state != "filled"
+            or not is_e1(root.extra_metadata or {})
+        ):
+            return
+        due = int(retry_at.timestamp()) if retry_at is not None else None
+        if (root.extra_metadata or {}).get("dust_retry_at") == due:
+            return
+        await self._repo.update_state(
+            root,
+            new_state="filled",
+            now=now,
+            stamp_state=False,
+            extra_metadata_merge={"dust_retry_at": due},
+        )
+
+    async def repair_e1_cancel_id(
+        self, cid: str, *, broker_order_id: str, now: dt.datetime
+    ) -> None:
+        row = await self.get_by_client_order_id(cid, for_update=True)
+        meta = (row.extra_metadata or {}) if row is not None else {}
+        evidence = meta.get("cancel_evidence", {})
+        if (
+            row is None
+            or row.lifecycle_state != "cancelled"
+            or row.broker_order_id is not None
+            or not is_e1(meta)
+            or evidence.get("executed_qty") != "0"
+            or evidence.get("broker_order_id") != broker_order_id
+        ):
+            raise BinanceDemoInvalidStateTransition(
+                "legacy cancellation identity changed"
+            )
+        await self._repo.update_state(
+            row,
+            new_state="cancelled",
+            broker_order_id=broker_order_id,
+            now=now,
+            stamp_state=False,
+            extra_metadata_merge={"cancel_id_reverified_at": now.isoformat()},
+        )
+
+    async def e1_position(
+        self,
+        *,
+        symbol: str,
+        account_ref: str,
+        root_id: str | None = None,
+        exclude_key: str = "",
+    ) -> OwnedPosition | None:
+        return await self._repo.e1_position(
+            symbol=symbol,
+            account_ref=account_ref,
+            root_id=root_id,
+            exclude_key=exclude_key,
+        )
+
+    async def settle_owned_root(
+        self,
+        root_id: str,
+        *,
+        symbol: str,
+        fingerprint: str,
+        now: dt.datetime,
+        step_size: Decimal | None,
+        min_qty: Decimal | None,
+        min_notional: Decimal | None,
+        max_price: Decimal | None,
+        min_price: Decimal | None,
+        tick_size: Decimal | None,
+    ) -> str | None:
+        """Evaluate one projection under the root lock after any terminal receipt."""
+        root = await self._repo.get_by_client_order_id(root_id, for_update=True)
+        if root is None or root.lifecycle_state != "filled":
+            return "not_filled"
+        position = await self.e1_position(
+            symbol=symbol,
+            account_ref=f"binance_spot_demo:{fingerprint}",
+            root_id=root_id,
+        )
+        if position is None or position.unresolved or position.working != 0:
+            return "settlement_unproven"
+        residual = position.acquired - position.settled
+        if not residual.is_finite() or residual < 0:
+            return "settlement_inconsistent"
+        proof = {"closed_by": "spot_demo_settlement"}
+        if residual:
+            if not (
+                step_size is not None
+                and step_size.is_finite()
+                and step_size > 0
+                and min_qty is not None
+                and min_qty.is_finite()
+                and min_qty > 0
+            ):
+                return "residual_unproven"
+            if residual >= min_qty:
+                executable = min_qty + step_size * (
+                    (residual - min_qty) / step_size
+                ).to_integral_value(rounding=ROUND_DOWN)
+                if not (
+                    max_price is not None
+                    and max_price.is_finite()
+                    and max_price >= 0
+                    and min_notional is not None
+                    and min_notional.is_finite()
+                    and min_notional > 0
+                ):
+                    return "residual_unproven"
+                ceiling = max_price
+                basis = "exchange_info_price_filter"
+                if position.exit_price_ceiling is not None and (
+                    max_price == 0 or position.exit_price_ceiling <= max_price
+                ):
+                    ceiling = position.exit_price_ceiling
+                    basis = "entry_plan_exit_ceiling"
+                    proof["dust_exit_plan_id"] = position.exit_plan_id
+                    proof["dust_exchange_max_price"] = format(max_price, "f")
+                if min_price is None or tick_size is None:
+                    return "residual_unproven"
+                highest_tick = floor_exit_price(
+                    ceiling, min_price=min_price, tick_size=tick_size
+                )
+                if highest_tick is None:
+                    return "residual_unproven"
+                if executable * highest_tick >= min_notional:
+                    return "close_legs_smaller_than_position"
+                proof["dust_price_ceiling"] = format(highest_tick, "f")
+                proof["dust_price_tick"] = format(tick_size, "f")
+                proof["dust_min_price"] = format(min_price, "f")
+                proof["dust_price_basis"] = basis
+                proof["dust_min_notional"] = format(min_notional, "f")
+            proof["unsellable_base_dust"] = format(residual, "f")
+            proof["dust_lot_step"] = format(step_size, "f")
+            proof["dust_min_qty"] = format(min_qty, "f")
+        await self.record_closed(
+            client_order_id=root_id, now=now, extra_metadata_merge=proof
+        )
+        return None
+
     async def record_cancelled(
         self,
         *,
         client_order_id: str,
         now: dt.datetime,
+        broker_order_id: str | None = None,
         extra_metadata_merge: dict[str, Any] | None = None,
     ) -> BinanceDemoOrderLedger:
         return await self._transition(
             client_order_id=client_order_id,
             new_state="cancelled",
             now=now,
+            broker_order_id=broker_order_id,
             extra_metadata_merge=extra_metadata_merge,
         )
 
