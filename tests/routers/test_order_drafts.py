@@ -370,7 +370,7 @@ def _stored_rows() -> dict[str, list[dict[str, Any]]]:
                 "high": Decimal("70100"),
             }
         ],
-        "research.kr_candles_1m": [
+        "public.kr_candles_1m": [
             {
                 "bar_start": NOW - 2 * minute,
                 "close": Decimal("69950"),
@@ -419,7 +419,7 @@ async def test_list_carries_status_cash_and_touch(configured, monkeypatch):
         "status_reason": "price_within_limit",
         "price": "69950",
         "price_observed_at": (NOW - timedelta(minutes=1)).isoformat(),
-        "price_source": "research.kr_candles_1m:KRX",
+        "price_source": "public.kr_candles_1m:KRX",
         "distance_bp": None,
         "touched_not_bought": True,
         "touched_at": (NOW - timedelta(minutes=30)).isoformat(),
@@ -509,7 +509,7 @@ async def test_a_closed_version_has_no_status_but_keeps_its_touch(
 @pytest.mark.asyncio
 async def test_a_failed_read_is_unknown_never_false_or_zero(configured, monkeypatch):
     world = _World()
-    world.db.failing = {"research.kr_candles_1m", "review.account_value_snapshots"}
+    world.db.failing = {"public.kr_candles_1m", "review.account_value_snapshots"}
 
     body = await _list_one(
         monkeypatch,
@@ -528,7 +528,7 @@ async def test_a_failed_read_is_unknown_never_false_or_zero(configured, monkeypa
 # --- touched_not_bought needs proof (hk 8579) ------------------------------
 
 #: The coverage read: every stored minute, whatever its price.
-COVERAGE = "SELECT DISTINCT b.time_utc"
+COVERAGE = "SELECT DISTINCT b.time"
 #: 09:00-09:59 KST, every closed minute of the draft's lifetime so far.
 HOUR = tuple(NOW - timedelta(minutes=left) for left in range(60, 0, -1))
 

@@ -29,8 +29,8 @@ SINCE = datetime(2026, 11, 30, 1, 0, tzinfo=UTC)
 CUTOFF = datetime(2026, 11, 30, 1, 5, tzinfo=UTC)
 
 _BAR = """
-    INSERT INTO research.kr_candles_1m (
-        time_utc, session_date_kst, symbol, venue, session_segment, source,
+    INSERT INTO public.kr_candles_1m (
+        time, session_date_kst, symbol, venue, session_segment, source,
         open, high, low, close, volume, value, retrieved_at, batch_id
     ) VALUES (:bar, '2026-11-30', :symbol, 'KRX', 'KRX_REGULAR', 'KIS',
               1, 1, 1, 1, 1, 1, :received, :batch)
@@ -136,7 +136,7 @@ async def test_scan_receipts_is_identical_for_heap_and_index_plans(conn):  # noq
 
     minute = timedelta(minutes=1)
     expected = {
-        "research.kr_candles_1m": {
+        "public.kr_candles_1m": {
             "HK8674A": (
                 CUTOFF - timedelta(seconds=1),
                 True,
@@ -165,9 +165,13 @@ async def test_scan_receipts_is_identical_for_heap_and_index_plans(conn):  # noq
         for setting in planner:
             await db.execute(text(f"SET LOCAL {setting} = on"))
 
+        await db.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_kr_candles_1m_retrieved_at ON public.kr_candles_1m (retrieved_at)"
+            )
+        )
         for index in migration.INDEXES:
             if index.table in {
-                "kr_candles_1m",
                 "market_events",
                 "market_event_revisions",
             }:
@@ -177,7 +181,7 @@ async def test_scan_receipts_is_identical_for_heap_and_index_plans(conn):  # noq
                         f"ON {index.qualified_table} ({index.columns})"
                     )
                 )
-        await db.execute(text("ANALYZE research.kr_candles_1m"))
+        await db.execute(text("ANALYZE public.kr_candles_1m"))
         await db.execute(text("SET LOCAL enable_seqscan = off"))
         indexed = await _scan(db)
 

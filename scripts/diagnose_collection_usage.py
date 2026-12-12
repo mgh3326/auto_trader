@@ -23,19 +23,19 @@ _KST = ZoneInfo("Asia/Seoul")
 # The SQL fragments are source-controlled constants. Every query is filtered to
 # the same seven-day window and returns a single aggregate row per observed day.
 _COLLECTIONS: dict[str, dict[str, str | None]] = {
-    "research.kr_candles_1m": {
+    "public.kr_candles_1m": {
         "day": "session_date_kst",
         "symbol": "symbol",
-        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time_utc + interval '70 seconds' END",
-        "bar_time": "time_utc",
+        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time + interval '70 seconds' END",
+        "bar_time": "time",
         "partition": "venue",
     },
-    "research.us_candles_1m": {
+    "public.us_candles_1m": {
         "day": "session_date",
         "symbol": "symbol",
-        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time_utc + interval '70 seconds' END",
-        "bar_time": "time_utc",
-        "partition": "venue",
+        "late": "CASE WHEN batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' THEN retrieved_at > time + interval '70 seconds' END",
+        "bar_time": "time",
+        "partition": "exchange",
     },
     "research.kr_rsi_5m": {
         "day": "(bucket_start AT TIME ZONE 'Asia/Seoul')::date",

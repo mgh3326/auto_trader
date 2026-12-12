@@ -23,11 +23,11 @@ EARLIEST = datetime(2026, 11, 24, 2, 51, tzinfo=UTC)
 
 def research_session(rows: list[Any], earliest: datetime = EARLIEST) -> FakeSession:
     def route(sql: str) -> list[Any]:
-        if "MIN(time_utc)" in sql:
+        if "MIN(time)" in sql:
             return [{"earliest": earliest}]
         return rows
 
-    return FakeSession({"FROM research.kr_candles_1m": route})
+    return FakeSession({"FROM public.kr_candles_1m": route})
 
 
 def served_bar(
@@ -115,7 +115,7 @@ async def test_fillwire_failure_reads_the_db_exactly_as_before(
 
 
 @pytest.mark.asyncio
-async def test_kr_minute_bars_stay_on_the_research_tables_with_fillwire_on(
+async def test_kr_minute_bars_stay_on_the_public_tables_with_fillwire_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fetch = AsyncMock(return_value=[served_bar()])

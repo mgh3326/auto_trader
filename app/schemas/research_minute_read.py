@@ -44,7 +44,7 @@ class LatestQuote(BaseModel):
 
 class LatestBar(BaseModel):
     market_time: datetime
-    first_received_at: datetime
+    first_received_at: datetime | None
     source: str
     open: Decimal
     high: Decimal

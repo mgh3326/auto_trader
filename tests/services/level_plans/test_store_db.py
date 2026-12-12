@@ -380,8 +380,8 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(
     )
     await db_session.execute(
         text("""
-            INSERT INTO research.kr_candles_1m
-                (time_utc, session_date_kst, symbol, venue, session_segment, source,
+            INSERT INTO public.kr_candles_1m
+                (time, session_date_kst, symbol, venue, session_segment, source,
                  open, high, low, close, volume, value, retrieved_at, batch_id)
             VALUES (:start, :day, :symbol, :venue, :segment, 'KIS',
                     101, :high, :low, 101, :volume, 101, :received, 'hk7963-test')
@@ -523,8 +523,8 @@ async def test_us_outcomes_do_not_use_listing_updated_after_plan_cutoff(
     db_session.add(universe)
     await db_session.execute(
         text("""
-        INSERT INTO research.us_candles_1m (
-            time_utc, session_date, symbol, venue, session_segment, source,
+        INSERT INTO public.us_candles_1m (
+            time, session_date, symbol, exchange, session_segment, source,
             open, high, low, close, volume, value, retrieved_at, batch_id
         ) VALUES
             (:start, :day, :symbol, 'NASD', 'US_REGULAR', 'KIS', 101, 102, 99, 101,

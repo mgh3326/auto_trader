@@ -206,7 +206,7 @@ async def test_report_has_seven_day_collection_and_reader_shape():
 
     assert report["window_days"] == 7
     assert set(report["collections"]) == set(diagnostic._COLLECTIONS)
-    sample = report["collections"]["research.kr_candles_1m"]
+    sample = report["collections"]["public.kr_candles_1m"]
     assert len(sample["days"]) == 7
     populated = next(day for day in sample["days"] if day["date"] == "2026-11-27")
     assert populated == {
@@ -271,7 +271,7 @@ async def test_lateness_and_receipt_denominators_use_valid_timing_evidence():
     sql = [str(statement) for statement in connection.statements]
 
     assert "interval '70 seconds'" in next(
-        query for query in sql if "FROM research.kr_candles_1m" in query
+        query for query in sql if "FROM public.kr_candles_1m" in query
     )
     for collection, timing in (
         ("research.toss_sector_ranking_snapshots", "provider_time"),

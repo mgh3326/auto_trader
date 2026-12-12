@@ -406,5 +406,37 @@ async def test_sync_kr_candles_toss_source_warning(monkeypatch):
     assert result["rows_upserted"] == 1
     assert result["symbol_venues_total"] == 1
     assert result["pairs_processed"] == 1
-    assert any("provider source column" in w for w in result.get("warnings", []))
+    assert any("provider is identified" in w for w in result.get("warnings", []))
     upsert_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_collect_day_rows_rejects_bar_forming_at_request_start(monkeypatch):
+    from app.services import kr_candles_sync_service as svc
+
+    requested_at = datetime(2026, 12, 2, 0, 1, 5, tzinfo=UTC)
+    monkeypatch.setattr(svc, "datetime", SimpleNamespace(now=lambda _: requested_at))
+    frame = pd.DataFrame(
+        [
+            {
+                "datetime": "2026-12-02 09:00:00",
+                "open": 1,
+                "high": 1,
+                "low": 1,
+                "close": 1,
+                "volume": 1,
+                "value": 1,
+            },
+        ]
+    )
+    kis = SimpleNamespace(inquire_time_dailychartprice=AsyncMock(return_value=frame))
+    rows, calls, _, _ = await svc._collect_day_rows(
+        kis=kis,
+        symbol="005930",
+        venue=svc._VENUE_CONFIG["KRX"],
+        target_day=requested_at.date(),
+        initial_end_time="090105",
+        cutoff_kst=None,
+    )
+    assert calls == 1
+    assert not rows

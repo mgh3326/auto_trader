@@ -1696,7 +1696,7 @@ collectors:
     run_host: "pi"
     relocation: "pi"
     relocation_evidence: null
-    output_location: {"tables": ["research.kr_candles_1m", "research.kr_auction_observations"], "files": [], "reason": null}
+    output_location: {"tables": ["public.kr_candles_1m", "research.kr_auction_observations"], "files": [], "reason": null}
     canonical: "db"
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -1706,9 +1706,9 @@ collectors:
     cadence: ["CRON_TZ=Asia/Seoul */5 8-19 * * 1-5", "CRON_TZ=Asia/Seoul 0,5,10 20 * * 1-5"]
     fresh_for_minutes: 10
     verdict: KEEP
-    outputs: "research.kr_candles_1m 및 경매 보충"
+    outputs: "public.kr_candles_1m 및 경매 보충"
     tables:
-      - {"name": "research.kr_candles_1m", "timestamp": "retrieved_at"}
+      - {"name": "public.kr_candles_1m", "timestamp": "retrieved_at"}
       - {"name": "research.kr_auction_observations", "timestamp": "first_received_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/price_minutes.go:40"}
@@ -1721,7 +1721,7 @@ collectors:
     run_host: "pi"
     relocation: "pi"
     relocation_evidence: null
-    output_location: {"tables": ["research.us_candles_1m"], "files": [], "reason": null}
+    output_location: {"tables": ["public.us_candles_1m"], "files": [], "reason": null}
     canonical: "db"
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -1731,9 +1731,9 @@ collectors:
     cadence: ["CRON_TZ=America/New_York */5 4-19 * * 1-5", "CRON_TZ=America/New_York */5 20-23 * * 0-5", "CRON_TZ=America/New_York */5 0-3 * * 1-6"]
     fresh_for_minutes: 10
     verdict: KEEP
-    outputs: "research.us_candles_1m"
+    outputs: "public.us_candles_1m"
     tables:
-      - {"name": "research.us_candles_1m", "timestamp": "retrieved_at"}
+      - {"name": "public.us_candles_1m", "timestamp": "retrieved_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/price_minutes.go:40"}
       - {"kind": "mcp", "evidence_path": "internal/mcp/minutes.go:69"}

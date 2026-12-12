@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-#: Stored venue labels of ``research.kr_candles_1m`` (KIS market code J / NX).
+#: Stored venue labels of ``public.kr_candles_1m`` (KIS market code J / NX).
 KRX = "KRX"
 NTX = "NTX"
 
@@ -27,14 +27,14 @@ class MinuteBar:
 
     start: datetime
     venue: str
-    segment: str
+    segment: str | None
     open: Decimal
     high: Decimal
     low: Decimal
     close: Decimal
     volume: Decimal
-    retrieved_at: datetime
-    source: str
+    retrieved_at: datetime | None
+    source: str | None
     batch_id: str | None = None
     revised_open: Decimal | None = None
     revised_high: Decimal | None = None

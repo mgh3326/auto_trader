@@ -20,7 +20,8 @@ WRITER_REVISION = "20261130_hk7488_mdata_writer"
 AUCTION_REVISION = "20261130_hk7543_auction_obs"
 AUCTION_TABLE = "research.kr_auction_observations"
 MARKET_EVENTS_TABLE = "public.market_events"
-REVIEWED_HEAD = AUCTION_REVISION
+PUBLIC_MINUTES_REVISION = "20261211_hk8715_public_minutes"
+REVIEWED_HEAD = PUBLIC_MINUTES_REVISION
 
 # These migrations contain the raw SQL definitions and column changes. Crypto
 # uses its final ORM shape after the original daily-table rewrite.
@@ -37,6 +38,7 @@ DDL_REVISIONS = (
     "20261126_hk6757_auction",
     "20261129_hk7095_daily_rcpt",
     AUCTION_REVISION,
+    PUBLIC_MINUTES_REVISION,
 )
 
 CREATE = re.compile(

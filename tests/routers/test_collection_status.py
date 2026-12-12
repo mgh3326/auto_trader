@@ -147,9 +147,9 @@ async def test_collection_status_partial_response(monkeypatch):
                 return None
             if "research.kr_auction_observations" in sql:
                 raise TimeoutError
-            if "research.kr_candles_1m" in sql:
+            if "public.kr_candles_1m" in sql:
                 latest = observed
-            elif "research.us_candles_1m" in sql:
+            elif "public.us_candles_1m" in sql:
                 latest = NOW - timedelta(days=2)
             else:
                 latest = None

@@ -382,7 +382,7 @@ async def test_late_commit_is_detected_once_after_new_baseline(monkeypatch):
     from app.services.candidate_scoring import changes, inputs
 
     monkeypatch.setattr(inputs, "read_watchlist", AsyncMock(return_value=[]))
-    source = "research.kr_candles_1m"
+    source = "public.kr_candles_1m"
     receipt = START - timedelta(seconds=1)
 
     def execute(statement, params):

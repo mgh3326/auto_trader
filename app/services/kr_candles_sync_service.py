@@ -19,14 +19,19 @@ from app.services.brokers.kis.client import KISClient
 from app.services.candles_sync_common import (
     SyncTableConfig,
     build_cursor_sql,
+    build_insert_sql,
     build_symbol_union,
-    build_upsert_sql,
     normalize_mode,
     parse_float,
     read_cursor_utc,
 )
 from app.services.manual_holdings_service import ManualHoldingsService
 from app.services.market_data.toss_ohlcv import fetch_kr_intraday_toss_frame
+from app.services.minute_candles.equity_cache import (
+    is_closed_for_legacy_write,
+    legacy_batch,
+    legacy_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +80,7 @@ _VENUE_CONFIG: dict[str, VenueConfig] = {
 
 _TABLE_CFG = SyncTableConfig(table_name="kr_candles_1m", partition_col="venue")
 _CURSOR_SQL = build_cursor_sql(_TABLE_CFG)
-_UPSERT_SQL = build_upsert_sql(_TABLE_CFG)
+_INSERT_SQL = build_insert_sql(_TABLE_CFG)
 
 
 @lru_cache(maxsize=1)
@@ -296,10 +301,13 @@ def _normalize_intraday_rows(
     return [deduped[key] for key in sorted(deduped)]
 
 
-async def _upsert_rows(session: AsyncSession, rows: list[MinuteCandleRow]) -> int:
+async def _upsert_rows(
+    session: AsyncSession, rows: list[MinuteCandleRow], *, source: str = "KIS"
+) -> int:
     if not rows:
         return 0
 
+    batch = legacy_batch()
     payload = [
         {
             "time": row.time_utc,
@@ -310,12 +318,16 @@ async def _upsert_rows(session: AsyncSession, rows: list[MinuteCandleRow]) -> in
             "low": row.low,
             "close": row.close,
             "volume": row.volume,
-            "value": row.value,
+            "value": None,
+            **legacy_metadata(row.time_utc, "kr", row.venue, source, batch),
         }
         for row in rows
+        if is_closed_for_legacy_write(row.time_utc, batch[0])
     ]
-    _ = await session.execute(_UPSERT_SQL, payload)
-    return len(payload)
+    if not payload:
+        return 0
+    result = await session.execute(_INSERT_SQL, payload)
+    return len(result.all())
 
 
 async def _collect_day_rows(
@@ -334,6 +346,7 @@ async def _collect_day_rows(
 
     for _ in range(_MAX_PAGE_CALLS_PER_DAY):
         page_calls += 1
+        requested_at = datetime.now(UTC)
         frame = await kis.inquire_time_dailychartprice(
             code=symbol,
             market=venue.market_code,
@@ -361,7 +374,8 @@ async def _collect_day_rows(
             if cutoff_kst is not None and row.local_time < cutoff_kst:
                 reached_cutoff = True
                 continue
-            merged[row.time_utc] = row
+            if is_closed_for_legacy_write(row.time_utc, requested_at):
+                merged[row.time_utc] = row
 
         next_cursor = earliest_local - timedelta(minutes=1)
         if cutoff_kst is not None and next_cursor < cutoff_kst:
@@ -572,6 +586,7 @@ async def sync_kr_candles(
             rows_upserted = 0
             for symbol in sorted(target_symbols):
                 try:
+                    requested_at = datetime.now(UTC)
                     toss_frame = await fetch_kr_intraday_toss_frame(
                         symbol=symbol,
                         period="1m",
@@ -604,9 +619,12 @@ async def sync_kr_candles(
                             local_dt = parsed_dt.astimezone(_KST)
                         local_dt = local_dt.replace(second=0, microsecond=0)
 
+                        time_utc = _convert_kis_datetime_to_utc(local_dt)
+                        if not is_closed_for_legacy_write(time_utc, requested_at):
+                            continue
                         day_rows.append(
                             MinuteCandleRow(
-                                time_utc=_convert_kis_datetime_to_utc(local_dt),
+                                time_utc=time_utc,
                                 local_time=local_dt,
                                 symbol=symbol,
                                 venue="KRX",
@@ -620,7 +638,9 @@ async def sync_kr_candles(
                         )
 
                     if day_rows:
-                        rows_upserted += await _upsert_rows(session, day_rows)
+                        rows_upserted += await _upsert_rows(
+                            session, day_rows, source="TOSS"
+                        )
                         await session.commit()
                 except Exception as exc:
                     await session.rollback()
@@ -643,7 +663,7 @@ async def sync_kr_candles(
                 "pages_fetched": len(target_symbols),
                 "source": "toss",
                 "warnings": [
-                    "Toss minute candles are stored under venue='KRX' because kr_candles_1m has no provider source column; do not treat venue as provider provenance for source='toss'."
+                    "Toss minute candles are stored under venue='KRX' for compatibility; the provider is identified by source='TOSS'."
                 ],
             }
 

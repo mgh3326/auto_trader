@@ -238,10 +238,10 @@ def test_diagnostic_sets_read_only_timeout_and_issues_select_only() -> None:
     )
 
 
-def test_diagnostic_reads_only_research_minute_tables() -> None:
+def test_diagnostic_reads_operational_equity_minutes_and_research_futures() -> None:
     literals = " ".join(_string_literals(ast.parse(SCRIPT.read_text())))
-    assert "research.kr_candles_1m" in literals and "research.us_candles_1m" in literals
-    assert "public." not in literals
+    assert "public.kr_candles_1m" in literals and "public.us_candles_1m" in literals
+    assert "research.kr_futures_candles_1m" in literals
 
 
 def test_value_null_count_and_ratio_per_segment() -> None:

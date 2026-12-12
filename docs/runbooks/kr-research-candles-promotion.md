@@ -1,5 +1,8 @@
 # KR research candle store + monthly promotion
 
+> Historical runbook. hk 8715 retired the monthly promotion CLI. See the
+> [operational minute cutover](../contracts/market-data-writer.md#operational-equity-minute-cutover-hk-8715) for current storage.
+
 Deep-history KR 1-minute bars live in `research.kr_candles_1m`, **not** in the
 production `public.kr_candles_1m`.
 

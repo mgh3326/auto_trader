@@ -35,15 +35,15 @@ def minute(symbol: str, at: datetime, close: str, **kw: Any) -> dict[str, Any]:
     return bar_row(symbol, at, close, **values)
 
 
-def research_session(
+def minute_session(
     table: str, rows: list[Any], earliest: Any = EARLIEST
 ) -> FakeSession:
     def route(sql: str) -> list[Any]:
-        if "MIN(time_utc)" in sql:
+        if "MIN(time)" in sql:
             return [{"earliest": earliest}]
         return rows
 
-    return FakeSession({f"FROM research.{table}": route})
+    return FakeSession({f"FROM public.{table}": route})
 
 
 @pytest.mark.asyncio
@@ -71,7 +71,7 @@ async def test_kr_krx_and_ntx_bars_at_one_minute_are_two_rows_with_their_own_fie
             batch_id="session-minutes-backfill-1",
         ),
     ]
-    session = research_session("kr_candles_1m", rows)
+    session = minute_session("kr_candles_1m", rows)
     response = await read_get_bars(session, symbol="005930", tf="1m", from_=DAY, to=DAY)
     validate(response, "GetBarsResponse")
     krx, ntx = response["data"]
@@ -97,15 +97,15 @@ async def test_kr_krx_and_ntx_bars_at_one_minute_are_two_rows_with_their_own_fie
     assert response["total"] == 2
     assert not [u for u in response["unknowns"] if u["field"] == "data"]
     issued = [s for s in session.statements if "candles_1m" in s]
-    assert all("research.kr_candles_1m" in s for s in issued)
-    assert not any("public.kr_candles_1m" in s for s in session.statements)
-    assert "ORDER BY b.symbol, b.time_utc, b.venue" in issued[0]
+    assert all("public.kr_candles_1m" in s for s in issued)
+    assert not any("research.kr_candles_1m" in s for s in session.statements)
+    assert "ORDER BY b.symbol, b.time, b.venue" in issued[0]
 
 
 @pytest.mark.asyncio
-async def test_us_minute_reads_the_research_table_with_stored_source() -> None:
+async def test_us_minute_reads_the_public_table_with_stored_source() -> None:
     at = datetime(2026, 11, 25, 15, 0, tzinfo=UTC)
-    session = research_session(
+    session = minute_session(
         "us_candles_1m",
         [
             minute(
@@ -132,7 +132,7 @@ async def test_us_minute_reads_the_research_table_with_stored_source() -> None:
         "48012.5",
     )
     assert not [u for u in response["unknowns"] if u["field"] == "data"]
-    assert not any("public.us_candles_1m" in s for s in session.statements)
+    assert not any("research.us_candles_1m" in s for s in session.statements)
 
 
 @pytest.mark.asyncio
@@ -140,7 +140,7 @@ async def test_window_before_research_coverage_is_an_unknown_not_an_empty_succes
     None
 ):
     # The window starts 2026-11-20 KST; the research table's first bar is 11-24.
-    session = research_session("kr_candles_1m", [])
+    session = minute_session("kr_candles_1m", [])
     response = await read_get_bars(
         session,
         symbol="005930",
@@ -154,7 +154,7 @@ async def test_window_before_research_coverage_is_an_unknown_not_an_empty_succes
     assert response["total"] == 0
 
     # Rows exist but the window began before the first stored bar: still flagged.
-    partial = research_session(
+    partial = minute_session(
         "kr_candles_1m", [minute("005930", EARLIEST, "70000", venue="KRX")]
     )
     response = await read_get_bars(
@@ -170,8 +170,8 @@ async def test_window_before_research_coverage_is_an_unknown_not_an_empty_succes
 
 
 @pytest.mark.asyncio
-async def test_symbol_absent_from_the_research_table_is_missing_data() -> None:
-    session = research_session("us_candles_1m", [], earliest=None)
+async def test_symbol_absent_from_the_public_table_is_missing_data() -> None:
+    session = minute_session("us_candles_1m", [], earliest=None)
     response = await read_get_bars(
         session, symbol="AAPL", market="us", tf="1m", from_=DAY, to=DAY
     )
@@ -209,7 +209,7 @@ async def test_crypto_minute_has_only_the_receipt_and_kr_daily_no_research_field
     response = await read_get_bars(daily, symbol="005930", tf="1d", from_=DAY, to=DAY)
     assert "session_segment" not in response["data"][0]
     # no coverage probe for daily / crypto reads
-    assert not any("MIN(time_utc)" in s for s in crypto.statements + daily.statements)
+    assert not any("MIN(time)" in s for s in crypto.statements + daily.statements)
 
 
 @pytest.mark.asyncio
@@ -217,11 +217,11 @@ async def test_coverage_read_failure_is_an_unknown() -> None:
     from tests.services.retro_v1.support import operational_error
 
     def route(sql: str) -> list[Any]:
-        if "MIN(time_utc)" in sql:
+        if "MIN(time)" in sql:
             raise operational_error()
         return [minute("005930", OPEN_AT, "1", venue="KRX")]
 
-    session = FakeSession({"FROM research.kr_candles_1m": route})
+    session = FakeSession({"FROM public.kr_candles_1m": route})
     response = await read_get_bars(session, symbol="005930", tf="1m", from_=DAY, to=DAY)
     validate(response, "GetBarsResponse")
     assert {"field": "data", "reason": "upstream_error"} in response["unknowns"]
@@ -249,16 +249,16 @@ def test_first_receipt_rule_matches_the_coverage_diagnostic() -> None:
 
 
 @pytest.mark.asyncio
-async def test_data_gaps_minute_freshness_reads_the_research_tables() -> None:
-    session = gap_session(**{"FROM research.kr_candles_1m": [_Latest(None)]})
+async def test_data_gaps_minute_freshness_reads_the_public_tables() -> None:
+    session = gap_session(**{"FROM public.kr_candles_1m": [_Latest(None)]})
     response = await read_data_gaps(session)
     rows = by_dataset(response)
     assert rows["candles_1m.kr"]["missing_reason"] == "missing_data"
     issued = [s for s in session.statements if "candles_1m" in s]
-    assert any("FROM research.kr_candles_1m" in s for s in issued)
-    assert any("FROM research.us_candles_1m" in s for s in issued)
+    assert any("FROM public.kr_candles_1m" in s for s in issued)
+    assert any("FROM public.us_candles_1m" in s for s in issued)
     assert not any(
-        "public.kr_candles_1m" in s or "public.us_candles_1m" in s for s in issued
+        "research.kr_candles_1m" in s or "research.us_candles_1m" in s for s in issued
     )
 
 
@@ -274,10 +274,10 @@ async def test_get_bars_prefers_kis_closing_auction_revision() -> None:
     revised = at + timedelta(minutes=15)
 
     def route(sql: str) -> list[Any]:
-        if "MIN(time_utc)" in sql:
+        if "MIN(time)" in sql:
             return [{"earliest": EARLIEST}]
         assert "LEFT JOIN research.kr_auction_minute_revisions" in sql
-        assert "USING (time_utc, symbol, venue)" in sql
+        assert "(r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)" in sql
         assert "COALESCE(r.close, b.close)" in sql
         assert "COALESCE(r.volume, b.volume)" in sql
         assert "CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END" in sql
@@ -295,7 +295,7 @@ async def test_get_bars_prefers_kis_closing_auction_revision() -> None:
             )
         ]
 
-    session = FakeSession({"FROM research.kr_candles_1m": route})
+    session = FakeSession({"FROM public.kr_candles_1m": route})
     response = await read_get_bars(
         session, symbol="005930", tf="1m", from_=at.date(), to=at.date()
     )
