@@ -40,7 +40,8 @@ INTENT_ACCOUNT_BY_VERSION_SQL = (
     "OR (schema_version = 3 AND account = 'kis_mock' AND venue = 'krx') "
     "OR (schema_version = 3 AND account = 'kis_live' AND venue IN ('krx', 'nxt')) "
     "OR (schema_version = 3 AND account = 'toss_live' AND venue = 'us') "
-    "OR (schema_version = 3 AND account = 'upbit_live' AND venue = 'upbit')"
+    "OR (schema_version = 3 AND account = 'upbit_live' AND venue = 'upbit') "
+    "OR (schema_version = 3 AND account = 'alpaca_paper' AND venue = 'us')"
 )
 INTENT_V1_SHAPE_SQL = (
     "schema_version <> 1 OR ("
@@ -251,64 +252,20 @@ INTENT_V3_WITH_UPBIT_SQL = (
     + UPBIT_LEVEL_PLAN_BRANCH_SQL
     + ")"
 )
-#: hk 8793: the Binance Spot Demo (mock) account. Same v3 table, a decimal-quantity
-#: branch like Upbit's, but a price in whole units of 1e-8 USDT: ``limit_price_krw``
-#: and ``max_notional_krw`` carry USDT x 1e8 for this account (the Toss account's
-#: cents are the precedent), ``invalidation_price_krw`` too. A buy leaves the position
-#: in ``[held, held + quantity]``; a reduce sells at most what it holds. The notional
-#: ceiling is hk 8701's 1,000 USDT per order (100,000,000,000 in this unit).
-INTENT_ACCOUNT_BY_VERSION_WITH_BINANCE_SQL = (
-    INTENT_ACCOUNT_BY_VERSION_SQL
-    + " OR (schema_version = 3 AND account = 'binance_spot_demo' "
-    "AND venue = 'binance')"
+ALPACA_PAPER_LEVEL_PLAN_SQL = (
+    "account = 'alpaca_paper' AND schema_version = 3 AND (" + _V3_LIVE_BASE_SQL + ") "
+    "AND level_plan_id IS NOT NULL AND venue = 'us' AND plan_venue = 'US' "
+    "AND plan_session IN ('us_pre', 'us_regular', 'us_post') "
+    "AND max_notional_krw >= max_quantity * limit_price_krw "
+    "AND (level_plan_side <> 'buy' OR "
+    "(min_position_after = position_at_authorization "
+    "AND max_position_after = position_at_authorization + max_quantity))"
 )
-BINANCE_DEMO_LEVEL_PLAN_BRANCH_SQL = (
-    "account = 'binance_spot_demo' AND venue = 'binance' AND schema_version = 3 "
-    "AND execution_mode IS NULL AND mandate_id IS NULL AND sleeve_id IS NULL "
-    "AND strategy_code_sha IS NULL AND origin IS NULL AND operator_exit_id IS NULL "
-    "AND decision_ref IS NOT NULL AND char_length(decision_ref) BETWEEN 1 AND 128 "
-    "AND symbol ~ '^[A-Z0-9]{2,16}USDT$' "
-    "AND max_quantity IS NULL AND position_at_authorization IS NULL "
-    "AND min_position_after IS NULL AND max_position_after IS NULL "
-    "AND max_quantity_decimal IS NOT NULL "
-    "AND max_quantity_decimal > 0 AND max_quantity_decimal <= 1000000000 "
-    "AND max_notional_krw BETWEEN 1 AND 100000000000 "
-    "AND limit_price_krw BETWEEN 1 AND 1000000000000000 "
-    "AND max_notional_krw >= max_quantity_decimal * limit_price_krw "
-    "AND position_at_authorization_decimal IS NOT NULL "
-    "AND min_position_after_decimal IS NOT NULL "
-    "AND max_position_after_decimal IS NOT NULL "
-    "AND position_at_authorization_decimal >= 0 "
-    "AND min_position_after_decimal >= 0 "
-    "AND max_position_after_decimal >= min_position_after_decimal "
-    "AND plan_head_id IS NULL AND plan_row_key IS NULL AND plan_action IS NULL "
-    "AND plan_version IS NOT NULL AND plan_version > 0 "
-    "AND plan_account_ref IS NOT NULL "
-    "AND plan_account_ref ~ '^binance_spot_demo:sha256:[0-9a-f]{64}$' "
-    "AND plan_venue IS NOT NULL AND plan_venue = 'BINANCE' "
-    "AND plan_session IS NOT NULL AND plan_session = 'crypto_24h' "
-    "AND level_plan_id IS NOT NULL AND level_plan_id > 0 "
-    "AND level_plan_batch_id IS NOT NULL AND level_plan_batch_id > 0 "
-    "AND level_plan_side IS NOT NULL "
-    "AND ((level_plan_side = 'buy' AND side = 'buy' "
-    "AND level_plan_leg IS NULL AND level_plan_delivery IS NULL "
-    "AND invalidation_price_krw IS NOT NULL "
-    "AND invalidation_price_krw BETWEEN 1 AND limit_price_krw - 1 "
-    "AND min_position_after_decimal = position_at_authorization_decimal "
-    "AND max_position_after_decimal = position_at_authorization_decimal + max_quantity_decimal) "
-    "OR (level_plan_side = 'reduce' AND side = 'sell' "
-    "AND level_plan_leg IS NOT NULL AND level_plan_leg IN ('target', 'stop') "
-    "AND level_plan_delivery IS NOT NULL "
-    "AND level_plan_delivery IN ('pre_submit', 'trigger') "
-    "AND invalidation_price_krw IS NULL AND max_slippage_bps = 0 "
-    "AND min_position_after_decimal = position_at_authorization_decimal - max_quantity_decimal "
-    "AND max_position_after_decimal = position_at_authorization_decimal))"
-)
-INTENT_V3_WITH_BINANCE_SQL = (
-    "((account <> 'binance_spot_demo' OR schema_version <> 3) AND ("
+INTENT_V3_WITH_ALPACA_SQL = (
+    "(account <> 'alpaca_paper' AND ("
     + INTENT_V3_WITH_UPBIT_SQL
     + ")) OR ("
-    + BINANCE_DEMO_LEVEL_PLAN_BRANCH_SQL
+    + ALPACA_PAPER_LEVEL_PLAN_SQL
     + ")"
 )
 INTENT_PLAN_COLUMNS_V3_ONLY_SQL = (
@@ -347,7 +304,7 @@ class ExecutionIntent(Base):
         ),
         CheckConstraint(INTENT_V1_SHAPE_SQL, name="v1_shape"),
         CheckConstraint(INTENT_V2_SHAPE_SQL, name="v2_shape"),
-        CheckConstraint(INTENT_V3_WITH_BINANCE_SQL, name="v3_shape"),
+        CheckConstraint(INTENT_V3_WITH_ALPACA_SQL, name="v3_shape"),
         CheckConstraint(INTENT_PLAN_COLUMNS_V3_ONLY_SQL, name="plan_columns_v3_only"),
         CheckConstraint(
             "cap_remaining_quantity_decimal IS NULL OR "

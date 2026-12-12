@@ -2931,23 +2931,23 @@ def _hk8500_upbit_level_intent_ddl() -> tuple[str, ...]:
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk8500_upbit_level_intent_ddl()
 
 
-def _hk8793_binance_demo_intent_ddl() -> tuple[str, ...]:
-    """Install the production Binance Spot Demo v3 shape and child guard."""
+def _hk8795_alpaca_intent_ddl() -> tuple[str, ...]:
+    """Install the production Alpaca paper v3 shape and child guard."""
     import importlib.util
     from pathlib import Path
 
     path = (
         Path(__file__).resolve().parents[1]
-        / "alembic/versions/20261212_hk8793_binance_demo_intent.py"
+        / "alembic/versions/20261212_hk8795_alpaca_intent.py"
     )
-    spec = importlib.util.spec_from_file_location("hk8793_binance_demo_intent", path)
+    spec = importlib.util.spec_from_file_location("hk8795_alpaca_intent", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return (*module.ALTER_DDL, *module.GUARD_DDL)
+    return (*module.ALTER_DDL, module.GUARD_DDL)
 
 
-_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8793_binance_demo_intent_ddl()
+_DDL_STATEMENTS = _DDL_STATEMENTS + _hk8795_alpaca_intent_ddl()
 
 
 # --------------------------------------------------------------------------- #

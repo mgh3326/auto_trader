@@ -119,7 +119,7 @@ def test_the_served_gateway_holds_only_mock_and_approved_live_forwarders() -> No
     assert gateway._toss_live_kill_switch is not None
 
 
-@pytest.mark.parametrize("account", ["upbit_live", "kis_us_live", "alpaca_paper"])
+@pytest.mark.parametrize("account", ["upbit_live", "kis_us_live", "upbit_shadow"])
 def test_the_gateway_cannot_be_built_with_an_unapproved_live_forwarder(
     account: str,
 ) -> None:

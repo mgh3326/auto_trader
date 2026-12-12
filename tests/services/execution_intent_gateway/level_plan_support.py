@@ -275,6 +275,8 @@ class MemoryWriter:
         ),
         *,
         now: datetime,
+        quote_observed_at: datetime | None = None,
+        quote_max_age_seconds: int | None = None,
     ) -> None:
         digest = contract_digest(intent)
         known = self.digests.get(intent.intent_id)

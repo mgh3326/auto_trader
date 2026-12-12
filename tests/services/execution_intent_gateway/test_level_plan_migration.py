@@ -37,7 +37,7 @@ PREVIOUS = VERSIONS / "20261127_hk6991_intent_v3.py"
 REDUCE_MIGRATION = VERSIONS / "20261202_hk8063_level_reduce_intent.py"
 LIVE_KIS_MIGRATION = VERSIONS / "20261203_hk8219_kis_live_intent.py"
 LIVE_TOSS_MIGRATION = VERSIONS / "20261204_hk8354_toss_live_intent.py"
-LIVE_UPBIT_MIGRATION = VERSIONS / "20261205_hk8500_upbit_level_intent.py"
+ALPACA_PAPER_MIGRATION = VERSIONS / "20261212_hk8795_alpaca_intent.py"
 
 
 def _load(path: Path, name: str) -> Any:
@@ -53,12 +53,7 @@ HK6991 = _load(PREVIOUS, "hk6991_for_hk8004_test")
 HK8063 = _load(REDUCE_MIGRATION, "hk8063_for_hk8004_test")
 HK8219 = _load(LIVE_KIS_MIGRATION, "hk8219_for_hk8004_test")
 HK8354 = _load(LIVE_TOSS_MIGRATION, "hk8354_for_hk8004_test")
-HK8500 = _load(LIVE_UPBIT_MIGRATION, "hk8500_for_hk8004_test")
-HK8793 = _load(
-    Path(__file__).resolve().parents[3]
-    / "alembic/versions/20261212_hk8793_binance_demo_intent.py",
-    "hk8793_for_hk8004_test",
-)
+HK8795 = _load(ALPACA_PAPER_MIGRATION, "hk8795_for_hk8004_test")
 
 
 def test_the_revision_follows_the_reduce_rows_head() -> None:
@@ -402,18 +397,16 @@ def test_each_intent_check_is_installed_once_with_its_final_definition() -> None
     names = [name for name, _ in applied]
     assert len(names) == len(set(names)), "a CHECK is added more than once"
     assert dict(applied) == dict(raw), "the surviving definition is not the last one"
-    # The final definitions include the additive live-KIS account and shape;
-    # the other two retain the previous definitions.
     final = dict(applied)
     assert final["ck_execution_intents_schema_version"] == "schema_version IN (1, 2, 3)"
-    assert final["ck_execution_intents_v3_shape"] == HK8793.INTENT_V3_WITH_BINANCE_SQL
+    assert final["ck_execution_intents_v3_shape"] == HK8795.INTENT_V3_WITH_ALPACA_SQL
     assert (
         final["ck_execution_intents_plan_columns_v3_only"]
         == HK8063.INTENT_PLAN_COLUMNS_V3_ONLY_SQL
     )
     assert (
         final["ck_execution_intents_account_by_version"]
-        == HK8793.INTENT_ACCOUNT_BY_VERSION_SQL
+        == HK8795.INTENT_ACCOUNT_BY_VERSION_SQL
     )
 
 

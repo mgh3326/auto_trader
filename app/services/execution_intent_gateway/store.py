@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
 from app.models.kis_us_day_shadow import KisUsDayShadowChild
 from app.schemas.execution_intent import (
+    AlpacaPaperLevelPlanIntentV3,
     ExecutionIntentV1,
     ExecutionIntentV3,
     LevelPlanIntentV3,
@@ -312,6 +313,7 @@ class SqlAlchemyGatewayStore:
             | LevelPlanIntentV3
             | LevelPlanReduceIntentV3
             | LiveKisLevelPlanIntentV3
+            | AlpacaPaperLevelPlanIntentV3
             | TossLiveLevelPlanIntentV3
             | UpbitLevelPlanIntentV3
         ),
@@ -352,6 +354,7 @@ class SqlAlchemyGatewayStore:
             raise IntentNotStorable(Refusal.KIS_LIVE_NXT_DISABLED.value)
         # hk 8354: the Toss live US switch is the same kind of gate, checked before
         # and after the insert so a switch turned off mid-write leaves nothing.
+        paper_alpaca = isinstance(intent, AlpacaPaperLevelPlanIntentV3)
         live_toss = isinstance(intent, TossLiveLevelPlanIntentV3)
         if live_toss and not toss_live_us_enabled(self._environment):
             raise IntentNotStorable(Refusal.TOSS_LIVE_US_DISABLED.value)
@@ -422,7 +425,14 @@ class SqlAlchemyGatewayStore:
                 "plan_session": toss_binding.session,
                 "invalidation_price_krw": toss_binding.invalidation_price_krw,
             }
-        elif isinstance(intent, (LiveKisLevelPlanIntentV3, UpbitLevelPlanIntentV3)):
+        elif isinstance(
+            intent,
+            (
+                AlpacaPaperLevelPlanIntentV3,
+                LiveKisLevelPlanIntentV3,
+                UpbitLevelPlanIntentV3,
+            ),
+        ):
             binding = intent.level_plan
             plan_values = {
                 "level_plan_id": binding.plan_id,
@@ -462,7 +472,7 @@ class SqlAlchemyGatewayStore:
                 )
                 if latest != intent.level_plan.plan_version:
                     raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
-            if live_toss:
+            if live_toss or paper_alpaca:
                 # hk 8354: the issuer checked the version before it waited on the
                 # broker's cash and settlement, so the publisher may have committed
                 # a newer version since. Re-check it inside this insert's own
@@ -488,6 +498,15 @@ class SqlAlchemyGatewayStore:
                 )
                 if latest != plan_version:
                     raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+            if paper_alpaca:
+                from app.services.execution_intent_gateway.live_authority import (
+                    check_alpaca_paper_strategy,
+                )
+
+                if not await check_alpaca_paper_strategy(
+                    SqlStrategyReader(session), intent.strategy
+                ):
+                    raise IntentNotStorable(Refusal.STRATEGY_NOT_LIVE.value)
             if live_kis and not await check_live_strategy(
                 SqlStrategyReader(session), strategy=intent.strategy, market="kr"
             ):
@@ -663,6 +682,12 @@ class SqlAlchemyGatewayStore:
                 .order_by(ExecutionChildRequest.id)
             )
             children = [_child_snapshot(row) for row in rows]
+            if intent.account == "alpaca_paper" and request.action == "cancel":
+                from app.services.execution_intent_gateway.alpaca_paper_forwarder import (
+                    paper_cancel_children,
+                )
+
+                children = await paper_cancel_children(session, intent, children)
             decision = await self._plan_decision(session, intent, request.action)
             if decision is None:
                 decision = decide(intent, children)

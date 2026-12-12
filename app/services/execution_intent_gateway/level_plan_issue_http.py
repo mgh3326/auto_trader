@@ -45,7 +45,7 @@ to the gateway.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -71,6 +71,7 @@ from app.services.execution_intent_gateway.level_plan_funding import (
     Funding,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    ALPACA_PAPER_ACCOUNT,
     LIVE_ACCOUNT,
     REDUCE_SIDE,
     TOSS_LIVE_ACCOUNT,
@@ -88,6 +89,7 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     issue_level_plan_intents,
     krx_session_close,
     krx_session_open,
+    strategy_for_account,
     submit_key,
 )
 from app.services.level_plans import trigger_rules
@@ -200,14 +202,13 @@ class UpbitLiveIssueDeps:
 
 
 @dataclass(frozen=True, slots=True)
-class BinanceDemoIssueDeps:
-    """hk 8793: the Binance Spot Demo (mock) account's issuer reads and writer."""
-
-    source: BinancePlanSource
-    reads: BinanceDemoIssueReads
-    writer: BinanceIntentWriter
-    #: Serializes a buy's cash read through its intent commit, per demo account.
-    lock: AccountLock | None = None
+class AlpacaPaperIssueDeps:
+    funding: Funding
+    account_ref: Callable[[], Awaitable[str | None]]
+    facts: TossFacts
+    reduce_quantities: Callable[
+        [str, str, int | None, int | None], Awaitable[tuple[int, int]]
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,8 +231,7 @@ class IssueDeps:
     toss: TossLiveIssueDeps | None = None
     reduce_quantities: ReduceQuantityReader | None = None
     upbit: UpbitLiveIssueDeps | None = None
-    #: ``None``: a ``binance`` plan row is refused ``strategy_unavailable``.
-    binance_demo: BinanceDemoIssueDeps | None = None
+    alpaca: AlpacaPaperIssueDeps | None = None
 
 
 class VersionNotFound(Exception):
@@ -462,7 +462,27 @@ async def issue_version(
         if row.account_type == "live" and toss is None and not upbit_row
         else None
     )
-    if upbit_row:
+    alpaca_row = row.account_type == "mock" and row.market == "us"
+    alpaca = deps.alpaca if alpaca_row else None
+    reduce_quantities = deps.reduce_quantities
+    if alpaca is not None:
+        strategy = strategy_for_account(ALPACA_PAPER_ACCOUNT, row.rule_version or "")
+
+        async def alpaca_quantities(
+            symbol: str, position: int | None, sellable: int | None
+        ):
+            return await alpaca.reduce_quantities(strategy, symbol, position, sellable)
+
+        reduce_quantities = alpaca_quantities
+    if alpaca is not None:
+        account = ALPACA_PAPER_ACCOUNT
+        resolved_ref = await alpaca.account_ref()
+
+        def account_ref() -> str | None:
+            return resolved_ref
+
+        funding = alpaca.funding
+    elif upbit_row:
         account = UPBIT_LIVE_ACCOUNT
         account_ref = upbit.account_ref if upbit is not None else lambda: None
         funding = upbit.funding if upbit is not None else deps.funding
@@ -485,6 +505,9 @@ async def issue_version(
     )
     if upbit_row and (upbit is None or not upbit.enabled()):
         reason = "strategy_unavailable" if upbit is None else "upbit_live_disabled"
+    else:
+        reason = None
+    if reason is not None:
         entries = [
             BatchEntry(request, refusal=LevelPlanRefused(reason))
             for request in requests
@@ -515,10 +538,14 @@ async def issue_version(
         else live.facts
         if live is not None
         else None,
-        toss=toss.facts if toss is not None else None,
+        toss=alpaca.facts
+        if alpaca is not None
+        else toss.facts
+        if toss is not None
+        else None,
         reduce_quantities=upbit.reduce_quantities
         if upbit is not None
-        else deps.reduce_quantities,
+        else reduce_quantities,
         clock=deps.clock,
     )
     return {

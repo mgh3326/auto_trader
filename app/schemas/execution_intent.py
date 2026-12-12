@@ -932,6 +932,63 @@ _USSymbol = Annotated[
 ]
 
 
+class AlpacaPaperLevelPlanBinding(_Contract):
+    """US plan identity for an Alpaca paper order."""
+
+    scoring_run_id: UUID
+    batch_id: Annotated[StrictInt, Field(ge=1)]
+    plan_id: Annotated[StrictInt, Field(ge=1)]
+    plan_version: Annotated[StrictInt, Field(ge=1)]
+    market: Literal["us"]
+    side: Literal["buy", "reduce"]
+    account_ref: _PlanAccountRef
+    venue: Literal["US"]
+    session: Literal["us_pre", "us_regular", "us_post"]
+    invalidation_price_krw: _PriceKrw | None = None
+    leg: Literal["target", "stop"] | None = None
+    delivery: Literal["pre_submit", "trigger"] | None = None
+
+
+class AlpacaPaperLevelPlanIntentV3(ExecutionIntentV1):
+    """A whole-share paper limit authorization, with prices in USD cents."""
+
+    schema_version: Literal[3]  # type: ignore[assignment]
+    account: Literal["alpaca_paper"]  # type: ignore[assignment]
+    venue: Literal["us"]  # type: ignore[assignment]
+    symbol: _USSymbol  # type: ignore[assignment]
+    level_plan: AlpacaPaperLevelPlanBinding
+
+    @model_validator(mode="after")
+    def _paper_binding_is_consistent(self) -> AlpacaPaperLevelPlanIntentV3:
+        plan = self.level_plan
+        inventory = self.inventory
+        if self.max_quantity * self.limit_price_krw > self.max_notional_krw:
+            raise ValueError("notional ceiling is below quantity times the limit")
+        held = inventory.position_at_authorization
+        if plan.side == "buy":
+            if (
+                self.side != "buy"
+                or plan.invalidation_price_krw is None
+                or plan.invalidation_price_krw >= self.limit_price_krw
+                or plan.leg is not None
+                or plan.delivery is not None
+                or inventory.min_position_after != held
+                or inventory.max_position_after != held + self.max_quantity
+            ):
+                raise ValueError("invalid Alpaca paper buy binding")
+        elif (
+            self.side != "sell"
+            or plan.invalidation_price_krw is not None
+            or plan.leg is None
+            or plan.delivery is None
+            or self.max_slippage_bps != 0
+            or inventory.min_position_after != held - self.max_quantity
+            or inventory.max_position_after != held
+        ):
+            raise ValueError("invalid Alpaca paper reduce binding")
+        return self
+
+
 class KisUsDayMandate(_Contract):
     mandate_id: UUID
     account: Literal["kis_live_us_day"]
