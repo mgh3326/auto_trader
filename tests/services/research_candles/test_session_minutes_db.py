@@ -74,11 +74,21 @@ async def test_rerun_inserts_zero_and_keeps_first_retrieved_at(
         assert await writer.insert(bars, batch_id="b1", retrieved_at=T1) == (2, 0)
         assert await writer.insert(bars, batch_id="b2", retrieved_at=T2) == (0, 2)
 
+        venue_column = "venue" if market == "kr" else "exchange"
         rows = (
             await conn.execute(
-                text(
-                    f"SELECT retrieved_at, batch_id, source FROM {table} ORDER BY time"
-                )
+                text(f"""
+                    SELECT retrieved_at, batch_id, source
+                    FROM {table}
+                    WHERE symbol = :symbol AND {venue_column} = :venue
+                      AND time = ANY(:bar_times)
+                    ORDER BY time
+                """),
+                {
+                    "symbol": symbol,
+                    "venue": venue,
+                    "bar_times": [bar.time_utc for bar in bars],
+                },
             )
         ).all()
         assert [(r.retrieved_at, r.batch_id, r.source) for r in rows] == [
@@ -474,7 +484,13 @@ async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa
     from scripts.daily_loss_monitor import bars_until
     from tests.services.retro_v1.test_session_observation_db import _upgrade
 
-    await conn.run_sync(_upgrade, "20261126_hk6757_kr_auction_revisions.py")
+    if (
+        await conn.scalar(
+            text("SELECT to_regclass('research.kr_auction_minute_revisions')")
+        )
+        is None
+    ):
+        await conn.run_sync(_upgrade, "20261126_hk6757_kr_auction_revisions.py")
     auction = T1.replace(hour=6, minute=30)
     await conn.execute(
         text("""
