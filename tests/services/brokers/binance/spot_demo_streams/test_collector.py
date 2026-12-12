@@ -247,7 +247,7 @@ def test_symbol_refresh_deadline_survives_market_disconnect() -> None:
     )
 
     async def go() -> None:
-        original_deadline = collector._next_symbol_refresh_at
+        original_deadline = getattr(collector, "_next_symbol_refresh_at", None)
         with pytest.raises(ConnectionError):
             await collector._market_session()
 
