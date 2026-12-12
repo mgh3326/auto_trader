@@ -129,6 +129,18 @@ def _hk8500_alters(table: str) -> str:
     )
 
 
+def _hk8793_alters(table: str) -> str:
+    """What hk 8793 changes for the Binance Spot Demo level-plan binding."""
+    path = MIGRATION.with_name("20261212_hk8793_binance_demo_intent.py")
+    spec = importlib.util.spec_from_file_location("hk8793_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return "\n".join(
+        statement for statement in module.ALTER_DDL if f"review.{table} " in statement
+    )
+
+
 def _render_upgrade() -> str:
     module = _load_migration()
     buffer = io.StringIO()
@@ -248,6 +260,7 @@ def test_migration_columns_and_checks_match_the_model(model: type) -> None:
         + _hk8219_alters(table.name)
         + _hk8354_alters(table.name)
         + _hk8500_alters(table.name)
+        + _hk8793_alters(table.name)
     )
     for column in table.columns:
         assert f"{column.name} " in block, column.name

@@ -1,0 +1,422 @@
+"""hk 8793 — the journal writer of the ``binance_spot_demo`` account.
+
+Same two tables as every E1 account (``review.execution_intents`` and the child
+write-ahead journal), same locking order as the Upbit store: the child key first, then
+the intent row, then the plan symbol lock. A child row commits before any broker call;
+``sending`` therefore means a send may have happened.
+
+Prices are whole units of 1e-8 USDT in ``limit_price_krw`` / ``max_notional_krw`` /
+``invalidation_price_krw`` (see ``schemas.execution_intent``); quantities are the
+decimal columns Upbit already uses.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Final
+from uuid import UUID
+
+from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.schemas.execution_intent import (
+    AnyChild,
+    BinanceDemoLevelPlanIntentV3,
+    BinanceDemoSubmitChild,
+    contract_digest,
+)
+from app.services.execution_intent_gateway.binance_demo_decisions import (
+    BinanceDecision,
+    BinanceFacts,
+)
+from app.services.execution_intent_gateway.decisions import (
+    ChildSnapshot,
+    ChildState,
+    IntentSnapshot,
+    Refusal,
+)
+from app.services.execution_intent_gateway.level_plan_source import (
+    latest_level_plan_version,
+)
+from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+from app.services.execution_intent_gateway.store import (
+    MAX_INTENT_LIFETIME,
+    IntentConflict,
+    IntentNotStorable,
+    _child_snapshot,
+    _intent_snapshot,
+    lock_child_key,
+)
+
+logger = logging.getLogger(__name__)
+
+#: The plan market and the registry stages that authorize a mock account's issue.
+PLAN_MARKET: Final = "binance"
+AUTHORIZED_STAGES: Final = frozenset({"mock_running", "live"})
+#: hk 8701's ledger states in which an order is settled (nothing left to reconcile).
+SETTLED_LEDGER_STATES: Final = ("filled", "closed", "cancelled", "reconciled")
+
+_EXECUTOR_OWNS_PLAN = text(
+    """
+    SELECT EXISTS (
+        SELECT 1 FROM review.mock_strategy_orders
+         WHERE venue = 'binance_spot_demo' AND symbol = :symbol
+           AND meta ->> 'executor' = 'level_plan_mock'
+           AND meta ->> 'plan_version' = CAST(:version AS text)
+    )
+    """
+)
+
+_PRIOR_UNSETTLED = text(
+    """
+    SELECT EXISTS (
+        SELECT 1
+          FROM review.execution_child_requests c
+          JOIN review.execution_intents i ON i.id = c.intent_id
+          LEFT JOIN review.binance_demo_order_ledger l
+            ON l.client_order_id = c.result ->> 'client_order_id'
+         WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
+           AND i.id <> :intent_id AND c.action = 'submit'
+           AND c.state IN ('sending', 'uncertain', 'accepted')
+           AND (l.id IS NULL
+                OR l.lifecycle_state NOT IN ('filled', 'closed', 'cancelled',
+                                             'reconciled'))
+    )
+    """
+)
+
+
+class IntentRefused(ValueError):
+    """``store_intent`` refused the intent. Nothing was stored."""
+
+    def __init__(self, refusal: Refusal) -> None:
+        super().__init__(refusal.value)
+        self.refusal = refusal
+
+
+@dataclass(frozen=True, slots=True)
+class BinanceReservation:
+    """What reserving a Binance demo child produced (the shape of ``store.Reservation``)."""
+
+    intent: IntentSnapshot | None = None
+    child: ChildSnapshot | None = None
+    is_new: bool = False
+    decision: BinanceDecision | None = None
+    conflict: bool = False
+    refusal_without_row: Refusal | None = None
+
+
+def _replay_or_conflict(existing: ChildSnapshot, digest: str) -> BinanceReservation:
+    if existing.request_digest != digest:
+        return BinanceReservation(conflict=True)
+    return BinanceReservation(child=existing, is_new=False)
+
+
+async def load_facts(
+    session: AsyncSession, intent: IntentSnapshot, *, take_plan_lock: bool = True
+) -> BinanceFacts:
+    """Read the facts of one intent. The plan symbol lock orders this read with a
+    publisher that stores a newer version of the same plan."""
+    if take_plan_lock:
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+            {"key": f"level-plan:{PLAN_MARKET}:{intent.symbol}"},
+        )
+    latest = await latest_level_plan_version(
+        session, market=PLAN_MARKET, symbol=intent.symbol
+    )
+    owns = bool(
+        await session.scalar(
+            _EXECUTOR_OWNS_PLAN,
+            {"symbol": intent.symbol, "version": intent.plan_version},
+        )
+    )
+    unsettled = bool(
+        await session.scalar(
+            _PRIOR_UNSETTLED,
+            {"symbol": intent.symbol, "intent_id": intent.intent_id},
+        )
+    )
+    return BinanceFacts(
+        latest_plan_version=latest, prior_unsettled=unsettled, executor_owns_plan=owns
+    )
+
+
+class BinanceDemoStore:
+    def __init__(self, session_factory: Callable[[], AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    # ------------------------------------------------------------------ reads
+
+    async def account_of(self, intent_id: UUID) -> str | None:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            account = await session.scalar(
+                select(ExecutionIntent.account).where(ExecutionIntent.id == intent_id)
+            )
+            await session.rollback()
+            return account
+
+    async def read_intent(self, intent_id: UUID) -> IntentSnapshot | None:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            row = await session.get(ExecutionIntent, intent_id)
+            snapshot = None if row is None else _intent_snapshot(row)
+            await session.rollback()
+            return snapshot
+
+    async def read_children(self, intent_id: UUID) -> list[ChildSnapshot]:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            rows = await session.scalars(
+                select(ExecutionChildRequest)
+                .where(ExecutionChildRequest.intent_id == intent_id)
+                .order_by(ExecutionChildRequest.id)
+            )
+            children = [_child_snapshot(row) for row in rows]
+            await session.rollback()
+            return children
+
+    async def facts_before_send(self, intent: IntentSnapshot) -> BinanceFacts:
+        """The facts read again just before the POST; a failed read raises."""
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            facts = await load_facts(session, intent, take_plan_lock=False)
+            await session.rollback()
+            return facts
+
+    # ----------------------------------------------------------------- intent
+
+    async def store_intent(
+        self, intent: BinanceDemoLevelPlanIntentV3, *, now: datetime, **_: Any
+    ) -> None:
+        """Insert an authorized intent. Same contents again is a no-op."""
+        if intent.expires_at <= now or intent.expires_at - now > MAX_INTENT_LIFETIME:
+            raise IntentNotStorable("intent expiry is outside the allowed window")
+        digest = contract_digest(intent)
+        plan = intent.level_plan
+        inventory = intent.inventory
+        async with self._session_factory() as session:
+            try:
+                stage = await SqlStrategyReader(session).current(intent.strategy)
+            except Exception as exc:  # noqa: BLE001 - unreadable is not approval
+                raise IntentNotStorable(Refusal.STRATEGY_UNAVAILABLE.value) from exc
+            if (
+                stage is None
+                or stage.strategy_id != intent.strategy
+                or stage.stage not in AUTHORIZED_STAGES
+                or PLAN_MARKET not in stage.markets
+            ):
+                raise IntentNotStorable(Refusal.STRATEGY_NOT_LIVE.value)
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+                {"key": f"level-plan:{PLAN_MARKET}:{intent.symbol}"},
+            )
+            latest = await latest_level_plan_version(
+                session, market=PLAN_MARKET, symbol=intent.symbol
+            )
+            if latest != plan.plan_version:
+                raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+            await session.execute(
+                insert(ExecutionIntent)
+                .values(
+                    id=intent.intent_id,
+                    schema_version=intent.schema_version,
+                    strategy=intent.strategy,
+                    account=intent.account,
+                    venue=intent.venue,
+                    symbol=intent.symbol,
+                    side=intent.side,
+                    max_quantity=None,
+                    max_notional_krw=intent.max_notional_usdt_e8,
+                    limit_price_krw=intent.limit_price_usdt_e8,
+                    max_slippage_bps=intent.max_slippage_bps,
+                    position_at_authorization=None,
+                    min_position_after=None,
+                    max_position_after=None,
+                    max_quantity_decimal=Decimal(intent.max_quantity_decimal),
+                    position_at_authorization_decimal=Decimal(
+                        inventory.position_at_authorization
+                    ),
+                    min_position_after_decimal=Decimal(inventory.min_position_after),
+                    max_position_after_decimal=Decimal(inventory.max_position_after),
+                    decision_ref=intent.decision_ref,
+                    level_plan_id=plan.plan_id,
+                    level_plan_batch_id=plan.batch_id,
+                    scoring_run_id=plan.scoring_run_id,
+                    level_plan_side=plan.side,
+                    level_plan_leg=plan.leg,
+                    level_plan_delivery=plan.delivery,
+                    plan_version=plan.plan_version,
+                    plan_account_ref=plan.account_ref,
+                    plan_venue=plan.venue,
+                    plan_session=plan.session,
+                    invalidation_price_krw=plan.invalidation_price_e8,
+                    policy_version=intent.policy_version,
+                    model_version=intent.model_version,
+                    authorization_ref=intent.authorization_ref,
+                    expires_at=intent.expires_at,
+                    intent_digest=digest,
+                )
+                .on_conflict_do_nothing(index_elements=[ExecutionIntent.id])
+            )
+            stored = await session.scalar(
+                select(ExecutionIntent.intent_digest).where(
+                    ExecutionIntent.id == intent.intent_id
+                )
+            )
+            await session.commit()
+        if stored != digest:
+            raise IntentConflict("intent id is stored with different contents")
+
+    # ------------------------------------------------------------------ child
+
+    async def _child_by_key(
+        self, session: AsyncSession, idempotency_key: str
+    ) -> ChildSnapshot | None:
+        row = await session.scalar(
+            select(ExecutionChildRequest).where(
+                ExecutionChildRequest.idempotency_key == idempotency_key
+            )
+        )
+        return None if row is None else _child_snapshot(row)
+
+    async def reserve(
+        self,
+        request: AnyChild,
+        *,
+        request_digest: str,
+        decide: Callable[
+            [IntentSnapshot, list[ChildSnapshot], BinanceFacts], BinanceDecision
+        ],
+        now_fn: Callable[[], datetime],
+    ) -> BinanceReservation:
+        if not isinstance(request, BinanceDemoSubmitChild):
+            return BinanceReservation(
+                refusal_without_row=Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT
+            )
+        key = request.idempotency_key
+        async with self._session_factory() as session:
+            # The key lock comes first and is held to the commit below.
+            await lock_child_key(session, key)
+            intent_row = await session.scalar(
+                select(ExecutionIntent)
+                .where(ExecutionIntent.id == request.intent_id)
+                .with_for_update()
+            )
+            existing = await self._child_by_key(session, key)
+            if intent_row is None:
+                await session.rollback()
+                if existing is not None:
+                    return _replay_or_conflict(existing, request_digest)
+                return BinanceReservation(refusal_without_row=Refusal.INTENT_NOT_FOUND)
+            intent = _intent_snapshot(intent_row)
+            if existing is not None:
+                await session.rollback()
+                return _replay_or_conflict(existing, request_digest)
+            try:
+                facts = await load_facts(session, intent)
+            except Exception as exc:  # noqa: BLE001 - unreadable facts cannot authorize
+                logger.error(
+                    "binance demo reservation facts failed: error_class=%s",
+                    type(exc).__name__,
+                )
+                await session.rollback()
+                return BinanceReservation(
+                    refusal_without_row=Refusal.STRATEGY_UNAVAILABLE
+                )
+            rows = await session.scalars(
+                select(ExecutionChildRequest)
+                .where(ExecutionChildRequest.intent_id == request.intent_id)
+                .order_by(ExecutionChildRequest.id)
+            )
+            children = [_child_snapshot(row) for row in rows]
+            # The clock is read under the locks: a wait for them must not let an
+            # expired authorization pass on a stale time.
+            now = now_fn()
+            decision = decide(intent, children, facts)
+            if not decision.journal:
+                await session.rollback()
+                return BinanceReservation(
+                    intent=intent,
+                    decision=decision,
+                    refusal_without_row=decision.refusal,
+                )
+            refused = decision.refusal is not None
+            row = ExecutionChildRequest(
+                intent_id=request.intent_id,
+                idempotency_key=key,
+                request_digest=request_digest,
+                action=request.action,
+                target_idempotency_key=None,
+                quantity=None,
+                quantity_decimal=Decimal(request.quantity_decimal),
+                limit_price_krw=request.limit_price_e8,
+                state=(ChildState.REFUSED if refused else ChildState.SENDING).value,
+                refusal_reason=decision.reason if refused else None,
+                finished_at=now if refused else None,
+            )
+            session.add(row)
+            try:
+                await session.flush()
+                reserved = _child_snapshot(row)
+                await session.commit()
+            except IntegrityError:
+                # The key was taken under a different intent.
+                await session.rollback()
+                existing = await self._child_by_key(session, key)
+                await session.rollback()
+                if existing is None:
+                    raise
+                return _replay_or_conflict(existing, request_digest)
+            return BinanceReservation(
+                intent=intent, child=reserved, is_new=True, decision=decision
+            )
+
+    async def finish(
+        self,
+        child_id: int,
+        *,
+        state: ChildState,
+        broker_order_id: str | None,
+        result: dict[str, Any],
+        now: datetime,
+        refusal_reason: str | None = None,
+    ) -> bool:
+        """Record the outcome once; a row that left ``sending`` is never rewritten."""
+        values: dict[str, Any] = {
+            "state": state.value,
+            "broker_order_id": broker_order_id,
+            "result": result,
+            "finished_at": now,
+        }
+        if state is ChildState.NOT_SENT:
+            values["refusal_reason"] = refusal_reason
+        async with self._session_factory() as session:
+            outcome = await session.execute(
+                update(ExecutionChildRequest)
+                .where(
+                    ExecutionChildRequest.id == child_id,
+                    ExecutionChildRequest.state == ChildState.SENDING.value,
+                )
+                .values(**values)
+            )
+            await session.commit()
+        return (outcome.rowcount or 0) == 1
+
+
+__all__ = [
+    "AUTHORIZED_STAGES",
+    "BinanceDemoStore",
+    "BinanceReservation",
+    "IntentRefused",
+    "SETTLED_LEDGER_STATES",
+    "load_facts",
+]

@@ -54,6 +54,17 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.services.execution_intent_gateway.binance_demo_issuer import (
+    PLAN_MARKET as BINANCE_PLAN_MARKET,
+)
+from app.services.execution_intent_gateway.binance_demo_issuer import (
+    BinanceDemoIssueReads,
+    BinanceIntentWriter,
+    BinanceIssueRefused,
+    BinanceIssueRequest,
+    BinancePlanSource,
+    issue_binance_intent,
+)
 from app.services.execution_intent_gateway.decisions import upbit_cap_detail
 from app.services.execution_intent_gateway.level_plan_funding import Funding
 from app.services.execution_intent_gateway.level_plan_issuer import (
@@ -186,6 +197,15 @@ class UpbitLiveIssueDeps:
 
 
 @dataclass(frozen=True, slots=True)
+class BinanceDemoIssueDeps:
+    """hk 8793: the Binance Spot Demo (mock) account's issuer reads and writer."""
+
+    source: BinancePlanSource
+    reads: BinanceDemoIssueReads
+    writer: BinanceIntentWriter
+
+
+@dataclass(frozen=True, slots=True)
 class IssueDeps:
     """Everything the issuance needs; the route builds it, a test replaces it."""
 
@@ -205,6 +225,8 @@ class IssueDeps:
     toss: TossLiveIssueDeps | None = None
     reduce_quantities: ReduceQuantityReader | None = None
     upbit: UpbitLiveIssueDeps | None = None
+    #: ``None``: a ``binance`` plan row is refused ``strategy_unavailable``.
+    binance_demo: BinanceDemoIssueDeps | None = None
 
 
 class VersionNotFound(Exception):
@@ -320,6 +342,89 @@ def _entry_json(request: IssueRequest, entry: BatchEntry) -> dict[str, Any]:
     return out
 
 
+async def _issue_binance_version(
+    deps: IssueDeps, row: Any, body: IssueBody
+) -> dict[str, Any]:
+    """hk 8793: the intents of one ``binance`` plan version, in decimal USDT.
+
+    A buy row takes no leg, delivery or quote. A reduce row issues one intent per leg
+    (both by default), each with the delivery of its version and, for a triggered leg,
+    the quote that fired it. ``position`` and ``sellable`` of the body are not read:
+    the position is the demo account's own (free + locked) and what it may sell is
+    bounded by the fills it has proven.
+    """
+    binance = deps.binance_demo
+    now = deps.clock()
+    if row.side == REDUCE_SIDE:
+        legs = body.legs or [LegBody(leg="target"), LegBody(leg="stop")]
+        seen: set[str] = set()
+        for item in legs:
+            if item.leg in seen:
+                raise InvalidIssueRequest("duplicate_leg")
+            seen.add(item.leg)
+        requests = [
+            BinanceIssueRequest(
+                plan_id=row.plan_id,
+                leg=item.leg,
+                delivery=body.delivery,
+                quote=item.quote.to_quote() if item.quote is not None else None,
+            )
+            for item in legs
+        ]
+    else:
+        legs = body.legs or []
+        requests = [
+            BinanceIssueRequest(
+                plan_id=row.plan_id,
+                leg=legs[0].leg if legs else None,
+                delivery=body.delivery,
+                quote=legs[0].quote.to_quote() if legs and legs[0].quote else None,
+            )
+        ]
+    intents: list[dict[str, Any]] = []
+    for request in requests:
+        entry: dict[str, Any] = {"leg": request.leg}
+        if binance is None:
+            entry.update(status="refused", reason="strategy_unavailable", detail={})
+            intents.append(entry)
+            continue
+        try:
+            result = await issue_binance_intent(
+                binance.source,
+                binance.reads,
+                binance.writer,
+                row=row,
+                request=request,
+                now=now,
+            )
+        except BinanceIssueRefused as refused:
+            entry.update(
+                status="refused",
+                reason=refused.code,
+                detail=_jsonable(refused.detail),
+            )
+        else:
+            entry.update(
+                status="issued" if result.created else "existing",
+                intent_id=str(result.intent_id),
+                journal_key=result.journal_key,
+                expires_at=result.expires_at.astimezone(UTC).isoformat(),
+                max_quantity=result.max_quantity_decimal,
+                max_quantity_decimal=result.max_quantity_decimal,
+                limit_price_usdt=result.limit_price_usdt,
+                order_price_usdt=result.order_price_usdt,
+            )
+        intents.append(entry)
+    return {
+        "plan_id": row.plan_id,
+        "plan_version": row.plan_version,
+        "market": row.market,
+        "symbol": row.symbol,
+        "side": row.side,
+        "intents": intents,
+    }
+
+
 async def issue_version(
     deps: IssueDeps, *, plan_id: int, version: int, body: IssueBody
 ) -> dict[str, Any]:
@@ -335,6 +440,8 @@ async def issue_version(
         raise VersionNotFound("plan_not_found")
     if row.plan_version != version:
         raise VersionNotFound("plan_version_not_found")
+    if row.market == BINANCE_PLAN_MARKET:
+        return await _issue_binance_version(deps, row, body)
     # The account is the stored row's, never the caller's: a live US regular row
     # is a ``toss_live`` issuance when this route carries the Toss dependencies
     # (hk 8354), any other ``live`` row a ``kis_live`` one when it carries the KIS
@@ -424,6 +531,7 @@ async def issue_version(
 __all__ = [
     "CONFIRM_PREFIX",
     "IssueBody",
+    "BinanceDemoIssueDeps",
     "InvalidIssueRequest",
     "IssueDeps",
     "LegBody",

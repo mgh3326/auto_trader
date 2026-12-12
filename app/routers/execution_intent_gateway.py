@@ -44,6 +44,16 @@ from app.schemas.execution_intent import (
 from app.services.execution_intent_gateway.account_control import (
     PostgresAccountControlStore,
 )
+from app.services.execution_intent_gateway.binance_demo_forwarder import (
+    BinanceDemoForwarder,
+)
+from app.services.execution_intent_gateway.binance_demo_gateway import (
+    BinanceDemoGatewayPath,
+)
+from app.services.execution_intent_gateway.binance_demo_reads import (
+    SqlBinanceDemoReads,
+)
+from app.services.execution_intent_gateway.binance_demo_store import BinanceDemoStore
 from app.services.execution_intent_gateway.decisions import MOCK_ACCOUNTS, Refusal
 from app.services.execution_intent_gateway.exposure import (
     build_kis_exposure,
@@ -69,6 +79,7 @@ from app.services.execution_intent_gateway.level_plan_funding_io import (
     UpbitPositionReader,
 )
 from app.services.execution_intent_gateway.level_plan_issue_http import (
+    BinanceDemoIssueDeps,
     InvalidIssueRequest,
     IssueBody,
     IssueDeps,
@@ -195,6 +206,20 @@ def get_upbit_path() -> UpbitGatewayPath:
     )
 
 
+def get_binance_demo_path() -> BinanceDemoGatewayPath:
+    """hk 8793: the ``binance_spot_demo`` account (mock). A child is sent through
+    hk 8701's send path, which fails closed on ``BINANCE_SPOT_DEMO_ENABLED``, the demo
+    credentials and the host allowlist; there is no kill row and no live switch.
+    """
+    store = BinanceDemoStore(AsyncSessionLocal)
+    return BinanceDemoGatewayPath(
+        store=store,
+        forwarder=BinanceDemoForwarder(
+            facts_before_send=store.facts_before_send, environment=os.environ
+        ),
+    )
+
+
 def get_kis_us_day_shadow() -> KisUsDayShadowPath:
     return KisUsDayShadowPath(AsyncSessionLocal)
 
@@ -233,6 +258,7 @@ def get_intent_gateway() -> IntentGateway:
         live_kill_switch=live_kill,
         toss_live_kill_switch=toss_kill,
         upbit=get_upbit_path(),
+        binance_demo=get_binance_demo_path(),
         plan_guard=guard,
         kis_us_day_shadow=get_kis_us_day_shadow(),
     )
@@ -301,6 +327,11 @@ def get_level_plan_issue_deps(
             facts=SqlUpbitFacts(AsyncSessionLocal),
             reduce_quantities=UpbitPositionReader(),
             enabled=lambda: live_enabled(os.environ),
+        ),
+        binance_demo=BinanceDemoIssueDeps(
+            source=SqlLevelPlanSource(AsyncSessionLocal),
+            reads=SqlBinanceDemoReads(AsyncSessionLocal),
+            writer=BinanceDemoStore(AsyncSessionLocal),
         ),
     )
 

@@ -33,9 +33,11 @@ from app.monitoring.execution_metrics import (
     record_execution_stage,
 )
 from app.schemas.execution_intent import (
+    BINANCE_DEMO_ACCOUNT,
     UPBIT_LIVE_ACCOUNT,
     AmendChild,
     AnyChild,
+    BinanceDemoSubmitChild,
     CancelChild,
     KisUsDaySubmitChild,
     SubmitChild,
@@ -67,6 +69,9 @@ from app.services.kis_mock_runner.control import (
 )
 
 if TYPE_CHECKING:
+    from app.services.execution_intent_gateway.binance_demo_gateway import (
+        BinanceDemoGatewayPath,
+    )
     from app.services.execution_intent_gateway.kis_us_day_shadow import (
         KisUsDayShadowPath,
     )
@@ -192,6 +197,7 @@ class IntentGateway:
         kis_us_day_shadow: KisUsDayShadowPath | None = None,
         live_kill_switch: KillSwitchStore | None = None,
         toss_live_kill_switch: KillSwitchStore | None = None,
+        binance_demo: BinanceDemoGatewayPath | None = None,
     ) -> None:
         not_mock = set(forwarders) - MOCK_ACCOUNTS - LIVE_FORWARDER_ACCOUNTS
         if not_mock:
@@ -200,6 +206,8 @@ class IntentGateway:
         # account kill row, shadow or live forwarder). It is not a "forwarder"
         # of this class and cannot be passed as one.
         self._upbit = upbit
+        # hk 8793: the Binance Spot Demo account (mock) has its own path as well.
+        self._binance_demo = binance_demo
         self._kis_us_day_shadow = kis_us_day_shadow
         # hk 6991: the pre-send re-read of a v3 intent's plan row (design 6939
         # §5.1). Without it a v3 submit/amend is never forwarded.
@@ -253,6 +261,13 @@ class IntentGateway:
                 return _refused(Refusal.FORWARDER_UNAVAILABLE)
             return await self._kis_us_day_shadow.handle(request)
 
+        if self._binance_demo is not None:
+            demo_account = await self._binance_demo.account_of(request.intent_id)
+            if demo_account == BINANCE_DEMO_ACCOUNT:
+                return await self._binance_demo.handle(request)
+        if isinstance(request, BinanceDemoSubmitChild):
+            # Only a ``binance_spot_demo`` intent takes this shape; nothing was decided.
+            return _refused(Refusal.CHILD_SHAPE_INVALID_FOR_ACCOUNT)
         if self._upbit is not None:
             account = await self._upbit.account_of(request.intent_id)
             if account == UPBIT_LIVE_ACCOUNT:

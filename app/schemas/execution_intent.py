@@ -736,6 +736,194 @@ _UPBIT_SUBMIT_ADAPTER: Final[TypeAdapter[UpbitSubmitChild]] = TypeAdapter(
 )
 
 
+# --- hk 8793: Binance spot demo (mock) level-plan intents --------------------
+
+BINANCE_DEMO_ACCOUNT: Final = "binance_spot_demo"
+BINANCE_DEMO_VENUE: Final = "binance"
+#: The ``*_krw`` columns and the integer price fields hold **whole units of
+#: 1e-8 USDT** for this account (the Toss account's cents are the precedent): a
+#: USDT price has up to eight places, and a column that stores whole numbers must
+#: not round it. ``0.662817 USDT`` is ``66_281_700``; ``41831.2 USDT`` is
+#: ``4_183_120_000_000``. Quantities are exact decimal strings in the base asset.
+BINANCE_USDT_SCALE: Final = 10**8
+#: hk 8701's per-order notional cap (1,000 USDT) in the account's unit. A test
+#: pins it to ``spot_demo.mcp_orders.MAX_ORDER_NOTIONAL_USDT``.
+MAX_BINANCE_DEMO_NOTIONAL_E8: Final = 1_000 * BINANCE_USDT_SCALE
+MAX_BINANCE_DEMO_PRICE_E8: Final = 10_000_000 * BINANCE_USDT_SCALE
+MAX_BINANCE_DEMO_QUANTITY: Final = Decimal("1000000000")
+_BINANCE_DECIMAL_PATTERN: Final = r"^[0-9]+(\.[0-9]{1,8})?$"
+
+
+def _positive_binance_quantity(value: str) -> str:
+    quantity = Decimal(value)
+    if quantity <= 0 or quantity > MAX_BINANCE_DEMO_QUANTITY:
+        raise ValueError("quantity is outside the allowed range")
+    return value
+
+
+BinanceDemoQuantity = Annotated[
+    str,
+    StringConstraints(strict=True, pattern=_BINANCE_DECIMAL_PATTERN),
+    AfterValidator(_positive_binance_quantity),
+]
+_BinanceDemoPosition = Annotated[
+    str, StringConstraints(strict=True, pattern=_BINANCE_DECIMAL_PATTERN)
+]
+_BinanceDemoPriceE8 = Annotated[StrictInt, Field(ge=1, le=MAX_BINANCE_DEMO_PRICE_E8)]
+_BinanceDemoSymbol = Annotated[
+    str, StringConstraints(strict=True, pattern=r"^[A-Z0-9]{2,16}USDT$")
+]
+_BinanceDemoAccountRef = Annotated[
+    str,
+    StringConstraints(strict=True, pattern=r"^binance_spot_demo:sha256:[0-9a-f]{64}$"),
+]
+
+
+class BinanceDemoInventory(_Contract):
+    position_at_authorization: _BinanceDemoPosition
+    min_position_after: _BinanceDemoPosition
+    max_position_after: _BinanceDemoPosition
+
+    @model_validator(mode="after")
+    def _range_is_ordered(self) -> BinanceDemoInventory:
+        if Decimal(self.min_position_after) > Decimal(self.max_position_after):
+            raise ValueError("min_position_after exceeds max_position_after")
+        return self
+
+
+class BinanceDemoLevelPlanBinding(_Contract):
+    """The ``binance`` level plan row a Spot Demo intent is issued from (hk 8793)."""
+
+    scoring_run_id: UUID | None = None
+    batch_id: Annotated[StrictInt, Field(ge=1)]
+    plan_id: Annotated[StrictInt, Field(ge=1)]
+    plan_version: Annotated[StrictInt, Field(ge=1)]
+    market: Literal["binance"]
+    side: Literal["buy", "reduce"]
+    account_ref: _BinanceDemoAccountRef
+    venue: Literal["BINANCE"]
+    session: Literal["crypto_24h"]
+    invalidation_price_e8: _BinanceDemoPriceE8 | None = None
+    leg: Literal["target", "stop"] | None = None
+    delivery: Literal["pre_submit", "trigger"] | None = None
+
+
+class BinanceDemoLevelPlanIntentV3(_Contract):
+    """A mock-only intent for the Binance Spot Demo account, bound to one plan row.
+
+    Prices are whole units of 1e-8 USDT (:data:`BINANCE_USDT_SCALE`); the notional
+    ceiling is in the same unit and never above hk 8701's 1,000 USDT per order.
+    The account has no mandate, sleeve or live mode: it trades play money, and what
+    authorizes an issue is the registry stage of its strategy (``mock_running``).
+    """
+
+    schema_version: Literal[3]
+    intent_id: UUID
+    strategy: _Strategy
+    account: Literal["binance_spot_demo"]
+    venue: Literal["binance"]
+    symbol: _BinanceDemoSymbol
+    side: Literal["buy", "sell"]
+    max_quantity_decimal: BinanceDemoQuantity
+    max_notional_usdt_e8: Annotated[
+        StrictInt, Field(ge=1, le=MAX_BINANCE_DEMO_NOTIONAL_E8)
+    ]
+    limit_price_usdt_e8: _BinanceDemoPriceE8
+    max_slippage_bps: Annotated[StrictInt, Field(ge=0, le=MAX_SLIPPAGE_BPS)]
+    expires_at: AwareDatetime
+    inventory: BinanceDemoInventory
+    policy_version: _Reference
+    model_version: _Reference | None = None
+    authorization_ref: _Reference
+    decision_ref: _Reference
+    level_plan: BinanceDemoLevelPlanBinding
+
+    @model_validator(mode="after")
+    def _binding_and_inventory_are_consistent(self) -> BinanceDemoLevelPlanIntentV3:
+        plan = self.level_plan
+        quantity = Decimal(self.max_quantity_decimal)
+        position = Decimal(self.inventory.position_at_authorization)
+        minimum = Decimal(self.inventory.min_position_after)
+        maximum = Decimal(self.inventory.max_position_after)
+        if quantity * self.limit_price_usdt_e8 > self.max_notional_usdt_e8:
+            raise ValueError("notional ceiling is below quantity times limit")
+        if plan.side == "buy":
+            if (
+                self.side != "buy"
+                or plan.leg is not None
+                or plan.delivery is not None
+                or plan.invalidation_price_e8 is None
+                or plan.invalidation_price_e8 >= self.limit_price_usdt_e8
+                or minimum != position
+                or maximum != position + quantity
+            ):
+                raise ValueError("buy intent and plan binding disagree")
+        elif (
+            self.side != "sell"
+            or plan.leg is None
+            or plan.delivery is None
+            or plan.invalidation_price_e8 is not None
+            or self.max_slippage_bps != 0
+            or minimum != position - quantity
+            or maximum != position
+        ):
+            raise ValueError("reduce intent and plan binding disagree")
+        return self
+
+
+def usdt_to_e8(value: str | Decimal) -> int:
+    """A USDT decimal as whole units of 1e-8 USDT; refuses a value with more places."""
+    exact = Decimal(value) * BINANCE_USDT_SCALE
+    if exact != exact.to_integral_value():
+        raise ValueError("a USDT price has at most eight decimal places")
+    return int(exact)
+
+
+def e8_to_usdt(value: int) -> str:
+    """The exact decimal text of whole units of 1e-8 USDT (no exponent)."""
+    return format(Decimal(value) / BINANCE_USDT_SCALE, "f")
+
+
+def _usdt_text_in_range(value: str) -> str:
+    if not 1 <= usdt_to_e8(value) <= MAX_BINANCE_DEMO_PRICE_E8:
+        raise ValueError("price is outside the allowed range")
+    return value
+
+
+BinanceDemoUsdt = Annotated[
+    str,
+    StringConstraints(strict=True, pattern=_BINANCE_DECIMAL_PATTERN),
+    AfterValidator(_usdt_text_in_range),
+]
+
+
+class BinanceDemoSubmitChild(_Contract):
+    """A submit against a ``binance_spot_demo`` intent (hk 8793).
+
+    Wire shape agreed with fillwire (hk 8794): ``quantity_decimal`` and
+    ``limit_price_usdt`` are exact decimal strings (the base asset and USDT). The
+    ``limit_price_usdt`` field is what tells this shape from the Upbit one.
+    """
+
+    action: Literal["submit"]
+    intent_id: UUID
+    idempotency_key: Annotated[
+        str,
+        StringConstraints(
+            strict=True,
+            min_length=8,
+            max_length=40,
+            pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+        ),
+    ]
+    quantity_decimal: BinanceDemoQuantity
+    limit_price_usdt: BinanceDemoUsdt
+
+    @property
+    def limit_price_e8(self) -> int:
+        return usdt_to_e8(self.limit_price_usdt)
+
+
 KIS_US_DAY_ACCOUNT: Final = "kis_live_us_day"
 _UsdCents = Annotated[StrictInt, Field(ge=1, le=1_000_000_000)]
 _USSymbol = Annotated[
@@ -785,7 +973,12 @@ class KisUsDaySubmitChild(_Contract):
 
 
 AnyChild = (
-    SubmitChild | AmendChild | CancelChild | UpbitSubmitChild | KisUsDaySubmitChild
+    SubmitChild
+    | AmendChild
+    | CancelChild
+    | UpbitSubmitChild
+    | KisUsDaySubmitChild
+    | BinanceDemoSubmitChild
 )
 
 
@@ -807,6 +1000,8 @@ def parse_child_request(payload: object) -> AnyChild:
     """
     if isinstance(payload, dict) and "limit_price_usd_cents" in payload:
         return KisUsDaySubmitChild.model_validate(payload)
+    if isinstance(payload, dict) and "limit_price_usdt" in payload:
+        return BinanceDemoSubmitChild.model_validate(payload)
     if _is_upbit_submit(payload):
         return _UPBIT_SUBMIT_ADAPTER.validate_python(payload)
     return _CHILD_REQUEST_ADAPTER.validate_python(payload)
@@ -844,7 +1039,7 @@ def misshaped_submit_identity(payload: object) -> ChildIdentity | None:
 
 def child_quantity(child: Any) -> Decimal | None:
     """The quantity a child asks for, exact, whichever shape it has."""
-    if isinstance(child, UpbitSubmitChild):
+    if isinstance(child, (UpbitSubmitChild, BinanceDemoSubmitChild)):
         return Decimal(child.quantity_decimal)
     quantity = getattr(child, "quantity", None)
     return None if quantity is None else Decimal(quantity)
