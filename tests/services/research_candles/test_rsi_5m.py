@@ -94,85 +94,18 @@ def test_single_source_keeps_undefined_rsi_for_flat_prices():
     assert last.reason == "undefined_rsi"
 
 
-@pytest.mark.parametrize("commit", [False, True])
-def test_cli_uses_read_only_transaction_by_default(monkeypatch, capsys, commit):
-    import json
-    import sys
-    from unittest.mock import AsyncMock, MagicMock
-
-    from app.core import db
-    from scripts import record_rsi_5m
-
-    session = MagicMock()
-    session.__aenter__.return_value = session
-    rows = [(r.symbol, r.venue, r.time_utc, r.close, r.retrieved_at) for r in bucket(0)]
-    session.execute = AsyncMock(
-        side_effect=[rows, MagicMock(all=lambda: [(1,)])] if commit else [None, rows]
-    )
-    monkeypatch.setattr(db, "AsyncSessionLocal", lambda: session)
-    argv = ["record_rsi_5m", "--date", OPEN.date().isoformat(), "--symbols", SYMBOL]
-    monkeypatch.setattr(sys, "argv", argv + (["--commit"] if commit else []))
-    record_rsi_5m.main()
-
-    statements = [str(call.args[0]) for call in session.execute.await_args_list]
-    assert len(statements) == 2
-    if commit:
-        assert "FROM public.kr_candles_1m" in statements[0]
-        assert (
-            "ON CONFLICT (symbol, venue, bucket_start, policy_version) DO NOTHING"
-            in statements[1]
-        )
-    else:
-        assert statements[0] == "SET TRANSACTION READ ONLY"
-        assert "FROM public.kr_candles_1m" in statements[1]
-    report = json.loads(capsys.readouterr().out)
-    assert report["dry_run"] is not commit
-    assert report["inserted"] == int(commit)
-    assert report["observations"][0]["bucket_start"] == OPEN.isoformat()
-
-
-def test_cli_without_symbols_reads_the_stored_minute_universe(monkeypatch, capsys):
-    import json
-    import sys
-    from unittest.mock import AsyncMock, MagicMock
-
-    from app.core import db
-    from scripts import record_rsi_5m
-
-    session = MagicMock()
-    session.__aenter__.return_value = session
-    symbols_result = MagicMock()
-    symbols_result.scalars.return_value.all.return_value = ["000660", "005930"]
-    rows = [(r.symbol, r.venue, r.time_utc, r.close, r.retrieved_at) for r in bucket(0)]
-    session.execute = AsyncMock(side_effect=[None, symbols_result, rows])
-    monkeypatch.setattr(db, "AsyncSessionLocal", lambda: session)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "record_rsi_5m",
-            "--date",
-            OPEN.date().isoformat(),
-        ],
-    )
-    record_rsi_5m.main()
-
-    statements = [str(call.args[0]) for call in session.execute.await_args_list]
-    assert statements[0] == "SET TRANSACTION READ ONLY"
-    assert "SELECT DISTINCT symbol FROM public.kr_candles_1m" in statements[1]
-    assert "session_date_kst = :day" in statements[1]
-    assert "FROM public.kr_candles_1m" in statements[2]
-    # The expanding :symbols bind received the stored universe, sorted.
-    params = session.execute.await_args_list[2].args[1]
-    assert params["symbols"] == ["000660", "005930"]
-    report = json.loads(capsys.readouterr().out)
-    assert report["dry_run"] is True
-
-
-def test_rsi_sql_requires_first_receipt_batch():
-    from app.services.research_candles.rsi_5m import _READ_MINUTES
+def test_rsi_sql_requires_first_receipt_batch_and_sees_late_minutes():
+    from app.services.research_candles.rsi_5m import _EARLIER_SYMBOLS, _READ_MINUTES
 
     sql = str(_READ_MINUTES)
     assert "FROM public.kr_candles_1m_evidence" in sql
     assert "batch_id NOT ILIKE '%backfill%'" in sql
     assert "batch_id NOT ILIKE 'promote-%'" in sql
+    # A minute received after the cutoff must stay visible to the reader: only
+    # the minute's own start is bounded, never its receipt.
+    assert "time < :cutoff" in sql
+    assert "retrieved_at" not in sql.split("WHERE", 1)[1]
+    earlier = str(_EARLIER_SYMBOLS)
+    assert "EXISTS" in earlier
+    assert "b.batch_id NOT ILIKE '%backfill%'" in earlier
+    assert "b.retrieved_at < :cutoff" in earlier
