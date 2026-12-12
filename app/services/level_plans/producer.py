@@ -205,9 +205,8 @@ async def build_market(
     if watchlist is None:
         warnings.append("registry_absent")
 
-    configured = tuple(configured_symbols) or (
-        BINANCE_UNIVERSE if market == "binance" else ()
-    )
+    configured = tuple(configured_symbols)
+    candidate_sources: dict[str, tuple[str, ...]] = {}
     selection: scoring.Selection | None = None
     held_inputs: HeldInputs | None = None
     declared = {
@@ -217,15 +216,47 @@ async def build_market(
     }
     accumulation: set[str] = set()
     if scoring_run is None:
-        candidates = await readers.candidates_for(
-            db,
-            market,
-            limit=top_n,
-            session_date=session,
-            cutoff=cutoff_at,
-            watchlist=watchlist,
-            configured=configured,
-        )
+        if market == "binance":
+            from app.services.brokers.binance.public_universe import (
+                fetch_usdt_spot_candidates,
+            )
+
+            candidate_sources = {}
+            candidates = []
+
+            def add_candidate(symbol: str, source: str) -> None:
+                if symbol not in candidate_sources:
+                    candidates.append(symbol)
+                    candidate_sources[symbol] = (source,)
+                elif source not in candidate_sources[symbol]:
+                    candidate_sources[symbol] = (*candidate_sources[symbol], source)
+
+            for symbol in configured:
+                add_candidate(symbol.strip().upper(), "configured")
+            for symbol in sorted(watchlist or {}):
+                add_candidate(symbol, "operator_watchlist")
+            try:
+                ranked = await fetch_usdt_spot_candidates(top_n)
+            except Exception as exc:  # noqa: BLE001 - batch records safe fallback
+                logger.warning(
+                    "level_plans binance universe read failed: %s", type(exc).__name__
+                )
+                warnings.append("binance_universe_read_failed")
+                for symbol in BINANCE_UNIVERSE:
+                    add_candidate(symbol, "fallback_fixed_universe")
+            else:
+                for row in ranked:
+                    add_candidate(row.symbol, "demo_24h_quote_volume")
+        else:
+            candidates = await readers.candidates_for(
+                db,
+                market,
+                limit=top_n,
+                session_date=session,
+                cutoff=cutoff_at,
+                watchlist=watchlist,
+                configured=configured,
+            )
         selected = declared.intersection(candidates)
         if selected:
             accumulation = await _screener_accumulation(
@@ -304,6 +335,7 @@ async def build_market(
         held_excluded=selection.held_excluded if selection is not None else {},
         held=held_inputs,
         accumulation=accumulation,
+        candidate_sources=candidate_sources,
     )
 
 
@@ -513,6 +545,7 @@ async def _assemble(
     held_excluded: dict[str, str] | None = None,
     held: HeldInputs | None = None,
     accumulation: set[str] | None = None,
+    candidate_sources: Mapping[str, tuple[str, ...]] | None = None,
     mock_record: dict | None = None,
 ) -> MarketPlans:
     extra_warnings = list(warnings)
@@ -646,6 +679,7 @@ async def _assemble(
             accumulating=accumulating,
             held_record=held_record,
             mock_record=mock_record,
+            candidate_sources=(candidate_sources or {}).get(symbol, ()),
         )
 
     params = {
@@ -806,6 +840,7 @@ def _input_record(
     accumulating: bool = False,
     held_record: dict | None = None,
     mock_record: dict | None = None,
+    candidate_sources: Sequence[str] = (),
 ) -> dict:
     def dec(value: Decimal | None) -> str | None:
         return None if value is None else str(value)
@@ -861,6 +896,7 @@ def _input_record(
         if fx is None
         else {"usd_krw": str(fx[0]), "source": fx[1], "observed_at": at(fx[2])},
         "market": market,
+        **({"candidate_sources": list(candidate_sources)} if candidate_sources else {}),
         # hk 8024: a held symbol's basis, quantity and thesis (reduce/hold/watch).
         **({"held": held_record} if held_record is not None else {}),
         # hk 8051: the mock account's plan set. Every row names the account and

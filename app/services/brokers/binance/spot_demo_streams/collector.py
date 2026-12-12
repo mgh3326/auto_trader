@@ -30,8 +30,8 @@ import logging
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -65,7 +65,8 @@ VENUE: Final[str] = "binance_spot_demo"
 FILLS_KEY: Final[str] = f"fills:{VENUE}"
 MARKET_CHANNELS: Final[tuple[str, ...]] = ("depth20", "bookTicker", "aggTrade")
 USER_SUBSCRIBE_METHOD: Final[str] = "userDataStream.subscribe.signature"
-MAX_SYMBOLS: Final[int] = 20
+MAX_SYMBOLS: Final[int] = 60
+SYMBOL_REFRESH_SECONDS: Final[float] = 300.0
 DEFAULT_STREAM_MAXLEN: Final[int] = 1000
 RECV_WINDOW_MS: Final[int] = 5000
 _SYMBOL_RE = re.compile(r"^[A-Z0-9]{5,20}$")
@@ -207,6 +208,7 @@ async def open_socket(url: str, kind: StreamKind) -> Any:
 
 Connector = Callable[[str, StreamKind], Awaitable[Any]]
 Sleeper = Callable[[float], Awaitable[None]]
+SymbolSource = Callable[[], Awaitable[Sequence[str]]]
 
 
 class SpotDemoStreamCollector:
@@ -220,6 +222,8 @@ class SpotDemoStreamCollector:
         clock_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         sleep: Sleeper = asyncio.sleep,
         backoff_max_s: float = 30.0,
+        symbols_source: SymbolSource | None = None,
+        symbol_refresh_seconds: float = SYMBOL_REFRESH_SECONDS,
     ) -> None:
         self._s = settings
         self._redis = redis
@@ -228,6 +232,10 @@ class SpotDemoStreamCollector:
         self._clock = clock_ms
         self._sleep = sleep
         self._backoff_max = backoff_max_s
+        self._symbols_source = symbols_source
+        self._symbol_refresh_seconds = symbol_refresh_seconds
+        if symbol_refresh_seconds <= 0:
+            raise ValueError("symbol refresh interval must be positive")
         self.stop = asyncio.Event()
         self.stats: dict[str, int] = {
             "market_frames": 0,
@@ -307,10 +315,49 @@ class SpotDemoStreamCollector:
     async def _market_session(self) -> None:
         ws = await self._dial(self._s.market_url, "market")
         try:
-            async for raw in ws:
-                await self.handle_market_message(raw)
-                if self.stop.is_set():
-                    return
+            if self._symbols_source is None:
+                async for raw in ws:
+                    await self.handle_market_message(raw)
+                    if self.stop.is_set():
+                        return
+            else:
+                last_refresh = time.monotonic()
+                while not self.stop.is_set():
+                    remaining = max(
+                        0.0,
+                        self._symbol_refresh_seconds - (time.monotonic() - last_refresh),
+                    )
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                    except TimeoutError:
+                        last_refresh = time.monotonic()
+                        try:
+                            supplied = tuple(await self._symbols_source())
+                            if len(set(supplied)) > MAX_SYMBOLS:
+                                logger.warning(
+                                    "spot demo symbol refresh refused: at most %d symbols; received=%d",
+                                    MAX_SYMBOLS,
+                                    len(set(supplied)),
+                                )
+                                continue
+                            symbols = tuple(
+                                sorted(parse_symbols(",".join(supplied)))
+                            )
+                        except Exception as exc:  # noqa: BLE001 — retain active feed
+                            logger.warning(
+                                "spot demo symbol refresh failed: %s",
+                                type(exc).__name__,
+                            )
+                            continue
+                        if set(symbols) != set(self._s.symbols):
+                            self._s = replace(
+                                self._s,
+                                symbols=symbols,
+                                market_url=market_book_url(symbols),
+                            )
+                            return
+                        continue
+                    await self.handle_market_message(raw)
         finally:
             await ws.close()
 

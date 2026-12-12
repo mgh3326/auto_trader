@@ -113,9 +113,61 @@ def test_gate_on_without_credentials_fails_closed_but_market_only_works() -> Non
 
 def test_symbols_validation() -> None:
     assert parse_symbols("btcusdt,BTCUSDT") == ("BTCUSDT",)
-    for bad in ("", "BTC/USDT", "x", ",".join(f"AAA{i:02d}USDT" for i in range(21))):
+    for bad in ("", "BTC/USDT", "x", ",".join(f"AAA{i:02d}USDT" for i in range(61))):
         with pytest.raises(ValueError):
             parse_symbols(bad)
+
+
+def test_symbol_cap_is_sixty_and_refuses_the_next_symbol() -> None:
+    assert len(parse_symbols(",".join(f"AAA{i:02d}USDT" for i in range(60)))) == 60
+    with pytest.raises(ValueError, match="at most 60 symbols"):
+        parse_symbols(",".join(f"AAA{i:02d}USDT" for i in range(61)))
+
+
+def test_market_stream_refresh_reconnects_only_when_symbol_set_changes() -> None:
+    connected: list[str] = []
+    source_reads = 0
+    collector = None
+
+    class WaitingWS(FakeWS):
+        async def recv(self) -> str:
+            await asyncio.sleep(1)
+            return "{}"
+
+    async def connect(url: str, kind: str):
+        connected.append(url)
+        if len(connected) == 2:
+            collector.stop.set()
+        return WaitingWS([])
+
+    async def source() -> tuple[str, ...]:
+        nonlocal source_reads
+        source_reads += 1
+        if source_reads < 3:
+            assert connected == [market_book_url(("BTCUSDT",))]
+            return ("BTCUSDT",)
+        return ("ETHUSDT",)
+
+    collector = _collector(
+        _settings(),
+        FakeRedis(),
+        connect,
+        symbols_source=source,
+        symbol_refresh_seconds=0.001,
+    )
+
+    async def go() -> None:
+        await collector._market_session()
+        assert connected == [market_book_url(("BTCUSDT",))]
+        assert collector._s.symbols == ("ETHUSDT",)
+        await collector._market_session()
+
+    asyncio.run(go())
+    assert source_reads == 3
+    assert connected == [
+        market_book_url(("BTCUSDT",)),
+        market_book_url(("ETHUSDT",)),
+    ]
 
 
 def test_market_url_shape() -> None:

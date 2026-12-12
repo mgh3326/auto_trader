@@ -23,6 +23,7 @@ from pathlib import Path
 from app.services.brokers.binance.demo.errors import BinanceDemoCredentialError
 from app.services.brokers.binance.spot_demo_streams.collector import (
     JsonlRecorder,
+    SYMBOLS_ENV,
     SpotDemoStreamCollector,
     SpotDemoStreamsDisabled,
     StreamSettings,
@@ -48,15 +49,42 @@ async def _run(args: argparse.Namespace) -> int:
     import redis.asyncio as aioredis
 
     from app.core.config import settings as app_settings
+    from app.core.db import AsyncSessionLocal
+    from app.services.level_plans import readers, service
+    from app.services.level_plans.producer import BINANCE_UNIVERSE
 
+    symbols_override = (
+        args.symbols if args.symbols is not None else os.environ.get(SYMBOLS_ENV)
+    )
+    symbols_source = None
+    if symbols_override:
+        initial_symbols = symbols_override
+    else:
+        async def read_symbols() -> tuple[str, ...]:
+            async with AsyncSessionLocal() as session:
+                current = await service.read_current_v2(session, "binance")
+                watchlist = await readers.watchlist_bounds(session, "binance")
+            symbols = {
+                plan["symbol"]
+                for plan in (current or {}).get("plans", ())
+                if isinstance(plan, dict)
+                and plan.get("state") in ("active", "watch")
+                and isinstance(plan.get("symbol"), str)
+            }
+            symbols.update(watchlist or ())
+            return tuple(sorted(symbols or set(BINANCE_UNIVERSE)))
+
+        symbols_source = read_symbols
+        initial_symbols = ",".join(await read_symbols())
     stream_settings = StreamSettings.from_env(
-        os.environ, symbols=args.symbols, enable_user_stream=not args.no_user_stream
+        os.environ, symbols=initial_symbols, enable_user_stream=not args.no_user_stream
     )
     client = aioredis.from_url(app_settings.get_redis_url(), decode_responses=True)
     collector = SpotDemoStreamCollector(
         stream_settings,
         client,
         recorder=JsonlRecorder(args.record_dir) if args.record_dir else None,
+        symbols_source=symbols_source,
     )
     try:
         if args.duration_s:
