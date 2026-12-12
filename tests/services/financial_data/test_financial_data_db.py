@@ -35,6 +35,7 @@ from app.services.fnguide_consensus.query import (
     read_latest_consensus,
     read_latest_fundamentals,
 )
+from app.services.kr_screener.fnguide import fnguide_metrics
 from app.services.kr_screener.inputs import _facts_sql, read_input_freshness
 from tests.services.financial_data import _pages as pages
 
@@ -471,7 +472,12 @@ async def test_two_pages_of_one_symbol_written_at_once_keep_every_fact(db_sessio
 
 
 async def _legacy_snapshot(
-    session, code, observed, *, extra_value_later=False, page="Finance"
+    session,
+    code,
+    observed,
+    *,
+    extra_value_later=False,
+    page="Finance",
 ):
     """A legacy fnguide snapshot with its values, written like the old collector."""
     fixture = pages.finance_page if page == "Finance" else pages.consensus_page
@@ -613,7 +619,7 @@ async def test_statement_reader_prefers_opendart_only_after_its_receipt_and_writ
     db_session,
 ):
     code = _symbol()
-    await _legacy_snapshot(db_session, code, D1)
+    await _write(db_session, code, "Finance", pages.finance_page(code), D1)
     before = await _clock(db_session)
 
     async def read(cutoff):
@@ -624,10 +630,11 @@ async def test_statement_reader_prefers_opendart_only_after_its_receipt_and_writ
             ),
             {"day": D2, "symbols": [code], "cutoff": cutoff},
         )
-        return [row.value for row in rows]
+        return list(rows.mappings())
 
     old = await read(before)
-    assert len(old) == 1 and old[0] is not None
+    assert {(row["basis"], row["value"]) for row in old} == {("fnguide", Decimal(300))}
+    assert fnguide_metrics(old, D2, None)["op_income"] == Decimal(300)
     parsed = await _page(
         db_session,
         code,
@@ -646,14 +653,19 @@ async def test_statement_reader_prefers_opendart_only_after_its_receipt_and_writ
     await FinancialDataWriter(db_session, source="opendart").write_page(parsed)
     await db_session.commit()
     assert await read(before) == old
-    assert await read(before + timedelta(minutes=2)) == [Decimal("1.23")]
+    after = await read(before + timedelta(minutes=2))
+    assert {(row["basis"], row["value"]) for row in after} == {
+        ("fnguide", Decimal(300)),
+        ("CFS", Decimal("1.23")),
+    }
+    assert fnguide_metrics(after, D2, None)["op_income"] == Decimal("1.23")
 
 
-async def test_consensus_uses_legacy_before_cutoff_and_never_compares_across_providers(
+async def test_consensus_uses_normalized_fnguide_before_cutoff_and_never_compares_across_providers(
     db_session,
 ):
     code = _symbol()
-    await _legacy_snapshot(db_session, code, D1, page="Consensus")
+    await _write(db_session, code, "Consensus", pages.consensus_page(code), D1)
     before = await _clock(db_session)
     old = await read_latest_consensus(db_session, code, through=D2, cutoff=before)
     assert old is not None
@@ -679,85 +691,3 @@ async def test_consensus_uses_legacy_before_cutoff_and_never_compares_across_pro
     assert new["observed_date"] == D2.isoformat()
     assert new["revision"]["목표주가"]["current"]["value"] == "314159"
     assert new["revision"]["목표주가"]["vs_previous_day"] is None
-
-
-async def test_latest_eligible_legacy_fact_survives_empty_newer_page_and_foreign_cell(
-    db_session,
-):
-    code = _symbol()
-    snapshot_id = await _legacy_snapshot(db_session, code, D1)
-    later = FnguideSnapshot(
-        symbol=code,
-        page="Finance",
-        observed_date=D2,
-        fetched_at=await _clock(db_session),
-        source_url="https://wcomp.fnguide.com",
-        status="no_values",
-        reason="empty",
-        raw_reason="test",
-        value_count=0,
-        report_count=0,
-        skipped_items=0,
-        unparsed_blocks=0,
-        duplicate_keys=0,
-    )
-    db_session.add(later)
-    await db_session.commit()
-    cutoff = await _clock(db_session)
-    db_session.add(
-        FnguideValue(
-            snapshot_id=snapshot_id,
-            section="finIncome",
-            item_name="추가계정",
-            item_code="",
-            item_qualifier="",
-            column_key="VAL3",
-            column_label="2025/12",
-            value_text="9",
-        )
-    )
-    await db_session.commit()
-    rows = await _read(db_session.bind, code, D2, cutoff, committed=False)
-    assert "영업이익" in rows
-    assert "추가계정" not in rows
-
-
-async def test_legacy_consensus_filters_cells_from_other_transactions(db_session):
-    code = _symbol()
-    snapshot_id = await _legacy_snapshot(db_session, code, D1, page="Consensus")
-    cutoff = await _clock(db_session)
-    db_session.add(
-        FnguideValue(
-            snapshot_id=snapshot_id,
-            section="consensus",
-            item_name="추가추정",
-            item_code="",
-            item_qualifier="",
-            column_key="VAL1",
-            value_text="9",
-        )
-    )
-    await db_session.commit()
-    view = await read_latest_consensus(db_session, code, through=D1, cutoff=cutoff)
-    assert view is not None
-    assert view["items"]
-    assert "추가추정" not in {row["item"] for row in view["items"]}
-
-
-async def test_legacy_consensus_recovers_trimmed_snapshot_with_proven_child_commit(
-    db_session,
-):
-    code = _symbol()
-    snapshot_id = await _legacy_snapshot(db_session, code, D1, page="Consensus")
-    # The trim replaces the parent tuple and leaves the retained value tuples alone.
-    await db_session.execute(
-        text(
-            "UPDATE public.fnguide_snapshots SET raw_embedded=NULL, raw_reason='not_stored' WHERE id=:id"
-        ),
-        {"id": snapshot_id},
-    )
-    await db_session.commit()
-    cutoff = await _clock(db_session)
-    view = await read_latest_consensus(db_session, code, through=D1, cutoff=cutoff)
-    assert view is not None
-    assert bool(view["items"]) == await _tracks_commits(db_session.bind)

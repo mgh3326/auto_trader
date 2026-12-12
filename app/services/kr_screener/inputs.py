@@ -101,9 +101,6 @@ _KNOWN_COMMITTED = f"""CASE
 #: filter runs before the latest confirmation per fact is chosen, so a newer confirmation
 #: that is not yet provable never hides an older one that is. Order is the confirming
 #: observation's date (the confirmation id only breaks a tie), never the revision number.
-_LEGACY_COMMIT = """CASE WHEN current_setting('track_commit_timestamp') = 'on'
-                            THEN pg_xact_commit_timestamp(s.xmin) END"""
-_LEGACY_RECEIVED = "GREATEST(s.fetched_at, s.created_at)"
 _FACT_SQL = """
     WITH dart_accounts(sheet, code, category, account_name, account_group) AS (VALUES
             ('IS', 'ifrs-full_Revenue', 'income', '매출액(수익)', ''),
@@ -177,55 +174,14 @@ _FACT_SQL = """
         FROM dart_ranked WHERE filing_rank = 1
         GROUP BY symbol, category, account_name, account_group, period_end, period_scope, division
         HAVING count(DISTINCT value) = 1
-    ), legacy_pages AS (
-        SELECT s.id, s.symbol, s.observed_date, s.xmin AS page_xid, {legacy_known} AS known_at
-        FROM public.fnguide_snapshots s
-        WHERE s.page IN ('Finance', 'Invest') AND s.symbol = ANY(:symbols)
-          AND s.observed_date <= :day AND {legacy_received} < :cutoff
-          {legacy_commit_filter}
-    ), legacy_cells AS (
-        SELECT s.symbol, s.known_at, s.observed_date, s.id, v.item_code,
-               btrim(regexp_replace('|' || v.item_qualifier || '|',
-                     '[|](SEQ|GRP_CD)=[^|]*(?=[|])', '', 'g'), '|') AS item_qualifier,
-               CASE v.section WHEN 'finIncome' THEN 'income' WHEN 'finBalance' THEN 'balance'
-                    WHEN 'finCashFlow' THEN 'cashflow' WHEN 'invValueIndex' THEN 'valuation_index'
-                    WHEN 'invDividend' THEN 'dividend' END AS category,
-               v.item_name AS account_name,
-               COALESCE(substring(v.item_qualifier from '(?:^|[|])GRP_CD=([^|]*)'), '') AS account_group,
-               CAST(to_date(left(v.column_label, 7), 'YYYY/MM') + interval '1 month - 1 day' AS date) AS period_end,
-               CASE WHEN v.section LIKE 'fin%' AND v.column_key IN ('VAL4', 'VAL5')
-                      OR v.section = 'invValueIndex' AND v.column_key = 'VAL5'
-                    THEN 'interim' ELSE 'annual' END AS period_scope,
-               CAST(v.value_text AS numeric) AS value
-        FROM legacy_pages s
-        JOIN public.fnguide_values v ON v.snapshot_id = s.id AND v.xmin = s.page_xid
-        WHERE v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4', 'VAL5')
-          AND v.column_label ~ '^[1-9][0-9]{{3}}/(0[1-9]|1[0-2])( [(](최근분기|전년동기)[)])?$'
-    ), legacy AS (
-        SELECT DISTINCT ON (symbol, category, account_name, item_code, account_group, item_qualifier, period_end, period_scope)
-               symbol, known_at, category, account_name, account_group, period_end, period_scope, value
-        FROM legacy_cells r WHERE ({where})
-        ORDER BY symbol, category, account_name, item_code, account_group, item_qualifier, period_end, period_scope,
-                 observed_date DESC, id DESC
-    ), candidates AS (
-        SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
-               r.period_end, r.period_scope, r.value, 'fnguide' AS basis, 1 AS priority
-        FROM latest r WHERE r.source = 'fnguide'
-        UNION ALL
-        SELECT r.*, 'fnguide' AS basis, 0 AS priority FROM legacy r WHERE ({where})
-        UNION ALL
-        SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
-               r.period_end, r.period_scope, r.value, r.division AS basis, 1 AS priority
-        FROM dart r WHERE ({where})
-    ), preferred AS (
-        SELECT *, max(priority) OVER (
-            PARTITION BY symbol, category, account_name, account_group, period_end, period_scope, basis
-        ) AS best
-        FROM candidates
     )
     SELECT symbol, known_at, category, account_name, account_group, period_end,
-           period_scope, value, basis
-    FROM preferred WHERE priority = best
+           period_scope, value, 'fnguide' AS basis
+    FROM latest WHERE source = 'fnguide'
+    UNION ALL
+    SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
+           r.period_end, r.period_scope, r.value, r.division AS basis
+    FROM dart r WHERE ({where})
 """
 
 
@@ -236,13 +192,6 @@ def _facts_sql(where: str, *, committed: bool) -> TextClause:
             received=_RECEIVED,
             where=where,
             key=_FACT_KEY,
-            legacy_known=(
-                f"GREATEST({_LEGACY_RECEIVED}, {_LEGACY_COMMIT})"
-                if committed
-                else _LEGACY_RECEIVED
-            ),
-            legacy_received=_LEGACY_RECEIVED,
-            legacy_commit_filter=f"AND {_LEGACY_COMMIT} < :cutoff" if committed else "",
         )
     )
 

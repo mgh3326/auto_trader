@@ -313,22 +313,11 @@ def test_committed_read_requires_a_provable_commit_and_orders_by_observation_dat
         assert "financial_statement_confirmations" in str(statement)
 
 
-def test_legacy_cells_are_timestamp_bound_before_per_fact_selection():
-    for statement in (_FNGUIDE, _FNGUIDE_ROE, _FNGUIDE_FINANCE):
-        query = str(statement)
-        assert query.index("v.xmin = s.page_xid") < query.index("), legacy AS (")
-        assert (
-            "DISTINCT ON (symbol, category, account_name, item_code, account_group, item_qualifier, period_end, period_scope)"
-            in query
-        )
-        assert "DISTINCT ON (s.symbol, s.page)" not in query
-
-
 def test_opendart_resolves_canonical_filing_before_provider_fallback():
     query = str(_FNGUIDE)
     assert "ORDER BY direct DESC, filing DESC NULLS LAST, confirmed_date DESC" in query
     assert query.index("HAVING count(DISTINCT value) = 1") < query.index(
-        "), candidates AS ("
+        "FROM dart r WHERE"
     )
 
 
@@ -351,9 +340,3 @@ def test_trailing_financials_do_not_mix_reporting_bases():
     assert fnguide_metrics(
         [*rows, {**annual, "basis": "CFS", "value": Decimal(120)}], day, None
     )["op_income"] == Decimal(150)
-
-
-def test_legacy_projection_retains_annual_dps_and_ignores_line_position():
-    query = str(_FNGUIDE)
-    assert "AND NOT (v.section = 'invDividend' AND v.column_key = 'VAL5')" not in query
-    assert "[|](SEQ|GRP_CD)=[^|]*(?=[|])" in query

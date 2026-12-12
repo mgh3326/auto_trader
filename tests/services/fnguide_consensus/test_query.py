@@ -218,31 +218,6 @@ async def test_fundamentals_lists_every_stored_figure_with_page_dates(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_legacy_consensus_binds_child_transaction_to_snapshot():
-    from types import SimpleNamespace
-
-    from app.services.fnguide_consensus.query import _legacy_consensus
-
-    class Rows(list):
-        def all(self):
-            return self
-
-    class Reader:
-        async def scalars(self, statement):
-            query = str(statement)
-            if "SELECT fnguide_snapshots." in query:
-                return Rows([SimpleNamespace(id=1, **vars(_meta("724900")))])
-            assert "fnguide_values.xmin = fnguide_snapshots.xmin" in query
-            return Rows()
-
-        async def scalar(self, statement):
-            return None
-
-    result = await _legacy_consensus(Reader(), "724900", OBSERVED, FETCHED)
-    assert result["items"] == []
-
-
-@pytest.mark.asyncio
 async def test_target_specific_query_filters_pages_before_provider_selection():
     from app.services.fnguide_consensus.query import read_latest_consensus
 
@@ -256,12 +231,6 @@ async def test_target_specific_query_filters_pages_before_provider_selection():
             )
             return None
 
-        async def scalars(self, statement):
-            query = str(statement)
-            assert "fnguide_values.item_name" in query
-            assert "pg_xact_commit_timestamp(fnguide_values.xmin)" in query
-            return type("Rows", (), {"all": lambda self: []})()
-
     assert (
         await read_latest_consensus(
             Reader(), "724900", through=OBSERVED, cutoff=FETCHED, require_target=True
@@ -270,10 +239,13 @@ async def test_target_specific_query_filters_pages_before_provider_selection():
     )
 
 
-def test_trimmed_consensus_can_use_independent_child_commit_time():
-    from app.services.financial_data.legacy_visibility import legacy_cell_visible
+def test_financial_readers_use_one_normalized_fnguide_timeline():
+    import inspect
 
-    proof = legacy_cell_visible("v.xmin", "s.xmin", ":cutoff")
-    assert "v.xmin = s.xmin OR (CASE" in proof
-    assert "WHEN current_setting('track_commit_timestamp') = 'on'" in proof
-    assert "pg_xact_commit_timestamp(v.xmin) END) < :cutoff" in proof
+    from app.services.candidate_scoring.non_price import _CONSENSUS
+    from app.services.fnguide_consensus import query
+    from app.services.kr_screener.inputs import _FNGUIDE
+
+    for reader in (_CONSENSUS, str(_FNGUIDE), inspect.getsource(query)):
+        assert "fnguide_snapshots" not in reader
+        assert "fnguide_values" not in reader

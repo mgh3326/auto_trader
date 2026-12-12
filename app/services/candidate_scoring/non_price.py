@@ -11,37 +11,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.ranking import Observation
 from app.services.collection_usage import record_collection_reader_hits
-from app.services.financial_data.legacy_visibility import (
-    legacy_cell_commit,
-    legacy_cell_visible,
-)
 
 _DIRECTION = {"positive": Decimal(1), "neutral": Decimal(0), "negative": Decimal(-1)}
 
-_CONSENSUS = f"""
+_CONSENSUS = """
     WITH candidates AS (
         SELECT e.symbol, e.source, e.observed_date, e.first_received_at AS fetched_at,
-               e.created_at, CAST(e.value AS text) AS value_text, e.revision_seq, 1 AS priority
+               e.created_at, CAST(e.value AS text) AS value_text, e.revision_seq
         FROM public.consensus_estimates e
         WHERE e.source IN ('naver', 'fnguide') AND e.symbol IN :symbols
           AND e.metric = '목표주가' AND e.lookback = 'current' AND e.value IS NOT NULL
           AND e.observed_date <= :day
           AND e.first_received_at < :cutoff AND e.created_at < :cutoff
-        UNION ALL
-        SELECT s.symbol, 'fnguide', s.observed_date, s.fetched_at,
-               CASE WHEN v.xmin = s.xmin THEN s.created_at
-                    ELSE GREATEST(s.created_at, {legacy_cell_commit("v.xmin")}) END,
-               v.value_text, 0, 0
-        FROM public.fnguide_snapshots s
-        JOIN public.fnguide_values v ON v.snapshot_id = s.id AND {legacy_cell_visible("v.xmin", "s.xmin", ":cutoff")}
-        WHERE s.symbol IN :symbols AND s.page = 'Consensus'
-          AND v.section = 'consensus' AND v.item_name = '목표주가'
-          AND v.column_key = 'VAL1' AND v.value_text IS NOT NULL
-          AND s.observed_date <= :day AND s.fetched_at < :cutoff AND s.created_at < :cutoff
     ), latest AS (
         SELECT DISTINCT ON (symbol, source, observed_date) *
         FROM candidates
-        ORDER BY symbol, source, observed_date, priority DESC, revision_seq DESC
+        ORDER BY symbol, source, observed_date, revision_seq DESC
     ), ranked AS (
         SELECT *, count(*) OVER (PARTITION BY symbol, source) AS days
         FROM latest
