@@ -169,8 +169,15 @@ class Journal:
         assert key == {"venue": "alpaca_paper", "account_ref": "alpaca_paper:test"}
         yield
 
-    async def get(self, cid):
+    async def get(self, cid, *, read_only=False):
         return self.rows.get(cid)
+
+    async def list_orders(self, **filters):
+        return [
+            row
+            for row in self.rows.values()
+            if all(getattr(row, key) == value for key, value in filters.items())
+        ]
 
     async def record(self, order):
         return self.rows.setdefault(
@@ -290,7 +297,7 @@ async def test_lost_post_reply_is_reconciled_by_lookup_without_another_post(
         refusal_reason=None,
         result=None,
     )
-    reading = await AlpacaPaperEvidence(path, None).read(intent, [child])
+    reading = await AlpacaPaperEvidence(path, None, refresh=True).read(intent, [child])
     result = build_reconciliation([child], reading)
     assert result.reconciled and result.filled_qty == request.quantity
     assert len(fake.submitted) == 1
@@ -315,9 +322,12 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
         TOKEN_HEADER,
     )
 
+    broker_id = "0abc1234-5678-4abc-8def-123456789abc"
+
     class RecordedTransport:
         def __init__(self):
             self.submitted = []
+            self.lookups = 0
 
         async def request(self, method, path, **kwargs):
             match method, path:
@@ -340,6 +350,18 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
                         200, json={"timestamp": NOW_TOSS.isoformat(), "is_open": True}
                     )
                 case "GET", "/v2/positions/AAPL":
+                    if self.lookups:
+                        return Response(
+                            200,
+                            json={
+                                "asset_id": "asset-1",
+                                "symbol": "AAPL",
+                                "side": "long",
+                                "qty": "7",
+                                "qty_available": "7",
+                                "avg_entry_price": "149.50",
+                            },
+                        )
                     return Response(404)
                 case "GET", "/v2/assets/AAPL":
                     return Response(
@@ -357,6 +379,7 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
                     self.submitted.append(kwargs["json"])
                     return Response(504)
                 case "GET", "/v2/orders:by_client_order_id":
+                    self.lookups += 1
                     (order,) = self.submitted
                     assert (
                         kwargs["params"]["client_order_id"] == order["client_order_id"]
@@ -365,7 +388,7 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
                         200,
                         json={
                             **order,
-                            "id": "order-1",
+                            "id": broker_id,
                             "status": "filled",
                             "filled_qty": "7",
                             "filled_avg_price": "149.50",
@@ -383,7 +406,7 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
                                 "qty": "7",
                                 "price": "149.50",
                                 "side": "buy",
-                                "order_id": "order-1",
+                                "order_id": broker_id,
                                 "transaction_time": NOW_TOSS.isoformat(),
                             }
                         ],
@@ -430,11 +453,19 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
         plan_guard=Guard(),
         clock=lambda: fake.now,
     )
-    evidence = AlpacaPaperEvidence(path, harness.evidence)
+
+    def issue_deps():
+        deps = client.deps()
+        return replace(
+            deps,
+            evidence=AlpacaPaperEvidence(path, harness.evidence, refresh=True),
+            alpaca=replace(deps.alpaca, reduce_quantities=path.reduce_quantities),
+        )
+
+    monkeypatch.setattr(route, "get_alpaca_paper_path", lambda: path)
     client.app.dependency_overrides[route.get_intent_gateway] = lambda: gateway
     client.app.dependency_overrides[route.get_gateway_reader] = lambda: harness.store
-    client.app.dependency_overrides[route.get_evidence_reader] = lambda: evidence
-    client.app.dependency_overrides[route.get_fills_reader] = lambda: evidence
+    client.app.dependency_overrides[route.get_level_plan_issue_deps] = issue_deps
     (intent,) = client.issue().json()["intents"]
     body = {
         "action": "submit",
@@ -453,14 +484,58 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
             "/execution-intents/children", json=body, headers=headers
         )
         assert response.json()["status"] == "uncertain", response.json()["result"]
-    fills = client.http.get(
-        f"/execution-intents/intents/{intent['intent_id']}/fills", headers=auth
+    query_path = f"/execution-intents/intents/{intent['intent_id']}"
+    query = client.http.get(query_path, headers=auth)
+    assert query.status_code == 200 and query.json()["reconciled"] is False, query.text
+    fills = client.http.get(f"{query_path}/fills", headers=auth)
+    assert fills.status_code == 200 and fills.json()["orders"] == [], fills.text
+    assert transport.lookups == 0
+
+    rule = reduce_rule(
+        market="us",
+        venue="US",
+        session="us_regular",
+        target=Decimal("156.50"),
+        stop=Decimal("149.00"),
+        quantity=Decimal(7),
+        held_quantity=Decimal(7),
     )
+    reduce_row = toss_row(
+        plan_id=90002,
+        plan_version=harness.table.rows[90001].plan_version + 1,
+        side="reduce",
+        mock_only=True,
+        account_type="mock",
+        trigger_kind=rule.trigger_kind,
+        trigger_params=rule.trigger_params,
+        price_method=rule.price_method,
+        price_params=rule.price_params,
+        price_lower=rule.price_lower,
+        price_upper=rule.price_upper,
+        stop_price=Decimal("149.00"),
+        sell_target_price=Decimal("156.50"),
+        quantity=rule.quantity,
+    )
+    harness.table.rows[reduce_row.plan_id] = reduce_row
+    (target,) = client.issue(
+        {"delivery": "pre_submit", "legs": [{"leg": "target"}]},
+        plan_id=reduce_row.plan_id,
+    ).json()["intents"]
+    assert target["status"] == "issued" and target["max_quantity"] == 7, target
+    assert transport.lookups == 1
+
+    fills = client.http.get(f"{query_path}/fills", headers=auth)
     assert fills.status_code == 200, fills.text
     (order,) = fills.json()["orders"]
     (fill,) = order["fills"]
     assert order["cumulative_qty"] == fill["qty"] == 7
+    assert order["broker_order_id"] == broker_id
     assert fill["price"] == "149.50"
+    query = client.http.get(query_path, headers=auth)
+    assert query.status_code == 200, query.text
+    assert query.json()["reconciled"], query.text
+    assert query.json()["view"]["filled_qty"] == 7
+    assert transport.lookups == 1
     assert len(transport.submitted) == 1
 
 
@@ -565,7 +640,7 @@ async def test_recovered_alpaca_order_is_cancellable_or_terminal(
     intent = replace(issued(_route_on), expires_at=REGULAR + timedelta(minutes=5))
     assert not (await path.submit(intent, _submit_child(intent))).accepted
     child = _lost_child(intent)
-    paper = AlpacaPaperEvidence(path, None)
+    paper = AlpacaPaperEvidence(path, None, refresh=True)
     await paper.read(intent, [child])
     prior = PriorIntent(
         intent=intent, children=(child,), batch_session_date=toss_row().session_date
@@ -617,9 +692,12 @@ async def test_recovered_alpaca_order_is_cancellable_or_terminal(
     assert len(fake.submitted) == len(fake.cancels) == 1
 
 
+@pytest.mark.parametrize(
+    ("refresh", "stale"), [(False, True), (True, False), (True, True)]
+)
 @pytest.mark.asyncio
 async def test_missing_claim_recovery_checks_again_under_dispatch_lock(
-    _route_on, monkeypatch
+    _route_on, monkeypatch, refresh, stale
 ):
     from app.services.execution_intent_gateway import alpaca_paper_forwarder as paper
     from app.services.execution_intent_gateway.store import SqlAlchemyGatewayStore
@@ -627,7 +705,10 @@ async def test_missing_claim_recovery_checks_again_under_dispatch_lock(
     fake = AlpacaFake(now=REGULAR)
     path = build_path(fake, monkeypatch)
     intent = issued(_route_on)
-    child = _lost_child(intent, ChildState.SENDING)
+    child = replace(
+        _lost_child(intent, ChildState.SENDING),
+        created_at=REGULAR - timedelta(minutes=2) if stale else REGULAR,
+    )
     events = []
 
     @asynccontextmanager
@@ -648,7 +729,13 @@ async def test_missing_claim_recovery_checks_again_under_dispatch_lock(
     path._sessions = fake_db
     monkeypatch.setattr(paper, "lock_plan_row", lock, raising=False)
     monkeypatch.setattr(SqlAlchemyGatewayStore, "finish", finish)
-    evidence = await AlpacaPaperEvidence(path, None).read(intent, [child])
+    evidence = await AlpacaPaperEvidence(path, None, refresh=refresh).read(
+        intent, [child]
+    )
+    if not (refresh and stale):
+        assert not events
+        assert not build_reconciliation([child], evidence).reconciled
+        return
     assert events == ["transaction", "lock", "fence", "unlock"]
     assert build_reconciliation([child], evidence).reconciled
     assert not fake.submitted

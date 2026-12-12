@@ -2103,6 +2103,23 @@ async def _prepare(
             now=clock() if account in LIVE_ACCOUNTS else now,
         )
 
+    others: Sequence[PriorIntent] | None = None
+    prior_evidence: dict[UUID, LedgerEvidence] = {}
+    if account == ALPACA_PAPER_ACCOUNT and reduce and resolve:
+        # The paper journal backs strategy-owned inventory. Refresh the prior
+        # orders before sizing the reduce leg. Cancellation is decided below.
+        others = await source.other_intents(
+            account_ref=account_ref,
+            symbol=row.symbol,
+            venue=row.venue or scope.plan_venue,
+            exclude=intent_id,
+        )
+        for other in others:
+            if other.intent.account == ALPACA_PAPER_ACCOUNT:
+                prior_evidence[other.intent.intent_id] = await evidence.read(
+                    other.intent, other.children
+                )
+
     if resolve:
         assert reduce_quantities is not None
         position, sellable = await reduce_quantities(
@@ -2159,12 +2176,13 @@ async def _prepare(
             account=account,
         )
 
-    others = await source.other_intents(
-        account_ref=account_ref,
-        symbol=row.symbol,
-        venue=row.venue or scope.plan_venue,
-        exclude=intent_id,
-    )
+    if others is None:
+        others = await source.other_intents(
+            account_ref=account_ref,
+            symbol=row.symbol,
+            venue=row.venue or scope.plan_venue,
+            exclude=intent_id,
+        )
     if reduce:
         for other in others:
             # A version is delivered one way, whatever the day or the leg.
@@ -2201,7 +2219,12 @@ async def _prepare(
         prior_filled = await _live_prior_filled(live, others, row=row, reduce=reduce)
     else:
         prior_filled = await _mock_prior_filled(
-            evidence, others, row=row, reduce=reduce, cancel=cancel
+            evidence,
+            others,
+            row=row,
+            reduce=reduce,
+            cancel=cancel,
+            prior_evidence=prior_evidence,
         )
     if reduce:
         assert leg is not None and delivery is not None and parsed_reduce is not None
@@ -2282,6 +2305,7 @@ async def _mock_prior_filled(
     row: LevelPlanRow,
     reduce: bool,
     cancel: CancelSender | None,
+    prior_evidence: dict[UUID, LedgerEvidence] | None = None,
 ) -> int:
     """The earlier kis_mock orders on the symbol: refuse, cancel, or their fills."""
     statuses: list[PriorStatus] = []
@@ -2296,7 +2320,13 @@ async def _mock_prior_filled(
         )
         if not children:
             continue  # nothing was ever sent: nothing to read or cancel
-        reading = await evidence.read(other.intent, children)
+        reading = (
+            prior_evidence.get(other.intent.intent_id)
+            if prior_evidence is not None
+            else None
+        )
+        if reading is None:
+            reading = await evidence.read(other.intent, children)
         reconciliation = build_reconciliation(children, reading)
         ours = other.intent.level_plan_id is not None
         blocker: str | None = None

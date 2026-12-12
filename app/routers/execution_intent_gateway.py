@@ -278,7 +278,7 @@ def get_level_plan_issue_deps(
     return IssueDeps(
         source=SqlLevelPlanSource(AsyncSessionLocal),
         evidence=AlpacaPaperEvidence(
-            alpaca, SqlLedgerEvidenceReader(AsyncSessionLocal)
+            alpaca, SqlLedgerEvidenceReader(AsyncSessionLocal), refresh=True
         ),
         writer=store,
         funding=Funding(

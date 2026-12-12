@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
@@ -35,7 +35,11 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     submit_key,
 )
 from app.services.execution_intent_gateway.plan_binding import lock_plan_row
-from app.services.execution_intent_gateway.query import LedgerEvidence, LedgerOrder
+from app.services.execution_intent_gateway.query import (
+    LedgerEvidence,
+    LedgerOrder,
+    _order_number,
+)
 from app.services.level_plan_mock_executor.alpaca_adapter import (
     CASH_USD,
     SESSION_REGULAR,
@@ -44,6 +48,8 @@ from app.services.level_plan_mock_executor.alpaca_adapter import (
 from app.services.level_plan_mock_executor.journal import client_order_id
 from app.services.mock_strategy.recorder import MockStrategyRecorder, OrderIntent
 from app.services.mock_strategy.us_broker import PreDispatchRefusal
+
+_UNCLAIMED_MIN_AGE = timedelta(minutes=1)
 
 
 def intent_account_ref(paper_account_ref: str) -> str:
@@ -334,6 +340,7 @@ class AlpacaPaperPath:
         if (
             self._sessions is None
             or child.state is not ChildState.SENDING
+            or self._clock() - child.created_at < _UNCLAIMED_MIN_AGE
             or child.idempotency_key != submit_key(intent.intent_id)
             or intent.plan_account_ref is None
             or intent.plan_venue is None
@@ -545,11 +552,24 @@ async def paper_cancel_children(
 
 
 class AlpacaPaperEvidence:
-    """Read the paper journal, refreshing only the immutable broker client ID."""
+    """Read committed evidence. Only the issuing POST enables recovery."""
 
-    def __init__(self, path: AlpacaPaperPath, fallback: Any):
+    def __init__(self, path: AlpacaPaperPath, fallback: Any, *, refresh: bool = False):
         self.path = path
         self.fallback = fallback
+        self._refresh = refresh
+
+    @staticmethod
+    def _bound(row: Any, intent: IntentSnapshot) -> bool:
+        return (
+            row is not None
+            and row.venue == ALPACA_PAPER_ACCOUNT
+            and row.episode_id == str(intent.intent_id)
+            and intent_account_ref(row.account_ref) == intent.plan_account_ref
+            and row.strategy_id == intent.strategy
+            and row.symbol == intent.symbol
+            and row.side == intent.side
+        )
 
     async def read(
         self, intent: IntentSnapshot, children: Sequence[ChildSnapshot]
@@ -567,9 +587,9 @@ class AlpacaPaperEvidence:
         if root is None:
             return LedgerEvidence()
         cid = broker_client_id(intent)
-        row = await self.path._recorder.get(cid)
+        row = await self.path._recorder.get(cid, read_only=True)
         if row is None or row.status == "planned":
-            if not await self.path.recover_unclaimed(intent, root):
+            if not self._refresh or not await self.path.recover_unclaimed(intent, root):
                 return LedgerEvidence()
             return LedgerEvidence(
                 {
@@ -578,7 +598,11 @@ class AlpacaPaperEvidence:
                     )
                 }
             )
-        if not (row.meta.get("terminal") or row.meta.get("no_order_proven")):
+        if not self._bound(row, intent):
+            return LedgerEvidence()
+        if self._refresh and not (
+            row.meta.get("terminal") or row.meta.get("no_order_proven")
+        ):
             async with self.path._adapter_factory(read_only=True) as adapter:
                 if not self.path._matches(adapter, intent):
                     return LedgerEvidence()
@@ -586,7 +610,7 @@ class AlpacaPaperEvidence:
                     venue=ALPACA_PAPER_ACCOUNT, account_ref=adapter.account_ref
                 ):
                     current = await self.path._recorder.get(cid)
-                    if current is None:
+                    if current is None or not self._bound(current, intent):
                         return LedgerEvidence()
                     if not (
                         current.meta.get("terminal")
@@ -599,14 +623,7 @@ class AlpacaPaperEvidence:
                         ):
                             return LedgerEvidence()
                     row = await self.path._recorder.get(cid)
-        if (
-            row is None
-            or row.episode_id != str(intent.intent_id)
-            or intent_account_ref(row.account_ref) != intent.plan_account_ref
-            or row.strategy_id != intent.strategy
-            or row.symbol != intent.symbol
-            or row.side != intent.side
-        ):
+        if row is None or not self._bound(row, intent):
             return LedgerEvidence()
         filled = Decimal(row.meta.get("filled_qty", "0"))
         if not filled.is_finite() or filled != filled.to_integral_value():
@@ -616,6 +633,8 @@ class AlpacaPaperEvidence:
         )
         lifecycle = "cancelled" if terminal else "submitted"
         broker_id = row.broker_order_id
+        if broker_id is None and row.meta.get("no_order_proven") is not True:
+            return LedgerEvidence()
         order = LedgerOrder(
             broker_id,
             "accepted" if broker_id else "rejected",
@@ -624,7 +643,7 @@ class AlpacaPaperEvidence:
             broker_cancel_confirmed=terminal,
         )
         fills = (
-            {(broker_id, trade_day_kst(root.created_at)): int(filled)}
+            {(_order_number(broker_id), trade_day_kst(root.created_at)): int(filled)}
             if broker_id
             else {}
         )
@@ -635,17 +654,22 @@ class AlpacaPaperEvidence:
     ) -> list[dict[str, Any]]:
         if intent.account != ALPACA_PAPER_ACCOUNT:
             return await self.fallback.read_fills(intent, children)
-        evidence = await self.read(intent, children)
-        if not evidence.orders_by_root:
+        if not any(
+            child.action == "submit" and child.state not in NEVER_SENT_STATES
+            for child in children
+        ):
             return []
-        row = await self.path._recorder.get(broker_client_id(intent))
-        if row is None or row.broker_order_id is None:
+        row = await self.path._recorder.get(broker_client_id(intent), read_only=True)
+        if row is None or row.broker_order_id is None or not self._bound(row, intent):
+            return []
+        filled = Decimal(row.meta["filled_qty"])
+        if not filled.is_finite() or filled != filled.to_integral_value():
             return []
         fills = row.meta.get("fills", [])
         return [
             {
                 "broker_order_id": row.broker_order_id,
-                "cumulative_qty": int(Decimal(row.meta["filled_qty"])),
+                "cumulative_qty": int(filled),
                 "fills": fills,
             }
         ]
