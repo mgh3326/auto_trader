@@ -1,0 +1,43 @@
+# KR preset screener (hk 8614/8623) and in-sector grades (hk 8615) for the prior KRX session.
+# Registered by the design session under operator decision dr-8708-1 (2026-12-12); the repository registers nothing.
+# 평일 08:40 KST: 공식 KRX 일별 수집(08:30) 뒤. 공식 시가총액 근거가 아직 없으면 실행이 거부(종료 2)되고 10분 뒤 다시 시도한다.
+# --cutoff 는 실행 시각이다(기본 컷오프 = 다음 개장 09:00 이면 10:30 수집분을 쓰지 못한다).
+description: "KR preset screener and grades for the prior session"
+schedule:
+  - "CRON_TZ=Asia/Seoul 40 8 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: screener
+    script: |
+      rc=0
+      img="$(cat /root/at-run/deployed-digest)"
+      day="$(docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$img" /app/.venv/bin/python -c "from app.core.timezone import today_kst; from app.services.market_events.session_calendar import previous_trading_session as p; print(p('kr', today_kst()))")" || exit 1
+      cutoff="$(date --iso-8601=seconds)"
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$img" /app/.venv/bin/python -m scripts.kr_screener run --all --date "$day" --cutoff "$cutoff" --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 1200
+    retry_policy:
+      limit: 15
+      interval_sec: 600
+  - name: grades
+    depends:
+      - screener
+    script: |
+      rc=0
+      img="$(cat /root/at-run/deployed-digest)"
+      day="$(docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$img" /app/.venv/bin/python -c "from app.core.timezone import today_kst; from app.services.market_events.session_calendar import previous_trading_session as p; print(p('kr', today_kst()))")" || exit 1
+      cutoff="$(date --iso-8601=seconds)"
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$img" /app/.venv/bin/python -m scripts.kr_screener grades --date "$day" --cutoff "$cutoff" --commit || rc=$?
+      exit "$rc"
+    timeout_sec: 1200
+    retry_policy:
+      limit: 5
+      interval_sec: 600
+handler_on:
+  success:
+    command: 'logger -t at-dagu-kr-screener "dag=at-kr-screener-daily status=success"'
+  failure:
+    command: 'logger -t at-dagu-kr-screener "dag=at-kr-screener-daily status=failure"'
