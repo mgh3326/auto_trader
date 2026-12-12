@@ -65,6 +65,10 @@ ALLOWED = {
     # the instrument FK. Read only, one SELECT per preview; it writes nothing,
     # sends nothing and replaces a live price fan-out to the brokers.
     "app/mcp_server/tooling/order_validation.py",
+    # hk 8772: the on-demand market-temperature snapshot reads closed Upbit
+    # KRW candles through the instrument FK and writes only its separate
+    # append-only temperature table. It does not mutate candles or schedule work.
+    "app/services/crypto_market_temperature.py",
 }
 
 
