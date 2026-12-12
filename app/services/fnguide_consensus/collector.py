@@ -29,7 +29,7 @@ from app.services.fnguide_consensus.parser import (
 )
 
 PageSink = Callable[[ParsedPage], Awaitable[None]]
-MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
+MAX_CONSECUTIVE_NETWORK_FAILURES = 5
 DEFAULT_PAGE_TIMEOUT_SECONDS = 60.0
 
 
@@ -159,7 +159,7 @@ async def collect_pages(
     page_timeout: float = DEFAULT_PAGE_TIMEOUT_SECONDS,
     max_in_flight: int = MAX_CONCURRENCY,
 ) -> CollectResult:
-    """Fetch and parse pages, stopping on a sustained transport outage.
+    """Fetch and parse pages, stopping on a sustained network outage.
 
     Each fetch has one wall-clock page deadline that covers request pacing and
     retries. The caller's sink persists parsed pages as they complete.
@@ -169,46 +169,47 @@ async def collect_pages(
     if not 1 <= max_in_flight <= MAX_CONCURRENCY:
         raise ValueError(f"max_in_flight must be between 1 and {MAX_CONCURRENCY}")
     work = iter((symbol, page) for symbol in symbols for page in pages)
-    tasks: dict[asyncio.Task[ParsedPage | PageFailure], int] = {}
-    task_order = 0
+    completions: asyncio.Queue[tuple[int, ParsedPage | PageFailure | None]] = (
+        asyncio.Queue()
+    )
+    acknowledgements = [asyncio.Event() for _ in range(max_in_flight)]
 
-    def start_next() -> bool:
-        nonlocal task_order
-        try:
-            symbol, page = next(work)
-        except StopIteration:
-            return False
-        task = asyncio.create_task(
-            _collect_one(client, symbol, page, observed_date, page_timeout)
-        )
-        tasks[task] = task_order
-        task_order += 1
-        return True
+    async def worker(worker_id: int) -> None:
+        while True:
+            try:
+                symbol, page = next(work)
+            except StopIteration:
+                await completions.put((worker_id, None))
+                return
+            outcome = await _collect_one(
+                client, symbol, page, observed_date, page_timeout
+            )
+            await completions.put((worker_id, outcome))
+            await acknowledgements[worker_id].wait()
+            acknowledgements[worker_id].clear()
 
-    for _ in range(max_in_flight):
-        if not start_next():
-            break
+    tasks = [
+        asyncio.create_task(worker(worker_id)) for worker_id in range(max_in_flight)
+    ]
     result = CollectResult()
-    consecutive_transport_failures = 0
+    consecutive_network_failures = 0
+    workers_done = 0
     try:
-        while tasks:
-            finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in sorted(finished, key=tasks.__getitem__):
-                del tasks[task]
-                outcome = task.result()
-                if isinstance(outcome, PageFailure):
-                    result.failures.append(outcome)
-                    if outcome.kind == "transport":
-                        consecutive_transport_failures += 1
-                        if (
-                            consecutive_transport_failures
-                            >= MAX_CONSECUTIVE_TRANSPORT_FAILURES
-                        ):
-                            result.aborted = "consecutive_transport_failures"
-                    else:
-                        consecutive_transport_failures = 0
-                    continue
-                consecutive_transport_failures = 0
+        while workers_done < max_in_flight and result.aborted is None:
+            worker_id, outcome = await completions.get()
+            if outcome is None:
+                workers_done += 1
+                continue
+            if isinstance(outcome, PageFailure):
+                result.failures.append(outcome)
+                if outcome.kind in {"transport", "timeout"}:
+                    consecutive_network_failures += 1
+                    if consecutive_network_failures >= MAX_CONSECUTIVE_NETWORK_FAILURES:
+                        result.aborted = "consecutive_network_failures"
+                else:
+                    consecutive_network_failures = 0
+            else:
+                consecutive_network_failures = 0
                 result.summaries.append(summarize_page(outcome))
                 if on_parsed is not None:
                     try:
@@ -217,8 +218,7 @@ async def collect_pages(
                         aborted.partial = result
                         raise
             if result.aborted is None:
-                while len(tasks) < max_in_flight and start_next():
-                    pass
+                acknowledgements[worker_id].set()
     finally:
         for task in tasks:
             if not task.done():

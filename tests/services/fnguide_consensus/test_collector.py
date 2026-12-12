@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.services.fnguide_consensus import collector
 from app.services.fnguide_consensus.client import FetchError, FetchResult
 from app.services.fnguide_consensus.collector import collect_pages
 from tests.services.fnguide_consensus._helpers import OBSERVED, load_fixture
@@ -94,9 +95,74 @@ async def test_consecutive_transport_failures_abort_with_partial_result() -> Non
         client, symbols, ("Consensus",), OBSERVED, max_in_flight=1
     )
 
-    assert result.aborted == "consecutive_transport_failures"
+    assert result.aborted == "consecutive_network_failures"
     assert len(result.failures) == 5
     assert client.calls < len(symbols)
+
+
+@pytest.mark.asyncio
+async def test_transport_and_timeout_failures_share_the_outage_streak() -> None:
+    symbols = [f"{number:06d}" for number in range(1, 6)]
+    kinds = ["transport", "timeout", "transport", "timeout", "timeout"]
+    client = FakeClient(
+        {
+            (symbol, "Consensus"): FetchError(kind)
+            for symbol, kind in zip(symbols, kinds, strict=False)
+        }
+    )
+
+    result = await collect_pages(
+        client, symbols, ("Consensus",), OBSERVED, max_in_flight=1
+    )
+
+    assert result.aborted == "consecutive_network_failures"
+    assert [failure.kind for failure in result.failures] == kinds
+    assert client.calls == 5
+
+
+@pytest.mark.asyncio
+async def test_streak_uses_page_completion_order_not_launch_order(monkeypatch) -> None:
+    original_wait = asyncio.wait
+
+    async def wait_for_all(tasks, *, return_when):
+        return await original_wait(tasks, return_when=asyncio.ALL_COMPLETED)
+
+    monkeypatch.setattr(collector.asyncio, "wait", wait_for_all)
+    release_slow_failure = asyncio.Event()
+    success_seen = asyncio.Event()
+
+    class OutOfOrderClient:
+        async def fetch_page(self, page: str, code: str) -> FetchResult:
+            if code in {"000001", "000002", "000003", "000004"}:
+                raise FetchError("transport")
+            if code == "724901":
+                await release_slow_failure.wait()
+                raise FetchError("transport")
+            if code == "724900":
+                release_slow_failure.set()
+                return FetchResult(
+                    url=f"https://wcomp.fnguide.com/{page}?cmp_cd={code}",
+                    text=load_fixture("724900_consensus.html"),
+                    fetched_at=datetime(2026, 11, 25, 7, 0, tzinfo=UTC),
+                )
+            raise FetchError("http_4xx", 404)
+
+    async def sink(parsed) -> None:
+        if parsed.symbol == "724900":
+            success_seen.set()
+
+    result = await collect_pages(
+        OutOfOrderClient(),
+        ["000001", "000002", "000003", "000004", "724901", "724900", "000005"],
+        ("Consensus",),
+        OBSERVED,
+        on_parsed=sink,
+    )
+    await asyncio.wait_for(success_seen.wait(), timeout=1)
+
+    assert result.aborted is None
+    assert result.failures[0].kind == "transport"
+    assert any(failure.kind == "http_4xx" for failure in result.failures)
 
 
 @pytest.mark.asyncio

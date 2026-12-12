@@ -110,7 +110,7 @@ def test_sustained_transport_failure_reports_abort_and_exits_one(
     )
 
     assert code == 1
-    assert report["aborted"] == "consecutive_transport_failures"
+    assert report["aborted"] == "consecutive_network_failures"
     assert 5 <= report["totals"]["failed_pages"] <= 6
     assert requests <= 6
 
