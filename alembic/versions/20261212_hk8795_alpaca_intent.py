@@ -9,7 +9,7 @@ from pathlib import Path
 from alembic import op
 
 revision = "20261212_hk8795_alpaca_intent"
-down_revision = "20261212_hk8773_coin_signals"
+down_revision = "20261212_hk8772_coin_temp"
 branch_labels = None
 depends_on = None
 
