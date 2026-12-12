@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.kr_signals.definitions import SIGNALS, STAGES
+from app.services.kr_signals.store import SignalMarket, signal_statement, table_prefix
 
 _RUN_SQL = text(
     """
@@ -172,8 +173,11 @@ async def read_signals(
     offset: int = 0,
     version: str | None = None,
     basis: str = "confirmed",
+    market: SignalMarket = "kr",
 ) -> dict[str, Any]:
     if basis == "provisional":
+        if market == "coin":
+            raise ValueError("coin signals require confirmed basis")
         if limit is None:
             raise ValueError("provisional reads require a limit")
         return await read_provisional(
@@ -187,7 +191,8 @@ async def read_signals(
         )
     run_row = (
         await session.execute(
-            _RUN_SQL, {"session_date": day, "version": version, "signal": signal}
+            signal_statement(_RUN_SQL, market),
+            {"session_date": day, "version": version, "signal": signal},
         )
     ).first()
     run = shape_run(run_row) if run_row is not None else None
@@ -197,12 +202,23 @@ async def read_signals(
     condition, vparams = version_clause(versions, version)
     base_params: dict[str, Any] = {"session_date": day, **vparams}
 
+    tables = table_prefix(market)
+    identity = (
+        "NULL AS name, 'Upbit' AS exchange"
+        if market == "coin"
+        else "u.name, u.exchange"
+    )
+    universe_join = (
+        "LEFT JOIN public.kr_symbol_universe u ON u.symbol = e.symbol"
+        if market == "kr"
+        else ""
+    )
     count_rows = (
         await session.execute(
             text(
                 f"""
                 SELECT e.signal, e.stage, count(*) AS n
-                FROM research.kr_signal_events e
+                FROM {tables}events e
                 WHERE e.session_date = :session_date AND {condition}
                 GROUP BY e.signal, e.stage
                 """
@@ -224,7 +240,7 @@ async def read_signals(
         await session.execute(
             text(
                 f"""
-                SELECT count(*) FROM research.kr_signal_events e
+                SELECT count(*) FROM {tables}events e
                 WHERE e.session_date = :session_date AND {condition}{filters}
                 """
             ),
@@ -235,12 +251,12 @@ async def read_signals(
         await session.execute(
             text(
                 f"""
-                SELECT e.symbol, u.name, u.exchange, e.signal, e.stage,
+                SELECT e.symbol, {identity}, e.signal, e.stage,
                        e.definition_version, e.signal_values, e.first_captured_at,
                        e.run_id, r.backfilled
-                FROM research.kr_signal_events e
-                JOIN research.kr_signal_runs r ON r.id = e.run_id
-                LEFT JOIN public.kr_symbol_universe u ON u.symbol = e.symbol
+                FROM {tables}events e
+                JOIN {tables}runs r ON r.id = e.run_id
+                {universe_join}
                 WHERE e.session_date = :session_date AND {condition}{filters}
                 ORDER BY CASE e.signal WHEN 'high52' THEN 1 WHEN 'vol' THEN 2
                                        ELSE 3 END,
@@ -252,7 +268,11 @@ async def read_signals(
         )
     ).all()
     symbols = sorted({row.symbol for row in event_rows})
-    scoring_rows = (await session.execute(_SCORING_SQL, {"symbols": symbols})).all()
+    scoring_rows = (
+        (await session.execute(_SCORING_SQL, {"symbols": symbols})).all()
+        if market == "kr"
+        else []
+    )
     scoring_run = None
     if scoring_rows:
         head = scoring_rows[0]

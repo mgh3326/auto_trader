@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import operator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from numbers import Real
 from typing import Any
@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import httpx
 import pandas as pd
-from tvscreener import Market, StockField
+from tvscreener import CryptoField, Market, StockField
 from tvscreener.filter import ConditionGroup
 
 from app.core.symbol import KR_SHORT_CODE, to_db_symbol
@@ -23,6 +23,7 @@ from app.services.kr_screener.catalog import Preset
 from app.services.market_events.session_calendar import regular_session_bounds
 from app.services.tvscreener_retry import TvScreenerError, TvScreenerRateLimitError
 from app.services.tvscreener_service import TvScreenerService, _normalize_column_name
+from app.services.upbit_krw_strategy.universe import exclusion_reason
 
 _PAGE_SIZE = 50
 _MARKETS = {"KOSPI", "KOSDAQ"}
@@ -295,5 +296,117 @@ def _tradingview_rows(frame: pd.DataFrame, preset: Preset) -> tuple[BenchmarkRow
                 else _decimal(Decimal(str(raw)), unit)
             )
         rows.append(BenchmarkRow(venue, _symbol(ticker), code, rank, values))
+    _check_duplicates(rows)
+    return tuple(rows)
+
+
+COIN_TV_FIELDS = {
+    "high52": (
+        CryptoField.PRICE_52_WEEK_HIGH_DATE,
+        (
+            ("price", CryptoField.PRICE, "KRW"),
+            ("high52", CryptoField.WEEK_HIGH_52, "KRW"),
+        ),
+    ),
+    "vol": (
+        CryptoField.RELATIVE_VOLUME,
+        (("relative_volume_10d", CryptoField.RELATIVE_VOLUME, "x"),),
+    ),
+    "rs": (
+        CryptoField.MONTH_PERFORMANCE_3,
+        (("return_3m", CryptoField.MONTH_PERFORMANCE_3, "%"),),
+    ),
+}
+
+
+async def fetch_tradingview_coin(preset: str, day: date) -> BenchmarkRun:
+    """Capture a live proxy board against the latest closed UTC reference day."""
+    sort, fields = COIN_TV_FIELDS[preset]
+    fetched_at = datetime.now(UTC)
+    session = fetched_at.date() - timedelta(days=1)
+    rows = ()
+    failure = "session_mismatch" if day != session else None
+    truncated = False
+    if failure is None:
+        try:
+            frame = await TvScreenerService(
+                max_retries=1, timeout=35
+            ).query_crypto_screener(
+                [field for _, field, _ in fields],
+                where_clause=[
+                    CryptoField.EXCHANGE == "UPBIT",
+                    CryptoField.CURRENCY == "KRW",
+                ],
+                sort_by=sort,
+                ascending=False,
+                limit=_PAGE_SIZE,
+            )
+            fetched_at = datetime.now(UTC)
+            session = fetched_at.date() - timedelta(days=1)
+            if session != day:
+                failure = "session_mismatch"
+            else:
+                rows = _coin_tv_rows(frame, fields)
+                truncated = len(frame) >= _PAGE_SIZE
+        except TvScreenerRateLimitError:
+            failure = "rate_limited"
+        except TvScreenerError:
+            failure = "upstream_unavailable"
+        except (KeyError, TypeError, ValueError):
+            failure = "invalid_upstream_schema"
+    return BenchmarkRun(
+        uuid4(),
+        "tradingview_screener",
+        preset,
+        day,
+        fetched_at,
+        {"market": "coin", "exchange": "UPBIT", "quote": "KRW", "sort_by": sort.name},
+        {
+            "session_basis": "latest_closed_utc_reference",
+            "exchange_basis": "Upbit KRW spot",
+            "observation_basis": "live_screener_proxy",
+        },
+        _status(failure, True),
+        rows=rows,
+        truncated=truncated,
+        failure_reason=failure,
+        session=session,
+    )
+
+
+def _coin_tv_rows(
+    frame: pd.DataFrame, fields: tuple[tuple[str, CryptoField, str], ...]
+) -> tuple[BenchmarkRow, ...]:
+    if frame.empty:
+        return ()
+    if len(frame) > _PAGE_SIZE:
+        raise InvalidSnapshot
+    rows = []
+    for rank, record in enumerate(frame.to_dict("records"), 1):
+        raw = record["symbol"]
+        if not isinstance(raw, str) or not raw.startswith("UPBIT:"):
+            raise InvalidSnapshot
+        ticker = raw.removeprefix("UPBIT:")
+        base = ticker.removesuffix("KRW")
+        if (
+            base == ticker
+            or not base.isascii()
+            or not base.isalnum()
+            or base != base.upper()
+        ):
+            raise InvalidSnapshot
+        if exclusion_reason(base) == "stable_list":
+            continue
+        values = {}
+        for key, field, unit in fields:
+            value = record[_normalize_column_name(field.label)]
+            if not pd.isna(value) and (
+                not isinstance(value, Real) or isinstance(value, bool)
+            ):
+                raise InvalidSnapshot
+            values[key] = _decimal(
+                None if pd.isna(value) else Decimal(str(value)), unit
+            )
+        rows.append(BenchmarkRow("Upbit", f"KRW-{base}", raw, rank, values))
     _check_duplicates(rows)
     return tuple(rows)
