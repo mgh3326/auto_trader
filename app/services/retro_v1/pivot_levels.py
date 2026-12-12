@@ -43,9 +43,9 @@ from app.services.retro_v1.envelope import (
     iso,
     kst_window,
     params_digest,
-    resolve_from,
     parse_date,
     read_snapshot,
+    resolve_from,
 )
 from app.services.retro_v1.get_bars import _currency, closed_aggregated_bars
 from app.services.retro_v1.market import (
@@ -235,7 +235,9 @@ def _collect(
         )
         confirmed += [(p, series) for p in detection.pivots if in_range(p.bar)]
         provisional += [(p, series) for p in detection.provisional if in_range(p.bar)]
-        incomplete = incomplete or any(in_range(b) for b in detection.incomplete_centres)
+        incomplete = incomplete or any(
+            in_range(b) for b in detection.incomplete_centres
+        )
         holes = holes or any(in_range(b) for b in detection.holes_after)
     if incomplete:
         unknowns.note("data", "incomplete_evidence")
@@ -294,7 +296,14 @@ async def read_pivot_levels(
         read_lo, read_hi = lo - LEFT * _HOUR, hi + RIGHT * _HOUR
         async with read_snapshot(session):
             closed, truncated = await closed_aggregated_bars(
-                session, unknowns, market_info, "1h", normalized, read_lo, read_hi, as_of
+                session,
+                unknowns,
+                market_info,
+                "1h",
+                normalized,
+                read_lo,
+                read_hi,
+                as_of,
             )
         if closed is None:
             total_known = False
@@ -356,9 +365,9 @@ async def read_pivot_levels(
                     per_series,
                     follows,
                     live=lambda series, bars: True,
-                    in_range=lambda bar: start
-                    <= session_date(bar.start, market_info)
-                    <= end,
+                    in_range=lambda bar: (
+                        start <= session_date(bar.start, market_info) <= end
+                    ),
                     unknowns=unknowns,
                 )
 
