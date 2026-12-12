@@ -8,6 +8,7 @@ import pytest
 
 from app.services.financial_data.providers import (
     ProviderError,
+    dart_page,
     fetch_dart_page,
     naver_page,
 )
@@ -130,8 +131,6 @@ async def test_dart_uses_ytd_and_only_falls_back_after_explicit_no_data(
 
 
 def test_direct_balance_and_interim_comparative_have_distinct_revision_keys():
-    from app.services.financial_data.providers import dart_page
-
     received = datetime(2026, 12, 12, tzinfo=UTC)
     balance = DART_PAYLOAD["list"][1]
     annual = dart_page(
@@ -152,6 +151,27 @@ def test_direct_balance_and_interim_comparative_have_distinct_revision_keys():
     assert "|direct|" in direct.qualifier
     assert "|comparative/2026/11012|" in comparative.qualifier
     assert annual.source_url.endswith("rcpNo=20260901000001")
+
+
+def test_dart_all_missing_amendment_preserves_original_fact_keys():
+    received = datetime(2026, 12, 12, tzinfo=UTC)
+    original_row = {
+        **DART_PAYLOAD["list"][0],
+        "frmtrm_amount": "200",
+        "bfefrmtrm_amount": "100",
+    }
+    amended_row = {
+        **original_row,
+        "rcept_no": "20261212000001",
+        "thstrm_amount": "-",
+        "frmtrm_amount": "-",
+        "bfefrmtrm_amount": "-",
+    }
+    original = dart_page("005930", 2025, "11011", "CFS", [original_row], received)
+    amended = dart_page("005930", 2025, "11011", "CFS", [amended_row], received)
+    assert len(amended.statements) == 3
+    assert {f.key for f in amended.statements} == {f.key for f in original.statements}
+    assert all(f.value is None and f.value_reason for f in amended.statements)
 
 
 def test_budget_rotation_moves_the_entire_batch_on_later_runs():

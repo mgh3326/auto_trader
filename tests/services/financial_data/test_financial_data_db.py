@@ -662,6 +662,29 @@ async def test_statement_reader_prefers_opendart_only_after_its_receipt_and_writ
     assert fnguide_metrics(after, D2, None)["op_income"] == Decimal("1.23")
 
 
+def _dart_annual_eps(code, clock, receipt, amounts, currency="KRW"):
+    current, prior, earlier = amounts
+    return dart_page(
+        code,
+        2088,
+        "11011",
+        "CFS",
+        [
+            {
+                "rcept_no": receipt,
+                "sj_div": "IS",
+                "account_id": "ifrs-full_BasicEarningsLossPerShare",
+                "account_nm": "EPS",
+                "currency": currency,
+                "thstrm_amount": current,
+                "frmtrm_amount": prior,
+                "bfefrmtrm_amount": earlier,
+            }
+        ],
+        clock,
+    )
+
+
 @pytest.mark.parametrize(
     ("amended_amount", "original_seen_later", "expected"),
     [(None, False, None), ("75", True, Decimal(75))],
@@ -676,25 +699,7 @@ async def test_opendart_eps_reader_preserves_the_winning_period(
     if original_seen_later:
         filings.append((D2, "20890103000001", "200"))
     for observed_date, receipt, amount in filings:
-        page = dart_page(
-            code,
-            2088,
-            "11011",
-            "CFS",
-            [
-                {
-                    "rcept_no": receipt,
-                    "sj_div": "IS",
-                    "account_id": "ifrs-full_BasicEarningsLossPerShare",
-                    "account_nm": "EPS",
-                    "currency": "KRW",
-                    "thstrm_amount": amount,
-                    "frmtrm_amount": "150",
-                    "bfefrmtrm_amount": "100",
-                }
-            ],
-            clock,
-        )
+        page = _dart_annual_eps(code, clock, receipt, (amount, "150", "100"))
         await FinancialDataWriter(db_session, source="opendart").write_page(
             replace(page, observed_date=observed_date)
         )
@@ -708,6 +713,68 @@ async def test_opendart_eps_reader_preserves_the_winning_period(
         date(2087, 12, 31): Decimal(150),
         PERIOD: expected,
     }
+
+
+@pytest.mark.parametrize(
+    (
+        "original_currency",
+        "amended_currency",
+        "amended_amounts",
+        "before_growth",
+        "after_growth",
+    ),
+    [
+        ("USD", "KRW", ("150", "100", "50"), None, Decimal(50)),
+        ("KRW", "USD", ("150", "100", "50"), Decimal(50), None),
+        ("KRW", None, ("-", "-", "-"), Decimal(50), None),
+    ],
+    ids=["amended-to-krw", "amended-away-from-krw", "all-missing-amendment"],
+)
+async def test_opendart_eps_reader_uses_the_amended_observation_at_its_cutoff(
+    db_session,
+    original_currency,
+    amended_currency,
+    amended_amounts,
+    before_growth,
+    after_growth,
+):
+    code = _symbol()
+    writer = FinancialDataWriter(db_session, source="opendart")
+    original = _dart_annual_eps(
+        code,
+        await _clock(db_session),
+        "20890103000001",
+        ("150", "100", "50"),
+        original_currency,
+    )
+    await writer.write_page(replace(original, observed_date=D1))
+    await db_session.commit()
+    before = await _clock(db_session)
+    amended = _dart_annual_eps(
+        code,
+        before + timedelta(minutes=1),
+        "20890104000002",
+        amended_amounts,
+        amended_currency,
+    )
+    await writer.write_page(replace(amended, observed_date=D2))
+    await db_session.commit()
+
+    async def read(cutoff):
+        result = await db_session.execute(
+            _facts_sql("r.account_name = 'EPS'", committed=False),
+            {"day": D2, "symbols": [code], "cutoff": cutoff},
+        )
+        return list(result.mappings())
+
+    assert (
+        fnguide_metrics(await read(before), D2, None).get("eps_growth") == before_growth
+    )
+    rows = await read(before + timedelta(minutes=2))
+    assert len(rows) == 3
+    assert fnguide_metrics(rows, D2, None).get("eps_growth") == after_growth
+    if after_growth is None:
+        assert all(row["value"] is None for row in rows)
 
 
 async def test_consensus_uses_normalized_fnguide_before_cutoff_and_never_compares_across_providers(

@@ -106,8 +106,6 @@ def dart_page(
                 # No cross-period inference for equity movements.
                 columns = columns[:1]
         parsed = [(y, m, scope, *_amount(row.get(key))) for y, m, scope, key in columns]
-        if all(value is None for _, _, _, value, _ in parsed):
-            continue
         for y, m, scope, value, reason in parsed:
             label = f"{y}/{m:02d}"
             end = period_end(label)

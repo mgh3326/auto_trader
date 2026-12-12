@@ -140,7 +140,7 @@ _FACT_SQL = """
           AND o.observed_date <= :day
           AND {received} < :cutoff
           AND ((r.source = 'fnguide' AND ({where}))
-               OR (r.source = 'opendart' AND r.unit = 'KRW'
+               OR (r.source = 'opendart'
                    AND split_part(r.qualifier, '|', 3) IN (SELECT code FROM dart_accounts)))
     ), latest AS (
         SELECT DISTINCT ON (source, {key}, filing) *
@@ -150,7 +150,9 @@ _FACT_SQL = """
     ), dart_mapped AS (
         SELECT r.symbol, r.known_at, m.category, m.account_name, m.account_group,
                r.period_end, r.period_scope,
-               CASE WHEN m.account_name = 'EPS' THEN r.value ELSE r.value * 0.00000001 END AS value,
+               CASE WHEN r.unit IS DISTINCT FROM 'KRW' THEN NULL
+                    WHEN m.account_name = 'EPS' THEN r.value
+                    ELSE r.value * 0.00000001 END AS value,
                split_part(r.qualifier, '|', 1) AS division,
                split_part(r.qualifier, '|', 4) NOT LIKE 'comparative/%' AS direct,
                r.filing, r.confirmed_date

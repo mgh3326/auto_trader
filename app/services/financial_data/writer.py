@@ -74,12 +74,7 @@ class WriteOutcome:
     confirmation_rows: int = 0
 
 
-def _state(
-    value: Decimal | None, reason: str | None
-) -> tuple[Decimal | None, str | None]:
-    # Decimal compares by value, so ``Decimal("1.50") == Decimal("1.5")``: a changed
-    # number of printed digits alone is not a revision.
-    return value, reason
+_StatementState = tuple[Decimal | None, str | None, str | None]
 
 
 class FinancialDataWriter:
@@ -89,11 +84,18 @@ class FinancialDataWriter:
         self._session = session
         self._source = source
 
+    def _state(
+        self, value: Decimal | None, reason: str | None, unit: str | None
+    ) -> _StatementState:
+        # OpenDART currency controls read eligibility. FnGuide retains its existing
+        # value-and-reason revision rule. Decimal equality ignores printed precision.
+        return value, reason, unit if self._source == "opendart" else None
+
     async def _history(
         self, symbol: str, categories: Sequence[str], observed_date: date
     ) -> dict[
         tuple[Any, ...],
-        list[tuple[date, int, int, tuple[Decimal | None, str | None], int]],
+        list[tuple[date, int, int, _StatementState, int]],
     ]:
         """Confirmed revisions: (confirming date, revision seq, value id, state, confirmation id)."""
         eligible = CollectionObservation.observed_date <= observed_date
@@ -109,6 +111,7 @@ class FinancialDataWriter:
                     FinancialStatementValue.value,
                     FinancialStatementValue.value_reason,
                     FinancialStatementConfirmation.id,
+                    FinancialStatementValue.unit,
                 )
                 .select_from(FinancialStatementValue)
                 .join(
@@ -138,7 +141,13 @@ class FinancialDataWriter:
         history: dict[tuple[Any, ...], list[Any]] = {}
         for row in rows:
             history.setdefault(tuple(row[:7]), []).append(
-                (row[7], row[8], row[9], _state(row[10], row[11]), row[12])
+                (
+                    row[7],
+                    row[8],
+                    row[9],
+                    self._state(row[10], row[11], row[13]),
+                    row[12],
+                )
             )
         return history
 
@@ -174,8 +183,8 @@ class FinancialDataWriter:
             # revision number, is what readers order by.
             known = [r for r in revisions if r[0] <= parsed.observed_date]
             previous = max(known, key=lambda r: (r[0], r[4]), default=None)
-            if previous is not None and previous[3] == _state(
-                fact.value, fact.value_reason
+            if previous is not None and previous[3] == self._state(
+                fact.value, fact.value_reason, fact.unit
             ):
                 confirmed[fact.key] = previous[2]
                 continue
