@@ -16,7 +16,7 @@ a warning and no grant. Downgrade revokes exactly these column grants.
 # expand-contract: contract-step 8857
 from alembic import op
 
-revision = "20261214_hk8857_writer_receipt_grant"
+revision = "20261214_hk8857_writer_rcpt"
 down_revision = "20261213_hk8847_ft_market_grants"
 branch_labels = None
 depends_on = None

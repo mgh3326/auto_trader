@@ -11,7 +11,7 @@ from alembic.script import ScriptDirectory
 
 from scripts.export_market_data_schema import ROOT, offline_sql
 
-REVISION = "20261214_hk8857_writer_receipt_grant"
+REVISION = "20261214_hk8857_writer_rcpt"
 PREVIOUS = "20261213_hk8847_ft_market_grants"
 ROLE = "at_marketdata_writer"
 RECEIPT_COLUMNS = (
@@ -123,3 +123,9 @@ def test_source_has_no_table_wide_update_or_write_grants() -> None:
     assert "ON SCHEMA" not in source
     assert "CREATE TRIGGER" not in source
     assert "CREATE FUNCTION" not in source
+
+
+def test_revision_id_fits_the_alembic_version_column() -> None:
+    # alembic_version.version_num is VARCHAR(32); a longer id fails at the stamp.
+    assert len(REVISION) <= 32
+    assert _migration().revision == REVISION
