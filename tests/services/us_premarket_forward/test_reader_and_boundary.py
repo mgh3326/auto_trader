@@ -80,8 +80,8 @@ def test_writer_inserts_only_the_two_research_tables() -> None:
     source = (PACKAGE / "writer.py").read_text()
     targets = re.findall(r"INSERT INTO (\S+)", source)
     assert set(targets) == {
-        "research.us_premarket_forward_signals",
-        "research.us_premarket_forward_labels",
+        "public.us_premarket_forward_signals",
+        "public.us_premarket_forward_labels",
     }
     assert "ON CONFLICT" in source
     for statement in re.findall(r'text\(\s*"""(.*?)"""\s*\)', source, flags=re.S):

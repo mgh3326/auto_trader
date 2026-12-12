@@ -27,6 +27,7 @@ from app.services.kr_swing.store import (
     insert_signals,
     store_entry,
 )
+from tests._research_public import amove_to_public
 
 _MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -45,7 +46,7 @@ async def swing_tables(db_session):
     await db_session.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
     present = (
         await db_session.execute(
-            text("SELECT to_regclass('research.kr_swing_signals') IS NOT NULL")
+            text("SELECT to_regclass('public.kr_swing_signals') IS NOT NULL")
         )
     ).scalar_one()
     if not present:
@@ -58,6 +59,14 @@ async def swing_tables(db_session):
         ):
             connection = await db_session.connection()
             await connection.exec_driver_sql(statement)
+        # hk 8716: the migration DDL still creates the tables in research.
+        await amove_to_public(
+            await db_session.connection(),
+            "kr_swing_signals",
+            "kr_swing_outcomes",
+            "kr_swing_sessions",
+            "kr_swing_entries",
+        )
     await db_session.commit()
     return module
 
@@ -96,7 +105,7 @@ async def test_claim_is_first_wins_and_a_rerun_inserts_zero_rows(
 
     signal_id = (
         await db_session.execute(
-            text("SELECT id FROM research.kr_swing_signals WHERE rule_version = :rv"),
+            text("SELECT id FROM public.kr_swing_signals WHERE rule_version = :rv"),
             {"rv": rule_version},
         )
     ).scalar_one()
@@ -116,8 +125,8 @@ async def test_update_and_delete_are_refused_and_the_seed_survives(
     await insert_signals(db_session, [_record(rule_version)])
     await db_session.commit()
     for statement in (
-        "UPDATE research.kr_swing_signals SET universe_basis = 'x' WHERE rule_version = :rv",
-        "DELETE FROM research.kr_swing_signals WHERE rule_version = :rv",
+        "UPDATE public.kr_swing_signals SET universe_basis = 'x' WHERE rule_version = :rv",
+        "DELETE FROM public.kr_swing_signals WHERE rule_version = :rv",
     ):
         with pytest.raises(DBAPIError, match="insert-only") as refused:
             async with db_session.begin_nested():
@@ -126,7 +135,7 @@ async def test_update_and_delete_are_refused_and_the_seed_survives(
     remaining = (
         await db_session.execute(
             text(
-                "SELECT count(*) FROM research.kr_swing_signals WHERE rule_version = :rv"
+                "SELECT count(*) FROM public.kr_swing_signals WHERE rule_version = :rv"
             ),
             {"rv": rule_version},
         )
@@ -142,7 +151,7 @@ async def test_entry_is_stored_once_and_the_first_decision_wins(
     await insert_signals(db_session, [_record(rule_version)])
     signal_id = (
         await db_session.execute(
-            text("SELECT id FROM research.kr_swing_signals WHERE rule_version = :rv"),
+            text("SELECT id FROM public.kr_swing_signals WHERE rule_version = :rv"),
             {"rv": rule_version},
         )
     ).scalar_one()

@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from app.services.candidate_outcomes import readers, records, report
 from app.services.retro_v1.envelope import read_snapshot
+from tests._research_public import amove_to_public
 from tests.services.retro_v1.test_session_observation_db import (
     _create_table_sql,
     _upgrade,
@@ -33,6 +34,11 @@ FROM_UPGRADE = (
 )
 
 
+# hk 8716: the migration that created a table still creates it in research; the
+# readers under test use the public name after the move.
+MOVED = {"research.kr_auction_minute_revisions": "public.kr_auction_minute_revisions"}
+
+
 async def _absent(session, table: str) -> bool:
     return (
         await session.scalar(text("SELECT to_regclass(:name)"), {"name": table})
@@ -43,8 +49,12 @@ async def test_every_candidate_read_runs_against_the_schema(db_session):
     try:
         await db_session.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
         for table, migration in FROM_CREATE_STATEMENT:
-            if await _absent(db_session, table):
+            if await _absent(db_session, MOVED.get(table, table)):
                 await db_session.execute(text(_create_table_sql(migration, table)))
+                if table in MOVED:
+                    await amove_to_public(
+                        await db_session.connection(), table.split(".")[1]
+                    )
         for table, migration in FROM_UPGRADE:
             if await _absent(db_session, table):
                 connection = await db_session.connection()

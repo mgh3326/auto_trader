@@ -867,7 +867,7 @@ async def test_auction_replay_preserves_first_receipt_and_revision() -> None:
                 created = key not in self.originals
                 self.originals.setdefault(key, params)
                 return SimpleNamespace(rowcount=int(created))
-            assert "INSERT INTO research.kr_auction_minute_revisions" in sql
+            assert "INSERT INTO public.kr_auction_minute_revisions" in sql
             assert "ON CONFLICT (time_utc, symbol, venue) DO NOTHING" in sql
             assert "retrieved_at < :observed_before" in sql
             assert "batch_id NOT ILIKE '%backfill%'" in sql

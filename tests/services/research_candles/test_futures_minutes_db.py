@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.research_candles import futures_minutes_collector as fc
+from tests._research_public import amove_to_public
 from tests.test_hk6148_futures_minutes_migration_db import _run_step, conn  # noqa: F401
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -44,7 +45,12 @@ def _bars() -> list[fc.FuturesBar]:
 
 
 async def test_rerun_inserts_zero_and_keeps_first_retrieved_at(conn) -> None:  # noqa: F811
+    await conn.execute(
+        text("DROP TABLE IF EXISTS public.kr_futures_candles_1m CASCADE")
+    )
     await conn.run_sync(_run_step, "upgrade")
+    # hk 8716: the migration still creates the table in research.
+    await amove_to_public(conn, "kr_futures_candles_1m")
     session = AsyncSession(bind=conn, join_transaction_mode="create_savepoint")
     try:
         others = {}
@@ -70,7 +76,7 @@ async def test_rerun_inserts_zero_and_keeps_first_retrieved_at(conn) -> None:  #
             await conn.execute(
                 text(
                     "SELECT retrieved_at, batch_id, source, session_segment, "
-                    "session_date, roll_state FROM research.kr_futures_candles_1m "
+                    "session_date, roll_state FROM public.kr_futures_candles_1m "
                     "ORDER BY time_utc"
                 )
             )

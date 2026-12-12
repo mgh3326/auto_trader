@@ -136,7 +136,7 @@ async def test_reader_uses_first_receipt_and_excludes_auction_end(
 
     query, params = session.execute.await_args.args
     sql = str(query.compile(dialect=postgresql.dialect()))
-    assert "FROM research.kr_auction_observations" in sql
+    assert "FROM public.kr_auction_observations" in sql
     assert "ORDER BY first_received_at" in sql
     assert params == {"symbol": "005385", "session_date": DAY, "phase": phase}
     assert len(series.observations) == len(rows)

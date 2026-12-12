@@ -756,7 +756,7 @@ collectors:
     cadence: ["CRON_TZ=Asia/Seoul 40-55/5 8 * * 1-5", "CRON_TZ=Asia/Seoul */5 9-14 * * 1-5", "CRON_TZ=Asia/Seoul 0-50/5 15 * * 1-5"]
     fresh_for_minutes: 10
     verdict: ON-DEMAND
-    outputs: "public.kr_futures_candles_1m"
+    outputs: "research.kr_futures_candles_1m"
     tables:
       - {"name": "public.kr_futures_candles_1m", "timestamp": "retrieved_at"}
     consumers:
@@ -878,7 +878,7 @@ collectors:
     cadence: ["CRON_TZ=Asia/Seoul 45 8 * * *"]
     fresh_for_minutes: 2880
     verdict: KEEP
-    outputs: "public.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
+    outputs: "research.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
     tables:
       - {"name": "public.kr_swing_signals", "timestamp": "recorded_at"}
       - {"name": "public.kr_swing_sessions", "timestamp": "recorded_at"}
@@ -900,7 +900,7 @@ collectors:
     cadence: ["CRON_TZ=Asia/Seoul 30 9 * * 1-5"]
     fresh_for_minutes: 2880
     verdict: KEEP
-    outputs: "public.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
+    outputs: "research.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
     tables:
       - {"name": "public.kr_swing_signals", "timestamp": "recorded_at"}
       - {"name": "public.kr_swing_sessions", "timestamp": "recorded_at"}
@@ -1860,7 +1860,7 @@ collectors:
     cadence: ["CRON_TZ=Asia/Seoul */10 8-20 * * 1-5"]
     fresh_for_minutes: 20
     verdict: KEEP
-    outputs: "public.toss_investor_ranking_snapshots, toss_investor_ranking_rows"
+    outputs: "research.toss_investor_ranking_snapshots, toss_investor_ranking_rows"
     tables:
       - {"name": "public.toss_investor_ranking_snapshots", "timestamp": "first_received_at"}
       - {"name": "public.toss_investor_ranking_rows", "timestamp": null}

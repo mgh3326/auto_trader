@@ -274,9 +274,9 @@ async def test_lateness_and_receipt_denominators_use_valid_timing_evidence():
         query for query in sql if "FROM public.kr_candles_1m" in query
     )
     for collection, timing in (
-        ("research.toss_sector_ranking_snapshots", "provider_time"),
+        ("public.toss_sector_ranking_snapshots", "provider_time"),
         ("public.market_events", "release_time_utc"),
-        ("research.kr_auction_observations", "provider_time_utc"),
+        ("public.kr_auction_observations", "provider_time_utc"),
     ):
         query = next(item for item in sql if f"FROM {collection}" in item)
         assert (

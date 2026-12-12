@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.changes import detect_changes
+from tests._research_public import amove_to_public
 from tests.services.candidate_scoring.test_runs_db import _migrate
 from tests.test_hk6145_session_minutes_migration_db import _run_step, conn  # noqa: F401
 
@@ -102,7 +103,7 @@ async def test_legacy_event_symbol_and_auction_correction_trigger(conn, monkeypa
     # The real correction relation is present on a migrated database, with
     # a series of auction evidence columns irrelevant to this query.
     if not await conn.scalar(
-        text("SELECT to_regclass('research.kr_auction_minute_revisions')")
+        text("SELECT to_regclass('public.kr_auction_minute_revisions')")
     ):
         await conn.run_sync(
             _migrate,
@@ -110,9 +111,10 @@ async def test_legacy_event_symbol_and_auction_correction_trigger(conn, monkeypa
                 "20261126_hk6757_kr_auction_revisions.py"
             ),
         )
+        await amove_to_public(conn, "kr_auction_minute_revisions")
     await conn.execute(
         text("""
-        INSERT INTO research.kr_auction_minute_revisions
+        INSERT INTO public.kr_auction_minute_revisions
             (time_utc, symbol, venue, open, high, low, close, volume, revised_at)
         VALUES (:seen, '005930', 'KRX', 1, 1, 1, 1, 1, :seen)
     """),
@@ -131,7 +133,7 @@ async def test_legacy_event_symbol_and_auction_correction_trigger(conn, monkeypa
         )
     assert trigger["sources"] == [
         "public.market_events",
-        "research.kr_auction_minute_revisions",
+        "public.kr_auction_minute_revisions",
     ]
     assert trigger["symbols"] == 1
 

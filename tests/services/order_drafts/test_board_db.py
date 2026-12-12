@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.order_drafts import board, reader, service
 from app.services.order_drafts.vocabulary import DraftCommand
+from tests._research_public import amove_to_public
 
 # Research minute tables created inside the same rolled-back transaction.
 from tests.test_hk6145_session_minutes_migration_db import _run_step as _minutes_step
@@ -48,10 +49,12 @@ def _run(sync_conn, revision: str, step: str) -> None:
 async def _prepare(connection) -> None:
     await connection.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
     await connection.run_sync(_minutes_step, "upgrade")
-    await connection.execute(
-        text("DROP TABLE IF EXISTS research.kr_auction_minute_revisions")
-    )
+    for schema in ("research", "public"):
+        await connection.execute(
+            text(f"DROP TABLE IF EXISTS {schema}.kr_auction_minute_revisions")
+        )
     await connection.run_sync(_run, "20261126_hk6757_kr_auction_revisions", "upgrade")
+    await amove_to_public(connection, "kr_auction_minute_revisions")
     for table in (EVENTS, "review.order_drafts"):
         await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
     await connection.execute(

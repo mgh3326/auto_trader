@@ -21,6 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.services.level_plans import continuity, outcomes, rules, service, store
 from app.services.level_plans.producer import MarketPlans
+from tests._research_public import amove_to_public
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -334,11 +335,18 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(
             "research.kr_auction_minute_revisions",
         ),
     ):
+        present = table.replace("research.kr_auction", "public.kr_auction")
         if (
-            await db_session.scalar(text("SELECT to_regclass(:name)"), {"name": table})
+            await db_session.scalar(
+                text("SELECT to_regclass(:name)"), {"name": present}
+            )
             is None
         ):
             await db_session.execute(text(_create_table_sql(migration, table)))
+            if present != table:
+                await amove_to_public(
+                    await db_session.connection(), table.split(".")[1]
+                )
 
     cutoff = _now().replace(hour=0, minute=0, second=0)
     minute = timedelta(minutes=1)
@@ -416,7 +424,7 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(
     )
     await db_session.execute(
         text("""
-            INSERT INTO research.kr_auction_minute_revisions
+            INSERT INTO public.kr_auction_minute_revisions
                 (time_utc, symbol, venue, open, high, low, close, volume, revised_at)
             VALUES (:start, :symbol, 'KRX', 101, 110, 99, 101, 1, :revised)
         """),

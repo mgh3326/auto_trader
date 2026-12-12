@@ -74,7 +74,7 @@ SignalMarket = Literal["kr", "coin"]
 
 
 def table_prefix(market: SignalMarket) -> str:
-    return "research.coin_signal_" if market == "coin" else "research.kr_signal_"
+    return "research.coin_signal_" if market == "coin" else "public.kr_signal_"
 
 
 def signal_statement(statement: TextClause, market: SignalMarket) -> TextClause:

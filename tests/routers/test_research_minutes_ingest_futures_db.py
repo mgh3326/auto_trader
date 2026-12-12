@@ -20,6 +20,7 @@ from app.schemas.research_minutes_ingest import (
     ResearchMinutesIngestRequest,
 )
 from app.services.research_candles import futures_listing
+from tests._research_public import amove_to_public
 
 # Futures table + new objects created inside one rolled-back transaction.
 from tests.test_hk6148_futures_minutes_migration_db import _run_step, conn  # noqa: F401
@@ -67,7 +68,12 @@ async def test_replay_through_the_route_inserts_zero_and_keeps_first_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(futures_listing, "FUTURES_LISTING", _Listing())
+    await conn.execute(
+        text("DROP TABLE IF EXISTS public.kr_futures_candles_1m CASCADE")
+    )
     await conn.run_sync(_run_step, "upgrade")
+    # hk 8716: the migration still creates the table in research.
+    await amove_to_public(conn, "kr_futures_candles_1m")
     session = AsyncSession(bind=conn, join_transaction_mode="create_savepoint")
     try:
         # Closed-bar rule: the last bar (00:01) closes at 00:02:10.
@@ -90,7 +96,7 @@ async def test_replay_through_the_route_inserts_zero_and_keeps_first_receipt(
                 text(
                     "SELECT time_utc, symbol, product, contract_month, roll_state, "
                     "session_segment, session_date, source, retrieved_at, batch_id "
-                    "FROM research.kr_futures_candles_1m ORDER BY time_utc"
+                    "FROM public.kr_futures_candles_1m ORDER BY time_utc"
                 )
             )
         ).all()

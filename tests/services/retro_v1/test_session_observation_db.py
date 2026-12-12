@@ -23,6 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.retro_v1 import session_observation as so
+from tests._research_public import amove_to_public
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -36,6 +37,8 @@ MINUTE_STEPS = (
 TABLES = (
     "research.kr_auction_minute_revisions",
     "research.kr_futures_candles_1m",
+    "public.kr_auction_minute_revisions",
+    "public.kr_futures_candles_1m",
     "research.us_candles_1m",
     "research.kr_candles_1m",
     "public.kr_candles_1d",
@@ -98,6 +101,10 @@ async def db():
                 await connection.execute(text(_create_table_sql(migration, table)))
             for step in MINUTE_STEPS:
                 await connection.run_sync(_upgrade, step)
+            # hk 8716: the migrations above still create these in research.
+            await amove_to_public(
+                connection, "kr_auction_minute_revisions", "kr_futures_candles_1m"
+            )
             session = AsyncSession(
                 bind=connection, join_transaction_mode="create_savepoint"
             )
@@ -155,7 +162,7 @@ async def test_kr_aggregate_skips_backfills_and_applies_auction_revisions(
     await _kr_bar(db, KR2, 5, 0)
     await db.execute(
         text(
-            "INSERT INTO research.kr_auction_minute_revisions (time_utc, symbol, "
+            "INSERT INTO public.kr_auction_minute_revisions (time_utc, symbol, "
             "venue, open, high, low, close, volume, value, revised_at) VALUES "
             "(:t, :symbol, 'KRX', 1, 1, 1, 1, 11, NULL, :t)"
         ),
@@ -197,7 +204,7 @@ async def test_us_and_futures_aggregates_read_the_stored_session_date(
     )
     await db.execute(
         text(
-            "INSERT INTO research.kr_futures_candles_1m (time_utc, symbol, product, "
+            "INSERT INTO public.kr_futures_candles_1m (time_utc, symbol, product, "
             "contract_month, roll_state, session_segment, session_date, source, "
             "open, high, low, close, volume, retrieved_at, batch_id) VALUES (:t, "
             ":symbol, 'MF200', '3103', 'front', 'FUT_DAY', :d, 'KIS', 1, 1, 1, 1, 0, "

@@ -469,9 +469,11 @@ async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa
     from app.services.daily_loss_monitor.accounts import ACCOUNTS
     from app.services.daily_loss_monitor.marks import marks_at
     from scripts.daily_loss_monitor import bars_until
+    from tests._research_public import amove_to_public
     from tests.services.retro_v1.test_session_observation_db import _upgrade
 
     await conn.run_sync(_upgrade, "20261126_hk6757_kr_auction_revisions.py")
+    await amove_to_public(conn, "kr_auction_minute_revisions", replace=True)
     auction = T1.replace(hour=6, minute=30)
     await conn.execute(
         text("""
@@ -494,7 +496,7 @@ async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa
     )
     await conn.execute(
         text("""
-            INSERT INTO research.kr_auction_minute_revisions
+            INSERT INTO public.kr_auction_minute_revisions
                 (time_utc, symbol, venue, open, high, low, close, volume, value, revised_at)
             VALUES (:auction, 'MARK-AUCTION', 'KRX', 8, 8, 8, 8, 1, 8, :revision)
         """),
