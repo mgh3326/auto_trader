@@ -41,7 +41,7 @@ class FakeSession:
     """Answers the observation insert and the revision history; records inserts.
 
     ``latest`` rows are the history select's result: the seven key columns, then
-    ``(observed_date, revision_seq, id, value, value_reason)``. An inserted revision gets
+    ``(observed_date, revision_seq, id, value, value_reason, confirmation_id, unit)``. An inserted revision gets
     the next id from ``first_new_id`` and is returned the way ``RETURNING`` does.
     """
 
@@ -91,7 +91,7 @@ def _same(row, fact):
 
 
 def _history(fact, observed, seq, row_id, value, reason=None):
-    return (*fact.key, observed, seq, row_id, value, reason)
+    return (*fact.key, observed, seq, row_id, value, reason, row_id, fact.unit)
 
 
 @pytest.mark.asyncio
@@ -179,6 +179,27 @@ async def test_a_changed_fact_gets_the_next_revision_and_is_confirmed_by_it():
     assert outcome.statements_unchanged == 0
     ids = {c["value_id"] for c in _rows(changed, "financial_statement_confirmations")}
     assert 55 not in ids  # the old revision is not what this page saw
+
+
+@pytest.mark.asyncio
+async def test_opendart_currency_change_confirms_a_new_revision():
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    original = replace(
+        next(f for f in parsed.statements if f.value is not None), unit="USD"
+    )
+    amended = replace(original, unit="KRW")
+    session = FakeSession(
+        latest=[_history(original, parsed.observed_date, 1, 55, original.value)]
+    )
+    await FinancialDataWriter(session, source="opendart").write_page(
+        replace(parsed, statements=[amended])
+    )
+    revisions = _rows(session, "financial_statement_values")
+    assert [(row["revision_seq"], row["value"], row["unit"]) for row in revisions] == [
+        (2, original.value, "KRW")
+    ]
+    [confirmation] = _rows(session, "financial_statement_confirmations")
+    assert confirmation["value_id"] == 1000
 
 
 @pytest.mark.asyncio

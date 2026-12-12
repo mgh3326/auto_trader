@@ -304,6 +304,7 @@ tests/services/financial_data/test_backfill.py
 tests/services/financial_data/test_financial_data_db.py
 tests/services/financial_data/test_interim_rollover.py
 tests/services/financial_data/test_migration_shape.py
+tests/services/financial_data/test_providers.py
 tests/services/financial_data/test_screener_equality.py
 tests/services/financial_data/test_writer.py
 tests/services/funding_advisory/test_contracts.py
