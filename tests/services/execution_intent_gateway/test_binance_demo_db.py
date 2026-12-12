@@ -875,3 +875,72 @@ async def test_manual_root_blocks_e1_and_contributes_no_proven_quantity(filled):
         assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == Decimal(0)
     finally:
         await _insert_child(intent_id, key)
+
+
+@pytest.mark.parametrize(
+    ("executed", "expected_state"),
+    [("0.001", "filled"), ("0.00001", "closed")],
+    ids=["sellable-residual", "sub-lot-dust"],
+)
+async def test_partial_buy_cancel_projects_verified_inventory(
+    monkeypatch,
+    executed,
+    expected_state,
+):
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+    from app.services.brokers.binance.spot_demo.mcp_orders import SpotDemoOrderService
+    from app.services.execution_intent_gateway.binance_demo_forwarder import (
+        default_ledger_scope,
+    )
+    from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
+        FakeBinance,
+        build_client,
+    )
+
+    fake = FakeBinance()
+
+    def client():
+        return build_client(monkeypatch, fake)
+
+    probe = client()
+    fingerprint = probe.credential_fingerprint
+    await probe.aclose()
+    account = f"binance_spot_demo:{fingerprint}"
+    intent_id = uuid4()
+    key = "lps:" + "a" * 32
+    await _insert_intent(_values(intent_id, plan_account_ref=account))
+    await _accepted_child(intent_id, key)
+    cid = await _ledger_row(key, side="BUY", broker_id=None, fingerprint=fingerprint)
+
+    fake.orders[cid] = {
+        "symbol": "BTCUSDT",
+        "clientOrderId": cid,
+        "orderId": 1,
+        "side": "BUY",
+        "origQty": "0.002",
+    }
+    fake.mark_filled(cid, qty=executed, price="50000")
+    fake.orders[cid]["status"] = "PARTIALLY_FILLED"
+    service = SpotDemoOrderService(
+        client_factory=client, ledger_scope_factory=default_ledger_scope
+    )
+    receipt = await service.cancel(client_order_id=cid, confirm=True)
+    assert receipt["cancelled"] and receipt["evidence"]["applied"]
+
+    expected = Decimal(executed) - Decimal("0.0000001")
+    async with AsyncSessionLocal() as session:
+        ledger = BinanceDemoLedgerService(session)
+        row = await ledger.get_by_client_order_id(cid)
+        assert row is not None
+        assert (
+            row.extra_metadata["fill_evidence"]["source"] == "cancel_receipt+myTrades"
+        )
+        assert row.lifecycle_state == expected_state
+        position = await ledger.e1_position(
+            symbol="BTCUSDT", account_ref=account, root_id=cid
+        )
+        if expected_state == "filled":
+            assert position is not None and position.available == expected
+        else:
+            assert position is None
+            assert Decimal(row.extra_metadata["unsellable_base_dust"]) == expected

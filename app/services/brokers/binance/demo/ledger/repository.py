@@ -98,7 +98,9 @@ _E1_POSITION = text(
         SELECT c.quantity_decimal, i.side,
                NULLIF(split_part(i.authorization_ref, :root_marker, 2), '') AS bound_root,
                l.id AS ledger_id, l.client_order_id, l.parent_client_order_id,
-               l.lifecycle_state, l.broker_order_id, l.metadata, l.instrument_id
+               l.lifecycle_state, l.broker_order_id, l.metadata, l.instrument_id,
+               l.metadata -> 'fill_evidence' ->> 'source'
+                   IN ('order_query+myTrades', 'cancel_receipt+myTrades') AS verified_fill
           FROM review.execution_child_requests c
           JOIN review.execution_intents i ON i.id = c.intent_id
           LEFT JOIN public.binance_demo_order_ledger l
@@ -125,14 +127,14 @@ _E1_POSITION = text(
           FROM children
          WHERE side = 'buy' AND parent_client_order_id IS NULL
            AND lifecycle_state = 'filled' AND broker_order_id IS NOT NULL
-           AND metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
+           AND verified_fill
            AND (CAST(:root_id AS text) IS NULL OR client_order_id = CAST(:root_id AS text))
     ), debits AS (
         SELECT r.client_order_id, c.quantity_decimal,
                CASE
                    WHEN c.lifecycle_state IN ('filled', 'closed', 'reconciled')
                     AND c.broker_order_id IS NOT NULL
-                    AND c.metadata -> 'fill_evidence' ->> 'source' IN ('order_query+myTrades', 'cancel_receipt+myTrades')
+                    AND c.verified_fill
                    THEN CAST(c.metadata ->> 'base_net_quantity' AS numeric)
                    WHEN c.lifecycle_state = 'cancelled'
                     AND (c.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send', 'absent_at_broker')
