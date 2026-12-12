@@ -72,6 +72,11 @@ NUMERIC_FIELDS = (
 )
 
 
+def _row_chunks(rows: list[dict[str, Any]], size: int):
+    for start in range(0, len(rows), size):
+        yield rows[start : start + size]
+
+
 def project_indicators(bars: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Project an ascending, single-symbol candle window into insert values."""
     count = len(bars)
@@ -369,12 +374,15 @@ async def build_daily_indicators(
     symbols: Sequence[str] | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
+    max_rows_per_statement: int = 250,
 ) -> int:
     """Insert changed snapshots for one settled session. The caller commits."""
     exchange, timezone, table, partition = MARKETS[market]
     last = latest_settled_session(exchange, now=now)
     if last is None or session > last or not is_trading_session(market, session):
         return 0
+    if max_rows_per_statement <= 0:
+        raise ValueError("max_rows_per_statement must be positive")
     if symbols is not None and not symbols:
         return 0
     expected = _input_sessions(market, session)
@@ -488,13 +496,12 @@ async def build_daily_indicators(
             f"CAST(:{col} AS jsonb)" if col == "missing_reasons" else f":{col}"
             for col in pending[0]
         )
-        await db.execute(
-            text(f"""
+        statement = text(f"""
                 INSERT INTO public.daily_indicators ({columns}) VALUES ({placeholders})
                 ON CONFLICT ({KEY}) DO NOTHING
-            """),
-            pending,
-        )
+            """)
+        for chunk in _row_chunks(pending, max_rows_per_statement):
+            await db.execute(statement, chunk)
     return len(pending)
 
 
