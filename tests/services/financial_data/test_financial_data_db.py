@@ -28,6 +28,7 @@ from app.models.financial_data import (
 from app.models.fnguide import FnguideSnapshot, FnguideValue
 from app.services.financial_data.backfill import BackfillReport, backfill_symbols
 from app.services.financial_data.facts import EstimateFact, StatementFact
+from app.services.financial_data.providers import dart_page
 from app.services.financial_data.writer import FinancialDataWriter
 from app.services.fnguide_consensus.parser import ParsedPage
 from app.services.fnguide_consensus.query import (
@@ -659,6 +660,54 @@ async def test_statement_reader_prefers_opendart_only_after_its_receipt_and_writ
         ("CFS", Decimal("1.23")),
     }
     assert fnguide_metrics(after, D2, None)["op_income"] == Decimal("1.23")
+
+
+@pytest.mark.parametrize(
+    ("amended_amount", "original_seen_later", "expected"),
+    [(None, False, None), ("75", True, Decimal(75))],
+    ids=["missing-current-period", "amendment-before-original-observation"],
+)
+async def test_opendart_eps_reader_preserves_the_winning_period(
+    db_session, amended_amount, original_seen_later, expected
+):
+    code = _symbol()
+    clock = await _clock(db_session)
+    filings = [(D1, "20890104000002", amended_amount)]
+    if original_seen_later:
+        filings.append((D2, "20890103000001", "200"))
+    for observed_date, receipt, amount in filings:
+        page = dart_page(
+            code,
+            2088,
+            "11011",
+            "CFS",
+            [
+                {
+                    "rcept_no": receipt,
+                    "sj_div": "IS",
+                    "account_id": "ifrs-full_BasicEarningsLossPerShare",
+                    "account_nm": "EPS",
+                    "currency": "KRW",
+                    "thstrm_amount": amount,
+                    "frmtrm_amount": "150",
+                    "bfefrmtrm_amount": "100",
+                }
+            ],
+            clock,
+        )
+        await FinancialDataWriter(db_session, source="opendart").write_page(
+            replace(page, observed_date=observed_date)
+        )
+    await db_session.commit()
+    rows = await db_session.execute(
+        _facts_sql("r.account_name = 'EPS'", committed=False),
+        {"day": D2, "symbols": [code], "cutoff": await _clock(db_session)},
+    )
+    assert {row["period_end"]: row["value"] for row in rows.mappings()} == {
+        date(2086, 12, 31): Decimal(100),
+        date(2087, 12, 31): Decimal(150),
+        PERIOD: expected,
+    }
 
 
 async def test_consensus_uses_normalized_fnguide_before_cutoff_and_never_compares_across_providers(

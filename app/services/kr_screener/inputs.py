@@ -99,8 +99,8 @@ _KNOWN_COMMITTED = f"""CASE
 #: the confirming observation is dated on or before the session day, was received and
 #: written before the cutoff and (committed reads) committed before it. The eligibility
 #: filter runs before the latest confirmation per fact is chosen, so a newer confirmation
-#: that is not yet provable never hides an older one that is. Order is the confirming
-#: observation's date (the confirmation id only breaks a tie), never the revision number.
+#: that is not yet provable never hides an older one that is. Keep each OpenDART receipt
+#: until the mapped facts can be ranked by filing; FnGuide uses observation order alone.
 _FACT_SQL = """
     WITH dart_accounts(sheet, code, category, account_name, account_group) AS (VALUES
             ('IS', 'ifrs-full_Revenue', 'income', '매출액(수익)', ''),
@@ -129,7 +129,8 @@ _FACT_SQL = """
         SELECT r.symbol, r.category, r.account_code, r.account_name, r.account_group,
                r.qualifier, r.period_end, r.period_scope, r.value, r.source, r.unit,
                o.observed_date AS confirmed_date, c.id AS confirmation_id,
-               substring(o.source_url from '[?]rcpNo=([0-9]{{14}})$') AS filing,
+               CASE WHEN r.source = 'opendart'
+                    THEN substring(o.source_url from '[?]rcpNo=([0-9]{{14}})$') END AS filing,
                {known} AS known_at
         FROM public.financial_statement_confirmations AS c
         JOIN public.collection_observations AS o ON o.id = c.observation_id
@@ -142,10 +143,10 @@ _FACT_SQL = """
                OR (r.source = 'opendart' AND r.unit = 'KRW'
                    AND split_part(r.qualifier, '|', 3) IN (SELECT code FROM dart_accounts)))
     ), latest AS (
-        SELECT DISTINCT ON (source, {key}) *
+        SELECT DISTINCT ON (source, {key}, filing) *
         FROM visible
         WHERE known_at < :cutoff
-        ORDER BY source, {key}, confirmed_date DESC, confirmation_id DESC
+        ORDER BY source, {key}, filing, confirmed_date DESC, confirmation_id DESC
     ), dart_mapped AS (
         SELECT r.symbol, r.known_at, m.category, m.account_name, m.account_group,
                r.period_end, r.period_scope,
@@ -161,7 +162,7 @@ _FACT_SQL = """
               OR (split_part(r.qualifier, '|', 1) = 'OFS'
                   AND m.sheet = 'OFS/' || CASE split_part(r.qualifier, '|', 2)
                            WHEN 'CIS' THEN 'IS' ELSE split_part(r.qualifier, '|', 2) END))
-        WHERE r.source = 'opendart' AND r.unit = 'KRW' AND r.value IS NOT NULL
+        WHERE r.source = 'opendart'
     ), dart_ranked AS (
         SELECT *, dense_rank() OVER (
             PARTITION BY symbol, category, account_name, account_group, period_end, period_scope, division
