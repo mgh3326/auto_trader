@@ -5,7 +5,7 @@ transaction; nothing here writes, locks or calls a broker.
 
 Order books are not in the database: since 2026-12-01 the fillwire KIS book
 tape records NXT books (``H0NXASP0``) to files, read by ``book_tape`` when the
-CLI is given ``--book-tape-dir``. ``research.kr_auction_observations``
+CLI is given ``--book-tape-dir``. ``public.kr_auction_observations``
 (hk 7543) holds expected executions of the auction windows, not a tradable
 book. Without the tape directory ``nxt_quote_tape`` returns ``status='none'``
 (every fill ``undeterminable``) and records what was checked.
@@ -50,7 +50,7 @@ _MINUTES_SQL = """
            r.open AS r_open, r.high AS r_high, r.low AS r_low, r.close AS r_close,
            r.volume AS r_volume, r.revised_at
       FROM public.kr_candles_1m_evidence AS b
-      LEFT JOIN research.kr_auction_minute_revisions AS r
+      LEFT JOIN public.kr_auction_minute_revisions AS r
            ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
      WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
 """
@@ -111,12 +111,12 @@ _UNIVERSE = text(
 ).bindparams(bindparam("symbols", expanding=True))
 
 _AUCTION_TABLE = text(
-    "SELECT to_regclass('research.kr_auction_observations') IS NOT NULL AS present"
+    "SELECT to_regclass('public.kr_auction_observations') IS NOT NULL AS present"
 )
 _AUCTION_NXT = text(
     """
     SELECT symbol, phase, count(*) AS n
-      FROM research.kr_auction_observations
+      FROM public.kr_auction_observations
      WHERE session_date = :day AND venue = 'NXT' AND symbol IN :symbols
      GROUP BY symbol, phase
     """

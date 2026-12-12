@@ -13,7 +13,7 @@ Sources:
 
 * bars — ``public.kr_candles_1m`` (KST day of ``time``, with the hk 6757
   auction revisions), ``public.us_candles_1m`` and
-  ``research.kr_futures_candles_1m`` (stored ``session_date``). ``time_utc`` is
+  ``public.kr_futures_candles_1m`` (stored ``session_date``). ``time_utc`` is
   the bar START and ``retrieved_at`` the first receipt; backfill and promotion
   batches are not first receipts and are not read. A volume-0 bar is a stored
   bar, never a trade.
@@ -149,7 +149,7 @@ _BARS_SQL: Final = {
                CASE WHEN r.revised_at IS NULL THEN b.source ELSE 'KIS' END
                    AS source
         FROM public.kr_candles_1m_evidence AS b
-        LEFT JOIN research.kr_auction_minute_revisions AS r
+        LEFT JOIN public.kr_auction_minute_revisions AS r
             ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
         WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
           AND {_FIRST_RECEIPT}
@@ -169,7 +169,7 @@ _BARS_SQL: Final = {
         f"""
         SELECT b.symbol, '{FUTURES_VENUE}' AS venue, b.session_segment,
                b.time_utc, b.retrieved_at, b.volume, b.source
-        FROM research.kr_futures_candles_1m AS b
+        FROM public.kr_futures_candles_1m AS b
         WHERE b.symbol IN :symbols AND b.session_date = :day
           AND b.time_utc >= :lo AND b.time_utc < :hi
           AND {_FIRST_RECEIPT}
@@ -186,7 +186,7 @@ _MOVERS_SQL: Final = """
 """
 _CONTRACTS_SQL: Final = """
     SELECT DISTINCT symbol
-    FROM research.kr_futures_candles_1m
+    FROM public.kr_futures_candles_1m
     WHERE session_date >= :first AND session_date <= :day
     ORDER BY symbol
     LIMIT :cap

@@ -1,4 +1,4 @@
-"""hk 6148: closed 1-minute futures bars -> ``research.kr_futures_candles_1m``.
+"""hk 6148: closed 1-minute futures bars -> ``public.kr_futures_candles_1m``.
 
 Front and next contract of the closed product set (KOSPI200 futures, mini KOSPI200
 futures) are resolved from the KIS futures master — never from guessed codes — and
@@ -53,7 +53,7 @@ from app.services.research_candles.session_segment import (
 logger = logging.getLogger(__name__)
 
 SOURCE = "KIS"
-TABLE = "research.kr_futures_candles_1m"
+TABLE = "public.kr_futures_candles_1m"
 BAR = timedelta(minutes=1)
 CLOSE_GRACE = timedelta(seconds=10)
 BATCH_PREFIX = "futures-minutes"

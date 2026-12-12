@@ -70,7 +70,7 @@ from app.services.research_candles.session_segment import (
 #: Stock markets (``public.kr_candles_1m`` / ``public.us_candles_1m``).
 StockMarket = Literal["kr", "us"]
 #: Every market the ingest surface accepts. ``futures`` lands in
-#: ``research.kr_futures_candles_1m`` (hk 6148 contract, hk 6424 POST).
+#: ``public.kr_futures_candles_1m`` (hk 6148 contract, hk 6424 POST).
 Market = Literal["kr", "us", "futures"]
 
 _KR = ZoneInfo("Asia/Seoul")
@@ -94,7 +94,7 @@ MIN_BAR_START = datetime(2000, 1, 1, tzinfo=UTC)
 SOURCES_BY_MARKET: dict[str, frozenset[str]] = {
     "kr": frozenset({"KIWOOM", "KIS", "TOSS", "UNKNOWN"}),
     "us": frozenset({"KIS", "TOSS", "YAHOO", "UNKNOWN"}),
-    # research.kr_futures_candles_1m CHECK (hk 6148 migration).
+    # public.kr_futures_candles_1m CHECK (hk 6148 migration).
     "futures": frozenset({"KIS", "UNKNOWN"}),
 }
 

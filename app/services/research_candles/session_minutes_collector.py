@@ -508,7 +508,7 @@ _US_INSERT = text(
 
 
 _KR_AUCTION_REVISION = text("""
-    INSERT INTO research.kr_auction_minute_revisions
+    INSERT INTO public.kr_auction_minute_revisions
         (time_utc, symbol, venue, open, high, low, close, volume, value, revised_at)
     SELECT time, symbol, venue, :open, :high, :low, :close, :volume, :value, :revised_at
     FROM public.kr_candles_1m

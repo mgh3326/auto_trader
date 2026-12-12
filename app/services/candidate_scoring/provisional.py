@@ -163,7 +163,7 @@ _KR_MINUTES = text(
            b.retrieved_at, r.close AS revised_close,
            r.volume AS revised_volume, r.revised_at
       FROM public.kr_candles_1m_evidence AS b
-      LEFT JOIN research.kr_auction_minute_revisions AS r
+      LEFT JOIN public.kr_auction_minute_revisions AS r
              ON r.time_utc = b.time AND r.symbol = b.symbol
             AND r.venue = b.venue
      WHERE b.symbol IN :symbols AND b.venue = :venue

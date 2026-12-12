@@ -76,7 +76,7 @@ _SELECT_KR = text(
     "(CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END IS NULL) AS value_is_null, "
     "r.revised_at "
     "FROM public.kr_candles_1m_evidence AS b "
-    "LEFT JOIN research.kr_auction_minute_revisions AS r ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue) "
+    "LEFT JOIN public.kr_auction_minute_revisions AS r ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue) "
     "WHERE b.session_date_kst = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR b.symbol = ANY(CAST(:symbols AS text[]))) "
     "AND b.batch_id NOT LIKE :backfill_a AND b.batch_id NOT LIKE :backfill_b"
@@ -84,7 +84,7 @@ _SELECT_KR = text(
 _SELECT_FUTURES = text(
     "SELECT symbol, 'KRX' AS venue, session_segment, time_utc, retrieved_at, batch_id, "
     "FALSE AS value_is_null "
-    "FROM research.kr_futures_candles_1m "
+    "FROM public.kr_futures_candles_1m "
     "WHERE session_date = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[]))) "
     "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
@@ -101,7 +101,7 @@ _SELECT_RUN_IDS_US = text(
     "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
 )
 _SELECT_RUN_IDS_FUTURES = text(
-    "SELECT DISTINCT batch_id FROM research.kr_futures_candles_1m "
+    "SELECT DISTINCT batch_id FROM public.kr_futures_candles_1m "
     "WHERE session_date = :session_date "
     "AND batch_id NOT LIKE :backfill_a AND batch_id NOT LIKE :backfill_b"
 )

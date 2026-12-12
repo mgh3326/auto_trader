@@ -8,7 +8,7 @@ Reads the front and next contract of KOSPI200 futures and mini KOSPI200 futures
 (resolved from the KIS futures master) through the read-only quotes view
 (``app.services.kis_futures_quotes.view``, live KIS host, no account number) and
 writes closed day-session bars insert-only (``ON CONFLICT DO NOTHING``) into
-``research.kr_futures_candles_1m``. The night session is reported as
+``public.kr_futures_candles_1m``. The night session is reported as
 ``night: "unsupported"`` — the official KIS samples document no night quote TR.
 Nothing touches orders, ledgers or ``public.*`` tables. Not scheduled by this
 repository (no Dagu/cron registration).
