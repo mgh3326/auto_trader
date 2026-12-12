@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
-
 DEFAULT_BATCH_SIZE = 100
 DEFAULT_PAUSE_SECONDS = 1.0
 DEFAULT_MAX_ROWS = 100

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 import yaml
 
+from app.services.daily_indicators import _row_chunks
 from scripts import backfill_daily_indicators as backfill
 from scripts import refresh_us_daily_indicators as refresh_us
-from app.services.daily_indicators import _row_chunks
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
 
@@ -54,13 +54,85 @@ def test_us_refresh_selects_only_latest_settled_session(monkeypatch):
     assert called == [("us", 1, now)]
 
 
-def test_us_indicator_dag_is_a_serial_post_fillwire_copy():
+def test_refresh_refuses_when_either_regular_session_is_open(monkeypatch):
+    from scripts import refresh_us_daily_indicators as module
+
+    def bounds(market, day):
+        if market == "kr":
+            return (opened_at, closed_at)
+        return None
+
+    opened_at = datetime(2026, 12, 12, 0, 0, tzinfo=UTC)
+    closed_at = datetime(2026, 12, 12, 6, 30, tzinfo=UTC)
+    monkeypatch.setattr(module, "regular_session_bounds", bounds)
+    monkeypatch.setattr(module, "trading_session_status", lambda *_: "open")
+    assert not module.outside_regular_sessions(datetime(2026, 12, 12, 1, 0, tzinfo=UTC))
+
+
+@pytest.mark.asyncio
+async def test_scheduled_refresh_commits_each_symbol_batch(monkeypatch):
+    from app.services import daily_indicators
+    from scripts import refresh_us_daily_indicators as module
+
+    events = []
+
+    async def symbols(*_args):
+        return [f"SYM{i}" for i in range(205)]
+
+    async def build(_db, market, session, *, symbols, **kwargs):
+        events.append(("build", len(symbols), kwargs["max_rows_per_statement"]))
+        return len(symbols)
+
+    class FakeDB:
+        async def rollback(self):
+            events.append(("rollback",))
+
+        async def commit(self):
+            events.append(("commit",))
+
+    async def pause(index, total, seconds):
+        events.append(("pause", index, total, seconds))
+
+    monkeypatch.setattr(module, "session_symbols", symbols)
+    monkeypatch.setattr(module, "pause_between_batches", pause)
+    monkeypatch.setattr(daily_indicators, "build_daily_indicators", build)
+    result = await module.refresh_session(
+        FakeDB(), date(2026, 12, 11), datetime(2026, 12, 12, tzinfo=UTC)
+    )
+    assert result == {
+        "status": "ok",
+        "session": "2026-12-11",
+        "symbols": 205,
+        "batches": 3,
+        "inserted": 205,
+    }
+    assert events == [
+        ("rollback",),
+        ("build", 100, 100),
+        ("commit",),
+        ("pause", 0, 3, 1.0),
+        ("build", 100, 100),
+        ("commit",),
+        ("pause", 1, 3, 1.0),
+        ("build", 5, 100),
+        ("commit",),
+        ("pause", 2, 3, 1.0),
+    ]
+
+
+def test_us_indicator_dag_runs_fillwire_before_the_serial_refresh():
     path = ROOT / "deploy/dagu/at-batch2/at-batch2-daily-indicators-us.yaml"
     dag = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert dag["schedule"] == "CRON_TZ=UTC 0 23 * * 1-5"
+    assert dag["schedule"] == "CRON_TZ=UTC 30 22 * * 1-5"
     assert dag["max_active_runs"] == 1
-    assert len(dag["steps"]) == 1
-    script = dag["steps"][0]["script"]
+    assert len(dag["steps"]) == 2
+    fillwire, refresh = dag["steps"]
+    assert fillwire["action"] == "dag.run"
+    assert fillwire["with"]["dag"] == "fillwire-daily-candles-us"
+    assert refresh["depends"] == ["fillwire"]
+    script = refresh["run"]
     assert "scripts.refresh_us_daily_indicators" in script
     assert "--env-file /root/at-secrets/.env.api" in script
-    assert "22:30 UTC" in (path.parent / "README.md").read_text(encoding="utf-8")
+    readme = (path.parent / "README.md").read_text(encoding="utf-8")
+    assert "scheduleless child" in readme
+    assert "Python sync 스케줄" in readme
