@@ -341,3 +341,26 @@ async def test_a_reduce_needs_no_funding_lock() -> None:
         reduce_plan_row(), _reduce_request("target", "pre_submit"), lock=lock
     )
     assert result.created and lock.held == []
+
+
+@pytest.mark.asyncio
+async def test_sql_ownership_read_binds_the_json_version_as_text() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.execution_intent_gateway.binance_demo_reads import (
+        SqlBinanceDemoReads,
+    )
+
+    async def scalar(statement, parameters):
+        # PostgreSQL infers text from the ->> operand. asyncpg rejects integer
+        # values before returning a row, even when the venue has no orders.
+        assert parameters["version"] == "4"
+        return True
+
+    session = MagicMock()
+    session.execute = AsyncMock()
+    session.rollback = AsyncMock()
+    session.scalar = AsyncMock(side_effect=scalar)
+    scope = MagicMock()
+    scope.__aenter__.return_value = session
+    assert await SqlBinanceDemoReads(lambda: scope).executor_owns_plan("BTCUSDT", 4)

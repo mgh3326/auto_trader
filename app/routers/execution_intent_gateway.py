@@ -48,6 +48,16 @@ from app.services.execution_intent_gateway.alpaca_paper_forwarder import (
     AlpacaPaperEvidence,
     AlpacaPaperPath,
 )
+from app.services.execution_intent_gateway.binance_demo_forwarder import (
+    BinanceDemoForwarder,
+)
+from app.services.execution_intent_gateway.binance_demo_gateway import (
+    BinanceDemoGatewayPath,
+)
+from app.services.execution_intent_gateway.binance_demo_reads import (
+    SqlBinanceDemoReads,
+)
+from app.services.execution_intent_gateway.binance_demo_store import BinanceDemoStore
 from app.services.execution_intent_gateway.decisions import MOCK_ACCOUNTS, Refusal
 from app.services.execution_intent_gateway.exposure import (
     build_kis_exposure,
@@ -74,6 +84,7 @@ from app.services.execution_intent_gateway.level_plan_funding_io import (
 )
 from app.services.execution_intent_gateway.level_plan_issue_http import (
     AlpacaPaperIssueDeps,
+    BinanceDemoIssueDeps,
     InvalidIssueRequest,
     IssueBody,
     IssueDeps,
@@ -212,7 +223,7 @@ def get_binance_demo_path() -> BinanceDemoGatewayPath:
         store=store,
         forwarder=BinanceDemoForwarder(
             facts_before_send=store.facts_before_send,
-            child_is_sending=store.child_is_sending,
+            hold_send_facts=store.hold_send_facts,
             environment=os.environ,
         ),
     )

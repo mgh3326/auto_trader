@@ -220,7 +220,7 @@ async def _ledger_row(
     broker_id: str = "1",
     filled: str | None = None,
     fingerprint: str = FINGERPRINT,
-    cancel: bool = False,
+    parent_client_order_id: str | None = None,
 ) -> str:
     """One hk 8701 ledger row for the E1 child ``key``, through the real service."""
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
@@ -248,23 +248,24 @@ async def _ledger_row(
             order_type="LIMIT",
             qty=Decimal("0.002"),
             price=Decimal("50000"),
+            parent_client_order_id=parent_client_order_id,
             extra_metadata={"credential_fingerprint": fingerprint},
             now=now,
         )
         await service.record_previewed(client_order_id=cid, now=now)
         await service.record_validated(client_order_id=cid, now=now)
-        if cancel:
-            await service.record_cancelled(client_order_id=cid, now=now)
-        else:
-            await service.record_submitted(
-                client_order_id=cid, broker_order_id=broker_id, now=now
+        await service.record_submitted(
+            client_order_id=cid, broker_order_id=broker_id, now=now
+        )
+        if filled is not None:
+            await service.record_filled(
+                client_order_id=cid,
+                now=now,
+                extra_metadata_merge={
+                    "filled_qty": filled,
+                    "fill_evidence": {"source": "order_query+myTrades"},
+                },
             )
-            if filled is not None:
-                await service.record_filled(
-                    client_order_id=cid,
-                    now=now,
-                    extra_metadata_merge={"filled_qty": filled},
-                )
         await session.commit()
     return cid
 
@@ -298,7 +299,55 @@ async def test_the_python_and_sql_client_order_ids_agree() -> None:
     assert sql == e1_client_order_id(key)
 
 
-async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg() -> None:
+async def test_issuer_ownership_query_accepts_a_numeric_plan_version() -> None:
+    from app.services.execution_intent_gateway.binance_demo_reads import (
+        SqlBinanceDemoReads,
+    )
+
+    assert not await SqlBinanceDemoReads(AsyncSessionLocal).executor_owns_plan(
+        "HK8793TESTUSDT", 4
+    )
+
+
+async def test_registry_lock_survives_until_the_send_scope_exits() -> None:
+    intent_id = uuid4()
+    key = "lps:" + "8" * 32
+    await _insert_intent(_values(intent_id))
+    child_id = await _insert_child(intent_id, key)
+    store = BinanceDemoStore(AsyncSessionLocal)
+    intent = await store.read_intent(intent_id)
+    assert intent is not None
+
+    async def can_lock_registry() -> bool:
+        async with AsyncSessionLocal() as another_session:
+            return bool(
+                await another_session.scalar(
+                    text(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 7454))"
+                    ),
+                    {"key": f"strategy:{intent.strategy}"},
+                )
+            )
+
+    async with store.hold_send_facts(intent, key, child_id) as facts:
+        assert facts is not None
+        assert not await can_lock_registry()
+    assert await can_lock_registry()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "remaining"),
+    [
+        ("filled", Decimal(0)),
+        ("partial", Decimal("0.001")),
+        ("zero_fill", Decimal("0.002")),
+        ("unproven_cancel", Decimal(0)),
+    ],
+)
+async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg(
+    outcome: str, remaining: Decimal
+) -> None:
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
     from app.services.execution_intent_gateway.binance_demo_reads import (
         SqlBinanceDemoReads,
     )
@@ -323,33 +372,54 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg() -> Non
         _values(stop, level_plan_id=11, **{**sell, "level_plan_leg": "stop"})
     )
     await _accepted_child(buy, "lps:" + "a" * 32)
-    await _ledger_row("lps:" + "a" * 32, side="BUY", filled="0.002")
+    buy_cid = await _ledger_row("lps:" + "a" * 32, side="BUY", filled="0.002")
     assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == Decimal("0.002")
     # Another demo account's credentials see none of it.
     other = "binance_spot_demo:sha256:" + "0" * 64
     assert await reads.proven_net_quantity("BTCUSDT", other) == Decimal(0)
     # A pending target sell holds its whole quantity: the stop cannot reuse the fill.
     await _accepted_child(target, "lps:" + "b" * 32)
-    await _ledger_row("lps:" + "b" * 32, side="SELL", broker_id="2")
+    sell_cid = await _ledger_row(
+        "lps:" + "b" * 32,
+        side="SELL",
+        broker_id="2",
+        parent_client_order_id=buy_cid,
+    )
     assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == Decimal(0)
     store = BinanceDemoStore(AsyncSessionLocal)
     stop_intent = await store.read_intent(stop)
     assert stop_intent is not None
     facts = await store.facts_before_send(stop_intent, "lps:" + "c" * 32)
     assert facts.remaining_proven == Decimal(0)
-    # ... and a settled, zero-fill sell gives the fill back.
+    # A settled target only returns the quantity the broker evidence released.
     async with AsyncSessionLocal() as session:
-        from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
-
-        await BinanceDemoLedgerService(session).record_cancelled(
-            client_order_id=__import__(
-                "app.services.execution_intent_gateway.binance_demo_ids",
-                fromlist=["e1_client_order_id"],
-            ).e1_client_order_id("lps:" + "b" * 32),
-            now=datetime.now(UTC),
-        )
+        ledger = BinanceDemoLedgerService(session)
+        if outcome in {"filled", "partial"}:
+            await ledger.record_filled(
+                client_order_id=sell_cid,
+                now=datetime.now(UTC),
+                extra_metadata_merge={
+                    "filled_qty": "0.002" if outcome == "filled" else "0.001",
+                    "fill_evidence": {"source": "order_query+myTrades"},
+                },
+            )
+        else:
+            await ledger.record_cancelled(
+                client_order_id=sell_cid,
+                now=datetime.now(UTC),
+                extra_metadata_merge={
+                    "send_state": "cancelled",
+                    "cancel_evidence": {
+                        "broker_status": "EXPIRED",
+                        "executed_qty": "0",
+                    },
+                }
+                if outcome == "zero_fill"
+                else None,
+            )
         await session.commit()
-    assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == Decimal("0.002")
+    assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == remaining
+    assert (await store.facts_before_send(stop_intent)).remaining_proven == remaining
 
 
 async def test_in_flight_orders_keep_their_cash_held_until_the_ledger_settles() -> None:

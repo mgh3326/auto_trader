@@ -19,7 +19,7 @@ from typing import Any
 from alembic import op
 
 revision: str = "20261212_hk8793_binance_demo"
-down_revision: str | None = "20261212_hk8772_coin_temp"
+down_revision: str | None = "20261212_hk8795_alpaca_intent"
 branch_labels: str | None = None
 depends_on: str | None = None
 
@@ -34,10 +34,10 @@ def _load(filename: str, name: str) -> Any:
     return module
 
 
-_UPBIT = _load("20261205_hk8500_upbit_level_intent.py", "hk8500_for_hk8793")
+_PREVIOUS = _load("20261212_hk8795_alpaca_intent.py", "hk8795_for_hk8793")
 
 INTENT_ACCOUNT_BY_VERSION_SQL = (
-    _UPBIT.INTENT_ACCOUNT_BY_VERSION_SQL
+    _PREVIOUS.INTENT_ACCOUNT_BY_VERSION_SQL
     + " OR (schema_version = 3 AND account = 'binance_spot_demo' "
     "AND venue = 'binance')"
 )
@@ -85,7 +85,7 @@ BINANCE_DEMO_LEVEL_PLAN_BRANCH_SQL = (
 )
 INTENT_V3_WITH_BINANCE_SQL = (
     "((account <> 'binance_spot_demo' OR schema_version <> 3) AND ("
-    + _UPBIT.INTENT_V3_WITH_UPBIT_SQL
+    + _PREVIOUS.INTENT_V3_WITH_ALPACA_SQL
     + ")) OR ("
     + BINANCE_DEMO_LEVEL_PLAN_BRANCH_SQL
     + ")"
@@ -107,20 +107,15 @@ BINANCE_NOT_SENT_REASONS = (
     "balance_not_sufficient",
     "demo_unavailable",
 )
-_OLD_OTHER = (
-    "(intent_account IS DISTINCT FROM 'kis_live' "
-    "AND intent_account IS DISTINCT FROM 'toss_live' "
-    "AND intent_account IS DISTINCT FROM 'upbit_live' "
-    "AND NEW.refusal_reason NOT IN ('plan_version_stale', 'prior_intent_unsettled'))"
-)
-_NEW_OTHER = (
-    "(intent_account = 'binance_spot_demo' AND NEW.refusal_reason NOT IN ("
+_OLD_OTHER = _PREVIOUS._PAPER_REASONS
+_ALPACA_EXCLUSION = "AND intent_account IS DISTINCT FROM 'alpaca_paper' "
+_NEW_OTHER = _OLD_OTHER.replace(
+    _ALPACA_EXCLUSION,
+    _ALPACA_EXCLUSION + "AND intent_account IS DISTINCT FROM 'binance_spot_demo' ",
+) + (
+    " OR (intent_account = 'binance_spot_demo' AND NEW.refusal_reason NOT IN ("
     + ", ".join(f"'{reason}'" for reason in BINANCE_NOT_SENT_REASONS)
-    + ")) OR (intent_account IS DISTINCT FROM 'kis_live' "
-    "AND intent_account IS DISTINCT FROM 'toss_live' "
-    "AND intent_account IS DISTINCT FROM 'upbit_live' "
-    "AND intent_account IS DISTINCT FROM 'binance_spot_demo' "
-    "AND NEW.refusal_reason NOT IN ('plan_version_stale', 'prior_intent_unsettled'))"
+    + "))"
 )
 
 
@@ -133,8 +128,8 @@ def _swap_check(name: str, expression: str) -> tuple[str, str]:
 
 
 def _guard() -> str:
-    previous = _UPBIT.GUARD_DDL[0]
-    if previous.count(_OLD_OTHER) != 1:
+    previous = _PREVIOUS.GUARD_DDL
+    if previous.count(_OLD_OTHER) != 1 or _OLD_OTHER.count(_ALPACA_EXCLUSION) != 1:
         raise RuntimeError("previous child guard changed")
     return previous.replace(_OLD_OTHER, _NEW_OTHER)
 
@@ -168,12 +163,14 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(DOWNGRADE_GUARD)
-    op.execute(_UPBIT.GUARD_DDL[0])
+    op.execute(_PREVIOUS.GUARD_DDL)
     for statement in (
         *_swap_check(
             "ck_execution_intents_account_by_version",
-            _UPBIT.INTENT_ACCOUNT_BY_VERSION_SQL,
+            _PREVIOUS.INTENT_ACCOUNT_BY_VERSION_SQL,
         ),
-        *_swap_check("ck_execution_intents_v3_shape", _UPBIT.INTENT_V3_WITH_UPBIT_SQL),
+        *_swap_check(
+            "ck_execution_intents_v3_shape", _PREVIOUS.INTENT_V3_WITH_ALPACA_SQL
+        ),
     ):
         op.execute(statement)

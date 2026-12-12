@@ -13,7 +13,8 @@ decimal columns Upbit already uses.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -49,7 +50,10 @@ from app.services.execution_intent_gateway.decisions import (
 from app.services.execution_intent_gateway.level_plan_source import (
     latest_level_plan_version,
 )
-from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
+from app.services.execution_intent_gateway.live_authority import (
+    SqlStrategyReader,
+    arm_transaction_timeouts,
+)
 from app.services.execution_intent_gateway.store import (
     MAX_INTENT_LIFETIME,
     IntentConflict,
@@ -78,6 +82,19 @@ _EXECUTOR_OWNS_PLAN = text(
     )
     """
 )
+
+
+async def executor_owns_plan(
+    session: AsyncSession, *, symbol: str, plan_version: int | None
+) -> bool:
+    if plan_version is None:
+        return False
+    return bool(
+        await session.scalar(
+            _EXECUTOR_OWNS_PLAN, {"symbol": symbol, "version": str(plan_version)}
+        )
+    )
+
 
 _PRIOR_UNSETTLED = text(
     f"""
@@ -117,19 +134,28 @@ _PROVEN_LEGS = text(
     SELECT COALESCE(SUM(CASE
                WHEN i.side = 'buy'
                 AND l.lifecycle_state IN ('filled', 'closed', 'reconciled')
-                AND l.metadata ->> 'credential_fingerprint' = :fingerprint
+                AND l.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
                THEN CAST(l.metadata ->> 'filled_qty' AS numeric) END), 0) AS bought,
            COALESCE(SUM(CASE
                WHEN i.side = 'sell' THEN CASE
                    WHEN l.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                    AND l.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
                    THEN COALESCE(CAST(l.metadata ->> 'filled_qty' AS numeric),
                                  c.quantity_decimal)
-                   WHEN l.lifecycle_state = 'cancelled' THEN 0
+                   WHEN l.lifecycle_state = 'cancelled'
+                    AND (
+                        l.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send',
+                                                       'absent_at_broker')
+                        OR (l.broker_order_id IS NOT NULL
+                            AND l.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0')
+                    )
+                   THEN 0
                    ELSE c.quantity_decimal END END), 0) AS sold
       FROM review.execution_child_requests c
       JOIN review.execution_intents i ON i.id = c.intent_id
       LEFT JOIN public.binance_demo_order_ledger l
         ON l.client_order_id = {client_order_id_sql("c")}
+       AND l.metadata ->> 'credential_fingerprint' = :fingerprint
      WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
        AND i.plan_account_ref = :account_ref
        AND c.action = 'submit' AND c.state IN ('sending', 'uncertain', 'accepted')
@@ -161,9 +187,11 @@ async def batch_is_current(session: AsyncSession, batch_id: int | None) -> bool:
     return current is not None and batch_id is not None and int(current) == batch_id
 
 
-async def strategy_authorized(session: AsyncSession, strategy: str) -> bool:
+async def strategy_authorized(
+    session: AsyncSession, strategy: str, *, reader: SqlStrategyReader | None = None
+) -> bool:
     """The registry stage of ``strategy`` for market ``binance`` (unreadable: no)."""
-    stage = await SqlStrategyReader(session).current(strategy)
+    stage = await (reader or SqlStrategyReader(session)).current(strategy)
     return (
         stage is not None
         and stage.strategy_id == strategy
@@ -202,25 +230,26 @@ async def load_facts(
     session: AsyncSession,
     intent: IntentSnapshot,
     *,
-    take_plan_lock: bool = True,
     exclude_key: str = "",
+    strategy_reader: SqlStrategyReader | None = None,
 ) -> BinanceFacts:
     """Read the facts of one intent. The plan symbol lock orders this read with a
     publisher that stores a newer version of the same plan. ``exclude_key`` leaves
     one child (the one being sent) out of the sells already counted."""
-    if take_plan_lock:
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
-            {"key": f"level-plan:{PLAN_MARKET}:{intent.symbol}"},
-        )
+    # Issuance also takes the strategy lock first. Keep the order consistent
+    # through reservation and the transport boundary.
+    authorized = await strategy_authorized(
+        session, intent.strategy, reader=strategy_reader
+    )
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+        {"key": f"level-plan:{PLAN_MARKET}:{intent.symbol}"},
+    )
     latest = await latest_level_plan_version(
         session, market=PLAN_MARKET, symbol=intent.symbol
     )
-    owns = bool(
-        await session.scalar(
-            _EXECUTOR_OWNS_PLAN,
-            {"symbol": intent.symbol, "version": str(intent.plan_version)},
-        )
+    owns = await executor_owns_plan(
+        session, symbol=intent.symbol, plan_version=intent.plan_version
     )
     unsettled = bool(
         await session.scalar(
@@ -240,7 +269,7 @@ async def load_facts(
         latest_plan_version=latest,
         prior_unsettled=unsettled,
         executor_owns_plan=owns,
-        strategy_authorized=await strategy_authorized(session, intent.strategy),
+        strategy_authorized=authorized,
         in_current_batch=await batch_is_current(session, intent.level_plan_batch_id),
         remaining_proven=remaining,
     )
@@ -286,24 +315,44 @@ class BinanceDemoStore:
     ) -> BinanceFacts:
         """The facts read again just before the POST; a failed read raises."""
         async with self._session_factory() as session:
-            await session.execute(text("SET TRANSACTION READ ONLY"))
-            facts = await load_facts(
-                session, intent, take_plan_lock=False, exclude_key=child_key
-            )
+            facts = await load_facts(session, intent, exclude_key=child_key)
             await session.rollback()
             return facts
 
-    async def child_is_sending(self, child_id: int) -> bool:
-        """The E1 row is still the sender's: nobody released it as unsent."""
+    @asynccontextmanager
+    async def hold_send_facts(
+        self, intent: IntentSnapshot, child_key: str, child_id: int
+    ) -> AsyncIterator[BinanceFacts | None]:
+        """Keep the registry and publisher ordered with the actual POST."""
         async with self._session_factory() as session:
-            await session.execute(text("SET TRANSACTION READ ONLY"))
-            state = await session.scalar(
-                select(ExecutionChildRequest.state).where(
-                    ExecutionChildRequest.id == child_id
-                )
+            if not await arm_transaction_timeouts(
+                session,
+                statement_limit_ms=15_000,
+                idle_limit_ms=30_000,
+                minimum_idle_ms=25_000,
+            ):
+                raise RuntimeError("cannot hold Binance demo send locks")
+            reader = SqlStrategyReader(session, prove_send_lock=True)
+            facts = await load_facts(
+                session, intent, exclude_key=child_key, strategy_reader=reader
             )
-            await session.rollback()
-            return state == ChildState.SENDING.value
+            state = await session.scalar(
+                select(ExecutionChildRequest.state)
+                .where(
+                    ExecutionChildRequest.id == child_id,
+                    ExecutionChildRequest.intent_id == intent.intent_id,
+                    ExecutionChildRequest.idempotency_key == child_key,
+                )
+                .with_for_update(read=True)
+            )
+            if state != ChildState.SENDING.value:
+                yield None
+                return
+            if facts.strategy_authorized and not await reader.send_lock_still_owned(
+                intent.strategy, plan_symbol=intent.symbol, plan_market=PLAN_MARKET
+            ):
+                raise RuntimeError("lost Binance demo send locks")
+            yield facts
 
     # ----------------------------------------------------------------- intent
 

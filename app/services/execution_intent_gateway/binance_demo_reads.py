@@ -28,10 +28,10 @@ from app.services.execution_intent_gateway.binance_demo_issuer import (
     SymbolFilters,
 )
 from app.services.execution_intent_gateway.binance_demo_store import (
-    _EXECUTOR_OWNS_PLAN,
     _PRIOR_UNSETTLED,
     BinanceDemoStore,
     batch_is_current,
+    executor_owns_plan,
     proven_remaining,
     strategy_authorized,
 )
@@ -144,11 +144,11 @@ class SqlBinanceDemoReads:
     async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool:
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
-            found = await session.scalar(
-                _EXECUTOR_OWNS_PLAN, {"symbol": symbol, "version": plan_version}
+            found = await executor_owns_plan(
+                session, symbol=symbol, plan_version=plan_version
             )
             await session.rollback()
-        return bool(found)
+        return found
 
     async def reserved_notional_e8(self, *, now: datetime, exclude: UUID) -> int:
         async with self._session_factory() as session:

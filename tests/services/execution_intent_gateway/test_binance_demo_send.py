@@ -8,6 +8,7 @@ second send implementation to test, only the E1 side around it.
 from __future__ import annotations
 
 import dataclasses
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -57,9 +58,14 @@ class Rig:
         async def facts(_: Any, __: str = "") -> BinanceFacts:
             return self.facts
 
+        @asynccontextmanager
+        async def hold_facts(*_):
+            yield self.facts
+
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
+            hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
             clock=lambda: CLOCK,
@@ -187,9 +193,15 @@ async def test_unreadable_facts_never_authorize(monkeypatch) -> None:
     async def broken(_: Any, __: str = "") -> BinanceFacts:
         raise RuntimeError("db down")
 
+    @asynccontextmanager
+    async def hold_facts(*_):
+        pytest.fail("a failed initial read must never reach the final guard")
+        yield
+
     forwarder = fw.BinanceDemoForwarder(
         service_factory=lambda: rig.service,
         facts_before_send=broken,
+        hold_send_facts=hold_facts,
         client_factory=lambda: build_client(monkeypatch, rig.fake),
         environment=rig.environment,
         clock=lambda: CLOCK,
@@ -267,9 +279,14 @@ async def test_the_client_order_id_is_a_function_of_the_child_key_only(
         async def facts(_: Any, __: str = "", r: Rig = rig) -> BinanceFacts:
             return r.facts
 
+        @asynccontextmanager
+        async def hold_facts(*_, r: Rig = rig):
+            yield r.facts
+
         forwarder = fw.BinanceDemoForwarder(
             service_factory=lambda r=rig: r.service,
             facts_before_send=facts,
+            hold_send_facts=hold_facts,
             client_factory=lambda r=rig: build_client(monkeypatch, r.fake),
             environment=rig.environment,
             clock=lambda c=clock: c,
@@ -291,27 +308,56 @@ class GuardRig(Rig):
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__(monkeypatch)
-        self.reads = 0
         self.later: BinanceFacts | None = None
         self.sending = True
+        self.send_lock_held = False
 
     def forwarder(self, *, reconcile: bool = True) -> fw.BinanceDemoForwarder:
         async def facts(_: Any, __: str = "") -> BinanceFacts:
-            self.reads += 1
-            return self.facts if self.reads == 1 or self.later is None else self.later
+            return self.facts
 
-        async def child_is_sending(_: int) -> bool:
-            return self.sending
+        @asynccontextmanager
+        async def hold_facts(*_):
+            self.send_lock_held = True
+            try:
+                yield (self.later or self.facts) if self.sending else None
+            finally:
+                self.send_lock_held = False
 
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
-            child_is_sending=child_is_sending,
+            hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
             clock=lambda: CLOCK,
             reconcile_after_send=reconcile,
         )
+
+
+@pytest.mark.parametrize("post_mode", ["ok", "timeout"])
+@pytest.mark.asyncio
+async def test_send_authority_stays_locked_during_post_and_is_released(
+    monkeypatch, post_mode
+) -> None:
+    rig = GuardRig(monkeypatch)
+    rig.fake.post_mode = post_mode
+    observed = []
+    handler = rig.fake.handler
+
+    def observe(request):
+        if request.method == "POST" and request.url.path.startswith("/api/v3/order"):
+            observed.append((request.url.path, rig.send_lock_held))
+        return handler(request)
+
+    monkeypatch.setattr(rig.fake, "handler", observe)
+    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    result = await rig.forwarder().submit(
+        intent, submit_request(intent.intent_id), child_id=1
+    )
+    assert result.accepted is (post_mode == "ok")
+    assert observed == [("/api/v3/order/test", False), ("/api/v3/order", True)]
+    assert not rig.send_lock_held
 
 
 @pytest.mark.parametrize(

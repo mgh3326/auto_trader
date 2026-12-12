@@ -26,7 +26,7 @@ import hashlib
 import logging
 import os
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
@@ -175,7 +175,9 @@ class BinanceDemoForwarder:
         *,
         service_factory: Callable[[], SpotDemoOrderService] = default_service,
         facts_before_send: Callable[[IntentSnapshot, str], Any],
-        child_is_sending: Callable[[int], Any] | None = None,
+        hold_send_facts: Callable[
+            [IntentSnapshot, str, int], AbstractAsyncContextManager[BinanceFacts | None]
+        ],
         client_factory: Callable[[], Any] = default_client,
         environment: Mapping[str, str] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -183,7 +185,7 @@ class BinanceDemoForwarder:
     ) -> None:
         self._service_factory = service_factory
         self._facts_before_send = facts_before_send
-        self._child_is_sending = child_is_sending
+        self._hold_send_facts = hold_send_facts
         self._client_factory = client_factory
         self._environment = os.environ if environment is None else environment
         self._clock = clock
@@ -248,23 +250,23 @@ class BinanceDemoForwarder:
         token = encode_approval_token(canonical, now=self._clock())
         service = self._service_factory()
 
-        async def guard() -> str | None:
-            # The last look before the POST, after hk 8701's own reads, claim and
-            # /order/test: expiry, plan version and batch, the strategy's stage, the
-            # account's remaining proven fills, and that this E1 row is still the
-            # sender's (a resolver that released it as unsent has taken it away).
-            return await self._refusal(
-                intent, request, child_id, quantity, check_owner=True
-            )
+        async with AsyncExitStack() as send_scope:
 
-        answer = await service.submit(
-            approval_hash=token,
-            dry_run=False,
-            confirm=True,
-            client_order_id=e1_client_order_id(request.idempotency_key),
-            pre_send_guard=guard,
-            **order,
-        )
+            async def guard() -> str | None:
+                # Enter after /order/test and the sending commit. Keep the
+                # transaction open while hk 8701 makes the POST.
+                return await self._refusal(
+                    intent, request, child_id, quantity, send_scope=send_scope
+                )
+
+            answer = await service.submit(
+                approval_hash=token,
+                dry_run=False,
+                confirm=True,
+                client_order_id=e1_client_order_id(request.idempotency_key),
+                pre_send_guard=guard,
+                **order,
+            )
         forwarded = classify_answer(answer)
         if forwarded.accepted and self._reconcile:
             client_order_id = answer.get("client_order_id")
@@ -288,18 +290,17 @@ class BinanceDemoForwarder:
         child_id: int,
         quantity: Decimal,
         *,
-        check_owner: bool = False,
+        send_scope: AsyncExitStack | None = None,
     ) -> str | None:
         """The proven-unsent reason now, or ``None``. An unread fact refuses."""
         try:
-            facts: BinanceFacts = await self._facts_before_send(
-                intent, request.idempotency_key
-            )
-            owned = (
-                True
-                if not check_owner or self._child_is_sending is None
-                else bool(await self._child_is_sending(child_id))
-            )
+            facts: BinanceFacts | None
+            if send_scope is None:
+                facts = await self._facts_before_send(intent, request.idempotency_key)
+            else:
+                facts = await send_scope.enter_async_context(
+                    self._hold_send_facts(intent, request.idempotency_key, child_id)
+                )
         except Exception as exc:  # noqa: BLE001 - an unread fact cannot authorize
             logger.error(
                 "binance demo pre-send facts failed: child_id=%s error_class=%s",
@@ -307,7 +308,7 @@ class BinanceDemoForwarder:
                 type(exc).__name__,
             )
             return "strategy_unavailable"
-        if not owned:
+        if facts is None:
             return "lower_guard_refused"
         return check_before_send(
             intent, facts=facts, now=self._clock(), quantity=quantity

@@ -212,6 +212,17 @@ class AlpacaPaperIssueDeps:
 
 
 @dataclass(frozen=True, slots=True)
+class BinanceDemoIssueDeps:
+    """hk 8793: the Binance Spot Demo (mock) account's issuer reads and writer."""
+
+    source: BinancePlanSource
+    reads: BinanceDemoIssueReads
+    writer: BinanceIntentWriter
+    #: Serializes a buy's cash read through its intent commit, per demo account.
+    lock: AccountLock | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class IssueDeps:
     """Everything the issuance needs; the route builds it, a test replaces it."""
 
@@ -232,6 +243,7 @@ class IssueDeps:
     reduce_quantities: ReduceQuantityReader | None = None
     upbit: UpbitLiveIssueDeps | None = None
     alpaca: AlpacaPaperIssueDeps | None = None
+    binance_demo: BinanceDemoIssueDeps | None = None
 
 
 class VersionNotFound(Exception):
