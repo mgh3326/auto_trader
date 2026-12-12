@@ -251,7 +251,7 @@ def test_symbol_refresh_deadline_survives_market_disconnect() -> None:
         with pytest.raises(ConnectionError):
             await collector._market_session()
 
-        assert collector._next_symbol_refresh_at == original_deadline
+        assert getattr(collector, "_next_symbol_refresh_at", None) == original_deadline
         collector._next_symbol_refresh_at = asyncio.get_running_loop().time() - 1
         await asyncio.wait_for(collector._market_session(), timeout=0.1)
 
