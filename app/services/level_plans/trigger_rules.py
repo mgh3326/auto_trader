@@ -36,13 +36,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Final, Literal
+from typing import Final, Literal
 
+from app.core.price_grid import SpotGrid
 from app.services.level_plans.rules import ceil_tick
-
-if TYPE_CHECKING:
-    from app.services.brokers.binance.public_daily import SpotGrid
-
 
 __all__ = [
     "BUY_PRICE_METHOD",

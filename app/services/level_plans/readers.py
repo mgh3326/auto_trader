@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.binance_demo_lifecycle import OwnedPosition
 from app.services.collection_usage import record_collection_reader_hits
 from app.services.kr_session_replay.reader import decision_closes
 from app.services.level_plans.rules import (
@@ -938,7 +939,7 @@ class SellReservations:
     by_symbol: dict[str, Decimal] = field(default_factory=dict)
 
 
-async def binance_demo_positions(db: AsyncSession) -> dict[str, Decimal]:
+async def binance_demo_positions(db: AsyncSession) -> dict[str, OwnedPosition]:
     """Read the Spot Demo service's E1 inventory without a broker account call."""
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 

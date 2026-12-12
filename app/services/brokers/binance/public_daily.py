@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 
+from app.core.price_grid import SpotGrid as SpotGrid
 from app.services.brokers.binance.demo_scalping.market_data import (
     assert_demo_data_host,
     build_demo_data_client,
@@ -93,14 +94,6 @@ def select_usdt_spot_candidates(
     return tuple(
         BinanceSpotCandidate(symbol, volume) for symbol, volume in ranked[:limit]
     )
-
-
-@dataclass(frozen=True, slots=True)
-class SpotGrid:
-    tick: Decimal
-    min_price: Decimal
-    step: Decimal
-    min_qty: Decimal
 
 
 async def fetch_spot_grids(symbols: Sequence[str]) -> dict[str, SpotGrid]:

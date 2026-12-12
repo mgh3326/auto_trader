@@ -954,7 +954,7 @@ async def test_partial_buy_cancel_projects_verified_inventory(
         )
         residuals = await ledger.open_e1_spot_positions()
         if expected_state == "filled":
-            assert residuals["BTCUSDT"] == expected
+            assert residuals["BTCUSDT"].residual == expected
             assert position is not None and position.available == expected
         else:
             assert "BTCUSDT" not in residuals

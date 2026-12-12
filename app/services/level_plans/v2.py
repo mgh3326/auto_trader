@@ -15,15 +15,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from app.core.price_grid import SpotGrid
 from app.services.level_plans import trigger_rules
 from app.services.level_plans.vocabulary import MARKET_VENUE_SESSIONS
-
-if TYPE_CHECKING:
-    from app.services.brokers.binance.public_daily import SpotGrid
-
 
 __all__ = [
     "PlanV2",

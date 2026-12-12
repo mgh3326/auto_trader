@@ -48,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 #: Batch warning for each run holdings state that is not a usable read. A
 #: confirmed empty read is a fact and carries none; it is in ``params`` only.
+BINANCE_POSITIONS_READ_FAILED = "binance_demo_positions_read_failed"
+
 HOLDINGS_WARNINGS = {
     "read_failed": "holdings_read_failed",
     "unavailable": "holdings_unavailable",
@@ -90,6 +92,7 @@ class HeldInputs:
     reservations: readers.SellReservations
     theses: Mapping[str, str]
     sell_symbols: frozenset[str]
+    exit_price_ceilings: Mapping[str, Decimal | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +107,12 @@ class MarketPlans:
     warnings: tuple[str, ...]
     plans: tuple[Plan, ...]
     inputs: dict[str, dict] = field(default_factory=dict)
+
+    @property
+    def publication_block_reason(self) -> str | None:
+        if self.market == "binance" and BINANCE_POSITIONS_READ_FAILED in self.warnings:
+            return BINANCE_POSITIONS_READ_FAILED
+        return None
 
 
 async def _fx_for(
@@ -315,19 +324,26 @@ async def build_market(
             warnings.append("held_reduce_skipped")
     if market == "binance":
         try:
-            quantities = await readers.binance_demo_positions(db)
+            positions = await readers.binance_demo_positions(db)
         except Exception as exc:  # noqa: BLE001 - optional ledger read
             logger.warning(
                 "level_plans Binance demo positions failed: %s", type(exc).__name__
             )
-            warnings.append("binance_demo_positions_read_failed")
+            warnings.append(BINANCE_POSITIONS_READ_FAILED)
             held_inputs = None
         else:
+            quantities = {
+                symbol: position.residual for symbol, position in positions.items()
+            }
             held_inputs = HeldInputs(
                 scoring.HeldPositions(True, None, quantities),
                 readers.SellReservations(True, None),
                 theses,
                 frozenset(quantities),
+                {
+                    symbol: position.exit_price_ceiling
+                    for symbol, position in positions.items()
+                },
             )
             candidates.extend(sorted(quantities.keys() - set(candidates)))
             for symbol in quantities:
@@ -795,6 +811,7 @@ def _held_context(
         reserved_quantity=reserved,
         reservation_reason=held.reservations.reason,
         thesis_state=held.theses.get(symbol),
+        exit_price_ceiling=held.exit_price_ceilings.get(symbol),
         session_date=session,
     )
 

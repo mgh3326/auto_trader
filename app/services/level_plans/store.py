@@ -95,6 +95,8 @@ _INSERT_PLAN = text(
 
 async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
     """Insert one market batch and its plans; the caller owns the transaction."""
+    if batch.publication_block_reason is not None:
+        raise ValueError(batch.publication_block_reason)
     scoring_run_id = _scoring_run_id(batch.params)
     if batch.market == "binance":
         await lock_binance_publication(db, shared=False)

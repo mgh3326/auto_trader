@@ -430,8 +430,19 @@ def _offline_binance(monkeypatch):
     monkeypatch.setattr(readers, "binance_demo_positions", AsyncMock(return_value={}))
 
 
+@pytest.mark.parametrize(
+    ("ceiling", "operator_min", "expected"),
+    [
+        (None, "11000.0004", None),
+        ("10800.0004", None, "10800"),
+        ("9700", None, "watch"),
+        ("10800", "10800.0004", "watch"),
+    ],
+)
 @pytest.mark.parametrize("tick", ["0.01", "0.001"])
-async def test_binance_e1_inventory_wins_over_buy_candidate(monkeypatch, tick):
+async def test_binance_e1_inventory_wins_over_buy_candidate(
+    monkeypatch, tick, ceiling, operator_min, expected
+):
     from app.core.binance_demo_lifecycle import OwnedPosition
     from app.services.brokers.binance import public_daily
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
@@ -448,7 +459,14 @@ async def test_binance_e1_inventory_wins_over_buy_candidate(monkeypatch, tick):
     db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: roots))
     proof = AsyncMock(
         side_effect=[
-            OwnedPosition("e1", d("0.01237"), d("0.002"), d("0.005"), True),
+            OwnedPosition(
+                "e1",
+                d("0.01237"),
+                d("0.002"),
+                d("0.005"),
+                True,
+                exit_price_ceiling=d(ceiling) if ceiling else None,
+            ),
             None,
         ]
     )
@@ -464,7 +482,7 @@ async def test_binance_e1_inventory_wins_over_buy_candidate(monkeypatch, tick):
             "BTCUSDT",
             allowed_side="both",
             budget_krw=d("100000"),
-            min_sell_price=d("11000.0004"),
+            min_sell_price=d(operator_min) if operator_min else None,
         )
     }
     _patch(monkeypatch, watchlist_bounds=AsyncMock(return_value=watchlist))
@@ -500,14 +518,27 @@ async def test_binance_e1_inventory_wins_over_buy_candidate(monkeypatch, tick):
     batch = await producer.build_market(db, "binance", top_n=2, now=NOW)
 
     reduce, buy = batch.plans
-    assert reduce.symbol == "BTCUSDT" and reduce.state == "active"
-    assert reduce.v2.side == "reduce"
+    assert reduce.symbol == "BTCUSDT" and reduce.v2.side == "reduce"
+    if expected == "watch":
+        assert reduce.state == "watch"
+        assert reduce.reason_detail == "binance_exit_price_ceiling_conflict"
+        return
+    assert reduce.state == "active"
     assert reduce.quantity == d("0.010")
     assert batch.inputs["BTCUSDT"]["held"]["quantity"]["held"] == "0.01037"
-    assert reduce.sell_target_price == d("11000") + d(tick)
+    assert reduce.sell_target_price == (
+        d(expected) if expected else d("11000") + d(tick)
+    )
     for price in (reduce.stop_price, reduce.invalidation_price, reduce.v2.price_lower):
         assert price % d(tick) == 0
     assert reduce.v2.price_upper == reduce.sell_target_price
+    if ceiling is not None:
+        assert (
+            reduce.v2.price_lower
+            <= reduce.stop_price
+            < reduce.sell_target_price
+            <= d(ceiling)
+        )
     assert buy.symbol == "ETHUSDT" and buy.state == "active"
     assert buy.v2 is None
     for price in (
@@ -524,6 +555,7 @@ async def test_binance_e1_inventory_wins_over_buy_candidate(monkeypatch, tick):
 
 @pytest.mark.parametrize("held_read_failed", [False, True])
 async def test_binance_unread_exchange_info_yields_watch(monkeypatch, held_read_failed):
+    from app.core.binance_demo_lifecycle import OwnedPosition
     from app.services.brokers.binance import public_daily
 
     _patch(monkeypatch)
@@ -541,7 +573,11 @@ async def test_binance_unread_exchange_info_yields_watch(monkeypatch, held_read_
         "binance_demo_positions",
         AsyncMock(
             side_effect=TimeoutError if held_read_failed else None,
-            return_value={"BTCUSDT": Decimal("1")},
+            return_value={
+                "BTCUSDT": OwnedPosition(
+                    "e1", Decimal(1), Decimal(0), Decimal(0), False
+                )
+            },
         ),
     )
 

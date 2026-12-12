@@ -2227,7 +2227,9 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 - **Binance Spot Demo 보유·격자 (hk 8826·8822)**: Spot Demo 원장 서비스에서 E1 의도·child·계좌·주문과 검증 체결로
   확인한 열린 매수 루트를 읽는다. 수동 hk 8701 루트는 제외한다. 확인된 매수 기초자산 수량에서 정산된 매도만 차감한
   잔량으로 hk 8024 감축·보류 규칙을 적용한다. 같은 배치에서 보유 심볼의 행이 매수 후보보다 우선하고 심볼마다 한 행을 쓴다.
-  원장 읽기 실패는 `binance_demo_positions_read_failed` 배치 경고로 기록하고 보유 0건으로 표기하지 않는다.
+  원장 읽기 실패는 미리보기에서 `binance_demo_positions_read_failed` 경고를 표시하고, Binance 배치 저장을 차단해 이전 배치를 유지한다.
+  원래 진입 계획의 E1 청산 상한은 격자에서 내린 뒤 감축 목표가의 상한으로 쓴다. 그 상한이 손절가 이하이거나 운영자의
+  최소 매도가를 충족할 수 없으면 `price_missing` 감시 행과 `binance_exit_price_ceiling_conflict` 상세 사유를 기록한다.
   공개 demo `exchangeInfo`의 PRICE_FILTER에서 매수 지정가·상한·손절·무효화는 내림하고, 목표가(운영자 최소 매도가 포함)와
   감축의 보호 하한은 올림한다. 수량은 LOT_SIZE step으로 내림한다. 격자를 확인할 수 없으면 `price_missing` 감시 행과
   `binance_exchange_info_unavailable` 상세 사유를 기록한다.

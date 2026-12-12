@@ -12,8 +12,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from app.core.price_grid import SpotGrid
 from app.core.upbit_tick import upbit_krw_tick
 from app.services.level_plans.vocabulary import (
     ALWAYS_MOCK_MARKETS,
@@ -42,9 +43,6 @@ from app.services.level_plans.vocabulary import (
     UNCLASSIFIED_DISCLOSURE_SIZE_MULTIPLIER,
     UPBIT_KRW_MIN_ORDER_KRW,
 )
-
-if TYPE_CHECKING:
-    from app.services.brokers.binance.public_daily import SpotGrid
 
 
 @dataclass(frozen=True, slots=True)

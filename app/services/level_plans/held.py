@@ -118,6 +118,7 @@ class HeldContext:
     #: The operator-declared long-term thesis state; ``None`` = not declared.
     thesis_state: str | None = None
     session_date: date = date(1970, 1, 1)
+    exit_price_ceiling: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,10 +285,12 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
             basis, basis_price = BASIS_ATR, close + TARGET_ATR_FALLBACK * atr_value
     rationale.append(basis)
     target = ceil_tick(market, basis_price, grid=request.spot_grid)
+    min_sell = None
     if request.watchlist is not None and request.watchlist.min_sell_price is not None:
         raised = ceil_tick(
             market, request.watchlist.min_sell_price, grid=request.spot_grid
         )
+        min_sell = raised
         if raised > target:
             rationale.append("watchlist_min_sell_raised")
             target = raised
@@ -298,6 +301,17 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
                 market, request.daily_plan.min_sell_price, grid=request.spot_grid
             ),
         )
+    if held.exit_price_ceiling is not None:
+        ceiling = floor_tick(market, held.exit_price_ceiling, grid=request.spot_grid)
+        base["exit_price_ceiling"] = _plain(held.exit_price_ceiling)
+        target = min(target, ceiling)
+        if target <= stop or (min_sell is not None and target < min_sell):
+            return _short_watch(
+                request,
+                "price_missing",
+                detail="binance_exit_price_ceiling_conflict",
+                record=base,
+            )
     expires_at = request.expires_at
     if request.daily_plan is not None and request.daily_plan.valid_until is not None:
         expires_at = min(expires_at, request.daily_plan.valid_until)
