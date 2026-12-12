@@ -5,7 +5,7 @@
 from alembic import op
 
 revision = "20261214_hk8723_retire_bridge"
-down_revision = "20261214_hk8857_writer_rcpt"
+down_revision = "20261214_hk8865_ft_minute_grants"
 branch_labels = None
 depends_on = None
 
