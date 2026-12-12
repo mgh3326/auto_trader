@@ -3338,6 +3338,27 @@ receipt time in `first_received_at` (the time the surface was read, stamped
 right after the fetch); rows written before this change stay NULL and are not
 backfilled. `first_captures` does not expose the receipt, so its output is
 unchanged.
+
+**hk 8847 — market context (funding/OI, investor flow, program trading, short/credit).**
+The additive migration `20261213_hk8847_ft_market_grants` adds table `SELECT` only
+(no write, sequence, schema or future-table grant) to the same role, applied only
+when both the group and `factortrail_board_login` exist (otherwise a warning and no
+grant); downgrade revokes exactly the same list. Its explicit list is:
+
+- `public.crypto_insight_snapshots` (crypto insight, ROB-227; gate-input providers hk 5889)
+- `public.kr_market_investor_net`, `public.kr_market_investor_net_revisions`,
+  `public.kr_market_investor_intraday` (KR market investor flow, hk 6786/8034)
+- `public.kr_program_trading_observations` (KR program trading, hk 8035)
+- `public.kr_short_selling_daily`, `public.kr_securities_lending_daily`,
+  `public.kr_credit_trades_daily` (KR short/credit daily, hk 7288)
+- `public.investor_flow_snapshots` (investor flow snapshots)
+- `public.kofia_market_funds_daily`, `public.kofia_credit_balance_daily`,
+  `public.kofia_securities_lending_daily` (KOFIA FreeSIS daily, hk 8200)
+
+Each name was checked against `app/models` and the alembic history before listing;
+all twelve exist in the default `public` schema, so none was dropped. The reader
+keeps no other SELECT: a later table needs its own additive migration with an
+explicit list.
 ### Toss investor flow and sector snapshots (hk 7826)
 
 `research.toss_investor_ranking_snapshots` and `research.toss_investor_ranking_rows`
