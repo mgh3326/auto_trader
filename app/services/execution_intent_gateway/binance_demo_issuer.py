@@ -102,6 +102,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "leg_required",
         "delivery_mode_required",
         "delivery_mode_conflict",
+        "binance_demo_symbol_has_manual_root",
         "delivery_not_applicable",
         "trigger_required",
         "trigger_not_fired",
@@ -146,6 +147,8 @@ class BinanceDemoIssueReads(Protocol):
     async def holding(self, asset: str) -> Holding: ...
 
     async def strategy_authorized(self, strategy: str) -> bool: ...
+
+    async def symbol_has_manual_root(self, symbol: str) -> bool: ...
 
     async def prior_unsettled(self, symbol: str, *, exclude: UUID) -> bool: ...
 
@@ -302,6 +305,8 @@ async def issue_binance_intent(
     ):
         # The newest version of the symbol, in the batch the read API serves now.
         raise BinanceIssueRefused("plan_version_stale")
+    if await reads.symbol_has_manual_root(row.symbol):
+        raise BinanceIssueRefused("binance_demo_symbol_has_manual_root")
     issue_day = now.astimezone(KST).date()
     intent_id = intent_id_for(row, issue_day, request.leg)
     existing = await reads.intent(intent_id)

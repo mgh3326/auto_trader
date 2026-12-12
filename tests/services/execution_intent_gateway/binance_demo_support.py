@@ -206,6 +206,7 @@ class FakeReads:
         self.proven = Decimal("0.01")
         self.existing = None
         self.current_batch = True
+        self.manual_root = False
         for key, value in over.items():
             setattr(self, key, value)
 
@@ -222,6 +223,9 @@ class FakeReads:
 
     async def strategy_authorized(self, strategy: str) -> bool:
         return self.authorized
+
+    async def symbol_has_manual_root(self, symbol: str) -> bool:
+        return self.manual_root
 
     async def prior_unsettled(self, symbol: str, *, exclude: UUID) -> bool:
         return self.unsettled

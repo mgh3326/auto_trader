@@ -256,6 +256,8 @@ async def _ledger_row(
     filled: str | None = None,
     fingerprint: str = FINGERPRINT,
     parent_client_order_id: str | None = None,
+    e1_claim: bool = True,
+    base_net_quantity: str | None = None,
 ) -> str:
     """One hk 8701 ledger row for the E1 child ``key``, through the real service."""
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
@@ -287,6 +289,7 @@ async def _ledger_row(
             extra_metadata={
                 "credential_fingerprint": fingerprint,
                 "source": "hk8701-binance-demo-mcp",
+                "e1_claim": e1_claim,
             },
             now=now,
         )
@@ -302,6 +305,7 @@ async def _ledger_row(
                 now=now,
                 extra_metadata_merge={
                     "filled_qty": filled,
+                    "base_net_quantity": base_net_quantity or filled,
                     "fill_evidence": {"source": "order_query+myTrades"},
                 },
             )
@@ -421,7 +425,9 @@ async def test_released_child_cannot_claim() -> None:
         child_id, intent_id=intent_id, child_key=key, now=datetime.now(UTC)
     )
     async with AsyncSessionLocal() as session:
-        assert not await store.claim_is_owned(session, intent_id, child_id, key)
+        assert not await store.claim_is_owned(
+            session, intent_id, child_id, key, "BTCUSDT"
+        )
 
 
 @pytest.mark.parametrize(
@@ -489,6 +495,7 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg(
                 now=datetime.now(UTC),
                 extra_metadata_merge={
                     "filled_qty": "0.002" if outcome == "filled" else "0.001",
+                    "base_net_quantity": "0.002" if outcome == "filled" else "0.001",
                     "fill_evidence": {"source": "order_query+myTrades"},
                 },
             )
@@ -732,7 +739,7 @@ async def test_e1_cumulative_close_counts_only_the_matching_parent_account():
     async with AsyncSessionLocal() as session:
         ledger = BinanceDemoLedgerService(session)
         assert (
-            await ledger.close_exhausted_spot_root(
+            await ledger.close_exhausted_e1_root(
                 parent, fingerprint=FINGERPRINT, now=datetime.now(UTC)
             )
             == "close_legs_smaller_than_position"
@@ -747,9 +754,27 @@ async def test_e1_cumulative_close_counts_only_the_matching_parent_account():
     async with AsyncSessionLocal() as session:
         ledger = BinanceDemoLedgerService(session)
         assert (
-            await ledger.close_exhausted_spot_root(
+            await ledger.close_exhausted_e1_root(
                 parent, fingerprint=FINGERPRINT, now=datetime.now(UTC)
             )
             is None
         )
         await session.commit()
+
+
+@pytest.mark.parametrize("filled", [None, "0.002"], ids=["open", "filled"])
+async def test_manual_root_blocks_e1_and_contributes_no_proven_quantity(filled):
+    from app.services.execution_intent_gateway.binance_demo_reads import (
+        SqlBinanceDemoReads,
+    )
+
+    intent_id = uuid4()
+    key = "lps:" + "8" * 32
+    await _insert_intent(_values(intent_id))
+    await _ledger_row(key, side="BUY", filled=filled, e1_claim=False)
+    try:
+        reads = SqlBinanceDemoReads(AsyncSessionLocal)
+        assert await reads.symbol_has_manual_root("BTCUSDT")
+        assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == Decimal(0)
+    finally:
+        await _insert_child(intent_id, key)

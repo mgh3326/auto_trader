@@ -49,6 +49,7 @@ NOT_SENT_REASONS: Final[frozenset[str]] = frozenset(
         "strategy_unavailable",
         "balance_not_sufficient",
         "demo_unavailable",
+        Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value,
     }
 )
 
@@ -78,6 +79,7 @@ class BinanceFacts:
     #: A sell only: what this account's own proven fills still cover, after the
     #: settled sells and every pending sell of the symbol. ``None``: not read / buy.
     remaining_proven: Decimal | None = None
+    symbol_has_manual_root: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +163,8 @@ def decide_binance_child(
     assert isinstance(request, BinanceDemoSubmitChild)
     if intent.account != BINANCE_DEMO_ACCOUNT or intent.schema_version != 3:
         return _no_row(Refusal.ACCOUNT_MISMATCH)
+    if facts.symbol_has_manual_root:
+        return BinanceDecision(refusal=Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT)
     if now >= intent.expires_at:
         return BinanceDecision(refusal=Refusal.AUTHORIZATION_EXPIRED)
     if (
@@ -214,6 +218,8 @@ def check_before_send(
     """
     if now >= intent.expires_at:
         return "authorization_expired"
+    if facts.symbol_has_manual_root:
+        return Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
     if (
         facts.latest_plan_version is None
         or facts.latest_plan_version != intent.plan_version

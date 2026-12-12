@@ -477,7 +477,14 @@ async def test_split_e1_reductions_close_the_filled_root_only_after_both_fills(
         result = await forwarder.submit(intent, request, child_id=1)
         assert result.accepted
         cid = result.result["client_order_id"]
-        rig.fake.mark_filled(cid, qty=quantity, price="50000")
+        rig.fake.mark_filled(
+            cid,
+            qty=quantity,
+            price="50000",
+            commission_asset="BTC" if intent.side == "buy" else "USDT",
+        )
+        if intent.side == "buy":
+            rig.fake.trades[-1]["commission"] = "0.000011"
         response = await rig.service.reconcile(
             client_order_id=cid, dry_run=False, confirm=True
         )
@@ -485,7 +492,65 @@ async def test_split_e1_reductions_close_the_filled_root_only_after_both_fills(
         return cid
 
     root = await fill(buy, "a", "0.002")
+    assert Decimal(
+        rig.ledger.rows[root].extra_metadata["base_net_quantity"]
+    ) == Decimal("0.001989")
     await fill(target, "b", "0.001")
     assert rig.ledger.rows[root].lifecycle_state == "filled"
-    await fill(stop, "c", "0.001")
+    await fill(stop, "c", "0.00098")
     assert rig.ledger.rows[root].lifecycle_state == "closed"
+
+
+@pytest.mark.asyncio
+async def test_manual_sell_cannot_close_an_e1_root(monkeypatch) -> None:
+    rig = Rig(monkeypatch)
+    buy = binance_intent(plan_account_ref=await _account_ref(rig))
+    result = await rig.forwarder(reconcile=False).submit(
+        buy, submit_request(buy.intent_id), child_id=1
+    )
+    cid = result.result["client_order_id"]
+    rig.fake.mark_filled(cid, qty="0.002", price="50000")
+    await rig.service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    order = {
+        "symbol": "BTCUSDT",
+        "side": "SELL",
+        "order_type": "LIMIT",
+        "qty": Decimal("0.001"),
+        "price": Decimal("50000"),
+        "intent_key": "manual",
+    }
+    approval = await rig.service.preview(**order)
+    denied = await rig.service.submit(
+        **order, approval_hash=approval["approval_hash"], dry_run=False, confirm=True
+    )
+    assert denied["error_code"] == "e1_root_not_manual"
+    assert rig.fake.post_count() == 1
+
+
+@pytest.mark.asyncio
+async def test_late_manual_root_refuses_post_with_the_closed_reason(
+    monkeypatch,
+) -> None:
+    rig = GuardRig(monkeypatch)
+    rig.later = dataclasses.replace(rig.facts, symbol_has_manual_root=True)
+    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    result = await rig.forwarder().submit(
+        intent, submit_request(intent.intent_id), child_id=1
+    )
+    assert result.not_sent_reason == "binance_demo_symbol_has_manual_root"
+    assert rig.fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_e1_reduce_with_no_open_buy_does_not_become_a_new_root(
+    monkeypatch,
+) -> None:
+    rig = Rig(monkeypatch, remaining_proven=Decimal("0.002"))
+    sell = reduce_intent(
+        plan_account_ref=await _account_ref(rig), limit_price_krw=50_000 * 10**8
+    )
+    result = await rig.forwarder().submit(
+        sell, submit_request(sell.intent_id), child_id=1
+    )
+    assert result.result["error_code"] == "quantity_cap_exceeded"
+    assert not rig.ledger.rows and rig.fake.post_count() == 0

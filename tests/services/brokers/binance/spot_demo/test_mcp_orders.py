@@ -609,11 +609,31 @@ async def test_nonzero_balances_drop_account_level_fields(
 async def test_reconcile_keeps_broker_id_of_zero_fill_ioc_after_timeout(
     service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
 ) -> None:
+    async def e1_claim(_session):
+        return None
+
+    buy = dict(ORDER, time_in_force="IOC")
+    buy_preview = await service.preview(**buy)
+    placed = await service.submit(
+        **buy,
+        approval_hash=buy_preview["approval_hash"],
+        dry_run=False,
+        confirm=True,
+        claim_guard=e1_claim,
+    )
+    root = placed["client_order_id"]
+    fake.mark_filled(root, qty="0.001", price="50000", commission_asset="USDT")
+    await service.reconcile(client_order_id=root, dry_run=False, confirm=True)
+
     fake.post_mode = "timeout"
     order = dict(ORDER, side="SELL", time_in_force="IOC")
     preview = await service.preview(**order)
     uncertain = await service.submit(
-        **order, approval_hash=preview["approval_hash"], dry_run=False, confirm=True
+        **order,
+        approval_hash=preview["approval_hash"],
+        dry_run=False,
+        confirm=True,
+        claim_guard=e1_claim,
     )
     cid = uncertain["client_order_id"]
     assert uncertain["status"] == "uncertain"
@@ -630,4 +650,4 @@ async def test_reconcile_keeps_broker_id_of_zero_fill_ioc_after_timeout(
     state, metadata = ledger.committed_state(cid)
     assert state == "cancelled" and metadata["cancel_evidence"]["executed_qty"] == "0"
     assert ledger.rows[cid].broker_order_id == "888"
-    assert fake.post_count() == 1
+    assert fake.post_count() == 2

@@ -41,6 +41,7 @@ from app.services.brokers.binance.spot_demo.execution_client import (
     BinanceSpotDemoExecutionClient,
 )
 from app.services.brokers.binance.spot_demo.mcp_orders import (
+    METADATA_SOURCE,
     LedgerScope,
     SpotDemoOrderService,
 )
@@ -281,18 +282,42 @@ class FakeLedger:
             client_order_id, "closed", merge=kw.get("extra_metadata_merge")
         )
 
-    async def close_exhausted_spot_root(self, parent_cid, *, fingerprint, now):
+    async def open_spot_mcp_root(self, instrument_id):
+        return next(
+            (
+                row
+                for row in self.rows.values()
+                if row.instrument_id == instrument_id
+                and row.product == "spot"
+                and row.extra_metadata.get("source") == METADATA_SOURCE
+                and row.parent_client_order_id is None
+                and row.lifecycle_state in BLOCKING
+            ),
+            None,
+        )
+
+    async def close_exhausted_e1_root(
+        self, parent_cid, *, fingerprint, now, lot_step_size=None
+    ):
         parent = self.rows[parent_cid]
         sold = sum(
-            Decimal(row.extra_metadata["filled_qty"])
+            Decimal(row.extra_metadata["base_net_quantity"])
             for row in self.rows.values()
             if row.parent_client_order_id == parent_cid
             and row.lifecycle_state == "filled"
+            and row.extra_metadata.get("e1_claim") is True
             and row.extra_metadata.get("credential_fingerprint") == fingerprint
         )
-        if sold < Decimal(parent.extra_metadata["filled_qty"]):
+        dust = Decimal(parent.extra_metadata["base_net_quantity"]) - sold
+        if dust > 0 and (lot_step_size is None or dust >= lot_step_size):
             return "close_legs_smaller_than_position"
-        await self.record_closed(client_order_id=parent_cid, now=now)
+        await self.record_closed(
+            client_order_id=parent_cid,
+            now=now,
+            extra_metadata_merge={"unsellable_base_dust": format(dust, "f")}
+            if dust > 0
+            else None,
+        )
         return None
 
     async def record_cancelled(self, *, client_order_id: str, now: Any, **kw: Any):

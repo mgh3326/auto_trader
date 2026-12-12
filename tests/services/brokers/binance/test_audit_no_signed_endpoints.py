@@ -59,6 +59,7 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         "app/services/execution_intent_gateway/binance_demo_reads.py",
         "app/services/execution_intent_gateway/binance_demo_resolver.py",
         "app/services/execution_intent_gateway/binance_demo_store.py",
+        "app/services/execution_intent_gateway/decisions.py",  # closed refusal code only
         "app/services/execution_intent_gateway/gateway.py",
         "app/services/execution_intent_gateway/level_plan_issue_http.py",
         "app/services/execution_intent_gateway/store.py",

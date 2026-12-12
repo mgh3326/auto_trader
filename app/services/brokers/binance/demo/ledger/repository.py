@@ -348,12 +348,27 @@ class BinanceDemoLedgerRepository:
         )
         return (count or 0) > 0
 
-    async def proven_spot_close_quantity(
+    async def open_spot_mcp_root(
+        self, instrument_id: int
+    ) -> BinanceDemoOrderLedger | None:
+        row = BinanceDemoOrderLedger
+        return await self._session.scalar(
+            select(row).where(
+                row.instrument_id == instrument_id,
+                row.product == "spot",
+                row.venue_host == "demo-api.binance.com",
+                row.parent_client_order_id.is_(None),
+                row.lifecycle_state.in_(OPEN_LIFECYCLE_STATES),
+                row.extra_metadata["source"].astext == MCP_SPOT_TAG,
+            )
+        )
+
+    async def proven_e1_close_quantity(
         self, root: BinanceDemoOrderLedger, fingerprint: str
     ) -> Decimal:
         row = BinanceDemoOrderLedger
         meta = row.extra_metadata
-        quantity = cast(meta["filled_qty"].astext, Numeric)
+        quantity = cast(meta["base_net_quantity"].astext, Numeric)
         sold = await self._session.scalar(
             select(func.coalesce(func.sum(quantity), 0)).where(
                 row.parent_client_order_id == root.client_order_id,
@@ -364,6 +379,7 @@ class BinanceDemoLedgerRepository:
                 row.broker_order_id.is_not(None),
                 row.lifecycle_state.in_(("filled", "closed", "reconciled")),
                 meta["source"].astext == MCP_SPOT_TAG,
+                meta["e1_claim"].as_boolean().is_(True),
                 meta["credential_fingerprint"].astext == fingerprint,
                 meta["fill_evidence"]["source"].astext == "order_query+myTrades",
             )

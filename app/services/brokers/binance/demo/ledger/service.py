@@ -55,7 +55,7 @@ from app.services.brokers.binance.demo.ledger.repository import (
 
 _ALLOWED_PRODUCTS = frozenset({"spot", "usdm_futures"})
 _IMMUTABLE_FILL_METADATA_KEYS = frozenset(
-    {"filled_qty", "filled_avg_price", "fee_usdt"}
+    {"filled_qty", "filled_avg_price", "fee_usdt", "base_net_quantity"}
 )
 
 # Locked transition table — single source of truth for legal moves.
@@ -568,8 +568,18 @@ class BinanceDemoLedgerService:
             extra_metadata_merge=extra_metadata_merge,
         )
 
-    async def close_exhausted_spot_root(
-        self, parent_cid: str, *, fingerprint: str, now: dt.datetime
+    async def open_spot_mcp_root(
+        self, instrument_id: int
+    ) -> BinanceDemoOrderLedger | None:
+        return await self._repo.open_spot_mcp_root(instrument_id)
+
+    async def close_exhausted_e1_root(
+        self,
+        parent_cid: str,
+        *,
+        fingerprint: str,
+        now: dt.datetime,
+        lot_step_size: Decimal | None = None,
     ) -> str | None:
         """Close a root when its own proven sell legs exhaust its verified buy."""
         parent = await self._repo.get_by_client_order_id(parent_cid, for_update=True)
@@ -580,6 +590,7 @@ class BinanceDemoLedgerService:
             not fingerprint
             or meta.get("credential_fingerprint") != fingerprint
             or meta.get("source") != MCP_SPOT_TAG
+            or meta.get("e1_claim") is not True
             or (meta.get("fill_evidence") or {}).get("source") != "order_query+myTrades"
             or parent.product != "spot"
             or parent.side != "BUY"
@@ -588,18 +599,26 @@ class BinanceDemoLedgerService:
         ):
             return "parent_evidence_unproven"
         try:
-            bought = Decimal(str(meta.get("filled_qty")))
+            bought = Decimal(str(meta.get("base_net_quantity")))
         except InvalidOperation:
             return "parent_fill_qty_unrecorded"
         if not bought.is_finite() or bought <= 0:
             return "parent_fill_qty_unrecorded"
-        sold = await self._repo.proven_spot_close_quantity(parent, fingerprint)
-        if sold < bought:
+        sold = await self._repo.proven_e1_close_quantity(parent, fingerprint)
+        dust = bought - sold
+        if dust > 0 and (
+            lot_step_size is None
+            or not lot_step_size.is_finite()
+            or dust >= lot_step_size
+        ):
             return "close_legs_smaller_than_position"
+        closed = {"closed_by": "hk8701_close_leg_fill"}
+        if dust > 0:
+            closed["unsellable_base_dust"] = format(dust, "f")
         await self.record_closed(
             client_order_id=parent_cid,
             now=now,
-            extra_metadata_merge={"closed_by": "hk8701_close_leg_fill"},
+            extra_metadata_merge=closed,
         )
         return None
 

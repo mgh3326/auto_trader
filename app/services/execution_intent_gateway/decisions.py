@@ -50,6 +50,7 @@ class Refusal(StrEnum):
     SUBMISSIONS_KILLED = "submissions_killed"
     PRICE_OUTSIDE_BOUND = "price_outside_bound"
     QUANTITY_CAP_EXCEEDED = "quantity_cap_exceeded"
+    BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT = "binance_demo_symbol_has_manual_root"
     NOTIONAL_CAP_EXCEEDED = "notional_cap_exceeded"
     LOCKED_ENVELOPE_CAP_EXCEEDED = "locked_envelope_cap_exceeded"
     INVENTORY_CONSTRAINT_EXCEEDED = "inventory_constraint_exceeded"

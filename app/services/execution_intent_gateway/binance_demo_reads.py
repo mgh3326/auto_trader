@@ -34,6 +34,7 @@ from app.services.execution_intent_gateway.binance_demo_store import (
     plan_is_current,
     proven_remaining,
     strategy_authorized,
+    symbol_has_manual_root,
 )
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
 
@@ -123,6 +124,10 @@ class SqlBinanceDemoReads:
                 return await strategy_authorized(session, strategy)
             finally:
                 await session.rollback()
+
+    async def symbol_has_manual_root(self, symbol: str) -> bool:
+        async with self._session_factory() as session:
+            return await symbol_has_manual_root(session, symbol)
 
     async def plan_is_current(self, symbol: str, plan_version: int, side: str) -> bool:
         async with self._session_factory() as session:

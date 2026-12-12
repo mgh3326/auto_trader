@@ -433,3 +433,24 @@ async def test_equivalent_restatement_keeps_the_existing_intent() -> None:
     assert result.intent_id == before.intent_id
     assert result.journal_key == before.journal_key and not result.created
     assert not writer.stored
+
+
+@pytest.mark.asyncio
+async def test_manual_root_refuses_issuance_and_existing_intent_replay() -> None:
+    for existing in (None, binance_intent()):
+        denied = await _refused(
+            plan_row(), reads=FakeReads(manual_root=True, existing=existing)
+        )
+        assert denied.code == "binance_demo_symbol_has_manual_root"
+
+
+@pytest.mark.asyncio
+async def test_manual_root_committed_before_writer_remains_closed_refusal() -> None:
+    from app.services.execution_intent_gateway.store import IntentNotStorable
+
+    class LateManualRoot(FakeWriter):
+        async def store_intent(self, intent, *, now):
+            raise IntentNotStorable("binance_demo_symbol_has_manual_root")
+
+    denied = await _refused(plan_row(), writer=LateManualRoot())
+    assert denied.code == "binance_demo_symbol_has_manual_root"

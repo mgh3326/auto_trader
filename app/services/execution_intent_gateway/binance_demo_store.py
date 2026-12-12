@@ -26,7 +26,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
+from app.models.binance_demo_order_ledger import (
+    BLOCKING_ROOT_LIFECYCLE_STATES,
+    BinanceDemoOrderLedger,
+)
+from app.models.crypto_instruments import CryptoInstrument
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
 from app.schemas.execution_intent import (
     AnyChild,
@@ -135,42 +139,76 @@ _CURRENT_PLAN = text(
     """
 )
 
-#: What this account's own proven fills still cover for a symbol: the fills of its
-#: buys (booked from order lookup + ``myTrades`` and bound to the account's credential
-#: fingerprint) less every sell: settled sells by their filled quantity, pending or
-#: unknown ones by their whole quantity (nothing proves them smaller). One pool serves
-#: every leg of every intent of the account, so two legs can never spend one fill.
+
+async def symbol_has_manual_root(session: AsyncSession, symbol: str) -> bool:
+    ledger = BinanceDemoOrderLedger
+    return bool(
+        await session.scalar(
+            select(ledger.id)
+            .join(CryptoInstrument, CryptoInstrument.id == ledger.instrument_id)
+            .where(
+                CryptoInstrument.venue == "binance",
+                CryptoInstrument.venue_symbol == symbol,
+                ledger.product == "spot",
+                ledger.venue_host == "demo-api.binance.com",
+                ledger.parent_client_order_id.is_(None),
+                ledger.lifecycle_state.in_(BLOCKING_ROOT_LIFECYCLE_STATES),
+                ledger.extra_metadata["source"].as_string()
+                == "hk8701-binance-demo-mcp",
+                ledger.extra_metadata["e1_claim"].as_boolean().is_distinct_from(True),
+            )
+            .limit(1)
+        )
+    )
+
+
+#: One open E1 root, shared across the target and stop. A sell with no matched
+#: claim holds its full quantity until there is positive evidence about it.
 _PROVEN_LEGS = text(
     f"""
-    SELECT COALESCE(SUM(CASE
-               WHEN i.side = 'buy'
-                AND l.lifecycle_state IN ('filled', 'closed', 'reconciled')
-                AND l.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
-               THEN CAST(l.metadata ->> 'filled_qty' AS numeric) END), 0) AS bought,
+    WITH children AS (
+        SELECT c.quantity_decimal, i.side, l.id AS ledger_id, l.client_order_id,
+               l.parent_client_order_id, l.lifecycle_state, l.broker_order_id,
+               l.metadata
+          FROM review.execution_child_requests c
+          JOIN review.execution_intents i ON i.id = c.intent_id
+          LEFT JOIN public.binance_demo_order_ledger l
+            ON l.client_order_id = {client_order_id_sql("c")}
+           AND l.metadata -> 'e1_claim' = 'true'::jsonb
+           AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
+           AND l.metadata ->> 'credential_fingerprint' = :fingerprint
+           AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
+           AND l.side = upper(i.side)
+         WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
+           AND i.plan_account_ref = :account_ref
+           AND c.action = 'submit' AND c.state IN ('sending', 'uncertain', 'accepted')
+           AND c.idempotency_key <> :exclude_key
+    ), roots AS (
+        SELECT client_order_id, CAST(metadata ->> 'base_net_quantity' AS numeric) AS qty
+          FROM children
+         WHERE side = 'buy' AND parent_client_order_id IS NULL
+           AND lifecycle_state = 'filled' AND broker_order_id IS NOT NULL
+           AND metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
+    )
+    SELECT COALESCE((SELECT SUM(qty) FROM roots), 0) AS bought,
            COALESCE(SUM(CASE
-               WHEN i.side = 'sell' THEN CASE
-                   WHEN l.lifecycle_state IN ('filled', 'closed', 'reconciled')
-                    AND l.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
-                   THEN COALESCE(CAST(l.metadata ->> 'filled_qty' AS numeric),
-                                 c.quantity_decimal)
-                   WHEN l.lifecycle_state = 'cancelled'
-                    AND (
-                        l.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send',
-                                                       'absent_at_broker')
-                        OR (l.broker_order_id IS NOT NULL
-                            AND l.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0')
-                    )
-                   THEN 0
-                   ELSE c.quantity_decimal END END), 0) AS sold
-      FROM review.execution_child_requests c
-      JOIN review.execution_intents i ON i.id = c.intent_id
-      LEFT JOIN public.binance_demo_order_ledger l
-        ON l.client_order_id = {client_order_id_sql("c")}
-       AND l.metadata ->> 'credential_fingerprint' = :fingerprint
-     WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
-       AND i.plan_account_ref = :account_ref
-       AND c.action = 'submit' AND c.state IN ('sending', 'uncertain', 'accepted')
-       AND c.idempotency_key <> :exclude_key
+               WHEN c.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                AND c.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
+               THEN COALESCE(CAST(c.metadata ->> 'base_net_quantity' AS numeric),
+                             c.quantity_decimal)
+               WHEN c.lifecycle_state = 'cancelled'
+                AND (
+                    c.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send',
+                                                     'absent_at_broker')
+                    OR (c.broker_order_id IS NOT NULL
+                        AND c.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0')
+                )
+               THEN 0
+               ELSE c.quantity_decimal END), 0) AS sold
+      FROM children c
+     WHERE c.side = 'sell'
+       AND (c.ledger_id IS NULL
+            OR c.parent_client_order_id IN (SELECT client_order_id FROM roots))
     """
 )
 
@@ -293,6 +331,7 @@ async def load_facts(
             session, intent.symbol, intent.plan_version, intent.level_plan_side
         ),
         remaining_proven=remaining,
+        symbol_has_manual_root=await symbol_has_manual_root(session, intent.symbol),
     )
 
 
@@ -341,9 +380,16 @@ class BinanceDemoStore:
             return facts
 
     async def claim_is_owned(
-        self, session: AsyncSession, intent_id: UUID, child_id: int, child_key: str
+        self,
+        session: AsyncSession,
+        intent_id: UUID,
+        child_id: int,
+        child_key: str,
+        symbol: str,
     ) -> bool:
         """Lock the child in the transaction that commits the lower claim."""
+        if await symbol_has_manual_root(session, symbol):
+            raise IntentRefused(Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT)
         return await self._lock_sending_child(
             session, intent_id, child_id, child_key, shared=True
         )
@@ -473,6 +519,10 @@ class BinanceDemoStore:
                 session, intent.symbol, plan.plan_version, plan.side
             ):
                 raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
+            if await symbol_has_manual_root(session, intent.symbol):
+                raise IntentNotStorable(
+                    Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
+                )
             await session.execute(
                 insert(ExecutionIntent)
                 .values(

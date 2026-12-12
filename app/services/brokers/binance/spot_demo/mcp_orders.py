@@ -674,6 +674,7 @@ class SpotDemoOrderService:
         confirm: bool = False,
         client_order_id: str | None = None,
         claim_guard: ClaimGuard | None = None,
+        expected_fingerprint: str | None = None,
         pre_send_guard: PreSendGuard | None = None,
         **order: Any,
     ) -> dict[str, Any]:
@@ -733,6 +734,11 @@ class SpotDemoOrderService:
                 ) from None
             client = self._open_client()
             try:
+                if expected_fingerprint is not None and (
+                    getattr(client, "credential_fingerprint", None)
+                    != expected_fingerprint
+                ):
+                    raise OrderRefused("account_mismatch", "demo account changed")
                 return await self._submit_confirmed(
                     client,
                     intent,
@@ -786,14 +792,36 @@ class SpotDemoOrderService:
                 base_asset=rules.base_asset,
                 quote_asset=rules.quote_asset,
             )
-            parent = (
-                await self._find_filled_buy_root(ledger, instrument_id)
-                if intent.side == "SELL"
-                else None
-            )
-            if claim_guard is not None and intent.side == "SELL" and parent is None:
-                await scope.rollback()
             fingerprint = getattr(client, "credential_fingerprint", None)
+            parent = None
+            if intent.side == "SELL":
+                root = await ledger.open_spot_mcp_root(instrument_id)
+                root_meta = (root.extra_metadata or {}) if root is not None else {}
+                e1_root = root_meta.get("e1_claim") is True
+                if claim_guard is not None:
+                    if root is not None and not e1_root:
+                        raise OrderRefused(
+                            "binance_demo_symbol_has_manual_root",
+                            "manual root owns this symbol",
+                        )
+                    if (
+                        root is None
+                        or root.side != "BUY"
+                        or root.lifecycle_state != "filled"
+                        or not fingerprint
+                        or root_meta.get("credential_fingerprint") != fingerprint
+                    ):
+                        raise OrderRefused(
+                            "quantity_cap_exceeded", "no matching E1 buy root"
+                        )
+                elif e1_root:
+                    raise OrderRefused("e1_root_not_manual", "E1 root owns this symbol")
+                if (
+                    root is not None
+                    and root.side == "BUY"
+                    and root.lifecycle_state == "filled"
+                ):
+                    parent = root
             metadata: dict[str, Any] = {
                 "source": METADATA_SOURCE,
                 "role": "close" if parent is not None else "open",
@@ -805,6 +833,7 @@ class SpotDemoOrderService:
                 metadata["credential_fingerprint"] = fingerprint
             if claim_guard is not None:
                 metadata["e1_claim"] = True
+                metadata["lot_step_size"] = format(rules.step_size, "f")
             claim_error = await self._claim(
                 scope,
                 intent=intent,
@@ -848,22 +877,6 @@ class SpotDemoOrderService:
             "uncertain": uncertain,
             "ledger": _row_summary(row),
         }
-
-    async def _find_filled_buy_root(
-        self, ledger: Any, instrument_id: int
-    ) -> Any | None:
-        rows = await ledger.list_recent(limit=200, lifecycle_state="filled")
-        for row in rows:
-            meta = row.extra_metadata or {}
-            if (
-                row.product == PRODUCT
-                and int(row.instrument_id) == int(instrument_id)
-                and row.side == "BUY"
-                and row.parent_client_order_id is None
-                and meta.get("source") == METADATA_SOURCE
-            ):
-                return row
-        return None
 
     async def _claim(
         self,
@@ -1432,6 +1445,14 @@ class SpotDemoOrderService:
             "symbol": symbol,
             "ledger_state_before": row.lifecycle_state,
         }
+        meta = row.extra_metadata or {}
+        if meta.get("e1_claim") is True and (
+            not meta.get("credential_fingerprint")
+            or getattr(client, "credential_fingerprint", None)
+            != meta["credential_fingerprint"]
+        ):
+            out.update(action="no_change", reason="account_mismatch")
+            return out
         now = self._clock()
         try:
             try:
@@ -1464,11 +1485,20 @@ class SpotDemoOrderService:
                 if status == "FILLED":
                     out.update(action="no_change", reason="filled_without_quantity")
                     return out
-                if not (broker_order_id.isascii() and broker_order_id.isdecimal()):
+                e1_order = meta.get("e1_claim") is True
+                if e1_order and not (
+                    broker_order_id.isascii() and broker_order_id.isdecimal()
+                ):
                     out.update(action="no_change", reason="broker_payload_unreadable")
                     return out
                 return await self._apply_cancelled(
-                    scope, row, status, broker_order_id, out, now, apply=apply
+                    scope,
+                    row,
+                    status,
+                    broker_order_id if e1_order else None,
+                    out,
+                    now,
+                    apply=apply,
                 )
             return await self._apply_filled(
                 scope,
@@ -1579,7 +1609,7 @@ class SpotDemoOrderService:
         scope: LedgerScope,
         row: Any,
         status: str,
-        broker_order_id: str,
+        broker_order_id: str | None,
         out: dict[str, Any],
         now: datetime,
         *,
@@ -1650,6 +1680,25 @@ class SpotDemoOrderService:
             "filled_avg_price": format(avg_price, "f"),
             "fill_evidence": evidence,
         }
+        metadata = row.extra_metadata or {}
+        if metadata.get("e1_claim") is True:
+            base = symbol.removesuffix("USDT")
+            base_fee = Decimal(0)
+            for trade in trades:
+                commission = _safe_decimal(trade.get("commission"))
+                asset = trade.get("commissionAsset")
+                if commission is None or commission < 0 or not asset:
+                    out.update(
+                        action="no_change", reason="commission_evidence_incomplete"
+                    )
+                    return out
+                if asset == base:
+                    base_fee += commission
+            net = executed - base_fee if row.side == "BUY" else executed + base_fee
+            if net <= 0:
+                out.update(action="no_change", reason="base_quantity_unproven")
+                return out
+            merge["base_net_quantity"] = format(net, "f")
         if fee is not None:
             merge["fee_usdt"] = format(fee, "f")
         out.update(
@@ -1673,13 +1722,13 @@ class SpotDemoOrderService:
             client_order_id=row.client_order_id, now=now, extra_metadata_merge=merge
         )
         parent_cid = row.parent_client_order_id
-        metadata = row.extra_metadata or {}
         e1_close = parent_cid is not None and metadata.get("e1_claim") is True
         if e1_close:
-            reason = await scope.ledger.close_exhausted_spot_root(
+            reason = await scope.ledger.close_exhausted_e1_root(
                 parent_cid,
                 fingerprint=metadata.get("credential_fingerprint", ""),
                 now=now,
+                lot_step_size=_safe_decimal(metadata.get("lot_step_size")),
             )
             out["parent"] = {"client_order_id": parent_cid, "closed": reason is None}
             if reason is not None:
