@@ -103,7 +103,10 @@ def intent_key_of(child_key: str) -> str:
 
 
 def _bounded(answer: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: answer[key] for key in _RESULT_KEYS if key in answer}
+    result = {key: answer[key] for key in _RESULT_KEYS if key in answer}
+    if answer.get("reason") == Refusal.BINANCE_DEMO_BUYS_DISABLED.value:
+        result["reason"] = Refusal.BINANCE_DEMO_BUYS_DISABLED.value
+    return result
 
 
 class BinanceDemoForwarder:
@@ -196,7 +199,7 @@ class BinanceDemoForwarder:
         service = self._service_factory()
 
         root_id = bound_root(intent.authorization_ref)
-        if root_id is None:
+        if intent.side == "sell" and root_id is None:
             return await self._unsent(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
         operation = E1Operation(
             intent.intent_id,

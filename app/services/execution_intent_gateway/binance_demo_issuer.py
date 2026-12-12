@@ -12,8 +12,8 @@ Checks, in order (each a closed refusal code, nothing stored on a refusal):
   reduce trigger and price method of ``trigger_rules``, not expired;
 * the newest plan version of the symbol (``plan_version_stale``), and the registry
   stage of the strategy for market ``binance`` (``mock_running`` or ``live``);
-* the exchange filters of the symbol: the quantity is floored to LOT_SIZE (never
-  rounded up), the price to PRICE_FILTER's tick (a buy floors, a sell ceils), the
+* the exchange filters of the symbol: quantity is floored to LOT_SIZE and
+  the plan's executable prices must be on the PRICE_FILTER grid. The
   order must meet MIN_NOTIONAL and hk 8701's 1,000 USDT per-order cap;
 * a buy: the demo account's free USDT less what earlier unsent intents hold; a reduce:
   the account's free + locked base asset, and never more than the fills this account
@@ -36,7 +36,12 @@ from typing import Any, Final, Protocol
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from app.core.binance_demo_lifecycle import OwnedPosition, bound_root, floor_exit_price
+from app.core.binance_demo_lifecycle import (
+    OwnedPosition,
+    binance_demo_buys_enabled,
+    bound_root,
+    floor_exit_price,
+)
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     BINANCE_DEMO_VENUE,
@@ -49,6 +54,12 @@ from app.schemas.execution_intent import (
     usdt_to_e8,
 )
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
+from app.services.execution_intent_gateway.level_plan_funding import (
+    AccountLock,
+    AccountLockBusy,
+    AccountLockLost,
+    HeldLock,
+)
 from app.services.execution_intent_gateway.level_plan_issuer import (
     _NAMESPACE,
     reduce_intent_id,
@@ -100,7 +111,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "delivery_mode_required",
         "delivery_mode_conflict",
         "binance_demo_symbol_has_manual_root",
-        "binance_demo_exit_unverified",
+        "binance_demo_buys_disabled",
         "binance_demo_root_unbound",
         "delivery_not_applicable",
         "trigger_required",
@@ -146,13 +157,19 @@ class BinanceDemoIssueReads(Protocol):
 
     async def holding(self, asset: str) -> Holding: ...
 
+    async def reserved_notional_e8(
+        self, account_ref: str, *, now: datetime, exclude: UUID
+    ) -> int: ...
+
     async def strategy_authorized(self, strategy: str) -> bool: ...
 
     async def symbol_has_manual_root(self, symbol: str) -> bool: ...
 
     async def prior_unsettled(self, symbol: str, *, exclude: UUID) -> bool: ...
 
-    async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool: ...
+    async def python_entry_exposure(
+        self, symbol: str, filters: SymbolFilters
+    ) -> bool: ...
 
     async def e1_position(
         self, symbol: str, account_ref: str
@@ -173,7 +190,11 @@ class BinancePlanSource(Protocol):
 
 class BinanceIntentWriter(Protocol):
     async def store_intent(
-        self, intent: BinanceDemoLevelPlanIntentV3, *, now: datetime
+        self,
+        intent: BinanceDemoLevelPlanIntentV3,
+        *,
+        now: datetime,
+        account_lock: tuple[int, int] | None = None,
     ) -> None: ...
 
 
@@ -300,12 +321,14 @@ async def issue_binance_intent(
     row: LevelPlanRow,
     request: BinanceIssueRequest,
     now: datetime,
+    lock: AccountLock | None = None,
 ) -> BinanceIssueResult:
     """Issue one intent. Raises :class:`BinanceIssueRefused` and stores nothing."""
     _check_row(row, request, now)
-    if row.side == "buy":
-        raise BinanceIssueRefused("binance_demo_exit_unverified")
-    if request.delivery != "trigger":
+    buy = row.side == "buy"
+    if buy and not binance_demo_buys_enabled():
+        raise BinanceIssueRefused("binance_demo_buys_disabled")
+    if not buy and request.delivery != "trigger":
         raise BinanceIssueRefused("delivery_not_applicable")
     latest = await source.latest_version(market=PLAN_MARKET, symbol=row.symbol)
     if latest != row.plan_version or not await reads.plan_is_current(
@@ -327,11 +350,49 @@ async def issue_binance_intent(
     account_ref = await reads.account_ref()
     if account_ref is None:
         raise BinanceIssueRefused("account_unassigned")
+
+    async def issue(lease: HeldLock | None = None) -> BinanceIssueResult:
+        return await _issue_bound(
+            row,
+            request,
+            reads,
+            writer,
+            intent_id=intent_id,
+            strategy=strategy,
+            account_ref=account_ref,
+            now=now,
+            lease=lease,
+        )
+
+    if not buy:
+        return await issue()
+    if lock is None:
+        raise BinanceIssueRefused("account_busy")
+    try:
+        async with lock.hold(account_ref) as lease:
+            return await issue(lease)
+    except (AccountLockBusy, AccountLockLost) as exc:
+        raise BinanceIssueRefused("account_busy") from exc
+
+
+async def _issue_bound(
+    row: LevelPlanRow,
+    request: BinanceIssueRequest,
+    reads: BinanceDemoIssueReads,
+    writer: BinanceIntentWriter,
+    *,
+    intent_id: UUID,
+    strategy: str,
+    account_ref: str,
+    now: datetime,
+    lease: HeldLock | None,
+) -> BinanceIssueResult:
+    buy = row.side == "buy"
     existing = await reads.intent(intent_id)
     if existing is not None:
         if row.side == "reduce" and existing.level_plan_delivery != request.delivery:
             raise BinanceIssueRefused("delivery_mode_conflict")
-        if bound_root(existing.authorization_ref) is None:
+        if not buy and bound_root(existing.authorization_ref) is None:
             raise BinanceIssueRefused("binance_demo_root_unbound")
         # The same plan version, day and leg: the stored intent, never a second one.
         return BinanceIssueResult(
@@ -343,21 +404,23 @@ async def issue_binance_intent(
             max_quantity_decimal=format(existing.max_quantity_decimal or 0, "f"),
             order_price_usdt=None,
         )
-    try:
-        owned = await reads.e1_position(row.symbol, account_ref)
-    except Exception as exc:  # noqa: BLE001 - no positive evidence
-        raise BinanceIssueRefused("position_unproven") from exc
-    if owned is not None and owned.unresolved:
-        raise BinanceIssueRefused("prior_intent_unsettled")
-    if owned is None or owned.available <= 0:
-        raise BinanceIssueRefused("no_remaining_quantity")
+    owned = None
+    if not buy:
+        try:
+            owned = await reads.e1_position(row.symbol, account_ref)
+        except Exception as exc:  # noqa: BLE001 - no positive evidence
+            raise BinanceIssueRefused("position_unproven") from exc
+        if owned is not None and owned.unresolved:
+            raise BinanceIssueRefused("prior_intent_unsettled")
+        if owned is None or owned.available <= 0:
+            raise BinanceIssueRefused("no_remaining_quantity")
     try:
         filters = await reads.filters(row.symbol)
     except Exception as exc:  # noqa: BLE001
         raise BinanceIssueRefused("symbol_rules_unavailable") from exc
     if filters.quote_asset != "USDT":
         raise BinanceIssueRefused("symbol_rules_unavailable")
-    if await reads.executor_owns_plan(row.symbol, row.plan_version):
+    if buy and await reads.python_entry_exposure(row.symbol, filters):
         raise BinanceIssueRefused("python_executor_owns_plan")
     if await reads.prior_unsettled(row.symbol, exclude=intent_id):
         raise BinanceIssueRefused("prior_intent_unsettled")
@@ -370,18 +433,26 @@ async def issue_binance_intent(
     if expires_at <= now:
         raise BinanceIssueRefused("row_expired")
 
-    built = _build_reduce(
-        row,
-        request,
-        filters,
-        holding,
-        now,
-        owned.available,
-        exit_price_ceiling=owned.exit_price_ceiling,
-    )
-    price_floor, notional_e8, quantity, order_price, invalidation_e8 = built
+    ref = f"level-plan:{row.plan_id}:{row.plan_version}"
+    if owned is None:
+        built = await _build_buy(
+            row, reads, filters, account_ref=account_ref, intent_id=intent_id, now=now
+        )
+        authorization_ref = ref
+    else:
+        built = _build_reduce(
+            row,
+            request,
+            filters,
+            holding,
+            now,
+            owned.available,
+            exit_price_ceiling=owned.exit_price_ceiling,
+        )
+        authorization_ref = f"{ref}:root:{owned.root_id}"
+    limit, notional_e8, quantity, order_price, invalidation_e8 = built
     try:
-        limit_e8 = _e8(price_floor)
+        limit_e8 = _e8(limit)
         order_price_usdt = e8_to_usdt(_e8(order_price))
     except ValueError as exc:
         raise BinanceIssueRefused("price_zone_invalid") from exc
@@ -391,7 +462,7 @@ async def issue_binance_intent(
         plan_id=row.plan_id,
         plan_version=row.plan_version,
         market="binance",
-        side="reduce",
+        side="buy" if buy else "reduce",
         account_ref=account_ref,
         venue="BINANCE",
         session="crypto_24h",
@@ -401,8 +472,8 @@ async def issue_binance_intent(
     )
     inventory = BinanceDemoInventory(
         position_at_authorization=_decimal_text(position),
-        min_position_after=_decimal_text(position - quantity),
-        max_position_after=_decimal_text(position),
+        min_position_after=_decimal_text(position if buy else position - quantity),
+        max_position_after=_decimal_text(position + quantity if buy else position),
     )
     try:
         intent = BinanceDemoLevelPlanIntentV3(
@@ -412,7 +483,7 @@ async def issue_binance_intent(
             account=BINANCE_DEMO_ACCOUNT,
             venue=BINANCE_DEMO_VENUE,
             symbol=row.symbol,
-            side="sell",
+            side="buy" if buy else "sell",
             max_quantity_decimal=_decimal_text(quantity),
             max_notional_usdt_e8=notional_e8,
             limit_price_usdt_e8=limit_e8,
@@ -420,16 +491,25 @@ async def issue_binance_intent(
             expires_at=expires_at,
             inventory=inventory,
             policy_version=POLICY_VERSION,
-            authorization_ref=f"level-plan:{row.plan_id}:{row.plan_version}:root:{owned.root_id}",
-            decision_ref=f"level-plan:{row.plan_id}:{row.plan_version}",
+            authorization_ref=authorization_ref,
+            decision_ref=ref,
             level_plan=plan,
         )
     except ValueError as exc:
         raise BinanceIssueRefused("intent_invalid") from exc
     try:
-        await writer.store_intent(intent, now=now)
+        if lease is None:
+            await writer.store_intent(intent, now=now)
+        else:
+            await lease.check()
+            proof = getattr(lease, "proof", None)
+            await writer.store_intent(
+                intent, now=now, account_lock=proof() if callable(proof) else None
+            )
     except IntentNotStorable as exc:
         code = str(exc)
+        if code == "account_lock_lost":
+            raise BinanceIssueRefused("account_busy") from exc
         raise BinanceIssueRefused(
             code if code in REFUSAL_CODES else "intent_invalid"
         ) from exc
@@ -462,6 +542,70 @@ def _floored_quantity(raw: Decimal, filters: SymbolFilters) -> Decimal:
 
 def _notional_e8(quantity: Decimal, price: Decimal) -> int:
     return int(math.ceil(quantity * price * BINANCE_USDT_SCALE))
+
+
+async def _build_buy(
+    row: LevelPlanRow,
+    reads: BinanceDemoIssueReads,
+    filters: SymbolFilters,
+    *,
+    account_ref: str,
+    intent_id: UUID,
+    now: datetime,
+) -> tuple[Decimal, int, Decimal, Decimal, int]:
+    limit, upper, invalidation, stop, target = (
+        row.price_lower,
+        row.price_upper,
+        row.invalidation_price,
+        row.stop_price,
+        row.sell_target_price,
+    )
+    if (
+        limit is None
+        or upper is None
+        or invalidation is None
+        or stop is None
+        or target is None
+        or row.quantity is None
+    ):
+        raise BinanceIssueRefused("row_not_v2")
+    prices = (limit, upper, invalidation, stop, target)
+    if not all(price.is_finite() for price in prices) or not (
+        0 < invalidation < limit <= upper and 0 < stop < target
+    ):
+        raise BinanceIssueRefused("price_zone_invalid")
+    if not all(_price_on_grid(price, filters) for price in prices):
+        raise BinanceIssueRefused("plan_price_off_exchange_grid")
+    if not filters.max_price.is_finite() or filters.max_price < 0:
+        raise BinanceIssueRefused("symbol_rules_unavailable")
+    if filters.max_price and max(prices) > filters.max_price:
+        raise BinanceIssueRefused("price_zone_invalid")
+    try:
+        invalidation_e8 = _e8(invalidation)
+    except ValueError as exc:
+        raise BinanceIssueRefused("price_zone_invalid") from exc
+    quantity = _floored_quantity(row.quantity, filters)
+    notional = _notional_e8(quantity, limit)
+    if quantity * limit < filters.min_notional:
+        raise BinanceIssueRefused("below_min_notional")
+    if notional > MAX_BINANCE_DEMO_NOTIONAL_E8:
+        raise BinanceIssueRefused("notional_cap_exceeded")
+    try:
+        held = await reads.reserved_notional_e8(account_ref, now=now, exclude=intent_id)
+        holding = await reads.holding(filters.quote_asset)
+    except Exception as exc:  # noqa: BLE001 - an unread balance is not cash
+        raise BinanceIssueRefused("cash_unknown") from exc
+    free = int(holding.free * BINANCE_USDT_SCALE)
+    if free - held < notional:
+        raise BinanceIssueRefused(
+            "insufficient_cash",
+            {
+                "free_usdt": e8_to_usdt(free),
+                "held_usdt": e8_to_usdt(held),
+                "required_usdt": e8_to_usdt(notional),
+            },
+        )
+    return limit, notional, quantity, limit, invalidation_e8
 
 
 def _build_reduce(

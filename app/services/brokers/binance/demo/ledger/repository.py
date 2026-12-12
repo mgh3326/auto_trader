@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, bindparam, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +75,56 @@ _IDEMPOTENCY_TERMINAL_STATES = frozenset(
     }
 )
 _PAPER_EXECUTION_IDENTITY_KEY = "paper_execution_identity"
+
+_E1_ENTRY_EXPOSURE = text(
+    f"""
+    SELECT EXISTS (
+        SELECT 1 FROM public.binance_demo_order_ledger l
+          JOIN public.crypto_instruments k ON k.id = l.instrument_id
+         WHERE k.venue = 'binance' AND k.product = 'spot' AND k.venue_symbol = :symbol
+           AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
+           AND l.side = 'BUY' AND l.parent_client_order_id IS NULL
+           AND l.lifecycle_state IN :open_states
+           AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
+           AND (l.metadata ->> 'operation_owner' = 'e1' OR l.metadata -> 'e1_claim' = 'true'::jsonb)
+    ) OR EXISTS (
+        SELECT 1 FROM review.execution_child_requests c
+          JOIN review.execution_intents i ON i.id = c.intent_id
+          LEFT JOIN public.binance_demo_order_ledger l
+            ON l.client_order_id = {client_order_id_sql("c")}
+           AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
+           AND l.side = 'BUY' AND l.parent_client_order_id IS NULL
+           AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
+           AND l.metadata ->> 'operation_owner' = 'e1'
+           AND l.metadata ->> 'credential_fingerprint'
+               = substr(i.plan_account_ref, length('binance_spot_demo:') + 1)
+           AND l.metadata ->> 'execution_intent_id' = CAST(i.id AS text)
+           AND l.metadata ->> 'execution_child_id' = CAST(c.id AS text)
+           AND l.metadata ->> 'execution_child_key' = c.idempotency_key
+           AND EXISTS (
+                SELECT 1 FROM public.crypto_instruments k
+                 WHERE k.id = l.instrument_id AND k.venue = 'binance'
+                   AND k.product = 'spot' AND k.venue_symbol = i.symbol
+           )
+         WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
+           AND i.side = 'buy' AND c.action = 'submit'
+           AND (
+                c.state = 'sending'
+                OR (c.state IN ('uncertain', 'accepted') AND NOT COALESCE((
+                    (l.lifecycle_state = 'cancelled' AND (
+                        l.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send', 'absent_at_broker')
+                        OR (l.broker_order_id IS NOT NULL
+                            AND l.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0')
+                    ))
+                    OR (l.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                        AND l.broker_order_id IS NOT NULL
+                        AND l.metadata -> 'fill_evidence' ->> 'source'
+                            IN ('order_query+myTrades', 'cancel_receipt+myTrades'))
+                ), false))
+           )
+    )
+    """
+).bindparams(bindparam("open_states", expanding=True))
 
 
 @dataclass(frozen=True)
@@ -473,6 +523,14 @@ class BinanceDemoLedgerRepository:
             if position is not None and position.residual > 0:
                 positions[symbol] = position
         return positions
+
+    async def has_e1_entry_exposure(self, symbol: str) -> bool:
+        return bool(
+            await self._session.scalar(
+                _E1_ENTRY_EXPOSURE,
+                {"symbol": symbol, "open_states": OPEN_LIFECYCLE_STATES},
+            )
+        )
 
     async def e1_position(
         self,

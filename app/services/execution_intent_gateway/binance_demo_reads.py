@@ -8,6 +8,7 @@ the env switch, credentials and host allowlist) and never place or cancel anythi
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.binance_demo_ids import client_order_id_sql, credential_fingerprint
 from app.core.binance_demo_lifecycle import OwnedPosition
 from app.schemas.execution_intent import BINANCE_DEMO_ACCOUNT
 from app.services.execution_intent_gateway.binance_demo_forwarder import (
@@ -27,13 +29,69 @@ from app.services.execution_intent_gateway.binance_demo_issuer import (
 from app.services.execution_intent_gateway.binance_demo_store import (
     _PRIOR_UNSETTLED,
     BinanceDemoStore,
-    executor_owns_plan,
     plan_is_current,
     proven_remaining,
+    python_entry_exposure,
     strategy_authorized,
     symbol_has_manual_root,
 )
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
+
+_RESERVED = text(
+    f"""
+    SELECT COALESCE(SUM(
+               CASE WHEN i.expires_at > :now
+                    THEN GREATEST(i.max_notional_krw - COALESCE(s.sent, 0), 0)
+                    ELSE 0 END
+               + COALESCE(s.inflight, 0)), 0)
+      FROM review.execution_intents i
+      LEFT JOIN LATERAL (
+          SELECT SUM(x.notional) AS sent,
+                 SUM(CASE WHEN x.settled THEN 0 ELSE x.notional END) AS inflight
+            FROM (
+                SELECT CEIL(c.quantity_decimal * c.limit_price_krw) AS notional,
+                       l.lifecycle_state IN ('filled', 'closed', 'cancelled',
+                                             'reconciled') AS settled
+                  FROM review.execution_child_requests c
+                  LEFT JOIN public.binance_demo_order_ledger l
+                    ON l.client_order_id = {client_order_id_sql("c")}
+                   AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
+                   AND l.side = 'BUY' AND l.parent_client_order_id IS NULL
+                   AND l.metadata ->> 'credential_fingerprint' = :fingerprint
+                   AND l.metadata ->> 'operation_owner' = 'e1'
+                   AND l.metadata ->> 'execution_intent_id' = CAST(i.id AS text)
+                   AND l.metadata ->> 'execution_child_id' = CAST(c.id AS text)
+                   AND l.metadata ->> 'execution_child_key' = c.idempotency_key
+                 WHERE c.intent_id = i.id AND c.action = 'submit'
+                   AND c.state IN ('sending', 'uncertain', 'accepted')
+            ) x
+      ) s ON TRUE
+     WHERE i.account = 'binance_spot_demo' AND i.side = 'buy'
+       AND i.plan_account_ref = :account_ref AND i.id <> :exclude
+    """
+)
+
+
+async def read_symbol_filters(
+    symbol: str, *, client_factory: Callable[[], Any] = default_client
+) -> SymbolFilters:
+    from app.services.brokers.binance.spot_demo.mcp_orders import parse_symbol_rules
+
+    client = client_factory()
+    try:
+        rules = parse_symbol_rules(await client.get_symbol_info(symbol=symbol))
+    finally:
+        await client.aclose()
+    return SymbolFilters(
+        base_asset=rules.base_asset,
+        quote_asset=rules.quote_asset,
+        step_size=rules.step_size,
+        min_qty=rules.min_qty,
+        tick_size=rules.tick_size,
+        min_price=rules.min_price,
+        min_notional=rules.min_notional,
+        max_price=rules.max_price,
+    )
 
 
 class SqlBinanceDemoReads:
@@ -58,25 +116,7 @@ class SqlBinanceDemoReads:
             await client.aclose()
 
     async def filters(self, symbol: str) -> SymbolFilters:
-        from app.services.brokers.binance.spot_demo.mcp_orders import (
-            parse_symbol_rules,
-        )
-
-        client = self._client_factory()
-        try:
-            rules = parse_symbol_rules(await client.get_symbol_info(symbol=symbol))
-        finally:
-            await client.aclose()
-        return SymbolFilters(
-            base_asset=rules.base_asset,
-            quote_asset=rules.quote_asset,
-            step_size=rules.step_size,
-            min_qty=rules.min_qty,
-            tick_size=rules.tick_size,
-            min_price=rules.min_price,
-            min_notional=rules.min_notional,
-            max_price=rules.max_price,
-        )
+        return await read_symbol_filters(symbol, client_factory=self._client_factory)
 
     async def holding(self, asset: str) -> Holding:
         client = self._client_factory()
@@ -85,6 +125,23 @@ class SqlBinanceDemoReads:
         finally:
             await client.aclose()
         return Holding(free=balance.free, locked=balance.locked)
+
+    async def reserved_notional_e8(
+        self, account_ref: str, *, now: datetime, exclude: UUID
+    ) -> int:
+        """Unspent authorization plus live orders awaiting ledger settlement."""
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            value = await session.scalar(
+                _RESERVED,
+                {
+                    "account_ref": account_ref,
+                    "fingerprint": credential_fingerprint(account_ref),
+                    "now": now,
+                    "exclude": exclude,
+                },
+            )
+            return int(value)
 
     async def strategy_authorized(self, strategy: str) -> bool:
         async with self._session_factory() as session:
@@ -114,14 +171,10 @@ class SqlBinanceDemoReads:
             await session.rollback()
         return bool(found)
 
-    async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool:
+    async def python_entry_exposure(self, symbol: str, filters: SymbolFilters) -> bool:
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
-            found = await executor_owns_plan(
-                session, symbol=symbol, plan_version=plan_version
-            )
-            await session.rollback()
-        return found
+            return await python_entry_exposure(session, symbol, filters)
 
     async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
         from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService

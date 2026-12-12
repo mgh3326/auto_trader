@@ -60,7 +60,7 @@ def _load_migration() -> Any:
     return module
 
 
-def _load_hk5441_guards() -> tuple[str, ...]:
+def _load_current_guards() -> tuple[str, ...]:
     path = _MIGRATION.with_name("20261120_hk5441_upbit_intent_gateway.py")
     spec = importlib.util.spec_from_file_location("hk5441_migration", path)
     assert spec is not None and spec.loader is not None
@@ -75,14 +75,13 @@ def _load_hk5441_guards() -> tuple[str, ...]:
         or "CREATE OR REPLACE FUNCTION review.execution_child_requests_guard()"
         in statement
     )
-    # hk 6991 replaced the child guard again (v3 not_sent); the current body is
-    # its revision's, so install it last.
-    path = _MIGRATION.with_name("20261127_hk6991_intent_v3.py")
-    spec = importlib.util.spec_from_file_location("hk6991_migration", path)
+    # Keep the child guard at the current revision for later files on this worker.
+    path = _MIGRATION.with_name("20261212_hk8793_binance_demo_intent.py")
+    spec = importlib.util.spec_from_file_location("hk8793_migration", path)
     assert spec is not None and spec.loader is not None
-    hk6991 = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(hk6991)
-    return (*replaced, *hk6991.GUARD_DDL)
+    current = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(current)
+    return (*replaced, *current.GUARD_DDL)
 
 
 def _now() -> datetime:
@@ -136,7 +135,7 @@ async def _schema_and_cleanup() -> Any:
             for statement in _load_migration().GUARD_DDL:
                 await conn.execute(text(statement))
             # hk 5441 replaced both guard functions; leave the current ones.
-            for statement in _load_hk5441_guards():
+            for statement in _load_current_guards():
                 await conn.execute(text(statement))
         yield
         # The row guards refuse DELETE by design.

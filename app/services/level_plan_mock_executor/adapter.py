@@ -133,12 +133,18 @@ def _limit_evidence(
     )
 
 
+class BinanceEntryRefusal(PreDispatchRefusal):
+    def __str__(self) -> str:
+        return self.reason_class
+
+
 class BinanceSpotLimitAdapter:
     """Binance spot demo limit orders over the existing demo execution client."""
 
     venue = VENUE_BINANCE_SPOT_DEMO
     quote_session = "crypto_24h"
     quote_venue = "BINANCE"
+    pre_dispatch_refusal_types = (BinanceEntryRefusal,)
 
     def __init__(
         self, demo: BinanceCryptoDemo, *, clock: Callable[[], datetime] | None = None
@@ -169,6 +175,21 @@ class BinanceSpotLimitAdapter:
 
     async def free_balance(self, asset: str) -> Decimal:
         return (await self.client.get_asset_balance(asset=asset)).free
+
+    async def check_entry_after_claim(self, symbol: str) -> None:
+        """Recheck E1 after the Python entry CAS commits and before the POST."""
+        from app.core.db import AsyncSessionLocal
+        from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
+        try:
+            async with AsyncSessionLocal() as session:
+                competing = await BinanceDemoLedgerService(
+                    session
+                ).has_e1_entry_exposure(symbol)
+        except Exception as exc:
+            raise BinanceEntryRefusal("binance_demo_e1_exposure_unreadable") from exc
+        if competing:
+            raise BinanceEntryRefusal("binance_demo_e1_entry_exposure")
 
     async def _with_net_fill(
         self, evidence: FillEvidence, *, symbol: str, side: str

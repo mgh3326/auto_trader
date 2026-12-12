@@ -30,13 +30,19 @@ from app.core.binance_demo_ids import (
     client_order_id_sql,
     e1_client_order_id,
 )
-from app.core.binance_demo_lifecycle import OwnedPosition, bound_root
+from app.core.binance_demo_lifecycle import (
+    OwnedPosition,
+    binance_demo_buys_enabled,
+    bound_root,
+    floor_exit_price,
+)
 from app.models.binance_demo_order_ledger import (
     BLOCKING_ROOT_LIFECYCLE_STATES,
     BinanceDemoOrderLedger,
 )
 from app.models.crypto_instruments import CryptoInstrument
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.models.mock_strategy import MockStrategyOrder
 from app.schemas.execution_intent import (
     AnyChild,
     BinanceDemoLevelPlanIntentV3,
@@ -47,6 +53,10 @@ from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceDecision,
     BinanceFacts,
     check_before_send,
+)
+from app.services.execution_intent_gateway.binance_demo_issuer import (
+    SymbolFilters,
+    floor_to_grid,
 )
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
@@ -62,13 +72,17 @@ from app.services.execution_intent_gateway.live_authority import (
     arm_transaction_timeouts,
 )
 from app.services.execution_intent_gateway.store import (
+    ACCOUNT_BARRIER_SHARED,
+    ACCOUNT_LOCK_HELD,
     MAX_INTENT_LIFETIME,
     IntentConflict,
     IntentNotStorable,
     _child_snapshot,
     _intent_snapshot,
+    account_barrier_key,
     lock_child_key,
 )
+from app.services.level_plan_mock_executor.journal import build_episodes
 from app.services.level_plans.store import lock_binance_publication
 from app.services.level_plans.vocabulary import live_batch_predicate
 
@@ -80,28 +94,65 @@ AUTHORIZED_STAGES: Final = frozenset({"mock_running", "live"})
 #: hk 8701's ledger states in which an order is settled (nothing left to reconcile).
 SETTLED_LEDGER_STATES: Final = ("filled", "closed", "cancelled", "reconciled")
 
-_EXECUTOR_OWNS_PLAN = text(
-    """
-    SELECT EXISTS (
-        SELECT 1 FROM review.mock_strategy_orders
-         WHERE venue = 'binance_spot_demo' AND symbol = :symbol
-           AND meta ->> 'executor' = 'level_plan_mock'
-           AND meta ->> 'plan_version' = :version
-    )
-    """
-)
 
-
-async def executor_owns_plan(
-    session: AsyncSession, *, symbol: str, plan_version: int | None
+async def python_entry_exposure(
+    session: AsyncSession, symbol: str, filters: SymbolFilters | None = None
 ) -> bool:
-    if plan_version is None:
-        return False
-    return bool(
-        await session.scalar(
-            _EXECUTOR_OWNS_PLAN, {"symbol": symbol, "version": str(plan_version)}
+    """Read committed Python claims and sellable balances across all versions."""
+    order = MockStrategyOrder
+    rows = (
+        await session.scalars(
+            select(order).where(
+                order.venue == "binance_spot_demo",
+                order.symbol == symbol,
+                order.meta["executor"].as_string() == "level_plan_mock",
+            )
         )
+    ).all()
+    books: dict[tuple[str, str | None], list[MockStrategyOrder]] = {}
+    for row in rows:
+        if row.status == "planned":
+            continue
+        if row.status in (
+            "sending",
+            "uncertain",
+            "accepted",
+            "partially_filled",
+        ):
+            return True
+        books.setdefault((row.account_ref, row.meta.get("arm")), []).append(row)
+    quantities = [
+        episode.position
+        for (_, arm), orders in books.items()
+        for episode in build_episodes(orders, arm).values()
+        if episode.position > 0
+    ]
+    if not quantities:
+        return False
+    if filters is None:
+        from app.services.execution_intent_gateway.binance_demo_reads import (
+            read_symbol_filters,
+        )
+
+        try:
+            filters = await read_symbol_filters(symbol)
+        except Exception:  # Unreadable exchange rules cannot prove dust.
+            return True
+    if any(
+        not value.is_finite() or value <= 0
+        for value in (filters.step_size, filters.min_qty, filters.min_notional)
+    ):
+        return True
+    maximum = floor_exit_price(
+        filters.max_price, min_price=filters.min_price, tick_size=filters.tick_size
     )
+    for position in quantities:
+        quantity = floor_to_grid(position, step=filters.step_size, base=filters.min_qty)
+        if quantity >= filters.min_qty and (
+            maximum is None or quantity * maximum >= filters.min_notional
+        ):
+            return True
+    return False
 
 
 _PRIOR_UNSETTLED = text(
@@ -273,8 +324,11 @@ async def load_facts(
     latest = await latest_level_plan_version(
         session, market=PLAN_MARKET, symbol=intent.symbol
     )
-    owns = await executor_owns_plan(
-        session, symbol=intent.symbol, plan_version=intent.plan_version
+    buys_enabled = binance_demo_buys_enabled()
+    owns = (
+        buys_enabled
+        and intent.side == "buy"
+        and await python_entry_exposure(session, intent.symbol)
     )
     unsettled = bool(
         await session.scalar(
@@ -295,6 +349,7 @@ async def load_facts(
         latest_plan_version=latest,
         prior_unsettled=unsettled,
         executor_owns_plan=owns,
+        buys_enabled=buys_enabled,
         strategy_authorized=authorized,
         in_current_batch=await plan_is_current(
             session, intent.symbol, intent.plan_version, intent.level_plan_side
@@ -489,7 +544,12 @@ class BinanceDemoStore:
     # ----------------------------------------------------------------- intent
 
     async def store_intent(
-        self, intent: BinanceDemoLevelPlanIntentV3, *, now: datetime, **_: Any
+        self,
+        intent: BinanceDemoLevelPlanIntentV3,
+        *,
+        now: datetime,
+        account_lock: tuple[int, int] | None = None,
+        **_: Any,
     ) -> None:
         """Insert an authorized intent. Same contents again is a no-op."""
         if intent.expires_at <= now or intent.expires_at - now > MAX_INTENT_LIFETIME:
@@ -497,13 +557,17 @@ class BinanceDemoStore:
         digest = contract_digest(intent)
         plan = intent.level_plan
         inventory = intent.inventory
-        if intent.side == "buy":
-            raise IntentNotStorable(Refusal.BINANCE_DEMO_EXIT_UNVERIFIED.value)
-        if plan.delivery != "trigger":
-            raise IntentNotStorable(Refusal.DELIVERY_NOT_APPLICABLE.value)
         root_id = bound_root(intent.authorization_ref)
-        if root_id is None:
-            raise IntentNotStorable(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
+        if intent.side == "buy":
+            if not binance_demo_buys_enabled():
+                raise IntentNotStorable(Refusal.BINANCE_DEMO_BUYS_DISABLED.value)
+            if account_lock is None:
+                raise IntentNotStorable("account_lock_lost")
+        else:
+            if plan.delivery != "trigger":
+                raise IntentNotStorable(Refusal.DELIVERY_NOT_APPLICABLE.value)
+            if root_id is None:
+                raise IntentNotStorable(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
         async with self._session_factory() as session:
             try:
                 stage = await SqlStrategyReader(session).current(intent.strategy)
@@ -532,17 +596,21 @@ class BinanceDemoStore:
                 raise IntentNotStorable(
                     Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
                 )
-            from app.services.brokers.binance.demo.ledger import (
-                BinanceDemoLedgerService,
-            )
-
-            position = await BinanceDemoLedgerService(session).e1_position(
-                symbol=intent.symbol, account_ref=plan.account_ref, root_id=root_id
-            )
-            if position is None or position.available < Decimal(
-                intent.max_quantity_decimal
+            if intent.side == "buy" and await python_entry_exposure(
+                session, intent.symbol
             ):
-                raise IntentNotStorable(Refusal.QUANTITY_CAP_EXCEEDED.value)
+                raise IntentNotStorable("python_executor_owns_plan")
+            if intent.side == "sell":
+                position = await _owned_position(
+                    session,
+                    symbol=intent.symbol,
+                    account_ref=plan.account_ref,
+                    root_id=root_id,
+                )
+                if position is None or position.available < Decimal(
+                    intent.max_quantity_decimal
+                ):
+                    raise IntentNotStorable(Refusal.QUANTITY_CAP_EXCEEDED.value)
             await session.execute(
                 insert(ExecutionIntent)
                 .values(
@@ -591,6 +659,20 @@ class BinanceDemoStore:
                     ExecutionIntent.id == intent.intent_id
                 )
             )
+            if account_lock is not None:
+                key, pid = account_lock
+                await session.execute(
+                    ACCOUNT_BARRIER_SHARED, {"key": account_barrier_key(key)}
+                )
+                if not await session.scalar(
+                    ACCOUNT_LOCK_HELD,
+                    {
+                        "pid": pid,
+                        "classid": (key >> 32) & 0xFFFFFFFF,
+                        "objid": key & 0xFFFFFFFF,
+                    },
+                ):
+                    raise IntentNotStorable("account_lock_lost")
             await session.commit()
         if stored != digest:
             raise IntentConflict("intent id is stored with different contents")
@@ -640,6 +722,10 @@ class BinanceDemoStore:
             if existing is not None:
                 await session.rollback()
                 return _replay_or_conflict(existing, request_digest)
+            if intent.side == "buy" and not binance_demo_buys_enabled():
+                return BinanceReservation(
+                    refusal_without_row=Refusal.BINANCE_DEMO_BUYS_DISABLED
+                )
             try:
                 facts = await load_facts(session, intent)
             except Exception as exc:  # noqa: BLE001 - unreadable facts cannot authorize

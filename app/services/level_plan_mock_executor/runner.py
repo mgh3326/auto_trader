@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.core.binance_demo_lifecycle import binance_demo_buys_enabled
 from app.services.brokers.alpaca.exceptions import AlpacaPaperOrderNotFound
 from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.level_plan_mock_executor import core
@@ -711,6 +712,13 @@ class Executor:
 
     async def _place(self, episode: core.Episode, action: core.Place) -> bool:
         plan = episode.plan
+        if (
+            action.leg == "entry"
+            and self.adapter.venue == VENUE_BINANCE_SPOT_DEMO
+            and binance_demo_buys_enabled()
+        ):
+            self._note(plan, action.leg, "hold", reason="binance_demo_e1_buys_enabled")
+            return False
         cid = next(
             (
                 leg.client_order_id
@@ -800,6 +808,9 @@ class Executor:
             return False
         self.report.entries_started += action.leg == "entry"
         try:
+            check_entry = getattr(self.adapter, "check_entry_after_claim", None)
+            if action.leg == "entry" and check_entry is not None:
+                await check_entry(plan.symbol)
             evidence = await self.adapter.place_limit(
                 symbol=plan.symbol,
                 side=action.side,

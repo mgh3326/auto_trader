@@ -67,6 +67,7 @@ from app.services.execution_intent_gateway.binance_demo_issuer import (
 )
 from app.services.execution_intent_gateway.decisions import upbit_cap_detail
 from app.services.execution_intent_gateway.level_plan_funding import (
+    AccountLock,
     Funding,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
@@ -217,6 +218,7 @@ class BinanceDemoIssueDeps:
     source: BinancePlanSource
     reads: BinanceDemoIssueReads
     writer: BinanceIntentWriter
+    lock: AccountLock | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,6 +412,7 @@ async def _issue_binance_version(
                 row=row,
                 request=request,
                 now=now,
+                lock=binance.lock,
             )
         except BinanceIssueRefused as refused:
             entry.update(

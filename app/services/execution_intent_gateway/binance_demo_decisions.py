@@ -62,13 +62,15 @@ NOT_SENT_REASONS: Final[frozenset[str]] = frozenset(
 
 def not_sent_reason(reason: str | None) -> str:
     """A reason the journal accepts for a proven non-send (else ``lower_guard_refused``)."""
+    if reason == Refusal.BINANCE_DEMO_BUYS_DISABLED:
+        return "demo_unavailable"
     return reason if reason in NOT_SENT_REASONS else "lower_guard_refused"
 
 
-def release_refusal(intent: IntentSnapshot) -> Refusal | None:
-    """The shipped route offers only a root-bound triggered exit."""
+def release_refusal(intent: IntentSnapshot, *, buys_enabled: bool) -> Refusal | None:
+    """An exit must still be triggered and bound to its proven root."""
     if intent.side == "buy":
-        return Refusal.BINANCE_DEMO_EXIT_UNVERIFIED
+        return None if buys_enabled else Refusal.BINANCE_DEMO_BUYS_DISABLED
     if intent.level_plan_delivery != "trigger" or intent.level_plan_leg not in {
         "target",
         "stop",
@@ -92,6 +94,7 @@ class BinanceFacts:
     #: The retiring Python level-plan executor already traded this plan version
     #: (two runners must never trade the same plan).
     executor_owns_plan: bool
+    buys_enabled: bool = False
     #: The strategy's registry stage for market ``binance`` still authorizes sends.
     strategy_authorized: bool = True
     #: The intent's plan row belongs to the current live ``binance`` batch.
@@ -190,8 +193,12 @@ def decide_binance_child(
     assert isinstance(request, BinanceDemoSubmitChild)
     if intent.account != BINANCE_DEMO_ACCOUNT or intent.schema_version != 3:
         return _no_row(Refusal.ACCOUNT_MISMATCH)
-    if refused := release_refusal(intent):
-        return BinanceDecision(refusal=refused)
+    if refused := release_refusal(intent, buys_enabled=facts.buys_enabled):
+        return (
+            _no_row(refused)
+            if refused is Refusal.BINANCE_DEMO_BUYS_DISABLED
+            else BinanceDecision(refusal=refused)
+        )
     if facts.symbol_has_manual_root:
         return BinanceDecision(refusal=Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT)
     if now >= intent.expires_at:
@@ -248,7 +255,7 @@ def check_before_send(
 
     ``facts`` must exclude the child being sent (its own quantity is ``quantity``).
     """
-    if refused := release_refusal(intent):
+    if refused := release_refusal(intent, buys_enabled=facts.buys_enabled):
         return refused.value
     if now >= intent.expires_at:
         return "authorization_expired"

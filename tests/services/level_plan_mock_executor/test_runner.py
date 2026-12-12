@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import httpx
 import pytest
 
+from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV, LOCKED_LIMITS
 from app.services.level_plan_mock_executor.journal import client_order_id
@@ -23,6 +25,7 @@ from .helpers import (
     batch_payload,
     plan,
 )
+from .test_adapter import make as make_binance_adapter
 
 pytestmark = pytest.mark.unit
 
@@ -91,6 +94,71 @@ async def test_entry_then_target_after_proven_fill():
         assert row.meta["scoring_run_id"] == "run-1"
         assert row.account_ref == "fp-test"
     assert env.recorder.lock_depth == 0
+
+
+@pytest.mark.asyncio
+async def test_binance_yields_to_e1_after_committing_its_claim(monkeypatch):
+    env = Env(batch_payload(plan()))
+    adapter, _, _ = make_binance_adapter()
+    for name in ("rules", "quote", "free_balance", "place_limit", "evidence"):
+        monkeypatch.setattr(adapter, name, getattr(env.adapter, name))
+    env.adapter = adapter
+    entry = env.cid("entry")
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    async def old_lookup(_ledger, **kwargs):
+        return None  # Before the Python CAS, the E1 root is not there yet.
+
+    async def competing_after_claim(_ledger, symbol):
+        assert symbol == "ETHUSDT"
+        assert env.recorder.rows[entry].status == "sending"
+        return True  # The competing E1 claim has now committed.
+
+    monkeypatch.setattr("app.core.db.AsyncSessionLocal", session)
+    monkeypatch.setattr(BinanceDemoLedgerService, "resolve_instrument_id", old_lookup)
+    monkeypatch.setattr(
+        BinanceDemoLedgerService,
+        "has_e1_entry_exposure",
+        competing_after_claim,
+        raising=False,
+    )
+
+    report = await env.run()
+    assert env.venue.sent == []
+    assert env.recorder.rows[entry].status == "rejected"
+    assert env.recorder.rows[entry].meta["no_order_proven"] is True
+    (refusal,) = decisions(report, "pre_dispatch_refused")
+    assert refusal["refusal"] == "binance_demo_e1_entry_exposure"
+
+
+@pytest.mark.asyncio
+async def test_binance_cutover_blocks_claim_and_planned_rows_but_allows_exit(
+    monkeypatch,
+):
+    flag = "EXECUTION_INTENT_GATEWAY_BINANCE_DEMO_BUYS_ENABLED"
+    monkeypatch.setenv(flag, "True")
+    env = Env(batch_payload(plan()))
+    env.venue.auto_fill = False
+    entry, target = env.cid("entry"), env.cid("target")
+    await env.run()
+    assert env.venue.sent == [entry]
+    assert env.recorder.rows[entry].status == "accepted"
+
+    monkeypatch.setenv(flag, "true")
+    env.venue.fill(entry)
+    next_plan = plan(plan_id=12, version=5, symbol="BTCUSDT")
+    env.payloads.append(batch_payload(plan(), next_plan))
+    report = await env.run()
+    assert env.venue.sent == [entry, target]
+    assert env.recorder.rows[entry].status == "filled"
+    assert set(env.recorder.rows) == {entry, target}
+    assert any(
+        row["symbol"] == "BTCUSDT" and row["reason"] == "binance_demo_e1_buys_enabled"
+        for row in decisions(report, "hold")
+    )
 
 
 @pytest.mark.asyncio

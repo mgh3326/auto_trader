@@ -151,6 +151,7 @@ def test_locked_limits_are_constants_and_asserted(monkeypatch):
 #: family (recorder, Binance spot demo, demo clients) or a read-only level-plan
 #: reader; no live broker, order or approval module is on this list.
 ALLOWED_MODULES = {
+    "app.core.binance_demo_lifecycle",
     "app.core.config",
     "app.core.db",
     "app.models.execution_ledger",
@@ -179,9 +180,11 @@ OWN_PREFIX = "app.services.level_plan_mock_executor"
 GUARDED = (*sorted(PACKAGE.glob("*.py")), SCRIPT)
 #: Modules under a forbidden prefix that the closure may load (leaf helpers only).
 ALLOWED_IN_CLOSURE = frozenset({"app.mcp_server", "app.mcp_server.tick_size"})
-#: The broker/order/mock-stack seams the KR venue touches. They may be imported
+#: The broker/order/mock-stack seams the mock venues touch. They may be imported
 #: only inside a function, so importing the executor never loads that stack.
 LAZY_MODULES = {
+    # Read the Spot Demo ledger's open root for the retiring Binance runner.
+    "app.services.brokers.binance.demo.ledger",
     # the KIS mock place/cancel services (hard-rule-7 attribution inside them)
     "app.mcp_server.tooling.order_execution",
     "app.mcp_server.tooling.orders_modify_cancel",
