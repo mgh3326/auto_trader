@@ -137,6 +137,33 @@ async def test_binance_new_entry_skips_an_open_e1_root(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_binance_cutover_blocks_claim_and_planned_rows_but_allows_exit(
+    monkeypatch,
+):
+    flag = "EXECUTION_INTENT_GATEWAY_BINANCE_DEMO_BUYS_ENABLED"
+    monkeypatch.setenv(flag, "True")
+    env = Env(batch_payload(plan()))
+    env.venue.auto_fill = False
+    entry, target = env.cid("entry"), env.cid("target")
+    await env.run()
+    assert env.venue.sent == [entry]
+    assert env.recorder.rows[entry].status == "accepted"
+
+    monkeypatch.setenv(flag, "true")
+    env.venue.fill(entry)
+    next_plan = plan(plan_id=12, version=5, symbol="BTCUSDT")
+    env.payloads.append(batch_payload(plan(), next_plan))
+    report = await env.run()
+    assert env.venue.sent == [entry, target]
+    assert env.recorder.rows[entry].status == "filled"
+    assert set(env.recorder.rows) == {entry, target}
+    assert any(
+        row["symbol"] == "BTCUSDT" and row["reason"] == "binance_demo_e1_buys_enabled"
+        for row in decisions(report, "hold")
+    )
+
+
+@pytest.mark.asyncio
 async def test_entry_never_priced_above_plan_upper_bound():
     env = Env(batch_payload(plan(price_lower=D("100.004"), price_upper=D("100.006"))))
     await env.run()

@@ -103,7 +103,10 @@ def intent_key_of(child_key: str) -> str:
 
 
 def _bounded(answer: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: answer[key] for key in _RESULT_KEYS if key in answer}
+    result = {key: answer[key] for key in _RESULT_KEYS if key in answer}
+    if answer.get("reason") == Refusal.BINANCE_DEMO_BUYS_DISABLED.value:
+        result["reason"] = Refusal.BINANCE_DEMO_BUYS_DISABLED.value
+    return result
 
 
 class BinanceDemoForwarder:

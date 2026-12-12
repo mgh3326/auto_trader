@@ -32,6 +32,7 @@ from app.services.execution_intent_gateway.binance_demo_store import (
     executor_owns_plan,
     plan_is_current,
     proven_remaining,
+    python_has_open_exposure,
     strategy_authorized,
     symbol_has_manual_root,
 )
@@ -175,6 +176,11 @@ class SqlBinanceDemoReads:
             )
             await session.rollback()
         return found
+
+    async def python_has_open_exposure(self, symbol: str) -> bool:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            return await python_has_open_exposure(session, symbol)
 
     async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
         from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService

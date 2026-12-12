@@ -52,6 +52,7 @@ class Refusal(StrEnum):
     QUANTITY_CAP_EXCEEDED = "quantity_cap_exceeded"
     BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT = "binance_demo_symbol_has_manual_root"
     BINANCE_DEMO_EXIT_UNVERIFIED = "binance_demo_exit_unverified"
+    BINANCE_DEMO_BUYS_DISABLED = "binance_demo_buys_disabled"
     BINANCE_DEMO_ROOT_UNBOUND = "binance_demo_root_unbound"
     DELIVERY_NOT_APPLICABLE = "delivery_not_applicable"
     NOTIONAL_CAP_EXCEEDED = "notional_cap_exceeded"

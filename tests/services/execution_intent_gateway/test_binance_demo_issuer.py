@@ -38,6 +38,11 @@ from tests.services.execution_intent_gateway.level_plan_support import FakeLock
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _enable_buy_cutover(monkeypatch):
+    monkeypatch.setenv("EXECUTION_INTENT_GATEWAY_BINANCE_DEMO_BUYS_ENABLED", "true")
+
+
 async def _issue(row, request=None, *, reads=None, source=None, writer=None):
     writer = writer or FakeWriter()
     result = await issue_binance_intent(
@@ -71,6 +76,30 @@ def quote(bid: str, depth: str = "1", *, age: int = 1) -> trigger_rules.Quote:
         best_bid=Decimal(bid),
         bid_depth=Decimal(depth),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [None, "false", "True", " true"])
+async def test_buy_issuance_requires_exact_cutover_gate(monkeypatch, value):
+    name = "EXECUTION_INTENT_GATEWAY_BINANCE_DEMO_BUYS_ENABLED"
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+    writer = FakeWriter()
+    result = await _refused(plan_row(), writer=writer)
+    assert result.code == "binance_demo_buys_disabled"
+    assert not writer.stored
+
+
+@pytest.mark.asyncio
+async def test_buy_issuance_yields_to_legacy_exposure_from_another_version():
+    writer = FakeWriter()
+    result = await _refused(
+        plan_row(), writer=writer, reads=FakeReads(python_open_exposure=True)
+    )
+    assert result.code == "python_executor_owns_plan"
+    assert not writer.stored
 
 
 @pytest.mark.asyncio

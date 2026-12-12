@@ -264,7 +264,8 @@ def _deps(
 
 
 @pytest.mark.asyncio
-async def test_buy_router_issues_one_decimal_intent() -> None:
+async def test_buy_router_issues_one_decimal_intent(monkeypatch) -> None:
+    monkeypatch.setenv("EXECUTION_INTENT_GATEWAY_BINANCE_DEMO_BUYS_ENABLED", "true")
     deps, writer = _deps()
     answer = await issue_version(deps, plan_id=9, version=4, body=IssueBody())
     (item,) = answer["intents"]

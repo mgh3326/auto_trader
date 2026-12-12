@@ -50,6 +50,7 @@ FACTS = rules.BinanceFacts(
     latest_plan_version=4,
     prior_unsettled=False,
     executor_owns_plan=False,
+    buys_enabled=True,
     remaining_proven=Decimal("1"),
 )
 
@@ -102,6 +103,24 @@ def test_a_buy_inside_the_bounds_can_reserve() -> None:
         now=NOW,
     )
     assert decision.refusal is None and decision.journal
+
+
+def test_buy_cutover_defaults_closed_at_reservation_and_send() -> None:
+    intent = binance_intent()
+    facts = rules.BinanceFacts(4, False, False)
+    decision = rules.decide_binance_child(
+        submit_request(intent.intent_id),
+        intent=intent,
+        children=[],
+        facts=facts,
+        now=NOW,
+    )
+    assert decision.refusal is Refusal.BINANCE_DEMO_BUYS_DISABLED
+    assert not decision.journal
+    assert (
+        rules.check_before_send(intent, facts=facts, now=NOW)
+        == "binance_demo_buys_disabled"
+    )
 
 
 @pytest.mark.parametrize(
@@ -224,7 +243,9 @@ def test_both_reduce_legs_draw_on_one_pool_of_proven_fills() -> None:
 
 def test_a_buy_without_proven_position_obeys_its_price_cap() -> None:
     intent = binance_intent()
-    facts = rules.BinanceFacts(4, False, False, remaining_proven=Decimal("0"))
+    facts = rules.BinanceFacts(
+        4, False, False, buys_enabled=True, remaining_proven=Decimal("0")
+    )
     decision = rules.decide_binance_child(
         submit_request(intent.intent_id),
         intent=intent,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
@@ -12,6 +13,12 @@ from uuid import UUID
 from app.core.binance_demo_ids import e1_client_order_id
 
 _ROOT = re.compile(r"bdm-[0-9a-f]{24}")
+BINANCE_DEMO_BUYS_ENABLED_ENV = "EXECUTION_INTENT_GATEWAY_BINANCE_DEMO_BUYS_ENABLED"
+
+
+def binance_demo_buys_enabled() -> bool:
+    """Select the sole Binance Spot Demo level-plan entry path."""
+    return os.environ.get(BINANCE_DEMO_BUYS_ENABLED_ENV) == "true"
 
 
 def bound_root(authorization: str) -> str | None:

@@ -50,6 +50,7 @@ class Rig:
                 "latest_plan_version": 4,
                 "prior_unsettled": False,
                 "executor_owns_plan": False,
+                "buys_enabled": True,
                 "remaining_proven": Decimal("0.002"),
                 **facts,
             }
@@ -169,6 +170,28 @@ async def test_buy_rechecks_quote_cash_for_full_notional_at_send(
     assert rig.fake.post_count() == int(sent)
     if not sent:
         assert result.not_sent_reason == "balance_not_sufficient"
+
+
+@pytest.mark.asyncio
+async def test_buy_cutover_is_rechecked_before_the_signed_order_post(monkeypatch):
+    rig = Rig(monkeypatch)
+    forwarder = rig.forwarder(reconcile=False)
+    intent = binance_intent(plan_account_ref=await forwarder.current_account_ref())
+    handler = rig.fake.handler
+
+    def close_cutover_after_order_test(request):
+        response = handler(request)
+        if request.url.path == "/api/v3/order/test":
+            rig.facts = dataclasses.replace(rig.facts, buys_enabled=False)
+        return response
+
+    monkeypatch.setattr(rig.fake, "handler", close_cutover_after_order_test)
+    result = await forwarder.submit(
+        intent, submit_request(intent.intent_id), child_id=1
+    )
+    assert not result.accepted and rig.fake.post_count() == 0
+    assert result.result["reason"] == "binance_demo_buys_disabled"
+    assert result.not_sent_reason == "demo_unavailable"
 
 
 @pytest.mark.asyncio

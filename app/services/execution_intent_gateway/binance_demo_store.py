@@ -30,13 +30,18 @@ from app.core.binance_demo_ids import (
     client_order_id_sql,
     e1_client_order_id,
 )
-from app.core.binance_demo_lifecycle import OwnedPosition, bound_root
+from app.core.binance_demo_lifecycle import (
+    OwnedPosition,
+    binance_demo_buys_enabled,
+    bound_root,
+)
 from app.models.binance_demo_order_ledger import (
     BLOCKING_ROOT_LIFECYCLE_STATES,
     BinanceDemoOrderLedger,
 )
 from app.models.crypto_instruments import CryptoInstrument
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.models.mock_strategy import MockStrategyOrder
 from app.schemas.execution_intent import (
     AnyChild,
     BinanceDemoLevelPlanIntentV3,
@@ -72,6 +77,7 @@ from app.services.execution_intent_gateway.store import (
     account_barrier_key,
     lock_child_key,
 )
+from app.services.level_plan_mock_executor.journal import build_episodes
 from app.services.level_plans.store import lock_binance_publication
 from app.services.level_plans.vocabulary import live_batch_predicate
 
@@ -104,6 +110,36 @@ async def executor_owns_plan(
         await session.scalar(
             _EXECUTOR_OWNS_PLAN, {"symbol": symbol, "version": str(plan_version)}
         )
+    )
+
+
+async def python_has_open_exposure(session: AsyncSession, symbol: str) -> bool:
+    """Reuse the Python executor's position projection across all plan versions."""
+    order = MockStrategyOrder
+    rows = (
+        await session.scalars(
+            select(order).where(
+                order.venue == "binance_spot_demo",
+                order.symbol == symbol,
+                order.meta["executor"].as_string() == "level_plan_mock",
+            )
+        )
+    ).all()
+    books: dict[tuple[str, str | None], list[MockStrategyOrder]] = {}
+    for row in rows:
+        if row.status in (
+            "planned",
+            "sending",
+            "uncertain",
+            "accepted",
+            "partially_filled",
+        ):
+            return True
+        books.setdefault((row.account_ref, row.meta.get("arm")), []).append(row)
+    return any(
+        episode.position > 0
+        for (_, arm), orders in books.items()
+        for episode in build_episodes(orders, arm).values()
     )
 
 
@@ -276,9 +312,12 @@ async def load_facts(
     latest = await latest_level_plan_version(
         session, market=PLAN_MARKET, symbol=intent.symbol
     )
+    buys_enabled = binance_demo_buys_enabled()
     owns = await executor_owns_plan(
         session, symbol=intent.symbol, plan_version=intent.plan_version
     )
+    if buys_enabled and intent.side == "buy" and not owns:
+        owns = await python_has_open_exposure(session, intent.symbol)
     unsettled = bool(
         await session.scalar(
             _PRIOR_UNSETTLED,
@@ -298,6 +337,7 @@ async def load_facts(
         latest_plan_version=latest,
         prior_unsettled=unsettled,
         executor_owns_plan=owns,
+        buys_enabled=buys_enabled,
         strategy_authorized=authorized,
         in_current_batch=await plan_is_current(
             session, intent.symbol, intent.plan_version, intent.level_plan_side
@@ -507,6 +547,8 @@ class BinanceDemoStore:
         inventory = intent.inventory
         root_id = bound_root(intent.authorization_ref)
         if intent.side == "buy":
+            if not binance_demo_buys_enabled():
+                raise IntentNotStorable(Refusal.BINANCE_DEMO_BUYS_DISABLED.value)
             if account_lock is None:
                 raise IntentNotStorable("account_lock_lost")
         else:
@@ -542,6 +584,10 @@ class BinanceDemoStore:
                 raise IntentNotStorable(
                     Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
                 )
+            if intent.side == "buy" and await python_has_open_exposure(
+                session, intent.symbol
+            ):
+                raise IntentNotStorable("python_executor_owns_plan")
             if intent.side == "sell":
                 position = await _owned_position(
                     session,
@@ -664,6 +710,10 @@ class BinanceDemoStore:
             if existing is not None:
                 await session.rollback()
                 return _replay_or_conflict(existing, request_digest)
+            if intent.side == "buy" and not binance_demo_buys_enabled():
+                return BinanceReservation(
+                    refusal_without_row=Refusal.BINANCE_DEMO_BUYS_DISABLED
+                )
             try:
                 facts = await load_facts(session, intent)
             except Exception as exc:  # noqa: BLE001 - unreadable facts cannot authorize

@@ -36,7 +36,12 @@ from typing import Any, Final, Protocol
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from app.core.binance_demo_lifecycle import OwnedPosition, bound_root, floor_exit_price
+from app.core.binance_demo_lifecycle import (
+    OwnedPosition,
+    binance_demo_buys_enabled,
+    bound_root,
+    floor_exit_price,
+)
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     BINANCE_DEMO_VENUE,
@@ -106,6 +111,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "delivery_mode_required",
         "delivery_mode_conflict",
         "binance_demo_symbol_has_manual_root",
+        "binance_demo_buys_disabled",
         "binance_demo_root_unbound",
         "delivery_not_applicable",
         "trigger_required",
@@ -162,6 +168,8 @@ class BinanceDemoIssueReads(Protocol):
     async def prior_unsettled(self, symbol: str, *, exclude: UUID) -> bool: ...
 
     async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool: ...
+
+    async def python_has_open_exposure(self, symbol: str) -> bool: ...
 
     async def e1_position(
         self, symbol: str, account_ref: str
@@ -318,6 +326,8 @@ async def issue_binance_intent(
     """Issue one intent. Raises :class:`BinanceIssueRefused` and stores nothing."""
     _check_row(row, request, now)
     buy = row.side == "buy"
+    if buy and not binance_demo_buys_enabled():
+        raise BinanceIssueRefused("binance_demo_buys_disabled")
     if not buy and request.delivery != "trigger":
         raise BinanceIssueRefused("delivery_not_applicable")
     latest = await source.latest_version(market=PLAN_MARKET, symbol=row.symbol)
@@ -328,6 +338,8 @@ async def issue_binance_intent(
         raise BinanceIssueRefused("plan_version_stale")
     if await reads.symbol_has_manual_root(row.symbol):
         raise BinanceIssueRefused("binance_demo_symbol_has_manual_root")
+    if buy and await reads.python_has_open_exposure(row.symbol):
+        raise BinanceIssueRefused("python_executor_owns_plan")
     issue_day = now.astimezone(KST).date()
     intent_id = intent_id_for(row, issue_day, request.leg)
     strategy = strategy_of(row)

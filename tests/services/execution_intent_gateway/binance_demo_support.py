@@ -212,6 +212,7 @@ class FakeReads:
         self.existing = None
         self.current_batch = True
         self.manual_root = False
+        self.python_open_exposure = False
         for key, value in over.items():
             setattr(self, key, value)
 
@@ -242,6 +243,9 @@ class FakeReads:
 
     async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool:
         return self.owned
+
+    async def python_has_open_exposure(self, symbol: str) -> bool:
+        return self.python_open_exposure
 
     async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
         return OwnedPosition(ROOT_ID, self.proven, Decimal(0), Decimal(0), False)

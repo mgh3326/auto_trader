@@ -397,6 +397,58 @@ async def test_issuer_ownership_query_accepts_a_numeric_plan_version() -> None:
     )
 
 
+async def test_legacy_planned_or_open_position_blocks_across_versions() -> None:
+    from dataclasses import asdict
+
+    from app.models.mock_strategy import MockStrategyOrder
+    from app.services.execution_intent_gateway.binance_demo_store import (
+        executor_owns_plan,
+        python_has_open_exposure,
+    )
+    from app.services.level_plan_mock_executor.journal import leg_intent
+    from tests.services.level_plan_mock_executor.helpers import plan
+
+    symbol = "TEST" + uuid4().hex[:6].upper() + "USDT"
+    previous = plan(symbol=symbol, plan_id=uuid4().int % 10**12 + 1, version=3)
+
+    def row(leg, side):
+        return MockStrategyOrder(
+            **asdict(
+                leg_intent(
+                    venue="binance_spot_demo",
+                    account_ref=ACCOUNT_REF,
+                    plan=previous,
+                    leg=leg,
+                    seq=0,
+                    side=side,
+                    qty=Decimal("1"),
+                    price=Decimal("10"),
+                    recorded_at=datetime.now(UTC),
+                )
+            ),
+            status="planned",
+        )
+
+    async with AsyncSessionLocal() as session:
+        entry = row("entry", "buy")
+        session.add(entry)
+        await session.flush()
+        assert not await executor_owns_plan(session, symbol=symbol, plan_version=4)
+        assert await python_has_open_exposure(session, symbol)
+        assert not await python_has_open_exposure(session, symbol + "X")
+        entry.status = "filled"
+        entry.meta = {**entry.meta, "filled_qty": "1", "net_qty": "0.999"}
+        await session.flush()
+        assert await python_has_open_exposure(session, symbol)
+        close = row("target", "sell")
+        close.qty = Decimal("0.999")
+        close.status = "filled"
+        close.meta = {**close.meta, "filled_qty": "0.999"}
+        session.add(close)
+        await session.flush()
+        assert not await python_has_open_exposure(session, symbol)
+
+
 async def test_registry_lock_survives_until_the_send_scope_exits() -> None:
     intent_id = uuid4()
     key = "lps:" + "8" * 32
@@ -850,6 +902,7 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
         settings, "EXECUTION_INTENT_GATEWAY_TOKEN_HEADER", "X-Test-Token"
     )
     monkeypatch.setenv("EXECUTION_INTENT_GATEWAY_ENABLED", "true")
+    monkeypatch.setenv("EXECUTION_INTENT_GATEWAY_BINANCE_DEMO_BUYS_ENABLED", "true")
     monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")
     fake = FakeBinance(balances={"BTC": ("0", "0"), "USDT": ("100", "0")})
     at_post = []
