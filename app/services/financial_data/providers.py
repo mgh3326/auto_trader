@@ -64,6 +64,10 @@ def dart_page(
 ) -> ParsedPage:
     month = REPORT_MONTH[report]
     annual = month == 12
+    receipts = {str(row.get("rcept_no", "")) for row in rows}
+    if len(receipts) != 1 or not re.fullmatch(r"[0-9]{14}", next(iter(receipts))):
+        raise ProviderError("dart_filing_identity")
+    receipt = receipts.pop()
     facts: dict[tuple, StatementFact] = {}
     for row in rows:
         sheet = row.get("sj_div")
@@ -71,7 +75,6 @@ def dart_page(
             raise ProviderError("dart_account_shape")
         code = str(row.get("account_id") or "")
         detail = str(row.get("account_detail") or "").strip()
-        qualifier = f"{division}|{sheet}|{code}|{detail}"
         if annual:
             columns = [
                 (year - lag, 12, "annual", key)
@@ -109,12 +112,13 @@ def dart_page(
             label = f"{y}/{m:02d}"
             end = period_end(label)
             assert end is not None
+            basis = "direct" if y == year else f"comparative/{year}/{report}"
             fact = StatementFact(
                 CATEGORIES[sheet],
                 code if len(code) <= 20 else "",
                 row["account_nm"].strip(),
                 "",
-                qualifier,
+                f"{division}|{sheet}|{code}|{basis}|{detail}",
                 end,
                 scope,
                 label,
@@ -129,7 +133,8 @@ def dart_page(
             prior = facts.setdefault(fact.key, fact)
             if prior.state != fact.state:
                 raise ProviderError("dart_conflicting_account")
-    page = _page(symbol, f"DART:{year}:{report}", received, DART_URL, len(facts))
+    url = f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}"
+    page = _page(symbol, f"DART:{year}:{report}", received, url, len(facts))
     page.statements.extend(facts.values())
     return page
 

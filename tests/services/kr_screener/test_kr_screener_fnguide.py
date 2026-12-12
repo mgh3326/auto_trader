@@ -311,3 +311,22 @@ def test_committed_read_requires_a_provable_commit_and_orders_by_observation_dat
     # Every statement reader goes through the confirmations, not the revision rows.
     for statement in (_FNGUIDE, _FNGUIDE_ROE, _FNGUIDE_FINANCE):
         assert "financial_statement_confirmations" in str(statement)
+
+
+def test_legacy_cells_are_timestamp_bound_before_per_fact_selection():
+    for statement in (_FNGUIDE, _FNGUIDE_ROE, _FNGUIDE_FINANCE):
+        query = str(statement)
+        assert query.index("v.xmin = s.page_xid") < query.index("), legacy AS (")
+        assert (
+            "DISTINCT ON (symbol, category, account_name, item_code, item_qualifier, period_end, period_scope)"
+            in query
+        )
+        assert "DISTINCT ON (s.symbol, s.page)" not in query
+
+
+def test_opendart_resolves_canonical_filing_before_provider_fallback():
+    query = str(_FNGUIDE)
+    assert "ORDER BY direct DESC, filing DESC NULLS LAST, confirmed_date DESC" in query
+    assert query.index("HAVING count(DISTINCT value) = 1") < query.index(
+        "), candidates AS ("
+    )

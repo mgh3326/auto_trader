@@ -979,3 +979,46 @@ async def test_toss_integer_direction_from_store_text(monkeypatch):
     _patch(monkeypatch, toss=[_toss_row(signal_direction="-1")])
     value = (await _run("kr", CUTOFF_KR, ["005930"]))["005930"]
     assert (value.direction, value.source) == (-1, ed.SOURCE_TOSS_AI)
+
+
+@pytest.mark.asyncio
+async def test_fresh_fnguide_pair_replaces_stale_naver_pair(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from app.services.candidate_scoring import non_price
+
+    cutoff = datetime(2026, 12, 12, tzinfo=UTC)
+    values = {"005930": {}}
+
+    async def fetch(db, statement, params):
+        if statement != non_price._CONSENSUS:
+            return []
+        return [
+            {
+                "symbol": "005930",
+                "source": source,
+                "value_text": value,
+                "fetched_at": cutoff - timedelta(days=day),
+                "created_at": cutoff - timedelta(days=day),
+            }
+            for source, day, value in [
+                ("naver", 35, "220"),
+                ("naver", 36, "200"),
+                ("fnguide", 1, "120"),
+                ("fnguide", 2, "100"),
+            ]
+        ]
+
+    async def record(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(non_price, "_fetch", fetch)
+    monkeypatch.setattr(non_price, "record_collection_reader_hits", record)
+    await non_price.add_non_price(None, "kr", cutoff, values)
+    result = values["005930"]["consensus_revision"]
+    assert (result.source, result.value, result.stale) == (
+        "fnguide:target_price",
+        Decimal("0.2"),
+        False,
+    )

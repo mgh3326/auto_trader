@@ -215,3 +215,28 @@ async def test_fundamentals_lists_every_stored_figure_with_page_dates(monkeypatc
     assert actual[2]["items"][0]["reason"] == "missing"
     # Each page lists the facts as they stood on that page's own observation date.
     assert [d for _, d in as_of] == [OBSERVED, older]
+
+
+@pytest.mark.asyncio
+async def test_legacy_consensus_binds_child_transaction_to_snapshot():
+    from types import SimpleNamespace
+
+    from app.services.fnguide_consensus.query import _legacy_consensus
+
+    class Rows(list):
+        def all(self):
+            return self
+
+    class Reader:
+        async def scalars(self, statement):
+            query = str(statement)
+            if "SELECT fnguide_snapshots." in query:
+                return Rows([SimpleNamespace(id=1, **vars(_meta("724900")))])
+            assert "fnguide_values.xmin = fnguide_snapshots.xmin" in query
+            return Rows()
+
+        async def scalar(self, statement):
+            return None
+
+    result = await _legacy_consensus(Reader(), "724900", OBSERVED, FETCHED)
+    assert result["items"] == []

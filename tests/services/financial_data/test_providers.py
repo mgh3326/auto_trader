@@ -34,6 +34,7 @@ DART_PAYLOAD = {
     "list": [
         {
             "corp_code": "00126380",
+            "rcept_no": "20260814000001",
             "bsns_year": "2026",
             "reprt_code": "11012",
             "sj_div": "IS",
@@ -48,6 +49,7 @@ DART_PAYLOAD = {
         },
         {
             "corp_code": "00126380",
+            "rcept_no": "20260814000001",
             "bsns_year": "2026",
             "reprt_code": "11012",
             "sj_div": "BS",
@@ -125,3 +127,41 @@ async def test_dart_uses_ytd_and_only_falls_back_after_explicit_no_data(
             assert all(f.qualifier.startswith("OFS|") for f in page.statements)
     assert tuple(divisions) == expected
     assert len(paced) == len(expected)
+
+
+def test_direct_balance_and_interim_comparative_have_distinct_revision_keys():
+    from app.services.financial_data.providers import dart_page
+
+    received = datetime(2026, 12, 12, tzinfo=UTC)
+    balance = DART_PAYLOAD["list"][1]
+    annual = dart_page(
+        "005930",
+        2025,
+        "11011",
+        "OFS",
+        [
+            {**balance, "rcept_no": "20260901000001", "thstrm_amount": "4500"},
+        ],
+        received,
+    )
+    interim = dart_page("005930", 2026, "11012", "OFS", [balance], received)
+    direct = next(f for f in annual.statements if f.period_end.year == 2025)
+    comparative = next(f for f in interim.statements if f.period_end.year == 2025)
+    assert direct.period_end == comparative.period_end
+    assert direct.key != comparative.key
+    assert "|direct|" in direct.qualifier
+    assert "|comparative/2026/11012|" in comparative.qualifier
+    assert annual.source_url.endswith("rcpNo=20260901000001")
+
+
+def test_budget_rotation_moves_the_entire_batch_on_later_runs():
+    from datetime import timedelta
+
+    from scripts.collect_financial_data import rotated_universe
+
+    symbols = [f"{index:06d}" for index in range(2629)]
+    now = datetime(2026, 12, 12, 16, tzinfo=UTC)
+    batch = rotated_universe(symbols, now)
+    assert sorted(batch) == symbols
+    assert rotated_universe(symbols, now + timedelta(hours=1))[0] != batch[0]
+    assert rotated_universe(symbols, now + timedelta(days=1))[0] != batch[0]

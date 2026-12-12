@@ -27,7 +27,7 @@ _CONSENSUS = """
         SELECT s.symbol, 'fnguide', s.observed_date, s.fetched_at, s.created_at,
                v.value_text, 0, 0
         FROM public.fnguide_snapshots s
-        JOIN public.fnguide_values v ON v.snapshot_id = s.id
+        JOIN public.fnguide_values v ON v.snapshot_id = s.id AND v.xmin = s.xmin
         WHERE s.symbol IN :symbols AND s.page = 'Consensus'
           AND v.section = 'consensus' AND v.item_name = '목표주가'
           AND v.column_key = 'VAL1' AND v.value_text IS NOT NULL
@@ -120,9 +120,12 @@ async def add_non_price(
             symbol = row["symbol"]
             source = row.get("source", "fnguide")
             current = latest.setdefault((symbol, source), row)
-            if current is row or "consensus_revision" in values[symbol]:
+            stale = min(row["fetched_at"], current["fetched_at"]) < floor
+            existing = values[symbol].get("consensus_revision")
+            if current is row or (
+                existing is not None and (not existing.stale or stale)
+            ):
                 continue
-            stale = row["fetched_at"] < floor
             try:
                 before = Decimal(row["value_text"])
                 after = Decimal(current["value_text"])

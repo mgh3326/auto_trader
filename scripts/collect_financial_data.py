@@ -37,6 +37,13 @@ class DartBudget:
         await asyncio.sleep(0.25)
 
 
+def rotated_universe(symbols: list[str], now: datetime) -> list[str]:
+    if not symbols:
+        return []
+    offset = (now.toordinal() * 397 + now.hour * 173) % len(symbols)
+    return symbols[offset:] + symbols[:offset]
+
+
 async def run(args: argparse.Namespace) -> int:
     from app.core.config import settings
     from app.core.db import AsyncSessionLocal
@@ -52,6 +59,8 @@ async def run(args: argparse.Namespace) -> int:
             print(json.dumps({"inactive_or_unsupported": sorted(missing)}))
             return 1
         symbols = sorted(set(args.symbols))
+    else:
+        symbols = rotated_universe(symbols, datetime.now(KST))
     symbols = symbols[: args.limit]
     counts["symbols"] = len(symbols)
     counts["excluded_non_numeric"] = universe.excluded_non_numeric

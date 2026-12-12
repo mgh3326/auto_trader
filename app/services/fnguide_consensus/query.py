@@ -22,7 +22,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -314,7 +314,11 @@ async def _legacy_consensus(
 
     async def cells(snapshot_id: int) -> list[ValueMeta]:
         rows = await session.scalars(
-            select(FnguideValue).where(
+            select(FnguideValue)
+            .join(FnguideSnapshot, FnguideSnapshot.id == FnguideValue.snapshot_id)
+            .where(
+                literal_column("fnguide_values.xmin")
+                == literal_column("fnguide_snapshots.xmin"),
                 FnguideValue.snapshot_id == snapshot_id,
                 FnguideValue.section == "consensus",
                 FnguideValue.column_key.in_(LOOKBACK_COLUMN.values()),

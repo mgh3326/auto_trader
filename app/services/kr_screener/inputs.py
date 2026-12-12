@@ -132,6 +132,7 @@ _FACT_SQL = """
         SELECT r.symbol, r.category, r.account_code, r.account_name, r.account_group,
                r.qualifier, r.period_end, r.period_scope, r.value, r.source, r.unit,
                o.observed_date AS confirmed_date, c.id AS confirmation_id,
+               substring(o.source_url from '[?]rcpNo=([0-9]{{14}})$') AS filing,
                {known} AS known_at
         FROM public.financial_statement_confirmations AS c
         JOIN public.collection_observations AS o ON o.id = c.observation_id
@@ -148,11 +149,13 @@ _FACT_SQL = """
         FROM visible
         WHERE known_at < :cutoff
         ORDER BY source, {key}, confirmed_date DESC, confirmation_id DESC
-    ), dart AS (
+    ), dart_mapped AS (
         SELECT r.symbol, r.known_at, m.category, m.account_name, m.account_group,
                r.period_end, r.period_scope,
                CASE WHEN m.account_name = 'EPS' THEN r.value ELSE r.value * 0.00000001 END AS value,
-               split_part(r.qualifier, '|', 1) AS division
+               split_part(r.qualifier, '|', 1) AS division,
+               split_part(r.qualifier, '|', 4) NOT LIKE 'comparative/%' AS direct,
+               r.filing, r.confirmed_date
         FROM latest r
         JOIN dart_accounts m
           ON m.code = split_part(r.qualifier, '|', 3)
@@ -162,16 +165,26 @@ _FACT_SQL = """
                   AND m.sheet = 'OFS/' || CASE split_part(r.qualifier, '|', 2)
                            WHEN 'CIS' THEN 'IS' ELSE split_part(r.qualifier, '|', 2) END))
         WHERE r.source = 'opendart' AND r.unit = 'KRW' AND r.value IS NOT NULL
+    ), dart_ranked AS (
+        SELECT *, dense_rank() OVER (
+            PARTITION BY symbol, category, account_name, account_group, period_end, period_scope, division
+            ORDER BY direct DESC, filing DESC NULLS LAST, confirmed_date DESC
+        ) AS filing_rank
+        FROM dart_mapped
+    ), dart AS (
+        SELECT symbol, max(known_at) AS known_at, category, account_name,
+               account_group, period_end, period_scope, min(value) AS value, division
+        FROM dart_ranked WHERE filing_rank = 1
+        GROUP BY symbol, category, account_name, account_group, period_end, period_scope, division
+        HAVING count(DISTINCT value) = 1
     ), legacy_pages AS (
-        SELECT DISTINCT ON (s.symbol, s.page)
-               s.id, s.symbol, s.xmin AS page_xid, {legacy_known} AS known_at
+        SELECT s.id, s.symbol, s.observed_date, s.xmin AS page_xid, {legacy_known} AS known_at
         FROM public.fnguide_snapshots s
         WHERE s.page IN ('Finance', 'Invest') AND s.symbol = ANY(:symbols)
           AND s.observed_date <= :day AND {legacy_received} < :cutoff
           {legacy_commit_filter}
-        ORDER BY s.symbol, s.page, s.observed_date DESC, s.id DESC
-    ), legacy AS (
-        SELECT s.symbol, s.known_at,
+    ), legacy_cells AS (
+        SELECT s.symbol, s.known_at, s.observed_date, s.id, v.item_code, v.item_qualifier,
                CASE v.section WHEN 'finIncome' THEN 'income' WHEN 'finBalance' THEN 'balance'
                     WHEN 'finCashFlow' THEN 'cashflow' WHEN 'invValueIndex' THEN 'valuation_index'
                     WHEN 'invDividend' THEN 'dividend' END AS category,
@@ -183,10 +196,16 @@ _FACT_SQL = """
                     THEN 'interim' ELSE 'annual' END AS period_scope,
                CAST(v.value_text AS numeric) AS value
         FROM legacy_pages s
-        JOIN public.fnguide_values v ON v.snapshot_id = s.id {legacy_cell_filter}
+        JOIN public.fnguide_values v ON v.snapshot_id = s.id AND v.xmin = s.page_xid
         WHERE v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4', 'VAL5')
           AND v.column_label ~ '^[1-9][0-9]{{3}}/(0[1-9]|1[0-2])( [(](최근분기|전년동기)[)])?$'
           AND NOT (v.section = 'invDividend' AND v.column_key = 'VAL5')
+    ), legacy AS (
+        SELECT DISTINCT ON (symbol, category, account_name, item_code, item_qualifier, period_end, period_scope)
+               symbol, known_at, category, account_name, account_group, period_end, period_scope, value
+        FROM legacy_cells r WHERE ({where})
+        ORDER BY symbol, category, account_name, item_code, item_qualifier, period_end, period_scope,
+                 observed_date DESC, id DESC
     ), candidates AS (
         SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
                r.period_end, r.period_scope, r.value, 1 AS priority
@@ -224,7 +243,6 @@ def _facts_sql(where: str, *, committed: bool) -> TextClause:
             ),
             legacy_received=_LEGACY_RECEIVED,
             legacy_commit_filter=f"AND {_LEGACY_COMMIT} < :cutoff" if committed else "",
-            legacy_cell_filter="AND v.xmin = s.page_xid" if committed else "",
         )
     )
 

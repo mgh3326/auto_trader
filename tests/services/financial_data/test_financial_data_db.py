@@ -679,3 +679,66 @@ async def test_consensus_uses_legacy_before_cutoff_and_never_compares_across_pro
     assert new["observed_date"] == D2.isoformat()
     assert new["revision"]["목표주가"]["current"]["value"] == "314159"
     assert new["revision"]["목표주가"]["vs_previous_day"] is None
+
+
+async def test_latest_eligible_legacy_fact_survives_empty_newer_page_and_foreign_cell(
+    db_session,
+):
+    code = _symbol()
+    snapshot_id = await _legacy_snapshot(db_session, code, D1)
+    later = FnguideSnapshot(
+        symbol=code,
+        page="Finance",
+        observed_date=D2,
+        fetched_at=await _clock(db_session),
+        source_url="https://wcomp.fnguide.com",
+        status="no_values",
+        reason="empty",
+        raw_reason="test",
+        value_count=0,
+        report_count=0,
+        skipped_items=0,
+        unparsed_blocks=0,
+        duplicate_keys=0,
+    )
+    db_session.add(later)
+    await db_session.commit()
+    cutoff = await _clock(db_session)
+    db_session.add(
+        FnguideValue(
+            snapshot_id=snapshot_id,
+            section="finIncome",
+            item_name="추가계정",
+            item_code="",
+            item_qualifier="",
+            column_key="VAL3",
+            column_label="2025/12",
+            value_text="9",
+        )
+    )
+    await db_session.commit()
+    rows = await _read(db_session.bind, code, D2, cutoff, committed=False)
+    assert "영업이익" in rows
+    assert "추가계정" not in rows
+
+
+async def test_legacy_consensus_filters_cells_from_other_transactions(db_session):
+    code = _symbol()
+    snapshot_id = await _legacy_snapshot(db_session, code, D1, page="Consensus")
+    cutoff = await _clock(db_session)
+    db_session.add(
+        FnguideValue(
+            snapshot_id=snapshot_id,
+            section="consensus",
+            item_name="추가추정",
+            item_code="",
+            item_qualifier="",
+            column_key="VAL1",
+            value_text="9",
+        )
+    )
+    await db_session.commit()
+    view = await read_latest_consensus(db_session, code, through=D1, cutoff=cutoff)
+    assert view is not None
+    assert view["items"]
+    assert "추가추정" not in {row["item"] for row in view["items"]}
