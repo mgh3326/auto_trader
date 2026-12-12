@@ -418,7 +418,8 @@ def validate_against_rules(
             rules.max_price > 0 and intent.price > rules.max_price
         ):
             raise OrderRefused(
-                "price_out_of_range", "price is outside PRICE_FILTER bounds"
+                "price_out_of_range",
+                "price is outside PRICE_FILTER bounds",
             )
     notional = intent.qty * reference_price
     if notional < rules.min_notional:
@@ -761,6 +762,7 @@ class SpotDemoOrderService:
                 "qty_not_step_aligned",
                 "price_required",
                 "price_out_of_range",
+                "price_outside_bound",
                 "price_not_tick_aligned",
                 "below_min_notional",
                 "above_notional_cap",
@@ -960,6 +962,13 @@ class SpotDemoOrderService:
                 ):
                     raise OrderRefused(
                         "quantity_cap_exceeded", "the bound root cannot cover the exit"
+                    )
+                if position.exit_price_ceiling is not None and (
+                    intent.price is None or intent.price > position.exit_price_ceiling
+                ):
+                    raise OrderRefused(
+                        "price_outside_bound",
+                        "the bound root exit price ceiling is lower",
                     )
             elif intent.side == "SELL":
                 root = await ledger.open_spot_mcp_root(instrument_id)

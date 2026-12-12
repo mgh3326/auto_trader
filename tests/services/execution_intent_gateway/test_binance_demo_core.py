@@ -271,3 +271,27 @@ def test_the_send_check_counts_the_childs_own_quantity_against_the_pool() -> Non
         rules.check_before_send(intent, facts=pool, now=NOW, quantity=Decimal("0.001"))
         is None
     )
+
+
+def test_entry_plan_exit_ceiling_limits_reservation_and_final_send() -> None:
+    from dataclasses import replace
+
+    intent = reduce_intent()
+    facts = replace(FACTS, exit_price_ceiling=Decimal("52000"))
+    for price, expected in (("52000", None), ("52001", Refusal.PRICE_OUTSIDE_BOUND)):
+        request = submit_request(intent.intent_id).model_copy(
+            update={"quantity_decimal": "0.001", "limit_price_usdt": price}
+        )
+        assert (
+            rules.decide_binance_child(
+                request, intent=intent, children=[], facts=facts, now=NOW
+            ).refusal
+            is expected
+        )
+        assert rules.check_before_send(
+            intent,
+            facts=facts,
+            now=NOW,
+            quantity=Decimal("0.001"),
+            limit_price_e8=request.limit_price_e8,
+        ) == (expected.value if expected is not None else None)

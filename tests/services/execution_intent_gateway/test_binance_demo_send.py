@@ -588,3 +588,20 @@ async def test_e1_reduce_with_no_open_buy_does_not_become_a_new_root(
     )
     assert result.result["error_code"] == "quantity_cap_exceeded"
     assert not rig.ledger.rows and rig.fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_spot_admission_refuses_exit_above_bound_entry_ceiling(
+    monkeypatch,
+) -> None:
+    rig = Rig(monkeypatch)
+    account = await _account_ref(rig)
+    rig.ledger.rows[ROOT_ID].exit_price_ceiling = Decimal("52000")
+    intent = reduce_intent(plan_account_ref=account, limit_price_krw=50_000 * 10**8)
+    request = submit_request(intent.intent_id).model_copy(
+        update={"quantity_decimal": "0.001", "limit_price_usdt": "52001"}
+    )
+    result = await rig.forwarder().submit(intent, request, child_id=1)
+    assert result.not_sent_reason == "price_outside_bound"
+    assert set(rig.ledger.rows) == {ROOT_ID}
+    assert rig.fake.post_count() == 0

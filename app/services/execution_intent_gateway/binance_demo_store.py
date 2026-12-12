@@ -30,7 +30,7 @@ from app.core.binance_demo_ids import (
     client_order_id_sql,
     e1_client_order_id,
 )
-from app.core.binance_demo_lifecycle import bound_root
+from app.core.binance_demo_lifecycle import OwnedPosition, bound_root
 from app.models.binance_demo_order_ledger import (
     BLOCKING_ROOT_LIFECYCLE_STATES,
     BinanceDemoOrderLedger,
@@ -174,12 +174,29 @@ async def proven_remaining(
     root_id: str | None = None,
     exclude_key: str = "",
 ) -> Decimal:
-    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
-
-    position = await BinanceDemoLedgerService(session).e1_position(
-        symbol=symbol, account_ref=account_ref, root_id=root_id, exclude_key=exclude_key
+    position = await _owned_position(
+        session,
+        symbol=symbol,
+        account_ref=account_ref,
+        root_id=root_id,
+        exclude_key=exclude_key,
     )
     return Decimal(0) if position is None else position.available
+
+
+async def _owned_position(
+    session: AsyncSession,
+    *,
+    symbol: str,
+    account_ref: str,
+    root_id: str | None = None,
+    exclude_key: str = "",
+) -> OwnedPosition | None:
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
+    return await BinanceDemoLedgerService(session).e1_position(
+        symbol=symbol, account_ref=account_ref, root_id=root_id, exclude_key=exclude_key
+    )
 
 
 async def plan_is_current(
@@ -265,9 +282,9 @@ async def load_facts(
             {"symbol": intent.symbol, "intent_id": intent.intent_id},
         )
     )
-    remaining: Decimal | None = None
+    position = None
     if intent.side == "sell" and intent.plan_account_ref:
-        remaining = await proven_remaining(
+        position = await _owned_position(
             session,
             symbol=intent.symbol,
             account_ref=intent.plan_account_ref,
@@ -282,7 +299,16 @@ async def load_facts(
         in_current_batch=await plan_is_current(
             session, intent.symbol, intent.plan_version, intent.level_plan_side
         ),
-        remaining_proven=remaining,
+        remaining_proven=(
+            position.available
+            if position is not None
+            else Decimal(0)
+            if intent.side == "sell" and intent.plan_account_ref
+            else None
+        ),
+        exit_price_ceiling=position.exit_price_ceiling
+        if position is not None
+        else None,
         symbol_has_manual_root=await symbol_has_manual_root(session, intent.symbol),
     )
 
@@ -342,7 +368,11 @@ class BinanceDemoStore:
     ) -> str | None:
         facts = await load_facts(session, intent, exclude_key=child_key)
         if reason := check_before_send(
-            intent, facts=facts, now=datetime.now(UTC), quantity=quantity
+            intent,
+            facts=facts,
+            now=datetime.now(UTC),
+            quantity=quantity,
+            limit_price_e8=limit_price_e8,
         ):
             return reason
         if not await self._lock_sending_child(

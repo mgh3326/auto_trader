@@ -314,7 +314,11 @@ class BinanceDemoForwarder:
         if facts is None:
             return "lower_guard_refused"
         return check_before_send(
-            intent, facts=facts, now=self._clock(), quantity=quantity
+            intent,
+            facts=facts,
+            now=self._clock(),
+            quantity=quantity,
+            limit_price_e8=request.limit_price_e8,
         )
 
     @staticmethod

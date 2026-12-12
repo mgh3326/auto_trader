@@ -40,6 +40,8 @@ class OwnedPosition:
     settled: Decimal
     working: Decimal
     unresolved: bool
+    exit_price_ceiling: Decimal | None = None
+    exit_plan_id: int | None = None
 
     @property
     def available(self) -> Decimal:

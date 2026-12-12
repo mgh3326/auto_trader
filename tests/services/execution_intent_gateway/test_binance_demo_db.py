@@ -744,17 +744,10 @@ async def test_root_bound_ioc_and_absence_recovery_share_the_dispatch_fence(
         await limited_engine.dispose()
 
 
-async def test_current_batch_accepts_the_same_execution_version_and_rejects_removal():
-    from dataclasses import replace
-
-    from app.services.execution_intent_gateway.binance_demo_store import plan_is_current
-    from app.services.level_plans.producer import MarketPlans
+def _buy_plan_for_test(now, symbol, *, target=Decimal("52")):
     from app.services.level_plans.rules import Plan
-    from app.services.level_plans.store import insert_batch
 
-    now = datetime.now(UTC)
-    symbol = "TEST" + uuid4().hex[:6].upper() + "USDT"
-    plan = Plan(
+    return Plan(
         market="binance",
         symbol=symbol,
         state="active",
@@ -766,7 +759,7 @@ async def test_current_batch_accepts_the_same_execution_version_and_rejects_remo
         buy_max_price=Decimal("51"),
         quantity=Decimal("1"),
         notional=Decimal("50"),
-        sell_target_price=Decimal("52"),
+        sell_target_price=target,
         stop_price=Decimal("48"),
         invalidation_price=Decimal("47"),
         valid_until=now + timedelta(hours=1),
@@ -777,8 +770,20 @@ async def test_current_batch_accepts_the_same_execution_version_and_rejects_remo
         mock_only=True,
         atr=Decimal("1"),
         support_price=Decimal("48"),
-        resistance_price=Decimal("52"),
+        resistance_price=target,
     )
+
+
+async def test_current_batch_accepts_the_same_execution_version_and_rejects_removal():
+    from dataclasses import replace
+
+    from app.services.execution_intent_gateway.binance_demo_store import plan_is_current
+    from app.services.level_plans.producer import MarketPlans
+    from app.services.level_plans.store import insert_batch
+
+    now = datetime.now(UTC)
+    symbol = "TEST" + uuid4().hex[:6].upper() + "USDT"
+    plan = _buy_plan_for_test(now, symbol)
     batch = MarketPlans(
         "binance", now, now, now.date(), "test", {}, "absent", (), (plan,)
     )
@@ -944,3 +949,127 @@ async def test_partial_buy_cancel_projects_verified_inventory(
         else:
             assert position is None
             assert Decimal(row.extra_metadata["unsellable_base_dust"]) == expected
+
+
+async def test_exit_ceiling_uses_bound_entry_plan_after_republication() -> None:
+    from app.core.binance_demo_ids import e1_client_order_id
+    from app.models.level_plan import plans
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+    from app.services.level_plans.producer import MarketPlans
+    from app.services.level_plans.store import insert_batch
+
+    now = datetime.now(UTC)
+    symbol = "TEST" + uuid4().hex[:6].upper() + "USDT"
+    key = "lps:" + "d" * 32
+    cid = e1_client_order_id(key)
+    intent_id = uuid4()
+    async with AsyncSessionLocal() as session:
+        plan = _buy_plan_for_test(now, symbol, target=Decimal("52000"))
+        batch_id = await insert_batch(
+            session,
+            MarketPlans(
+                "binance", now, now, now.date(), "test", {}, "absent", (), (plan,)
+            ),
+        )
+        plan_id, version = (
+            await session.execute(
+                select(plans.c.id, plans.c.plan_version).where(
+                    plans.c.batch_id == batch_id
+                )
+            )
+        ).one()
+        await session.execute(
+            insert(ExecutionIntent).values(
+                **_values(
+                    intent_id,
+                    symbol=symbol,
+                    level_plan_id=plan_id,
+                    level_plan_batch_id=batch_id,
+                    plan_version=version,
+                )
+            )
+        )
+        session.add(
+            ExecutionChildRequest(
+                intent_id=intent_id,
+                idempotency_key=key,
+                request_digest="r" * 64,
+                action="submit",
+                quantity_decimal=Decimal("0.002"),
+                limit_price_krw=50_000 * 10**8,
+                state="sending",
+            )
+        )
+        await session.flush()
+        ledger = BinanceDemoLedgerService(session)
+        instrument = await ledger.resolve_or_create_instrument(
+            venue="binance",
+            product="spot",
+            venue_symbol=symbol,
+            base_asset=symbol.removesuffix("USDT"),
+            quote_asset="USDT",
+        )
+        await ledger.record_planned(
+            instrument_id=instrument,
+            product="spot",
+            venue_host="demo-api.binance.com",
+            client_order_id=cid,
+            side="BUY",
+            order_type="LIMIT",
+            qty=Decimal("0.002"),
+            price=Decimal("50000"),
+            now=now,
+            extra_metadata={
+                "source": "hk8701-binance-demo-mcp",
+                "e1_claim": True,
+                "credential_fingerprint": FINGERPRINT,
+            },
+        )
+        await ledger.record_previewed(client_order_id=cid, now=now)
+        await ledger.record_validated(client_order_id=cid, now=now)
+        await ledger.record_submitted(client_order_id=cid, broker_order_id="1", now=now)
+        await ledger.record_filled(
+            client_order_id=cid,
+            now=now,
+            extra_metadata_merge={
+                "base_net_quantity": "0.00002",
+                "filled_qty": "0.00002",
+                "fill_evidence": {"source": "order_query+myTrades"},
+            },
+        )
+        newer = now + timedelta(seconds=1)
+        await insert_batch(
+            session,
+            MarketPlans(
+                "binance",
+                newer,
+                newer,
+                now.date(),
+                "test",
+                {},
+                "absent",
+                (),
+                (_buy_plan_for_test(newer, symbol, target=Decimal("500000")),),
+            ),
+        )
+        position = await ledger.e1_position(
+            symbol=symbol, account_ref=ACCOUNT_REF, root_id=cid
+        )
+        assert position is not None
+        assert position.exit_price_ceiling == Decimal("52000")
+        assert position.exit_plan_id == plan_id
+        result = await ledger.settle_owned_root(
+            cid,
+            symbol=symbol,
+            fingerprint=FINGERPRINT,
+            now=newer,
+            step_size=Decimal("0.00001"),
+            min_qty=Decimal("0.00001"),
+            min_notional=Decimal("5"),
+            max_price=Decimal("1000000"),
+        )
+        assert result is None
+        row = await ledger.get_by_client_order_id(cid)
+        assert row.lifecycle_state == "closed"
+        assert row.extra_metadata["dust_exit_plan_id"] == plan_id
+        await session.rollback()

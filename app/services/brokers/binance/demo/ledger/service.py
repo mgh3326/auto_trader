@@ -759,16 +759,27 @@ class BinanceDemoLedgerService:
                 if not (
                     max_price is not None
                     and max_price.is_finite()
-                    and max_price > 0
+                    and max_price >= 0
                     and min_notional is not None
                     and min_notional.is_finite()
                     and min_notional > 0
                 ):
                     return "residual_unproven"
-                if executable * max_price >= min_notional:
+                ceiling = max_price
+                basis = "exchange_info_price_filter"
+                if position.exit_price_ceiling is not None and (
+                    max_price == 0 or position.exit_price_ceiling <= max_price
+                ):
+                    ceiling = position.exit_price_ceiling
+                    basis = "entry_plan_exit_ceiling"
+                    proof["dust_exit_plan_id"] = position.exit_plan_id
+                    proof["dust_exchange_max_price"] = format(max_price, "f")
+                if ceiling == 0:
+                    return "residual_unproven"
+                if executable * ceiling >= min_notional:
                     return "close_legs_smaller_than_position"
-                proof["dust_price_ceiling"] = format(max_price, "f")
-                proof["dust_price_basis"] = "exchange_info_price_filter"
+                proof["dust_price_ceiling"] = format(ceiling, "f")
+                proof["dust_price_basis"] = basis
                 proof["dust_min_notional"] = format(min_notional, "f")
             proof["unsellable_base_dust"] = format(residual, "f")
             proof["dust_lot_step"] = format(step_size, "f")

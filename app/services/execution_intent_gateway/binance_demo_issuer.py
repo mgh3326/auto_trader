@@ -363,7 +363,15 @@ async def issue_binance_intent(
     if expires_at <= now:
         raise BinanceIssueRefused("row_expired")
 
-    built = _build_reduce(row, request, filters, holding, now, owned.available)
+    built = _build_reduce(
+        row,
+        request,
+        filters,
+        holding,
+        now,
+        owned.available,
+        exit_price_ceiling=owned.exit_price_ceiling,
+    )
     limit_e8, notional_e8, quantity, order_price, invalidation_e8 = built
     try:
         order_price_usdt = e8_to_usdt(_e8(order_price))
@@ -455,6 +463,8 @@ def _build_reduce(
     holding: Holding,
     now: datetime,
     proven: Decimal,
+    *,
+    exit_price_ceiling: Decimal | None = None,
 ) -> tuple[int, int, Decimal, Decimal, None]:
     if (
         row.sell_target_price is None
@@ -476,6 +486,10 @@ def _build_reduce(
         floor, high = target, target
     else:
         floor, high = protective_floor, stop
+    if exit_price_ceiling is not None:
+        high = min(high, floor_to_grid(exit_price_ceiling, step=tick, base=base))
+        if high < floor:
+            raise BinanceIssueRefused("price_zone_invalid")
     if request.quote is None:
         raise BinanceIssueRefused("trigger_required")
     decision = trigger_rules.evaluate(

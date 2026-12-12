@@ -382,6 +382,8 @@ class FakeLedger:
             settled,
             working,
             bool(working),
+            exit_price_ceiling=getattr(root, "exit_price_ceiling", None),
+            exit_plan_id=getattr(root, "exit_plan_id", None),
         )
 
     settle_owned_root = BinanceDemoLedgerService.settle_owned_root

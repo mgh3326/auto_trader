@@ -100,9 +100,18 @@ _E1_POSITION = text(
                l.id AS ledger_id, l.client_order_id, l.parent_client_order_id,
                l.lifecycle_state, l.broker_order_id, l.metadata, l.instrument_id,
                l.metadata -> 'fill_evidence' ->> 'source'
-                   IN ('order_query+myTrades', 'cancel_receipt+myTrades') AS verified_fill
+                   IN ('order_query+myTrades', 'cancel_receipt+myTrades') AS verified_fill,
+               p.sell_target_price AS exit_price_ceiling, p.id AS exit_plan_id
           FROM review.execution_child_requests c
           JOIN review.execution_intents i ON i.id = c.intent_id
+          LEFT JOIN public.level_plans p
+            ON i.side = 'buy' AND p.id = i.level_plan_id AND p.batch_id = i.level_plan_batch_id
+           AND p.plan_version = i.plan_version AND p.market = 'binance'
+           AND p.symbol = i.symbol AND p.side = 'buy' AND p.state = 'active'
+           AND p.venue = i.plan_venue AND p.session = i.plan_session
+           AND p.created_at <= i.created_at
+           AND p.mock_only AND p.account_type = 'demo' AND p.quote_currency = 'USDT'
+           AND p.stop_price > 0 AND p.sell_target_price > p.stop_price
           LEFT JOIN public.binance_demo_order_ledger l
             ON l.client_order_id = {client_order_id_sql("c")}
            AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
@@ -123,7 +132,8 @@ _E1_POSITION = text(
            AND c.state IN ('sending', 'uncertain', 'accepted')
            AND c.idempotency_key <> :exclude_key
     ), roots AS (
-        SELECT client_order_id, CAST(metadata ->> 'base_net_quantity' AS numeric) AS acquired
+        SELECT client_order_id, CAST(metadata ->> 'base_net_quantity' AS numeric) AS acquired,
+               exit_price_ceiling, exit_plan_id
           FROM children
          WHERE side = 'buy' AND parent_client_order_id IS NULL
            AND lifecycle_state = 'filled' AND broker_order_id IS NOT NULL
@@ -146,13 +156,13 @@ _E1_POSITION = text(
            AND (c.parent_client_order_id = r.client_order_id
                 OR (c.ledger_id IS NULL AND (c.bound_root IS NULL OR c.bound_root = r.client_order_id)))
     )
-    SELECT r.client_order_id AS root_id, r.acquired,
+    SELECT r.client_order_id AS root_id, r.acquired, r.exit_price_ceiling, r.exit_plan_id,
            COALESCE(SUM(d.settled), 0) AS settled,
            COALESCE(SUM(d.quantity_decimal) FILTER (WHERE d.settled IS NULL), 0) AS working,
            COALESCE(BOOL_OR(d.settled IS NULL) FILTER (WHERE d.client_order_id IS NOT NULL), false)
              AS unresolved
       FROM roots r LEFT JOIN debits d ON d.client_order_id = r.client_order_id
-     GROUP BY r.client_order_id, r.acquired
+     GROUP BY r.client_order_id, r.acquired, r.exit_price_ceiling, r.exit_plan_id
     """
 )
 
@@ -457,8 +467,17 @@ class BinanceDemoLedgerRepository:
         ).one_or_none()
         if row is None or row.acquired is None:
             return None
+        ceiling = row.exit_price_ceiling
+        if ceiling is not None and (not ceiling.is_finite() or ceiling <= 0):
+            ceiling = None
         return OwnedPosition(
-            row.root_id, row.acquired, row.settled, row.working, row.unresolved
+            row.root_id,
+            row.acquired,
+            row.settled,
+            row.working,
+            row.unresolved,
+            exit_price_ceiling=ceiling,
+            exit_plan_id=row.exit_plan_id if ceiling is not None else None,
         )
 
     async def get_by_client_order_id(

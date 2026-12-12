@@ -23,6 +23,7 @@ from typing import Final
 from app.core.binance_demo_lifecycle import bound_root
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
+    BINANCE_USDT_SCALE,
     MAX_BINANCE_DEMO_NOTIONAL_E8,
     AnyChild,
     BinanceDemoSubmitChild,
@@ -46,6 +47,7 @@ NOT_SENT_REASONS: Final[frozenset[str]] = frozenset(
         "account_mismatch",
         "lower_guard_refused",
         "price_normalization_mismatch",
+        Refusal.PRICE_OUTSIDE_BOUND.value,
         "strategy_not_live",
         "strategy_unavailable",
         "balance_not_sufficient",
@@ -97,6 +99,7 @@ class BinanceFacts:
     #: A sell only: what this account's own proven fills still cover, after the
     #: settled sells and every pending sell of the symbol. ``None``: not read / buy.
     remaining_proven: Decimal | None = None
+    exit_price_ceiling: Decimal | None = None
     symbol_has_manual_root: bool = False
 
 
@@ -153,16 +156,22 @@ def shape_refusal(request: AnyChild) -> Refusal | None:
     return None
 
 
-def _price_bound_refusal(intent: IntentSnapshot, price_e8: int) -> Refusal | None:
+def _price_bound_refusal(
+    intent: IntentSnapshot, price_e8: int, *, exit_price_ceiling: Decimal | None
+) -> Refusal | None:
     """A buy may pay up to the limit and a reduce may sell down to its floor."""
     if intent.side == "buy":
         return (
             None if price_e8 <= intent.limit_price_krw else Refusal.PRICE_OUTSIDE_BOUND
         )
-    if intent.side == "sell":
-        return (
-            None if price_e8 >= intent.limit_price_krw else Refusal.PRICE_OUTSIDE_BOUND
+    if intent.side == "sell" and (
+        price_e8 >= intent.limit_price_krw
+        and (
+            exit_price_ceiling is None
+            or price_e8 <= exit_price_ceiling * BINANCE_USDT_SCALE
         )
+    ):
+        return None
     return Refusal.PRICE_OUTSIDE_BOUND
 
 
@@ -202,7 +211,9 @@ def decide_binance_child(
     if facts.prior_unsettled:
         return BinanceDecision(refusal=Refusal.PRIOR_INTENT_UNSETTLED)
     price_e8 = request.limit_price_e8
-    price = _price_bound_refusal(intent, price_e8)
+    price = _price_bound_refusal(
+        intent, price_e8, exit_price_ceiling=facts.exit_price_ceiling
+    )
     if price is not None:
         return BinanceDecision(refusal=price)
     quantity = Decimal(request.quantity_decimal)
@@ -231,6 +242,7 @@ def check_before_send(
     facts: BinanceFacts,
     now: datetime,
     quantity: Decimal | None = None,
+    limit_price_e8: int | None = None,
 ) -> str | None:
     """The proven-unsent reason read again just before the POST, or ``None``.
 
@@ -252,6 +264,12 @@ def check_before_send(
         return "strategy_not_live"
     if facts.prior_unsettled:
         return "prior_intent_unsettled"
+    if limit_price_e8 is not None:
+        refusal = _price_bound_refusal(
+            intent, limit_price_e8, exit_price_ceiling=facts.exit_price_ceiling
+        )
+        if refusal is not None:
+            return refusal.value
     if intent.side == "sell" and quantity is not None:
         if facts.remaining_proven is None or quantity > facts.remaining_proven:
             return "quantity_cap_exceeded"

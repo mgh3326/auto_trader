@@ -102,6 +102,7 @@ BINANCE_NOT_SENT_REASONS = (
     "account_mismatch",
     "lower_guard_refused",
     "price_normalization_mismatch",
+    "price_outside_bound",
     "strategy_not_live",
     "strategy_unavailable",
     "balance_not_sufficient",

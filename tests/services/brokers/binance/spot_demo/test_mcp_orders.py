@@ -687,17 +687,8 @@ async def test_terminal_e1_reconcile_records_proven_dust(
     service: SpotDemoOrderService,
     fake: FakeBinance,
     ledger: FakeLedger,
-    monkeypatch,
     settle_buy: bool,
 ) -> None:
-    from dataclasses import replace
-
-    original_rules = service._rules
-
-    async def fixed_rules(*args):
-        return replace(await original_rules(*args), max_price=Decimal("52000"))
-
-    monkeypatch.setattr(service, "_rules", fixed_rules)
     client = service._open_client()
     fingerprint = client.credential_fingerprint
     await client.aclose()
@@ -723,6 +714,8 @@ async def test_terminal_e1_reconcile_records_proven_dust(
             qty=Decimal(qty),
             lifecycle_state="submitted" if settle_buy else "filled",
             broker_order_id="888",
+            exit_price_ceiling=Decimal("52000"),
+            exit_plan_id=19,
             extra_metadata={
                 **metadata,
                 **({} if settle_buy else {"base_net_quantity": "0.002"}),
@@ -765,6 +758,11 @@ async def test_terminal_e1_reconcile_records_proven_dust(
     assert evidence["results"][0]["action"] == "record_filled"
     state, root_meta = ledger.committed_state(root_id)
     assert state == "closed"
+    if not settle_buy:
+        assert Decimal(root_meta["dust_price_ceiling"]) == Decimal("52000")
+        assert Decimal(root_meta["dust_exchange_max_price"]) == Decimal("1000000")
+        assert root_meta["dust_price_basis"] == "entry_plan_exit_ceiling"
+        assert root_meta["dust_exit_plan_id"] == 19
     assert Decimal(root_meta["unsellable_base_dust"]) == Decimal(
         "0.0000099" if settle_buy else "0.00002"
     )
