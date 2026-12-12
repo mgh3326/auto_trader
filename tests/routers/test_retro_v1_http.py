@@ -401,3 +401,44 @@ async def test_us_mover_causes_checks_its_query_and_renames_session(
         "symbol": "ABC",
         "limit": 7,
     }
+
+
+@pytest.mark.asyncio
+async def test_pivot_levels_checks_its_query_and_parses_the_provisional_flag(
+    client, monkeypatch
+):
+    headers = {"X-Retro-Read-Token": "retro-secret"}
+    mock = AsyncMock(return_value={"data": []})
+    monkeypatch.setitem(retro_v1.READERS, "pivot_levels", mock)
+    path = f"{retro_v1.PREFIX}/pivot_levels"
+    base = "?symbol=KRW-BTC&tf=1h&from=2026-12-10&to=2026-12-12"
+    for query in (
+        "",
+        "?symbol=KRW-BTC&from=2026-12-10&to=2026-12-12",
+        base.replace("tf=1h", "tf=5m"),
+        base.replace("tf=1h", "tf=4h"),
+        base + "&include_provisional=maybe",
+        base + "&include_provisional=1",
+        base + "&market=forex",
+        base + "&extra=1",
+    ):
+        response = await client.get(path + query, headers=headers)
+        assert response.status_code == 422, query
+    mock.assert_not_awaited()
+    response = await client.get(
+        path + base + "&market=crypto&include_provisional=true&limit=7",
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert mock.await_args.kwargs == {
+        "symbol": "KRW-BTC",
+        "tf": "1h",
+        "from": "2026-12-10",
+        "to": "2026-12-12",
+        "market": "crypto",
+        "include_provisional": True,
+        "limit": 7,
+    }
+    response = await client.get(path + base, headers=headers)
+    assert response.status_code == 200
+    assert "include_provisional" not in mock.await_args.kwargs

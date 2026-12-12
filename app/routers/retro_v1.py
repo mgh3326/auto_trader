@@ -35,6 +35,7 @@ OPERATIONS = {
     "mock_round_trips": (),
     "manual_paper_orders": (),
     "get_bars": ("symbol", "tf", "from", "to"),
+    "pivot_levels": ("symbol", "tf", "from", "to"),
     "data_gaps": (),
 }
 READERS = {
@@ -54,6 +55,7 @@ READERS = {
     "mock_round_trips": readers.read_mock_round_trips,
     "manual_paper_orders": readers.read_manual_paper_orders,
     "get_bars": readers.read_get_bars,
+    "pivot_levels": readers.read_pivot_levels,
     "data_gaps": readers.read_data_gaps,
 }
 router = APIRouter(prefix=PREFIX, tags=["retro-v1"])
@@ -85,8 +87,10 @@ def _query(request: Request, operation: str) -> dict[str, Any]:
         allowed.update(("strategy_id", "venue"))
     if operation == "manual_paper_orders":
         allowed.add("venue")
-    if operation in {"retro_symbol", "retro_symbol_events", "get_bars"}:
+    if operation in {"retro_symbol", "retro_symbol_events", "get_bars", "pivot_levels"}:
         allowed.add("market")
+    if operation == "pivot_levels":
+        allowed.add("include_provisional")
     if set(params) - allowed or any(k not in params for k in required):
         raise RetroReadError("validation_error")
     if any(len(params.getlist(k)) != 1 for k in params):
@@ -127,6 +131,13 @@ def _query(request: Request, operation: str) -> dict[str, Any]:
     if operation == "retro_scoreboard" and "cursor" in result:
         if not re.fullmatch(r"o[0-9]{1,11}", result["cursor"]):
             raise RetroReadError("validation_error")
+    if operation == "pivot_levels":
+        if "include_provisional" in result:
+            if result["include_provisional"] not in {"true", "false"}:
+                raise RetroReadError("validation_error")
+            result["include_provisional"] = result["include_provisional"] == "true"
+        if result["tf"] not in {"1h", "1d"}:
+            raise RetroReadError("validation_error")
     if operation == "us_mover_causes" and "session" in result:
         # ``session`` would clash with the reader's AsyncSession argument.
         result["session_name"] = result.pop("session")
@@ -151,7 +162,7 @@ def _query(request: Request, operation: str) -> dict[str, Any]:
     ):
         raise RetroReadError("validation_error")
     if (
-        operation in {"retro_symbol", "retro_symbol_events", "get_bars"}
+        operation in {"retro_symbol", "retro_symbol_events", "get_bars", "pivot_levels"}
         and "market" in result
         and result["market"] not in {"kr", "us", "crypto"}
     ):

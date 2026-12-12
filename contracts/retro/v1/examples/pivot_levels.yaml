@@ -1,0 +1,53 @@
+operation: pivot_levels
+request:
+  path: /trading/api/retro/v1/pivot_levels
+  query:
+    symbol: KRW-BTC
+    market: crypto
+    tf: 1h
+    from: '2026-01-02'
+    to: '2026-01-02'
+    include_provisional: 'true'
+status: 200
+response:
+  as_of: '2026-01-02T12:30:00Z'
+  data_as_of: '2026-01-02T12:00:00Z'
+  timezone: UTC
+  total: 3
+  truncated: false
+  limit: 100
+  cursor: null
+  next_cursor: null
+  unknowns: []
+  data:
+  - symbol: KRW-BTC
+    market: crypto
+    tf: 1h
+    kind: low
+    bar_time: '2026-01-02T03:00:00Z'
+    price: '64000000'
+    currency: KRW
+    venue: upbit
+    confirmed_at: '2026-01-02T06:00:00Z'
+    provisional: false
+  - symbol: KRW-BTC
+    market: crypto
+    tf: 1h
+    kind: high
+    bar_time: '2026-01-02T09:00:00Z'
+    price: '65000000'
+    currency: KRW
+    venue: upbit
+    confirmed_at: '2026-01-02T12:00:00Z'
+    provisional: false
+  - symbol: KRW-BTC
+    market: crypto
+    tf: 1h
+    kind: low
+    bar_time: '2026-01-02T11:00:00Z'
+    price: '64500000'
+    currency: KRW
+    venue: upbit
+    confirmed_at: null
+    provisional: true
+    missing_reason: not_applicable

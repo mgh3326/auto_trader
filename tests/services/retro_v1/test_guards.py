@@ -15,6 +15,7 @@ from app.services.retro_v1 import (
     read_manual_paper_orders,
     read_mock_experiments,
     read_mock_round_trips,
+    read_pivot_levels,
     read_retro_day,
     read_retro_funnel,
     read_retro_positions,
@@ -218,6 +219,11 @@ async def test_every_reader_runs_in_a_read_only_repeatable_read_snapshot_with_se
             {"symbol": "005930", "tf": "1d", "from_": day, "to": day},
             kr_day_session,
         ),
+        (
+            read_pivot_levels,
+            {"symbol": "005930", "tf": "1d", "from_": day, "to": day},
+            kr_day_session,
+        ),
         (read_data_gaps, {}, gap_session),
         (read_retro_timeline, {"market": "kr", "date": day}, timeline_session),
         # every source read of the default population: KR, US and futures
@@ -242,7 +248,7 @@ async def test_every_reader_runs_in_a_read_only_repeatable_read_snapshot_with_se
             ),
         ),
     ]
-    assert len(calls) == 14
+    assert len(calls) == 15
     for reader, kwargs, make in calls:
         session = make()
         response = await reader(session, **kwargs)

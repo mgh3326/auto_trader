@@ -652,6 +652,20 @@ DB 접근 전에 순서대로 비활성 404, `RETRO_API_READ_TOKEN` 미설정 40
 - **알려진 한계**: 종목 연결은 현재 행에서 읽으므로, 뒤 개정이 다른 종목으로 옮긴 사건은 목록에 없다. Upbit 지정·해제의 종류와 `effective_at` 은 응답에 없다(`effective_at` 은 기록된 원천만).
 - **테스트·예제**: `tests/services/retro_v1/test_retro_symbol_events.py`, `test_retro_symbol_events_receipts.py`(hk 7095 최초 수신·개정, 기존 행 골든), `test_retro_symbol_events_db.py`(CI — 설계 §6 세 샘플의 저장→조회→retro), `test_guards.py`, `tests/contracts/test_retro_v1_contract.py`, `tests/routers/test_retro_v1_http.py`, `contracts/retro/v1/examples/retro_symbol_events.yaml`.
 
+### retro/v1 확정 스윙 고저 `pivot_levels` (hk 8830)
+
+호환 확장이다 — 새 경로(`/trading/api/retro/v1/pivot_levels`)와 새 스키마만 더하고 기존 경로·필드·열거는 바이트 동일하며 `consumers.lock`은 그대로다(소비자 게이트 통과 확인, 핀 갱신은 호환 확장 → 소비자 커밋 → 핀 갱신 순서). 🔴 읽기 전용이다: `app/services/retro_v1/pivot_levels.py`(읽기)와 `pivot_detection.py`(순수 판정)가 다른 reader와 같은 `REPEATABLE READ READ ONLY` 스냅샷(8초 timeout) 안에서 SELECT만 하고, MCP·스케줄러·writer는 없다. Factortrail 그리기(hk 8831)는 별도 저장소의 후속이다.
+
+- **질의**: `symbol`·`tf`(`1h`|`1d`)·`from`·`to`(KST 날짜, 최대 366일) 필수, `market`(`kr`|`us`|`crypto`, 생략하면 심볼로 추론), `include_provisional`(`true`|`false`, 기본 `false`), `limit`·`cursor`. 규칙은 v1에서 고정이며 좌우 개수를 질의로 바꿀 수 없다. 응답 행의 `bar_time`이 요청한 KST 날짜 안에 있는 피벗만 나오고(창 가장자리 봉은 창 밖의 이웃 봉까지 읽어 판정한다), 확정 시각은 `to` 뒤일 수 있다.
+- **규칙(좌 2·우 2, 엄격)**: 피벗 고점 = 그 봉의 고가가 좌우 완결 봉 각 2개의 고가보다 **엄격히** 큰 봉, 피벗 저점은 저가로 대칭이다. 이웃 중 하나라도 같으면(동률) 피벗이 아니다. 한 봉이 고점과 저점을 모두 만족하면(바깥 봉) 두 행이 나온다. 피벗은 봉 t의 우측 두 번째 봉이 닫힌 뒤에야 알려지므로 `confirmed_at`은 **그 우측 두 번째 봉의 마감 시각**이다(일봉은 그날 봉이 더 움직일 수 없는 시각: KR 20:00 KST, US 정규장 마감, 크립토 다음 UTC 자정 — `retro_symbol_events.bar_end`와 같다).
+- **봉 출처**: `1h`는 hk 8829 집계(`get_bars`와 같은 `closed_aggregated_bars`: 저장된 1분봉에서 만든 닫힌 버킷만, 일봉은 읽지 않는다), `1d`는 `get_bars`의 일봉 경로(`daily_bars.load_bars`)다. 아직 닫히지 않은 봉은 쓰지 않는다.
+- **창이 봉을 건너지 못한다**: 다섯 봉 창은 각 봉이 앞 봉의 끝에서 시작하고(`1h`: `end == 다음 start`, `1d`: 거래소 달력의 연속 세션, 크립토는 연속 UTC일) 모두 완결이어야 한다. 아니면 그 창에서는 피벗이 나오지 않는다. kr/us `1h`는 버킷이 세션 구간(`session_segment`) 끝에서 잘리므로 창이 구간·거래일 경계를 넘지 않는다(예: KRX 정규장의 마지막 버킷은 다음 날 봉으로 확정되지 않는다). 거래소 휴장일을 사이에 둔 일봉은 연속 세션이므로 이어진다.
+- **불완전 봉**: `1h` 버킷은 저장된 분이 기대 분을 모두 채웠거나, 빠진 분이 무체결로 증명된 크립토 버킷(`coverage_reason=no_trade_minutes`)일 때만 완결이다. kr/us에서 빠진 분은 수집 누락과 구분되지 않아 불완전이다. 일봉은 OHLC 중 하나라도 없으면 불완전이다. 불완전 봉이 든 연속 창은 피벗 없이 `unknowns`에 `data`/`incomplete_evidence`를, 세션 안에서 봉 하나가 통째로 빠진 구멍은 `data`/`missing_data`를 남긴다(그 날의 정상 경계는 구멍이 아니다). 달력으로 일봉 연속성을 정할 수 없으면 `calendar`/`unavailable`이다.
+- **행**: `symbol`·`market`·`tf`·`kind`(`high`|`low`)·`bar_time`(봉 시작, UTC)·`price`(정확한 decimal, 고점은 고가·저점은 저가)·`currency`·`venue`·`confirmed_at`·`provisional`, kr/us `1h`에는 `session_segment`. 정렬은 확정 행이 먼저(`bar_time`·`venue`·구간·고점 우선)이고 잠정 행이 마지막이다.
+- **잠정 후보(`include_provisional=true`)**: 아직 살아 있는 시리즈(마지막 닫힌 봉이 구간 끝이 아니고 `1h`는 마감이 2시간 이내)의 마지막 닫힌 두 봉 중 가장 높은 고가(가장 낮은 저가) 한 개다. 두 값이 같으면 후보가 없다. `provisional=true`, `confirmed_at=null`, `missing_reason=not_applicable`이며 확정 행과 섞이지 않고 확정 행 뒤에 온다. 확정된다는 보장이 없다(좌측 이웃을 비교하지 않는다). 일봉은 다음 세션이 이미 닫혔는데 봉이 없는지는 확인하지 않는다.
+- **`total`**: 피벗 행 수(페이지 길이가 아니다). 분봉 읽기가 상한에 닿아 잘렸으면 `null` + `count_unavailable`이고 `incomplete_evidence`가 남는다.
+- **테스트·예제**: `tests/services/retro_v1/test_pivot_detection.py`(순수: 엄격 비교·동률·확정 시각·불완전·구멍·경계·잠정), `test_pivot_levels.py`(UPBIT KRW-BTC 1h 골든 — 12/12 18:00 KST 고가 64,642,000이 20:00 KST 봉 마감(21:00 KST)에 확정, 12/11 05:00 KST 64,743,000, 12/10 22:00 KST 65,873,000 — 과 KR 구간 경계·일봉·휴장 연속성), `tests/routers/test_retro_v1_http.py`, `tests/services/retro_v1/test_guards.py`, 예제 `contracts/retro/v1/examples/pivot_levels.yaml`(합성 값).
+
 ### Upbit 관찰 vs 실행 가능 후보 스냅샷 도구 `get_upbit_exec_candidates` (hk 7356)
 
 DEFAULT 프로필에만, 기본 off `UPBIT_EXEC_CANDIDATES_ENABLED` 뒤에 등록된다. `crypto.txt` 레인에 `spec:upbit-exec-candidates`로 광고한다. 주문 경로가 없고 호출마다 자기 추가 전용 스냅샷만 저장한다. 규칙·사유·저장 계약의 정본은 `docs/agent-contracts/market-data-and-screener-contracts.md`의 같은 제목 절이다.
