@@ -364,3 +364,72 @@ async def test_sql_ownership_read_binds_the_json_version_as_text() -> None:
     scope = MagicMock()
     scope.__aenter__.return_value = session
     assert await SqlBinanceDemoReads(lambda: scope).executor_owns_plan("BTCUSDT", 4)
+
+
+@pytest.mark.asyncio
+async def test_existing_reduce_refuses_a_different_delivery_mode() -> None:
+    from tests.services.execution_intent_gateway.binance_demo_support import (
+        reduce_intent,
+    )
+
+    reads = FakeReads(existing=reduce_intent(level_plan_delivery="pre_submit"))
+    result, writer = await _issue(
+        reduce_plan_row(), _reduce_request("target", "pre_submit"), reads=reads
+    )
+    assert not result.created and not writer.stored
+    refusal = await _refused(
+        reduce_plan_row(), _reduce_request("target", "trigger"), reads=reads
+    )
+    assert refusal.code == "delivery_mode_conflict"
+
+
+@pytest.mark.asyncio
+async def test_unrepresentable_trigger_price_refuses_without_storing() -> None:
+    writer = FakeWriter()
+    denied = await _refused(
+        reduce_plan_row(),
+        _reduce_request("stop", "trigger", quote("47900.000000001")),
+        writer=writer,
+    )
+    assert denied.code == "price_zone_invalid" and not writer.stored
+
+
+@pytest.mark.asyncio
+async def test_buy_snapshots_reservations_before_free_cash() -> None:
+    class SettlingReads(FakeReads):
+        settled = False
+
+        async def holding(self, asset):
+            if asset == "USDT":
+                amount = Holding(
+                    free=Decimal(0 if self.settled else 110), locked=Decimal(0)
+                )
+                self.settled = True
+                return amount
+            return await super().holding(asset)
+
+        async def reserved_notional_e8(self, *, now, exclude):
+            return 0 if self.settled else 110 * 10**8
+
+    denied = await _refused(plan_row(), reads=SettlingReads(), lock=FakeLock())
+    assert denied.code == "insufficient_cash"
+
+
+@pytest.mark.asyncio
+async def test_equivalent_restatement_keeps_the_existing_intent() -> None:
+    class RestatedReads(FakeReads):
+        async def batch_is_current(self, batch_id):
+            return batch_id == 4
+
+        async def plan_is_current(self, symbol, plan_version, side):
+            return (symbol, plan_version, side) == ("BTCUSDT", 4, "buy")
+
+    original = plan_row(batch_id=3)
+    before, _ = await _issue(original)
+    result, writer = await _issue(
+        original,
+        reads=RestatedReads(existing=binance_intent(intent_id=before.intent_id)),
+    )
+    assert result.intent_id == before.intent_id
+    assert result.journal_key == before.journal_key and not result.created
+    assert not writer.stored

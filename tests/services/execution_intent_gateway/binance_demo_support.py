@@ -235,7 +235,7 @@ class FakeReads:
     async def proven_net_quantity(self, symbol: str, account_ref: str) -> Decimal:
         return self.proven
 
-    async def batch_is_current(self, batch_id: int) -> bool:
+    async def plan_is_current(self, symbol: str, plan_version: int, side: str) -> bool:
         return self.current_batch
 
     async def intent(self, intent_id: UUID) -> IntentSnapshot | None:

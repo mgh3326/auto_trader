@@ -67,6 +67,9 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # has no HTTP/WS client or signed endpoint; the level-plan package's
         # one broker import is the public daily-kline reader in producer.py.
         "app/services/level_plans/scoring.py",
+        # hk 8793 — the writer uses Binance only as the market and advisory
+        # lock key for publication. No transport or broker imports.
+        "app/services/level_plans/store.py",
         # hk 8002 — the plan v2 venue/market vocabulary names ``BINANCE`` and
         # ``binance`` as closed labels (plan market, venue, demo account type).
         # Neither file has an HTTP/WS client, a signed endpoint or a broker import.

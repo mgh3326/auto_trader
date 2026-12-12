@@ -36,11 +36,11 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
@@ -55,6 +55,9 @@ from app.services.brokers.client_order_ids import (
     BrokerClientOrderIdConstraintViolation,
     assert_broker_client_order_id,
 )
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +112,7 @@ class OrderRefused(Exception):
 
 #: hk 8793: returns a refusal reason to stop a claimed order just before the POST.
 PreSendGuard = Callable[[], Awaitable[str | None]]
-ClaimGuard = Callable[[], AbstractAsyncContextManager[bool]]
+ClaimGuard = Callable[["AsyncSession"], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -774,6 +777,8 @@ class SpotDemoOrderService:
             existing = await ledger.get_by_client_order_id(client_order_id)
             if existing is not None:
                 return self._replay_result(existing)
+            if claim_guard is not None:
+                await scope.rollback()
             instrument_id = await ledger.resolve_or_create_instrument(
                 venue="binance",
                 product=PRODUCT,
@@ -786,6 +791,8 @@ class SpotDemoOrderService:
                 if intent.side == "SELL"
                 else None
             )
+            if claim_guard is not None and intent.side == "SELL" and parent is None:
+                await scope.rollback()
             fingerprint = getattr(client, "credential_fingerprint", None)
             metadata: dict[str, Any] = {
                 "source": METADATA_SOURCE,
@@ -796,20 +803,20 @@ class SpotDemoOrderService:
             }
             if isinstance(fingerprint, str) and fingerprint:
                 metadata["credential_fingerprint"] = fingerprint
-            async with claim_guard() if claim_guard else nullcontext(True) as owned:
-                if not owned:
-                    raise OrderRefused("claim_ownership_lost", "caller lost ownership")
-                claim_error = await self._claim(
-                    scope,
-                    intent=intent,
-                    instrument_id=instrument_id,
-                    client_order_id=client_order_id,
-                    notional=notional,
-                    parent=parent,
-                    metadata=metadata,
-                    digest=digest,
-                    now=now,
-                )
+            if claim_guard is not None:
+                metadata["e1_claim"] = True
+            claim_error = await self._claim(
+                scope,
+                intent=intent,
+                instrument_id=instrument_id,
+                client_order_id=client_order_id,
+                notional=notional,
+                parent=parent,
+                metadata=metadata,
+                digest=digest,
+                now=now,
+                claim_guard=claim_guard,
+            )
             if claim_error is not None:
                 return claim_error
             return await self._send_claimed(
@@ -870,6 +877,7 @@ class SpotDemoOrderService:
         metadata: dict[str, Any],
         digest: str,
         now: datetime,
+        claim_guard: ClaimGuard | None = None,
     ) -> dict[str, Any] | None:
         """Commit the ``planned`` row. ``None`` means the claim is durable."""
         ledger = scope.ledger
@@ -891,6 +899,7 @@ class SpotDemoOrderService:
                 },
                 global_open_root_cap=MCP_GLOBAL_OPEN_ROOT_CAP,
                 now=now,
+                before_claim=claim_guard,
             )
             if reservation.status == "reserved":
                 return None
@@ -919,8 +928,11 @@ class SpotDemoOrderService:
                 parent_client_order_id=parent.client_order_id,
                 extra_metadata=metadata,
                 now=now,
+                before_claim=claim_guard,
             )
             await scope.commit()
+        except OrderRefused:
+            raise
         except Exception as exc:  # noqa: BLE001 - e.g. a concurrent identical claim
             await scope.rollback()
             raise OrderRefused(
@@ -1432,12 +1444,10 @@ class SpotDemoOrderService:
                 )
             status = str(order.get("status", ""))
             executed = _safe_decimal(order.get("executedQty"))
-            broker_order_id = str(order.get("orderId") or "")
+            broker_order_id = str(order.get("orderId", ""))
             out["broker_status"] = status
             out["executed_qty"] = None if executed is None else format(executed, "f")
-            if executed is None or not (
-                broker_order_id.isascii() and broker_order_id.isdecimal()
-            ):
+            if executed is None or not broker_order_id:
                 out.update(action="no_change", reason="broker_payload_unreadable")
                 return out
             if status in _OPEN_BROKER_STATUSES:
@@ -1453,6 +1463,9 @@ class SpotDemoOrderService:
             if executed == 0:
                 if status == "FILLED":
                     out.update(action="no_change", reason="filled_without_quantity")
+                    return out
+                if not (broker_order_id.isascii() and broker_order_id.isdecimal()):
+                    out.update(action="no_change", reason="broker_payload_unreadable")
                     return out
                 return await self._apply_cancelled(
                     scope, row, status, broker_order_id, out, now, apply=apply
@@ -1581,11 +1594,7 @@ class SpotDemoOrderService:
                 broker_order_id=broker_order_id,
                 extra_metadata_merge={
                     "send_state": "cancelled",
-                    "cancel_evidence": {
-                        "broker_status": status,
-                        "executed_qty": "0",
-                        "broker_order_id": broker_order_id,
-                    },
+                    "cancel_evidence": {"broker_status": status, "executed_qty": "0"},
                 },
             )
             await scope.commit()
@@ -1663,11 +1672,23 @@ class SpotDemoOrderService:
         await scope.ledger.record_filled(
             client_order_id=row.client_order_id, now=now, extra_metadata_merge=merge
         )
+        parent_cid = row.parent_client_order_id
+        metadata = row.extra_metadata or {}
+        e1_close = parent_cid is not None and metadata.get("e1_claim") is True
+        if e1_close:
+            reason = await scope.ledger.close_exhausted_spot_root(
+                parent_cid,
+                fingerprint=metadata.get("credential_fingerprint", ""),
+                now=now,
+            )
+            out["parent"] = {"client_order_id": parent_cid, "closed": reason is None}
+            if reason is not None:
+                out["parent"]["reason"] = reason
         await scope.commit()
         out["applied"] = True
-        if row.parent_client_order_id is not None:
+        if parent_cid is not None and not e1_close:
             out["parent"] = await self._maybe_close_parent(
-                scope, row.parent_client_order_id, executed, now
+                scope, parent_cid, executed, now
             )
         return out
 

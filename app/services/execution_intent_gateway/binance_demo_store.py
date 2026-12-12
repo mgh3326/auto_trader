@@ -117,13 +117,21 @@ _PRIOR_UNSETTLED = text(
     """
 )
 
-#: The newest live ``binance`` batch (the rule of the level-plan read API).
-_CURRENT_BATCH = text(
+#: An equivalent restatement carries the same execution version and side.
+_CURRENT_PLAN = text(
     f"""
-    SELECT id FROM public.level_plan_batches
-     WHERE market = 'binance' AND {live_batch_predicate()}
-     ORDER BY observed_at DESC, id DESC
-     LIMIT 1
+    SELECT EXISTS (
+        SELECT FROM public.level_plans p
+         WHERE p.batch_id = (
+             SELECT id FROM public.level_plan_batches
+              WHERE market = 'binance' AND {live_batch_predicate()}
+              ORDER BY observed_at DESC, id DESC LIMIT 1
+         )
+           AND p.market = 'binance' AND p.symbol = :symbol
+           AND p.plan_version = :version AND p.side = :side
+           AND p.state = 'active' AND p.mock_only AND p.account_type = 'demo'
+           AND p.venue = 'BINANCE' AND p.session = 'crypto_24h'
+    )
     """
 )
 
@@ -185,9 +193,16 @@ async def proven_remaining(
     return max(Decimal(str(row.bought)) - Decimal(str(row.sold)), Decimal(0))
 
 
-async def batch_is_current(session: AsyncSession, batch_id: int | None) -> bool:
-    current = await session.scalar(_CURRENT_BATCH)
-    return current is not None and batch_id is not None and int(current) == batch_id
+async def plan_is_current(
+    session: AsyncSession, symbol: str, plan_version: int | None, side: str | None
+) -> bool:
+    if plan_version is None or side is None:
+        return False
+    return bool(
+        await session.scalar(
+            _CURRENT_PLAN, {"symbol": symbol, "version": plan_version, "side": side}
+        )
+    )
 
 
 async def strategy_authorized(
@@ -274,7 +289,9 @@ async def load_facts(
         prior_unsettled=unsettled,
         executor_owns_plan=owns,
         strategy_authorized=authorized,
-        in_current_batch=await batch_is_current(session, intent.level_plan_batch_id),
+        in_current_batch=await plan_is_current(
+            session, intent.symbol, intent.plan_version, intent.level_plan_side
+        ),
         remaining_proven=remaining,
     )
 
@@ -323,15 +340,13 @@ class BinanceDemoStore:
             await session.rollback()
             return facts
 
-    @asynccontextmanager
-    async def hold_claim_ownership(
-        self, intent_id: UUID, child_id: int, child_key: str
-    ) -> AsyncIterator[bool]:
-        """Keep recovery ordered against the commit of the lower ledger claim."""
-        async with self._session_factory() as session:
-            yield await self._lock_sending_child(
-                session, intent_id, child_id, child_key, shared=True
-            )
+    async def claim_is_owned(
+        self, session: AsyncSession, intent_id: UUID, child_id: int, child_key: str
+    ) -> bool:
+        """Lock the child in the transaction that commits the lower claim."""
+        return await self._lock_sending_child(
+            session, intent_id, child_id, child_key, shared=True
+        )
 
     @staticmethod
     async def _lock_sending_child(
@@ -446,6 +461,7 @@ class BinanceDemoStore:
                 or PLAN_MARKET not in stage.markets
             ):
                 raise IntentNotStorable(Refusal.STRATEGY_NOT_LIVE.value)
+            await lock_binance_publication(session, shared=True)
             await session.execute(
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
                 {"key": f"level-plan:{PLAN_MARKET}:{intent.symbol}"},
@@ -453,7 +469,9 @@ class BinanceDemoStore:
             latest = await latest_level_plan_version(
                 session, market=PLAN_MARKET, symbol=intent.symbol
             )
-            if latest != plan.plan_version:
+            if latest != plan.plan_version or not await plan_is_current(
+                session, intent.symbol, plan.plan_version, plan.side
+            ):
                 raise IntentNotStorable(Refusal.PLAN_VERSION_STALE.value)
             await session.execute(
                 insert(ExecutionIntent)

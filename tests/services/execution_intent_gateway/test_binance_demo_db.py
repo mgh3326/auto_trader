@@ -9,16 +9,21 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import insert, select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.db import AsyncSessionLocal, engine
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
+from app.services.execution_intent_gateway.binance_demo_ids import client_order_id_sql
 from app.services.execution_intent_gateway.binance_demo_store import BinanceDemoStore
 from app.services.execution_intent_gateway.decisions import ChildState
 from tests._run_owned_database import validate_run_owned_database_url
@@ -32,26 +37,56 @@ ACCOUNT_REF = "binance_spot_demo:sha256:" + "c" * 64
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _cleanup() -> Any:
+async def _cleanup(binance_demo_reservation_lock) -> Any:
     async with journal_tables_lock():
-        yield
-        async with AsyncSessionLocal() as session:
-            await session.execute(
-                text(
-                    "TRUNCATE review.execution_child_requests, review.execution_intents"
+        try:
+            yield
+        finally:
+            async with AsyncSessionLocal() as session:
+                # Delete only lower rows corresponding to these E1 fixtures.
+                await session.execute(
+                    text(
+                        "DELETE FROM binance_demo_order_ledger WHERE client_order_id IN "
+                        f"(SELECT {client_order_id_sql('c')} "
+                        "FROM review.execution_child_requests c)"
+                    )
                 )
-            )
-            # The hk 8701 rows of the E1 children (``bdm-`` + the child key digest):
-            # an open root of the instrument would block the next test's root.
-            await session.execute(
-                text(
-                    "DELETE FROM binance_demo_order_ledger "
-                    "WHERE client_order_id LIKE 'bdm-%' "
-                    "AND metadata ->> 'credential_fingerprint' = :fp"
-                ),
-                {"fp": FINGERPRINT},
-            )
-            await session.commit()
+                await session.execute(
+                    text(
+                        "TRUNCATE review.execution_child_requests, review.execution_intents"
+                    )
+                )
+                await session.commit()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _registry(_cleanup) -> Any:
+    """Install the production registry view for the committed multi-session tests."""
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "alembic/versions/20261130_hk7454_registry.py"
+    )
+    spec = spec_from_file_location(path.stem, path)
+    assert spec is not None and spec.loader is not None
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    def apply(connection, operation):
+        with Operations.context(MigrationContext.configure(connection)):
+            operation()
+
+    async with engine.begin() as connection:
+        installed = not await connection.scalar(
+            text("SELECT to_regclass('public.strategy_registry_current') IS NOT NULL")
+        )
+        if installed:
+            await connection.run_sync(apply, migration.upgrade)
+    try:
+        yield
+    finally:
+        if installed:
+            async with engine.begin() as connection:
+                await connection.run_sync(apply, migration.downgrade)
 
 
 def _values(intent_id: UUID, **overrides: Any) -> dict[str, Any]:
@@ -249,7 +284,10 @@ async def _ledger_row(
             qty=Decimal("0.002"),
             price=Decimal("50000"),
             parent_client_order_id=parent_client_order_id,
-            extra_metadata={"credential_fingerprint": fingerprint},
+            extra_metadata={
+                "credential_fingerprint": fingerprint,
+                "source": "hk8701-binance-demo-mcp",
+            },
             now=now,
         )
         await service.record_previewed(client_order_id=cid, now=now)
@@ -365,9 +403,7 @@ async def test_unclaimed_recovery_keeps_a_child_if_a_claim_has_committed() -> No
     await _insert_intent(_values(intent_id))
     child_id = await _insert_child(intent_id, key)
     store = BinanceDemoStore(AsyncSessionLocal)
-    async with store.hold_claim_ownership(intent_id, child_id, key) as owned:
-        assert owned
-        await _ledger_row(key, side="BUY", broker_id=None)
+    await _ledger_row(key, side="BUY", broker_id=None)
     # The resolver's earlier absent snapshot cannot release this child now.
     assert not await store.finish_unclaimed(
         child_id, intent_id=intent_id, child_key=key, now=datetime.now(UTC)
@@ -384,8 +420,8 @@ async def test_released_child_cannot_claim() -> None:
     assert await store.finish_unclaimed(
         child_id, intent_id=intent_id, child_key=key, now=datetime.now(UTC)
     )
-    async with store.hold_claim_ownership(intent_id, child_id, key) as owned:
-        assert not owned
+    async with AsyncSessionLocal() as session:
+        assert not await store.claim_is_owned(session, intent_id, child_id, key)
 
 
 @pytest.mark.parametrize(
@@ -537,3 +573,182 @@ async def test_the_resolver_scan_skips_settled_uncertain_children_and_resumes() 
         AsyncSessionLocal, reconcile, account, apply=False, after_id=cursor
     )
     assert again == []
+
+
+async def test_e1_root_buy_claims_and_posts_with_two_pool_connections(
+    monkeypatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+    from app.services.brokers.binance.spot_demo.mcp_orders import (
+        LedgerScope,
+        SpotDemoOrderService,
+    )
+    from app.services.execution_intent_gateway.binance_demo_decisions import (
+        BinanceFacts,
+    )
+    from app.services.execution_intent_gateway.binance_demo_forwarder import (
+        BinanceDemoForwarder,
+    )
+    from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
+        FakeBinance,
+        build_client,
+    )
+    from tests.services.execution_intent_gateway.binance_demo_support import (
+        submit_request,
+    )
+
+    limited_engine = create_async_engine(
+        engine.url, pool_size=2, max_overflow=0, pool_timeout=1
+    )
+    sessions = async_sessionmaker(limited_engine, expire_on_commit=False)
+    store = BinanceDemoStore(sessions)
+    fake = FakeBinance()
+
+    def client():
+        return build_client(monkeypatch, fake)
+
+    @asynccontextmanager
+    async def ledger_scope():
+        async with sessions() as session:
+            yield LedgerScope(
+                BinanceDemoLedgerService(session), session.commit, session.rollback
+            )
+
+    # Exercise the durable claim with the real E1 store and ledger. The other
+    # tests in this file exercise the independent registry/publication scope.
+    async def facts(*_):
+        return BinanceFacts(4, False, False)
+
+    @asynccontextmanager
+    async def send_facts(*_):
+        yield await facts()
+
+    forwarder = BinanceDemoForwarder(
+        service_factory=lambda: SpotDemoOrderService(
+            client_factory=client, ledger_scope_factory=ledger_scope
+        ),
+        facts_before_send=facts,
+        claim_is_owned=store.claim_is_owned,
+        hold_send_facts=send_facts,
+        client_factory=client,
+        environment={"BINANCE_SPOT_DEMO_ENABLED": "true"},
+        reconcile_after_send=False,
+    )
+    try:
+        intent_id = uuid4()
+        await _insert_intent(
+            _values(intent_id, plan_account_ref=await forwarder.current_account_ref())
+        )
+        intent = await store.read_intent(intent_id)
+        assert intent is not None
+        request = submit_request(intent_id)
+        child_id = await _insert_child(intent_id, request.idempotency_key)
+        result = await forwarder.submit(intent, request, child_id=child_id)
+        assert result.accepted and result.broker_order_id == "777"
+        assert fake.post_count() == 1
+    finally:
+        await limited_engine.dispose()
+
+
+async def test_current_batch_accepts_the_same_execution_version_and_rejects_removal():
+    from dataclasses import replace
+
+    from app.services.execution_intent_gateway.binance_demo_store import plan_is_current
+    from app.services.level_plans.producer import MarketPlans
+    from app.services.level_plans.rules import Plan
+    from app.services.level_plans.store import insert_batch
+
+    now = datetime.now(UTC)
+    symbol = "TEST" + uuid4().hex[:6].upper() + "USDT"
+    plan = Plan(
+        market="binance",
+        symbol=symbol,
+        state="active",
+        reason_code=None,
+        rationale_codes=(),
+        quote_currency="USDT",
+        buy_limit_price=Decimal("50"),
+        buy_max_price=Decimal("51"),
+        quantity=Decimal("1"),
+        notional=Decimal("50"),
+        sell_target_price=Decimal("52"),
+        stop_price=Decimal("48"),
+        invalidation_price=Decimal("47"),
+        valid_until=now + timedelta(hours=1),
+        budget=Decimal("60"),
+        budget_source="default",
+        data_cutoff=now,
+        last_bar_at=now,
+        mock_only=True,
+        atr=Decimal("1"),
+        support_price=Decimal("48"),
+        resistance_price=Decimal("52"),
+    )
+    batch = MarketPlans(
+        "binance", now, now, now.date(), "test", {}, "absent", (), (plan,)
+    )
+    async with AsyncSessionLocal() as session:
+        first = await insert_batch(session, batch)
+        same = await insert_batch(
+            session, replace(batch, observed_at=now + timedelta(seconds=1))
+        )
+        assert same != first and await plan_is_current(session, symbol, 1, "buy")
+        assert not await plan_is_current(session, symbol, 2, "buy")
+        assert not await plan_is_current(session, symbol, 1, "reduce")
+        await insert_batch(
+            session, replace(batch, observed_at=now + timedelta(seconds=2), plans=())
+        )
+        assert not await plan_is_current(session, symbol, 1, "buy")
+        await session.rollback()
+
+
+async def test_e1_cumulative_close_counts_only_the_matching_parent_account():
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
+    intent_id = uuid4()
+    await _insert_intent(_values(intent_id))
+    buy, first, other_account, second = (
+        "lps:" + ch * 32 for ch in ("a", "b", "c", "d")
+    )
+    for key in (buy, first, other_account, second):
+        await _insert_child(intent_id, key)
+    parent = await _ledger_row(buy, side="BUY", filled="0.002")
+    await _ledger_row(
+        first, side="SELL", broker_id="2", filled="0.001", parent_client_order_id=parent
+    )
+    await _ledger_row(
+        other_account,
+        side="SELL",
+        broker_id="3",
+        filled="0.001",
+        fingerprint="sha256:" + "0" * 64,
+        parent_client_order_id=parent,
+    )
+    async with AsyncSessionLocal() as session:
+        ledger = BinanceDemoLedgerService(session)
+        assert (
+            await ledger.close_exhausted_spot_root(
+                parent, fingerprint=FINGERPRINT, now=datetime.now(UTC)
+            )
+            == "close_legs_smaller_than_position"
+        )
+    await _ledger_row(
+        second,
+        side="SELL",
+        broker_id="4",
+        filled="0.001",
+        parent_client_order_id=parent,
+    )
+    async with AsyncSessionLocal() as session:
+        ledger = BinanceDemoLedgerService(session)
+        assert (
+            await ledger.close_exhausted_spot_root(
+                parent, fingerprint=FINGERPRINT, now=datetime.now(UTC)
+            )
+            is None
+        )
+        await session.commit()

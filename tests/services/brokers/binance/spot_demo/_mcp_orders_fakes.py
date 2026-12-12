@@ -155,6 +155,8 @@ class FakeLedger:
         return rows[:limit]
 
     async def reserve_root_planned(self, **kw: Any) -> RootReservationResult:
+        if before_claim := kw.get("before_claim"):
+            await before_claim(self)
         cid = kw["client_order_id"]
         existing = self.rows.get(cid)
         if existing is not None:
@@ -209,6 +211,8 @@ class FakeLedger:
         return RootReservationResult(status=RESERVATION_RESERVED, row=row)
 
     async def record_planned(self, **kw: Any) -> SimpleNamespace:
+        if before_claim := kw.get("before_claim"):
+            await before_claim(self)
         row = make_row(
             instrument_id=kw["instrument_id"],
             client_order_id=kw["client_order_id"],
@@ -276,6 +280,20 @@ class FakeLedger:
         return self._transition(
             client_order_id, "closed", merge=kw.get("extra_metadata_merge")
         )
+
+    async def close_exhausted_spot_root(self, parent_cid, *, fingerprint, now):
+        parent = self.rows[parent_cid]
+        sold = sum(
+            Decimal(row.extra_metadata["filled_qty"])
+            for row in self.rows.values()
+            if row.parent_client_order_id == parent_cid
+            and row.lifecycle_state == "filled"
+            and row.extra_metadata.get("credential_fingerprint") == fingerprint
+        )
+        if sold < Decimal(parent.extra_metadata["filled_qty"]):
+            return "close_legs_smaller_than_position"
+        await self.record_closed(client_order_id=parent_cid, now=now)
+        return None
 
     async def record_cancelled(self, *, client_order_id: str, now: Any, **kw: Any):
         return self._transition(

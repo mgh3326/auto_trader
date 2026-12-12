@@ -67,8 +67,8 @@ _CANDIDATES = text(
      WHERE i.account = 'binance_spot_demo' AND c.action = 'submit'
        AND c.state IN ('sending', 'uncertain') AND c.id > :after_id
        AND NOT (c.state = 'uncertain'
-                AND l.lifecycle_state IN ('filled', 'closed', 'reconciled',
-                                          'cancelled'))
+                AND COALESCE(l.lifecycle_state IN ('filled', 'closed', 'reconciled',
+                                                  'cancelled'), FALSE))
      ORDER BY c.id
      LIMIT :limit
     """

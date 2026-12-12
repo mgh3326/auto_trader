@@ -30,8 +30,8 @@ from app.services.execution_intent_gateway.binance_demo_issuer import (
 from app.services.execution_intent_gateway.binance_demo_store import (
     _PRIOR_UNSETTLED,
     BinanceDemoStore,
-    batch_is_current,
     executor_owns_plan,
+    plan_is_current,
     proven_remaining,
     strategy_authorized,
 )
@@ -124,11 +124,11 @@ class SqlBinanceDemoReads:
             finally:
                 await session.rollback()
 
-    async def batch_is_current(self, batch_id: int) -> bool:
+    async def plan_is_current(self, symbol: str, plan_version: int, side: str) -> bool:
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
             try:
-                return await batch_is_current(session, batch_id)
+                return await plan_is_current(session, symbol, plan_version, side)
             finally:
                 await session.rollback()
 

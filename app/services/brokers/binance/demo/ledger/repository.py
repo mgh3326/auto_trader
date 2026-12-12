@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import Numeric, and_, cast, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -347,6 +347,28 @@ class BinanceDemoLedgerRepository:
             )
         )
         return (count or 0) > 0
+
+    async def proven_spot_close_quantity(
+        self, root: BinanceDemoOrderLedger, fingerprint: str
+    ) -> Decimal:
+        row = BinanceDemoOrderLedger
+        meta = row.extra_metadata
+        quantity = cast(meta["filled_qty"].astext, Numeric)
+        sold = await self._session.scalar(
+            select(func.coalesce(func.sum(quantity), 0)).where(
+                row.parent_client_order_id == root.client_order_id,
+                row.instrument_id == root.instrument_id,
+                row.product == root.product,
+                row.venue_host == root.venue_host,
+                row.side == "SELL",
+                row.broker_order_id.is_not(None),
+                row.lifecycle_state.in_(("filled", "closed", "reconciled")),
+                meta["source"].astext == MCP_SPOT_TAG,
+                meta["credential_fingerprint"].astext == fingerprint,
+                meta["fill_evidence"]["source"].astext == "order_query+myTrades",
+            )
+        )
+        return Decimal(sold)
 
     async def get_by_client_order_id(
         self, client_order_id: str, *, for_update: bool = False

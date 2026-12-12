@@ -185,6 +185,17 @@ async def test_an_unknown_result_is_uncertain_and_a_raise_is_too() -> None:
 
 
 @pytest.mark.asyncio
+async def test_unconfirmed_claim_stays_sending_for_recovery() -> None:
+    path, store, forwarder = _path(
+        ForwardResult(False, None, {"error_code": "claim_unconfirmed"})
+    )
+    request = submit_request(store.intent.intent_id)
+    assert (await path.handle(request)).status == "sending"
+    assert store.children[request.idempotency_key].state is ChildState.SENDING
+    assert (await path.handle(request)).replayed and forwarder.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_a_proven_unsent_child_is_recorded_not_sent_with_its_reason() -> None:
     path, store, _ = _path(
         ForwardResult(

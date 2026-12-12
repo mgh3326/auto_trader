@@ -101,6 +101,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "python_executor_owns_plan",
         "leg_required",
         "delivery_mode_required",
+        "delivery_mode_conflict",
         "delivery_not_applicable",
         "trigger_required",
         "trigger_not_fired",
@@ -154,7 +155,9 @@ class BinanceDemoIssueReads(Protocol):
 
     async def proven_net_quantity(self, symbol: str, account_ref: str) -> Decimal: ...
 
-    async def batch_is_current(self, batch_id: int) -> bool: ...
+    async def plan_is_current(
+        self, symbol: str, plan_version: int, side: str
+    ) -> bool: ...
 
     async def intent(self, intent_id: UUID) -> IntentSnapshot | None: ...
 
@@ -294,13 +297,17 @@ async def issue_binance_intent(
     """Issue one intent. Raises :class:`BinanceIssueRefused` and stores nothing."""
     _check_row(row, request, now)
     latest = await source.latest_version(market=PLAN_MARKET, symbol=row.symbol)
-    if latest != row.plan_version or not await reads.batch_is_current(row.batch_id):
+    if latest != row.plan_version or not await reads.plan_is_current(
+        row.symbol, row.plan_version, row.side or ""
+    ):
         # The newest version of the symbol, in the batch the read API serves now.
         raise BinanceIssueRefused("plan_version_stale")
     issue_day = now.astimezone(KST).date()
     intent_id = intent_id_for(row, issue_day, request.leg)
     existing = await reads.intent(intent_id)
     if existing is not None:
+        if row.side == "reduce" and existing.level_plan_delivery != request.delivery:
+            raise BinanceIssueRefused("delivery_mode_conflict")
         # The same plan version, day and leg: the stored intent, never a second one.
         return BinanceIssueResult(
             intent_id=intent_id,
@@ -348,6 +355,10 @@ async def issue_binance_intent(
                 row, request, reads, filters, intent_id, holding, now, account_ref
             )
         limit_e8, notional_e8, quantity, order_price, invalidation_e8 = built
+        try:
+            order_price_usdt = e8_to_usdt(_e8(order_price))
+        except ValueError as exc:
+            raise BinanceIssueRefused("price_zone_invalid") from exc
         plan = BinanceDemoLevelPlanBinding(
             scoring_run_id=row.scoring_run_id,
             batch_id=row.batch_id,
@@ -400,6 +411,13 @@ async def issue_binance_intent(
                 code if code in REFUSAL_CODES else "intent_invalid"
             ) from exc
         except IntentConflict as exc:
+            concurrent = await reads.intent(intent_id)
+            if (
+                row.side == "reduce"
+                and concurrent is not None
+                and concurrent.level_plan_delivery != request.delivery
+            ):
+                raise BinanceIssueRefused("delivery_mode_conflict") from exc
             raise BinanceIssueRefused("intent_invalid") from exc
         return BinanceIssueResult(
             intent_id=intent_id,
@@ -408,7 +426,7 @@ async def issue_binance_intent(
             expires_at=expires_at,
             limit_price_usdt=e8_to_usdt(limit_e8),
             max_quantity_decimal=_decimal_text(quantity),
-            order_price_usdt=e8_to_usdt(_e8(order_price)),
+            order_price_usdt=order_price_usdt,
         )
 
     if row.side != "buy" or lock is None:
@@ -465,8 +483,8 @@ async def _build_buy(
     if notional > MAX_BINANCE_DEMO_NOTIONAL_E8:
         raise BinanceIssueRefused("notional_cap_exceeded")
     try:
-        holding = await reads.holding(filters.quote_asset)
         held = await reads.reserved_notional_e8(now=now, exclude=intent_id)
+        holding = await reads.holding(filters.quote_asset)
     except Exception as exc:  # noqa: BLE001 - an unread balance is not cash
         raise BinanceIssueRefused("cash_unknown") from exc
     free_e8 = int(holding.free * BINANCE_USDT_SCALE)

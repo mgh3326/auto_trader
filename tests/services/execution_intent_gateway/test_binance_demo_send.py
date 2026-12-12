@@ -55,9 +55,8 @@ class Rig:
         self.environment: dict[str, str] = dict(ENV)
         self.claim_owned = True
 
-    @asynccontextmanager
-    async def hold_claim_ownership(self, *_):
-        yield self.claim_owned
+    async def claim_is_owned(self, *_):
+        return self.claim_owned
 
     def forwarder(self, *, reconcile: bool = True) -> fw.BinanceDemoForwarder:
         async def facts(_: Any, __: str = "") -> BinanceFacts:
@@ -70,7 +69,7 @@ class Rig:
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
-            hold_claim_ownership=self.hold_claim_ownership,
+            claim_is_owned=self.claim_is_owned,
             hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
@@ -207,7 +206,7 @@ async def test_unreadable_facts_never_authorize(monkeypatch) -> None:
     forwarder = fw.BinanceDemoForwarder(
         service_factory=lambda: rig.service,
         facts_before_send=broken,
-        hold_claim_ownership=rig.hold_claim_ownership,
+        claim_is_owned=rig.claim_is_owned,
         hold_send_facts=hold_facts,
         client_factory=lambda: build_client(monkeypatch, rig.fake),
         environment=rig.environment,
@@ -293,7 +292,7 @@ async def test_the_client_order_id_is_a_function_of_the_child_key_only(
         forwarder = fw.BinanceDemoForwarder(
             service_factory=lambda r=rig: r.service,
             facts_before_send=facts,
-            hold_claim_ownership=rig.hold_claim_ownership,
+            claim_is_owned=rig.claim_is_owned,
             hold_send_facts=hold_facts,
             client_factory=lambda r=rig: build_client(monkeypatch, r.fake),
             environment=rig.environment,
@@ -335,7 +334,7 @@ class GuardRig(Rig):
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
-            hold_claim_ownership=self.hold_claim_ownership,
+            claim_is_owned=self.claim_is_owned,
             hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
@@ -439,3 +438,54 @@ async def test_hk_8701_without_a_guard_or_id_is_unchanged(monkeypatch) -> None:
     )
     assert sent["success"] and sent["client_order_id"].startswith("bdm-")
     assert fake.post_count() == 1
+
+
+@pytest.mark.asyncio
+async def test_root_claim_releases_the_preliminary_ledger_transaction(
+    monkeypatch,
+) -> None:
+    rig = Rig(monkeypatch)
+    reserve_root = rig.ledger.reserve_root_planned
+
+    async def reserve_after_lookup_closes(**kwargs):
+        assert "rollback" in rig.ledger.events
+        return await reserve_root(**kwargs)
+
+    monkeypatch.setattr(rig.ledger, "reserve_root_planned", reserve_after_lookup_closes)
+    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    result = await rig.forwarder().submit(
+        intent, submit_request(intent.intent_id), child_id=1
+    )
+    assert result.accepted
+
+
+@pytest.mark.asyncio
+async def test_split_e1_reductions_close_the_filled_root_only_after_both_fills(
+    monkeypatch,
+) -> None:
+    rig = Rig(monkeypatch, remaining_proven=Decimal("0.002"))
+    account = await _account_ref(rig)
+    buy = binance_intent(plan_account_ref=account)
+    target = reduce_intent(plan_account_ref=account, limit_price_krw=50_000 * 10**8)
+    stop = dataclasses.replace(target, level_plan_leg="stop")
+    forwarder = rig.forwarder(reconcile=False)
+
+    async def fill(intent, key, quantity):
+        request = submit_request(intent.intent_id, "lps:" + key * 32).model_copy(
+            update={"quantity_decimal": quantity}
+        )
+        result = await forwarder.submit(intent, request, child_id=1)
+        assert result.accepted
+        cid = result.result["client_order_id"]
+        rig.fake.mark_filled(cid, qty=quantity, price="50000")
+        response = await rig.service.reconcile(
+            client_order_id=cid, dry_run=False, confirm=True
+        )
+        assert response["results"][0]["action"] == "record_filled"
+        return cid
+
+    root = await fill(buy, "a", "0.002")
+    await fill(target, "b", "0.001")
+    assert rig.ledger.rows[root].lifecycle_state == "filled"
+    await fill(stop, "c", "0.001")
+    assert rig.ledger.rows[root].lifecycle_state == "closed"

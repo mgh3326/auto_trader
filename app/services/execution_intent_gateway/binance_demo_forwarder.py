@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -46,6 +46,8 @@ from app.services.execution_intent_gateway.decisions import IntentSnapshot
 from app.services.execution_intent_gateway.forward_result import ForwardResult
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from app.services.brokers.binance.spot_demo.mcp_orders import (
         LedgerScope,
         SpotDemoOrderService,
@@ -176,9 +178,7 @@ class BinanceDemoForwarder:
         *,
         service_factory: Callable[[], SpotDemoOrderService] = default_service,
         facts_before_send: Callable[[IntentSnapshot, str], Any],
-        hold_claim_ownership: Callable[
-            [UUID, int, str], AbstractAsyncContextManager[bool]
-        ],
+        claim_is_owned: Callable[[AsyncSession, UUID, int, str], Awaitable[bool]],
         hold_send_facts: Callable[
             [IntentSnapshot, str, int], AbstractAsyncContextManager[BinanceFacts | None]
         ],
@@ -189,7 +189,7 @@ class BinanceDemoForwarder:
     ) -> None:
         self._service_factory = service_factory
         self._facts_before_send = facts_before_send
-        self._hold_claim_ownership = hold_claim_ownership
+        self._claim_is_owned = claim_is_owned
         self._hold_send_facts = hold_send_facts
         self._client_factory = client_factory
         self._environment = os.environ if environment is None else environment
@@ -255,25 +255,48 @@ class BinanceDemoForwarder:
         token = encode_approval_token(canonical, now=self._clock())
         service = self._service_factory()
 
-        async with AsyncExitStack() as send_scope:
+        async def check_claim(session: AsyncSession) -> None:
+            if not await self._claim_is_owned(
+                session, intent.intent_id, child_id, request.idempotency_key
+            ):
+                raise OrderRefused("claim_ownership_lost", "caller lost ownership")
 
-            async def guard() -> str | None:
-                # Enter after /order/test and the sending commit. Keep the
-                # transaction open while hk 8701 makes the POST.
-                return await self._refusal(
-                    intent, request, child_id, quantity, send_scope=send_scope
+        final_guard_called = False
+        try:
+            async with AsyncExitStack() as send_scope:
+
+                async def guard() -> str | None:
+                    nonlocal final_guard_called
+                    final_guard_called = True
+                    return await self._refusal(
+                        intent, request, child_id, quantity, send_scope=send_scope
+                    )
+
+                answer = await service.submit(
+                    approval_hash=token,
+                    dry_run=False,
+                    confirm=True,
+                    client_order_id=e1_client_order_id(request.idempotency_key),
+                    claim_guard=check_claim,
+                    pre_send_guard=guard,
+                    **order,
                 )
-
-            answer = await service.submit(
-                approval_hash=token,
-                dry_run=False,
-                confirm=True,
-                client_order_id=e1_client_order_id(request.idempotency_key),
-                claim_guard=lambda: self._hold_claim_ownership(
-                    intent.intent_id, child_id, request.idempotency_key
-                ),
-                pre_send_guard=guard,
-                **order,
+        except Exception as exc:
+            if final_guard_called:
+                raise
+            return ForwardResult(
+                accepted=False,
+                broker_order_id=None,
+                result={
+                    "error_code": "claim_unconfirmed",
+                    "error_class": type(exc).__name__,
+                },
+            )
+        if answer.get("error_code") == "claim_failed":
+            return ForwardResult(
+                accepted=False,
+                broker_order_id=None,
+                result={"error_code": "claim_unconfirmed"},
             )
         forwarded = classify_answer(answer)
         if forwarded.accepted and self._reconcile:

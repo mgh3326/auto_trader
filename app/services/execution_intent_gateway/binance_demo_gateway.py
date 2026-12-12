@@ -190,6 +190,15 @@ class BinanceDemoGatewayPath:
             accepted = forwarded.accepted and broker_order_id is not None
             state = ChildState.ACCEPTED if accepted else ChildState.UNCERTAIN
         result = _bounded_result(forwarded.result)
+        if result.get("error_code") == "claim_unconfirmed":
+            # The lower claim commit may have succeeded. Preserve the sending
+            # row so the resolver can prove absence under the child fence.
+            return GatewayOutcome(
+                status="sending",
+                child_id=child.child_id,
+                result=result,
+                outcome_not_recorded=True,
+            )
         try:
             recorded = await self._store.finish(
                 child.child_id,

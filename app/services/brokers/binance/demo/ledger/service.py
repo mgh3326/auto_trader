@@ -27,7 +27,8 @@ writes only ``"spot"`` rows; PR 2 will activate ``"usdm_futures"``.
 from __future__ import annotations
 
 import datetime as dt
-from decimal import Decimal
+from collections.abc import Awaitable, Callable
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy.ext.asyncio import (
@@ -44,11 +45,12 @@ from app.services.brokers.binance.demo.errors import (
     BinanceDemoInvalidStateTransition,
 )
 from app.services.brokers.binance.demo.ledger.repository import (
-    ROUNDTRIP_TAG as ROUNDTRIP_TAG,
-)
-from app.services.brokers.binance.demo.ledger.repository import (
+    MCP_SPOT_TAG,
     BinanceDemoLedgerRepository,
     RootReservationResult,
+)
+from app.services.brokers.binance.demo.ledger.repository import (
+    ROUNDTRIP_TAG as ROUNDTRIP_TAG,
 )
 
 _ALLOWED_PRODUCTS = frozenset({"spot", "usdm_futures"})
@@ -269,6 +271,7 @@ class BinanceDemoLedgerService:
         notional_usdt: Decimal | None = None,
         notional_override_reason: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
+        before_claim: Callable[[AsyncSession], Awaitable[None]] | None = None,
         now: dt.datetime,
     ) -> BinanceDemoOrderLedger:
         """Insert a new ledger row in ``planned`` state.
@@ -282,6 +285,8 @@ class BinanceDemoLedgerService:
                 f"product={product!r} not in {sorted(_ALLOWED_PRODUCTS)}"
             )
         self._reject_premature_fill_metadata(extra_metadata)
+        if before_claim is not None:
+            await before_claim(self._owner_session)
         return await self._repo.insert_planned(
             instrument_id=instrument_id,
             product=product,
@@ -319,6 +324,7 @@ class BinanceDemoLedgerService:
         idempotency_metadata: dict[str, Any] | None = None,
         global_open_root_cap: int,
         now: dt.datetime,
+        before_claim: Callable[[AsyncSession], Awaitable[None]] | None = None,
     ) -> RootReservationResult:
         """Atomically reserve a root exposure slot + insert its planned row.
 
@@ -342,6 +348,8 @@ class BinanceDemoLedgerService:
         factory = self._get_reservation_session_factory()
         async with factory() as reservation_session:
             async with reservation_session.begin():
+                if before_claim is not None:
+                    await before_claim(reservation_session)
                 reservation_repo = BinanceDemoLedgerRepository(reservation_session)
                 return await reservation_repo.reserve_root_planned(
                     instrument_id=instrument_id,
@@ -559,6 +567,41 @@ class BinanceDemoLedgerService:
             now=now,
             extra_metadata_merge=extra_metadata_merge,
         )
+
+    async def close_exhausted_spot_root(
+        self, parent_cid: str, *, fingerprint: str, now: dt.datetime
+    ) -> str | None:
+        """Close a root when its own proven sell legs exhaust its verified buy."""
+        parent = await self._repo.get_by_client_order_id(parent_cid, for_update=True)
+        if parent is None or parent.lifecycle_state != "filled":
+            return "not_filled"
+        meta = parent.extra_metadata or {}
+        if (
+            not fingerprint
+            or meta.get("credential_fingerprint") != fingerprint
+            or meta.get("source") != MCP_SPOT_TAG
+            or (meta.get("fill_evidence") or {}).get("source") != "order_query+myTrades"
+            or parent.product != "spot"
+            or parent.side != "BUY"
+            or parent.parent_client_order_id is not None
+            or parent.broker_order_id is None
+        ):
+            return "parent_evidence_unproven"
+        try:
+            bought = Decimal(str(meta.get("filled_qty")))
+        except InvalidOperation:
+            return "parent_fill_qty_unrecorded"
+        if not bought.is_finite() or bought <= 0:
+            return "parent_fill_qty_unrecorded"
+        sold = await self._repo.proven_spot_close_quantity(parent, fingerprint)
+        if sold < bought:
+            return "close_legs_smaller_than_position"
+        await self.record_closed(
+            client_order_id=parent_cid,
+            now=now,
+            extra_metadata_merge={"closed_by": "hk8701_close_leg_fill"},
+        )
+        return None
 
     async def record_cancelled(
         self,
