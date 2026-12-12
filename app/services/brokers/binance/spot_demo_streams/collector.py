@@ -30,8 +30,8 @@ import logging
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -65,7 +65,9 @@ VENUE: Final[str] = "binance_spot_demo"
 FILLS_KEY: Final[str] = f"fills:{VENUE}"
 MARKET_CHANNELS: Final[tuple[str, ...]] = ("depth20", "bookTicker", "aggTrade")
 USER_SUBSCRIBE_METHOD: Final[str] = "userDataStream.subscribe.signature"
-MAX_SYMBOLS: Final[int] = 20
+MAX_SYMBOLS: Final[int] = 60
+SYMBOL_REFRESH_SECONDS: Final[float] = 300.0
+SYMBOL_SOURCE_TIMEOUT_SECONDS: Final[float] = 10.0
 DEFAULT_STREAM_MAXLEN: Final[int] = 1000
 RECV_WINDOW_MS: Final[int] = 5000
 _SYMBOL_RE = re.compile(r"^[A-Z0-9]{5,20}$")
@@ -149,16 +151,20 @@ class StreamSettings:
         symbols: str | None = None,
         enable_user_stream: bool = True,
     ) -> StreamSettings:
-        if environ.get(ENABLE_ENV) != "true":
-            raise SpotDemoStreamsDisabled(
-                f"{ENABLE_ENV} is not exactly 'true'; the Spot Demo stream "
-                "collector is default-off."
-            )
+        cls.require_enabled(environ)
         syms = parse_symbols(
             symbols if symbols is not None else environ.get(SYMBOLS_ENV, "")
         )
         cred = resolve_demo_credentials("spot", environ) if enable_user_stream else None
         return cls(symbols=syms, enable_user_stream=enable_user_stream, credential=cred)
+
+    @staticmethod
+    def require_enabled(environ: Mapping[str, str]) -> None:
+        if environ.get(ENABLE_ENV) != "true":
+            raise SpotDemoStreamsDisabled(
+                f"{ENABLE_ENV} is not exactly 'true'; the Spot Demo stream "
+                "collector is default-off."
+            )
 
 
 class JsonlRecorder:
@@ -207,6 +213,7 @@ async def open_socket(url: str, kind: StreamKind) -> Any:
 
 Connector = Callable[[str, StreamKind], Awaitable[Any]]
 Sleeper = Callable[[float], Awaitable[None]]
+SymbolSource = Callable[[], Awaitable[Sequence[str]]]
 
 
 class SpotDemoStreamCollector:
@@ -220,6 +227,9 @@ class SpotDemoStreamCollector:
         clock_ms: Callable[[], int] = lambda: int(time.time() * 1000),
         sleep: Sleeper = asyncio.sleep,
         backoff_max_s: float = 30.0,
+        symbols_source: SymbolSource | None = None,
+        symbol_refresh_seconds: float = SYMBOL_REFRESH_SECONDS,
+        symbol_source_timeout_seconds: float = SYMBOL_SOURCE_TIMEOUT_SECONDS,
     ) -> None:
         self._s = settings
         self._redis = redis
@@ -228,6 +238,18 @@ class SpotDemoStreamCollector:
         self._clock = clock_ms
         self._sleep = sleep
         self._backoff_max = backoff_max_s
+        self._symbols_source = symbols_source
+        self._symbol_refresh_seconds = symbol_refresh_seconds
+        self._symbol_source_timeout = symbol_source_timeout_seconds
+        if symbol_refresh_seconds <= 0:
+            raise ValueError("symbol refresh interval must be positive")
+        if symbol_source_timeout_seconds <= 0:
+            raise ValueError("symbol source timeout must be positive")
+        self._next_symbol_refresh_at = (
+            time.monotonic() + symbol_refresh_seconds
+            if symbols_source is not None
+            else None
+        )
         self.stop = asyncio.Event()
         self.stats: dict[str, int] = {
             "market_frames": 0,
@@ -304,14 +326,102 @@ class SpotDemoStreamCollector:
         self._record("user", ts, obj)
         return True
 
+    async def _read_symbol_source(self) -> tuple[str, ...] | None:
+        source = self._symbols_source
+        if source is None:
+            return None
+        try:
+            supplied = tuple(
+                await asyncio.wait_for(source(), timeout=self._symbol_source_timeout)
+            )
+            unique_symbols = tuple(
+                dict.fromkeys(
+                    symbol.strip().upper() for symbol in supplied if symbol.strip()
+                )
+            )
+            if len(unique_symbols) > MAX_SYMBOLS:
+                logger.warning(
+                    "spot demo symbol refresh refused: at most %d symbols; received=%d",
+                    MAX_SYMBOLS,
+                    len(unique_symbols),
+                )
+                return None
+            normalized = parse_symbols(",".join(supplied))
+            return tuple(sorted(normalized))
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            logger.warning("spot demo symbol refresh timed out")
+        except Exception as exc:  # noqa: BLE001 — retain active feed
+            logger.warning("spot demo symbol refresh failed: %s", type(exc).__name__)
+        return None
+
+    async def _wait_until_symbol_refresh(self) -> None:
+        deadline = self._next_symbol_refresh_at
+        if deadline is not None:
+            await asyncio.sleep(max(0.0, deadline - time.monotonic()))
+
     async def _market_session(self) -> None:
         ws = await self._dial(self._s.market_url, "market")
+        receive_task: asyncio.Task | None = None
+        timer_task: asyncio.Task | None = None
+        source_task: asyncio.Task | None = None
+        stop_task: asyncio.Task | None = None
         try:
-            async for raw in ws:
-                await self.handle_market_message(raw)
-                if self.stop.is_set():
+            if self._symbols_source is None:
+                async for raw in ws:
+                    await self.handle_market_message(raw)
+                    if self.stop.is_set():
+                        return
+                return
+
+            receive_task = asyncio.create_task(ws.recv())
+            timer_task = asyncio.create_task(self._wait_until_symbol_refresh())
+            stop_task = asyncio.create_task(self.stop.wait())
+            while not self.stop.is_set():
+                waiters = {receive_task, stop_task}
+                if timer_task is not None:
+                    waiters.add(timer_task)
+                if source_task is not None:
+                    waiters.add(source_task)
+                done, _ = await asyncio.wait(
+                    waiters, return_when=asyncio.FIRST_COMPLETED
+                )
+                if stop_task in done:
                     return
+                if receive_task in done:
+                    raw = receive_task.result()
+                    await self.handle_market_message(raw)
+                    if self.stop.is_set():
+                        return
+                    receive_task = asyncio.create_task(ws.recv())
+                if timer_task is not None and timer_task in done:
+                    timer_task = None
+                    source_task = asyncio.create_task(self._read_symbol_source())
+                if source_task is not None and source_task in done:
+                    symbols = source_task.result()
+                    source_task = None
+                    self._next_symbol_refresh_at = (
+                        time.monotonic() + self._symbol_refresh_seconds
+                    )
+                    timer_task = asyncio.create_task(self._wait_until_symbol_refresh())
+                    if symbols is not None and set(symbols) != set(self._s.symbols):
+                        self._s = replace(
+                            self._s,
+                            symbols=symbols,
+                            market_url=market_book_url(symbols),
+                        )
+                        return
         finally:
+            tasks = [
+                task
+                for task in (receive_task, timer_task, source_task, stop_task)
+                if task is not None and not task.done()
+            ]
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
             await ws.close()
 
     async def _user_session(self) -> None:
