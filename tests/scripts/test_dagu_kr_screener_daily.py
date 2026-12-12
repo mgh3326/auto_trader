@@ -24,8 +24,13 @@ def test_screener_runs_after_official_daily_and_retries_past_its_fallback():
     start = _second(dag["schedule"][0])
     assert start > _second(official["schedule"][0])
     screener = dag["steps"][0]
-    last_retry = start + screener["retry_policy"]["limit"] * screener["retry_policy"]["interval_sec"]
-    fallback_done = _second(official["schedule"][-1]) + official["steps"][0]["timeout_sec"]
+    last_retry = (
+        start
+        + screener["retry_policy"]["limit"] * screener["retry_policy"]["interval_sec"]
+    )
+    fallback_done = (
+        _second(official["schedule"][-1]) + official["steps"][0]["timeout_sec"]
+    )
     assert fallback_done < last_retry
 
 
