@@ -443,16 +443,75 @@ async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
     async def candidates_for(db, market: str, **kwargs):
         return list(producer.BINANCE_UNIVERSE)
 
+    from app.services.brokers.binance.public_daily import BinanceSpotCandidate
+
+    async def fetch_universe(limit):
+        return tuple(
+            BinanceSpotCandidate(symbol, Decimal(100 - index))
+            for index, symbol in enumerate(producer.BINANCE_UNIVERSE[:limit])
+        )
+
     _patch(monkeypatch, candidates_for=candidates_for)
     monkeypatch.setattr(
         "app.services.brokers.binance.public_daily.fetch_daily_klines",
         fetch_daily_klines,
+    )
+    monkeypatch.setattr(
+        "app.services.brokers.binance.public_daily.fetch_usdt_spot_candidates",
+        fetch_universe,
     )
     batch = await producer.build_market(None, "binance", top_n=4, now=NOW)
 
     assert [plan.symbol for plan in batch.plans] == list(producer.BINANCE_UNIVERSE)
     assert all(plan.mock_only for plan in batch.plans)
     assert "bar_source_errors" not in batch.warnings
+    assert batch.inputs["BTCUSDT"]["candidate_sources"] == ["demo_24h_quote_volume"]
+
+
+async def test_binance_universe_failure_falls_back_and_records_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.brokers.binance.public_daily import DailyKline
+
+    async def fetch_daily_klines(symbols, *, limit=120):
+        return (
+            {
+                symbol: tuple(
+                    DailyKline(
+                        open_time=bar.time,
+                        close_time=bar.time + timedelta(days=1),
+                        open=bar.open,
+                        high=bar.high,
+                        low=bar.low,
+                        close=bar.close,
+                        volume=bar.volume,
+                    )
+                    for bar in _bars()
+                )
+                for symbol in symbols
+            },
+            NOW,
+            {},
+        )
+
+    async def fail_universe(limit):
+        raise TimeoutError("public ticker unavailable")
+
+    _patch(monkeypatch)
+    monkeypatch.setattr(
+        "app.services.brokers.binance.public_daily.fetch_daily_klines",
+        fetch_daily_klines,
+    )
+    monkeypatch.setattr(
+        "app.services.brokers.binance.public_daily.fetch_usdt_spot_candidates",
+        fail_universe,
+    )
+
+    batch = await producer.build_market(None, "binance", top_n=20, now=NOW)
+
+    assert [plan.symbol for plan in batch.plans] == list(producer.BINANCE_UNIVERSE)
+    assert "binance_universe_read_failed" in batch.warnings
+    assert batch.inputs["BTCUSDT"]["candidate_sources"] == ["fallback_fixed_universe"]
 
 
 async def test_binance_plans_use_the_read_start_as_their_cutoff(
