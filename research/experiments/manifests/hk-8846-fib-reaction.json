@@ -1,0 +1,138 @@
+{
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "candidate_policies": [
+    {
+      "description": "피보나치 비율 {0.382, 0.5, 0.618, 0.786, 0.886} 수준.",
+      "id": "F"
+    },
+    {
+      "description": "대조 비율 {0.33, 0.45, 0.55, 0.70, 0.83} 수준: F 와 같은 개수, 엇갈려 끼워 넣은 값, 피보나치 유도 없음.",
+      "id": "C"
+    },
+    {
+      "description": "위약: 레그 id 로 시드한 균등 난수 비율(0.3–0.9) 레그당 5개. 깊이 보정의 기울기 추정에 쓴다.",
+      "id": "P"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "해당 없음: 가격 반응을 재는 연구이며 거래가 아니다. 수수료·슬리피지·체결 모형 없음.",
+    "fill_models": [
+      "해당 없음(주문 없음). 이벤트는 범위가 수준 밴드에 처음 닿은 닫힌 봉이다. 봉 안의 순서는 모르므로 진입 봉은 종가만 반영하고, 뒤 봉이 반응과 이탈 조건을 동시에 만족하면 ambiguous 로 분모에서 뺀다."
+    ]
+  },
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  },
+  "features": [
+    {
+      "available_at": "봉 마감 시각(UTC 경계) 이하. 빠진 분이 있는 봉은 미상이며 채우지 않는다.",
+      "name": "닫힌 1h·4h 봉 OHLC (1분봉에서 UTC 정렬 집계; 60/240개 분이 모두 있을 때만 완전)",
+      "source": "Binance spot 아카이브 1분봉 (research.binance_archive 리더, 파일 sha256 대조)"
+    },
+    {
+      "available_at": "레그 끝 피벗의 확정 봉 마감 시각(끝 피벗 + 2봉). 그 시각까지의 닫힌 봉만 쓴다.",
+      "name": "Wilder ATR(14)"
+    },
+    {
+      "available_at": "끝 피벗의 두 번째 오른쪽 봉 마감 시각. 수준은 그 시각 이후에만 존재하며 이전 봉은 진입에 쓰이지 않는다(미래 값 변경 단위 시험).",
+      "name": "확정 피벗과 레그, 피보나치·대조·위약 수준"
+    }
+  ],
+  "hashes": {
+    "code_bars_sha256": "8f0e13fd675a0f562a0728e13d65c968c13a8d8509e7d7b7522155ef96d138dc",
+    "code_config_sha256": "220eaab25ce47effb99d712b9ed5867fbf1ed6ea94cbe3559df335d4066c6032",
+    "code_events_sha256": "65978f783362befcc1d56f375ccffc495bc04d95dc29075544f50c029fba44ae",
+    "code_legs_sha256": "51aac845345df3222a27178d53bc42ff0c3286bd59e60eb8228a46ae68289bc7",
+    "code_run_sha256": "9d76d832f5bdaa4495920928a1cb143efe32c63c6d940e8f745ace3818348836",
+    "code_stats_sha256": "56b54419d5fb424e829679e79bcfda3e996d260177a5329386b51a3ea5099444",
+    "cost_table": "none: this study measures price reaction, not trading; no fee, slippage or fill is modelled",
+    "dataset_manifest": "research/fib_reaction/data_manifest.json (per-symbol, per-month sha256 of the Binance spot 1m archive files; verified against the artifact manifest before the test look)",
+    "dataset_manifest_file_sha256": "654d29b6b0b45caa889c09bf14558e7d6ba35da78dcaed0db7b28fd691789ad0",
+    "evaluation_contract": "research/fib_reaction/PREREG.md sections 3-5",
+    "policy": "none: no trading_policy.yaml key is read or written",
+    "preregistration_sha256": "0b243b333728cf8ef8bba32ca22d42287f9622ed2060353c50cfb985d16747dc",
+    "preregistration_text": "research/fib_reaction/PREREG.md",
+    "rule_constants": "SYMBOLS=BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT TIMEFRAMES=1h=60,4h=240 PIVOT_K=2 ATR_PERIOD=14 LEG_MIN_ATR=4 BAND_ATR=0.1 REACT_ATR=1 HORIZON_BARS=12 LEVEL_WINDOW_BARS=24 FIB=0.382,0.5,0.618,0.786,0.886 CONTROL=0.33,0.45,0.55,0.7,0.83 PLACEBO=U[0.3,0.9]x5 PLACEBO_SEED=8846 EXPLORE=2021-01-01..2024-01-01 DESIGN_END=2022-07-01 TEST=2024-04-01..2026-07-01 WARMUP_DAYS=30 BOOTSTRAP_SEED=8846 BOOTSTRAP_DRAWS=2000 ALPHA=0.025 EQUIVALENCE_MARGIN=0.02 MIN_CLUSTERS=300",
+    "rule_constants_sha256": "bea545a1c4efd4a170078bee8a1baa0adf4e6dde258a28582083964650de9fff"
+  },
+  "hypothesis_id": "HK-8846-fib-reaction",
+  "labels": [
+    {
+      "definition": "수준 밴드에 처음 닿은 봉(확정 후 24봉 안) 뒤 12봉 안에서 ATR 1배 이상 반전(reaction)·종가 기준 ATR 1배 이탈(break)·둘 다 아님(none). 최악의 총 길이 = 4h 기준 36봉 = 6일.",
+      "horizon_sessions": 6,
+      "name": "reaction_break_none"
+    },
+    {
+      "definition": "진입 봉 + 12봉 종가를 수준 기준 ATR로 정규화한 반전 방향 수익(보조, 서술용).",
+      "horizon_sessions": 2,
+      "name": "fwd_return_atr"
+    }
+  ],
+  "manifest_format": "experiment-manifest/v1",
+  "markets": [
+    "crypto"
+  ],
+  "metrics": {
+    "alpha": "0.025",
+    "delta_min": "0.02",
+    "family": [
+      "HK-8846: 두 봉(1h, 4h)의 D 비교 2개 (Bonferroni 2). 나머지는 판정에 쓰지 않는다."
+    ],
+    "primary": "봉(1h, 4h)마다 독립. D = rate(F) − rate(C), 반응률 = reaction / (reaction + break + none), 군집 = 레그, 군집 부트스트랩 2000회(시드 8846) 97.5% 양쪽 구간. SUPPORTED = 레그 300개 이상이고 D 구간 하한 > 0 이며 깊이 보정 D_adj 구간 하한 > 0. OPPOSITE = D 구간 상한 < 0. NO_DIFFERENCE = D 구간이 (−2%p, +2%p) 안. 그 밖은 INCONCLUSIVE, 레그 300개 미만은 INSUFFICIENT_SAMPLE.",
+    "secondary": [
+      "비율별 반응률과 outcome 구성",
+      "심볼별 D",
+      "F 대 위약 P",
+      "주(週) 군집 구간 (판정에는 쓰지 않는 강건성 점검)",
+      "ATR 정규화 순방향 수익 F−C",
+      "설계 구간·반복 확인 구간별 탐색 표"
+    ]
+  },
+  "question": "확정된 스윙 레그의 되돌림에서, 가격이 피보나치 비율(0.382/0.5/0.618/0.786/0.886) 수준에서 같은 규칙으로 잰 비피보나치 대조 비율(0.33/0.45/0.55/0.70/0.83)보다 더 자주 반응(reaction)으로 끝나는가?",
+  "seeds": [
+    8846
+  ],
+  "splits": {
+    "folds": [
+      {
+        "train": [
+          "2021-01-01",
+          "2022-06-30"
+        ],
+        "validate": [
+          "2022-07-01",
+          "2023-12-31"
+        ]
+      }
+    ],
+    "gap_sessions": 91,
+    "purge_sessions": 7,
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "scheme": "적합하는 모델이 없는 측정 연구. 탐색 2021-01-01..2023-12-31 은 설계 구간(2021-01..2022-06)과 반복 확인 구간(2022-07..2023-12)으로 나눠 같은 결과가 반복되는지만 본다. 간격 2024-01..2024-03 뒤 봉인 시험 2024-04-01..2026-06-30. 모든 심볼이 같은 날짜 경계를 쓴다. 파라미터는 탐색 결과를 보기 전에 정했고 이후 바꾸지 않았다.",
+    "test": {
+      "exposure_audit": "이 저장소의 도구(get_support_resistance 등)는 피보나치 수준을 지지·저항 후보로 계산하지만, 이전 실험·보고서·노트북 중 피보나치 수준에서의 반응률을 잰 것은 없다. 다른 등록 연구(추세, 지지 사다리 등)가 겹치는 기간의 코인 가격을 다른 질문으로 읽었으므로 시험 창은 '가격 이력으로서는 미접촉'이 아니라 '이 가설에 대해 미접촉'이다. 아카이브 파일은 시험 월까지 내려받았지만 체크섬 검증 외에는 읽지 않았다(시험 창 봉은 test 명령만 읽는다).",
+      "kind": "sealed_period",
+      "period": [
+        "2024-04-01",
+        "2026-06-30"
+      ],
+      "seal_rule": "시험 창은 test 명령이 호스트에서 매니페스트 해시별 claim 파일을 배타적으로 만든 뒤 한 번만 읽는다. 등록된 코드·상수·데이터 pin 이 어긋나면 실행을 거부하며 claim 은 실패해도 지우지 않는다."
+    }
+  },
+  "status": "sealed",
+  "stopping_rules": [
+    "시험 창은 한 번만 연다. 규칙·임계값·창은 열람 뒤 바꾸지 않는다.",
+    "한 봉의 시험 레그가 300개 미만이면 그 봉은 INSUFFICIENT_SAMPLE 로 끝내고 시험 값을 판정에 쓰지 않는다.",
+    "판정이 SUPPORTED 가 아니면 피보나치 수준을 거래 규칙의 근거로 쓰지 않는다. SUPPORTED 여도 거래 규칙이 아니며 모의 전향 팔은 별도 작업이다."
+  ],
+  "title": "피보나치 되돌림 비율의 반응 vs 대조 비율 (Binance 현물 1h·4h, 사전등록)",
+  "tuning_budget": {
+    "max_configurations": 1,
+    "notes": "탐색 구간에서는 먼저 레그·진입 개수(표본 크기)만 확인했고 결과는 그 뒤에 계산했다. 어느 파라미터도 결과를 본 뒤 바꾸지 않았다.",
+    "search": "없음. 모든 파라미터(N=4, b=0.1, R=1, H=12, W=24, 비율 집합)는 config.py 에 먼저 쓰고 고정했다."
+  },
+  "version": 1
+}

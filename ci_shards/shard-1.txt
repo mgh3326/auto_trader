@@ -81,6 +81,10 @@ tests/research/data_plane/test_data_plane_broker_guards.py
 tests/research/data_plane/test_data_plane_broker_sources.py
 tests/research/dfc_v22_research_min/test_a2_golden.py
 tests/research/eval_contract/test_eval_contract_rob1383_q2.py
+tests/research/fib_reaction/test_bars.py
+tests/research/fib_reaction/test_events.py
+tests/research/fib_reaction/test_legs.py
+tests/research/fib_reaction/test_registration.py
 tests/research/kr_boosting/test_kr_boosting_splits.py
 tests/research/kr_corpus/d3_engine/test_d3_engine_acceptance.py
 tests/research/kr_corpus/d3_engine/test_d3_primary.py
