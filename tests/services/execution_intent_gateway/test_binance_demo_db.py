@@ -669,7 +669,8 @@ async def test_current_batch_accepts_the_same_execution_version_and_rejects_remo
         symbol=symbol,
         state="active",
         reason_code=None,
-        rationale_codes=(),
+        # The table requires a non-empty list drawn from the closed vocabulary.
+        rationale_codes=("swing_support",),
         quote_currency="USDT",
         buy_limit_price=Decimal("50"),
         buy_max_price=Decimal("51"),
