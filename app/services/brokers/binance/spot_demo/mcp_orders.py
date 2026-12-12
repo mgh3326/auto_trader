@@ -50,6 +50,7 @@ from app.core.binance_demo_lifecycle import (
     E1Operation,
     OperationReceipt,
     OperationState,
+    floor_exit_price,
     is_e1,
 )
 from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
@@ -963,13 +964,21 @@ class SpotDemoOrderService:
                     raise OrderRefused(
                         "quantity_cap_exceeded", "the bound root cannot cover the exit"
                     )
-                if position.exit_price_ceiling is not None and (
-                    intent.price is None or intent.price > position.exit_price_ceiling
-                ):
-                    raise OrderRefused(
-                        "price_outside_bound",
-                        "the bound root exit price ceiling is lower",
+                if position.exit_price_ceiling is not None:
+                    ceiling = floor_exit_price(
+                        position.exit_price_ceiling,
+                        min_price=rules.min_price,
+                        tick_size=rules.tick_size,
                     )
+                    if (
+                        ceiling is None
+                        or intent.price is None
+                        or intent.price > ceiling
+                    ):
+                        raise OrderRefused(
+                            "price_outside_bound",
+                            "the bound root exit price ceiling is lower",
+                        )
             elif intent.side == "SELL":
                 root = await ledger.open_spot_mcp_root(instrument_id)
                 if root is not None and is_e1(root.extra_metadata or {}):
@@ -2295,6 +2304,8 @@ class SpotDemoOrderService:
             min_qty=None if rules is None else rules.min_qty,
             min_notional=None if rules is None else rules.min_notional,
             max_price=None if rules is None else rules.max_price,
+            min_price=None if rules is None else rules.min_price,
+            tick_size=None if rules is None else rules.tick_size,
         )
         if reason is not None and reason != "not_filled":
             retry_at = (

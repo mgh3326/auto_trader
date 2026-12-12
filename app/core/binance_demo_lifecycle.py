@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -18,6 +18,25 @@ def bound_root(authorization: str) -> str | None:
     """Legacy authorizations have no root binding and cannot start a new exit."""
     _, marker, root = authorization.partition(":root:")
     return root if marker and _ROOT.fullmatch(root) else None
+
+
+def floor_exit_price(
+    value: Decimal, *, min_price: Decimal, tick_size: Decimal
+) -> Decimal | None:
+    """Highest positive PRICE_FILTER tick at or below an authorized price."""
+    if (
+        not all(part.is_finite() for part in (value, min_price, tick_size))
+        or value <= 0
+        or min_price < 0
+        or tick_size < 0
+        or value < min_price
+    ):
+        return None
+    if tick_size == 0:
+        return value
+    steps = ((value - min_price) / tick_size).to_integral_value(rounding=ROUND_FLOOR)
+    price = min_price + steps * tick_size
+    return price if price > 0 else None
 
 
 @dataclass(frozen=True, slots=True)

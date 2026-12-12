@@ -850,6 +850,8 @@ async def test_e1_root_settlement_records_only_proven_lot_or_notional_dust(
             step_size=Decimal("0.00001"),
             min_qty=Decimal("0.00001"),
             max_price=Decimal("52000"),
+            min_price=Decimal("0.01"),
+            tick_size=Decimal("0.01"),
             min_notional=Decimal("5"),
         )
         assert reason == expected
@@ -1067,6 +1069,8 @@ async def test_exit_ceiling_uses_bound_entry_plan_after_republication() -> None:
             min_qty=Decimal("0.00001"),
             min_notional=Decimal("5"),
             max_price=Decimal("1000000"),
+            min_price=Decimal("0.01"),
+            tick_size=Decimal("0.01"),
         )
         assert result is None
         row = await ledger.get_by_client_order_id(cid)

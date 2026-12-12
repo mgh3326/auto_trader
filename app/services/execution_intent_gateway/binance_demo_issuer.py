@@ -36,7 +36,7 @@ from typing import Any, Final, Protocol
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from app.core.binance_demo_lifecycle import OwnedPosition, bound_root
+from app.core.binance_demo_lifecycle import OwnedPosition, bound_root, floor_exit_price
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     BINANCE_DEMO_VENUE,
@@ -127,6 +127,7 @@ class SymbolFilters:
     tick_size: Decimal
     min_price: Decimal
     min_notional: Decimal
+    max_price: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -477,7 +478,9 @@ def _build_reduce(
         raise BinanceIssueRefused("row_not_v2")
     base = filters.min_price
     tick = filters.tick_size
-    target = ceil_to_grid(row.sell_target_price, step=tick, base=base)
+    target = floor_exit_price(row.sell_target_price, min_price=base, tick_size=tick)
+    if target is None:
+        raise BinanceIssueRefused("price_zone_invalid")
     stop = floor_to_grid(row.stop_price, step=tick, base=base)
     protective_floor = ceil_to_grid(row.price_lower, step=tick, base=base)
     if not (0 < protective_floor <= stop < target):
@@ -486,10 +489,12 @@ def _build_reduce(
         floor, high = target, target
     else:
         floor, high = protective_floor, stop
-    if exit_price_ceiling is not None:
-        high = min(high, floor_to_grid(exit_price_ceiling, step=tick, base=base))
-        if high < floor:
-            raise BinanceIssueRefused("price_zone_invalid")
+    for ceiling in (exit_price_ceiling, filters.max_price or None):
+        if ceiling is not None:
+            highest_tick = floor_exit_price(ceiling, min_price=base, tick_size=tick)
+            if highest_tick is None or highest_tick < floor:
+                raise BinanceIssueRefused("price_zone_invalid")
+            high = min(high, highest_tick)
     if request.quote is None:
         raise BinanceIssueRefused("trigger_required")
     decision = trigger_rules.evaluate(

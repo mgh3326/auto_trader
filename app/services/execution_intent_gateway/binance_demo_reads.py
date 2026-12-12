@@ -75,6 +75,7 @@ class SqlBinanceDemoReads:
             tick_size=rules.tick_size,
             min_price=rules.min_price,
             min_notional=rules.min_notional,
+            max_price=rules.max_price,
         )
 
     async def holding(self, asset: str) -> Holding:

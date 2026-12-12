@@ -992,3 +992,63 @@ async def test_recovering_a_claim_paused_in_order_test_refuses_the_resumed_send(
     finally:
         resume.set()
         await asyncio.gather(send, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "exchange_info_unavailable", [False, True], ids=["available", "retry"]
+)
+@pytest.mark.asyncio
+async def test_notional_dust_uses_highest_legal_price_tick(
+    service,
+    fake,
+    ledger,
+    monkeypatch,
+    exchange_info_unavailable,
+):
+    from dataclasses import replace
+
+    row = await _seed_e1_row(
+        service,
+        ledger,
+        lifecycle_state="submitted",
+        broker_order_id="888",
+        qty=Decimal("0.20"),
+        exit_price_ceiling=Decimal("45.46"),
+        exit_plan_id=19,
+    )
+    cid = row.client_order_id
+    fake.orders[cid] = {
+        "symbol": "BTCUSDT",
+        "orderId": 888,
+        "clientOrderId": cid,
+        "side": "BUY",
+        "origQty": "0.20",
+    }
+    fake.mark_filled(cid, qty="0.11", price="45.4", commission_asset="USDT")
+    fake.orders[cid]["status"] = "EXPIRED"
+    original_rules = service._rules
+    available = not exchange_info_unavailable
+
+    async def rules(*args):
+        if not available:
+            raise RuntimeError("exchangeInfo unavailable")
+        return replace(
+            await original_rules(*args),
+            min_price=Decimal("0.10"),
+            tick_size=Decimal("0.10"),
+        )
+
+    monkeypatch.setattr(service, "_rules", rules)
+    settled = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert settled["results"][0]["action"] == "record_filled"
+    if exchange_info_unavailable:
+        assert ledger.committed[cid].lifecycle_state == "filled"
+        assert "unsellable_base_dust" not in ledger.committed[cid].extra_metadata
+        assert ledger.committed[cid].extra_metadata["dust_retry_at"] is not None
+        available = True
+        await service.reconcile(dry_run=False, confirm=True)
+    closed = ledger.committed[cid]
+    assert closed.lifecycle_state == "closed"
+    assert Decimal(closed.extra_metadata["dust_price_ceiling"]) == Decimal("45.40")
+    assert Decimal(closed.extra_metadata["dust_price_tick"]) == Decimal("0.10")
+    assert Decimal(closed.extra_metadata["unsellable_base_dust"]) == Decimal("0.11")

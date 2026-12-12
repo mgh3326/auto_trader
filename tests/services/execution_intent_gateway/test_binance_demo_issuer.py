@@ -400,3 +400,49 @@ async def test_manual_root_committed_before_writer_remains_closed_refusal() -> N
 
     denied = await _refused(reduce_plan_row(), writer=LateManualRoot())
     assert denied.code == "binance_demo_symbol_has_manual_root"
+
+
+@pytest.mark.parametrize(
+    ("target_price", "tick", "limit"),
+    [("45.46", "0.10", "45.4"), ("52.001", "0.01", "52")],
+)
+@pytest.mark.asyncio
+async def test_non_aligned_target_and_entry_ceiling_share_price_grid(
+    target_price,
+    tick,
+    limit,
+) -> None:
+    from dataclasses import replace
+
+    class WithEntryCeiling(FakeReads):
+        async def e1_position(self, symbol, account_ref):
+            position = await super().e1_position(symbol, account_ref)
+            return replace(position, exit_price_ceiling=Decimal(target_price))
+
+    row = reduce_plan_row(
+        quantity=Decimal("1"),
+        sell_target_price=Decimal(target_price),
+        stop_price=Decimal("40"),
+        price_lower=Decimal("39.9"),
+        price_upper=Decimal(target_price),
+        trigger_params={
+            **reduce_plan_row().trigger_params,
+            "target_price": target_price,
+            "stop_price": "40",
+        },
+    )
+    reads = WithEntryCeiling(
+        filters_value=replace(
+            FILTERS, tick_size=Decimal(tick), min_price=Decimal(tick)
+        ),
+        base=Holding(Decimal("1"), Decimal(0)),
+        proven=Decimal("1"),
+    )
+    denied = await _refused(
+        row, _reduce_request("target", "trigger", quote(limit)), reads=reads
+    )
+    assert denied.code == "trigger_not_fired"
+    result, _ = await _issue(
+        row, _reduce_request("target", "trigger", quote(target_price)), reads=reads
+    )
+    assert result.order_price_usdt == result.limit_price_usdt == limit

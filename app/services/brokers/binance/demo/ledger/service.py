@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import (
 from app.core.binance_demo_lifecycle import (
     LedgerEvidence,
     OwnedPosition,
+    floor_exit_price,
     is_e1,
 )
 from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
@@ -726,6 +727,8 @@ class BinanceDemoLedgerService:
         min_qty: Decimal | None,
         min_notional: Decimal | None,
         max_price: Decimal | None,
+        min_price: Decimal | None,
+        tick_size: Decimal | None,
     ) -> str | None:
         """Evaluate one projection under the root lock after any terminal receipt."""
         root = await self._repo.get_by_client_order_id(root_id, for_update=True)
@@ -774,11 +777,18 @@ class BinanceDemoLedgerService:
                     basis = "entry_plan_exit_ceiling"
                     proof["dust_exit_plan_id"] = position.exit_plan_id
                     proof["dust_exchange_max_price"] = format(max_price, "f")
-                if ceiling == 0:
+                if min_price is None or tick_size is None:
                     return "residual_unproven"
-                if executable * ceiling >= min_notional:
+                highest_tick = floor_exit_price(
+                    ceiling, min_price=min_price, tick_size=tick_size
+                )
+                if highest_tick is None:
+                    return "residual_unproven"
+                if executable * highest_tick >= min_notional:
                     return "close_legs_smaller_than_position"
-                proof["dust_price_ceiling"] = format(ceiling, "f")
+                proof["dust_price_ceiling"] = format(highest_tick, "f")
+                proof["dust_price_tick"] = format(tick_size, "f")
+                proof["dust_min_price"] = format(min_price, "f")
                 proof["dust_price_basis"] = basis
                 proof["dust_min_notional"] = format(min_notional, "f")
             proof["unsellable_base_dust"] = format(residual, "f")
