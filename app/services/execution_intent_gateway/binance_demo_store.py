@@ -26,6 +26,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.binance_demo_ids import (
+    client_order_id_sql,
+    e1_client_order_id,
+)
+from app.core.binance_demo_lifecycle import bound_root
 from app.models.binance_demo_order_ledger import (
     BLOCKING_ROOT_LIFECYCLE_STATES,
     BinanceDemoOrderLedger,
@@ -38,16 +43,10 @@ from app.schemas.execution_intent import (
     BinanceDemoSubmitChild,
     contract_digest,
 )
-from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
-from app.services.brokers.binance.spot_demo.lifecycle import bound_root
 from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceDecision,
     BinanceFacts,
     check_before_send,
-)
-from app.services.execution_intent_gateway.binance_demo_ids import (
-    client_order_id_sql,
-    e1_client_order_id,
 )
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
@@ -175,6 +174,8 @@ async def proven_remaining(
     root_id: str | None = None,
     exclude_key: str = "",
 ) -> Decimal:
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
     position = await BinanceDemoLedgerService(session).e1_position(
         symbol=symbol, account_ref=account_ref, root_id=root_id, exclude_key=exclude_key
     )
@@ -501,6 +502,10 @@ class BinanceDemoStore:
                 raise IntentNotStorable(
                     Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
                 )
+            from app.services.brokers.binance.demo.ledger import (
+                BinanceDemoLedgerService,
+            )
+
             position = await BinanceDemoLedgerService(session).e1_position(
                 symbol=intent.symbol, account_ref=plan.account_ref, root_id=root_id
             )

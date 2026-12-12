@@ -14,11 +14,16 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.binance_demo_ids import (
+    client_order_id_sql,
+    credential_fingerprint,
+)
+from app.core.binance_demo_lifecycle import OwnedPosition
 from app.models.binance_demo_order_ledger import (
     BLOCKING_ROOT_LIFECYCLE_STATES,
     BinanceDemoOrderLedger,
@@ -26,11 +31,6 @@ from app.models.binance_demo_order_ledger import (
 from app.models.crypto_instruments import CryptoInstrument
 from app.services.brokers.binance.demo.errors import (
     BinanceDemoDuplicateAcknowledgement,
-)
-from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition
-from app.services.execution_intent_gateway.binance_demo_ids import (
-    client_order_id_sql,
-    credential_fingerprint,
 )
 
 # Lifecycle states that block starting a new lifecycle for a symbol: a
@@ -132,7 +132,7 @@ _E1_POSITION = text(
                CASE
                    WHEN c.lifecycle_state IN ('filled', 'closed', 'reconciled')
                     AND c.broker_order_id IS NOT NULL
-                    AND c.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
+                    AND c.metadata -> 'fill_evidence' ->> 'source' IN ('order_query+myTrades', 'cancel_receipt+myTrades')
                    THEN CAST(c.metadata ->> 'base_net_quantity' AS numeric)
                    WHEN c.lifecycle_state = 'cancelled'
                     AND (c.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send', 'absent_at_broker')
@@ -628,6 +628,41 @@ class BinanceDemoLedgerRepository:
         stmt = stmt.limit(limit)
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def e1_recovery_rows(
+        self, *, older_than: dt.datetime, now: dt.datetime, fingerprint: str, limit: int
+    ) -> list[BinanceDemoOrderLedger]:
+        ledger = BinanceDemoOrderLedger
+        metadata = ledger.extra_metadata
+        rows = await self._session.scalars(
+            select(ledger)
+            .where(
+                ledger.product == "spot",
+                ledger.venue_host == "demo-api.binance.com",
+                metadata["source"].as_string() == MCP_SPOT_TAG,
+                metadata["credential_fingerprint"].as_string() == fingerprint,
+                or_(
+                    metadata["operation_owner"].as_string() == "e1",
+                    metadata["e1_claim"].as_boolean().is_(True),
+                ),
+                or_(
+                    and_(
+                        ledger.lifecycle_state.in_(("planned", "previewed")),
+                        ledger.updated_at <= older_than,
+                        metadata["send_state"].as_string() == "claimed",
+                    ),
+                    and_(
+                        ledger.lifecycle_state == "filled",
+                        ledger.side == "BUY",
+                        ledger.parent_client_order_id.is_(None),
+                        metadata["dust_retry_at"].as_integer() <= int(now.timestamp()),
+                    ),
+                ),
+            )
+            .order_by(ledger.updated_at, ledger.id)
+            .limit(limit)
+        )
+        return list(rows.all())
 
     async def stale_open_roots(
         self, *, older_than: dt.datetime, limit: int

@@ -55,7 +55,9 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         "app/services/execution_intent_gateway/binance_demo_decisions.py",
         "app/services/execution_intent_gateway/binance_demo_forwarder.py",
         "app/services/execution_intent_gateway/binance_demo_gateway.py",
-        "app/services/execution_intent_gateway/binance_demo_ids.py",
+        # Shared, pure identity and receipt vocabulary used by the ledger and E1.
+        "app/core/binance_demo_ids.py",
+        "app/core/binance_demo_lifecycle.py",
         "app/services/execution_intent_gateway/binance_demo_issuer.py",
         "app/services/execution_intent_gateway/binance_demo_reads.py",
         "app/services/execution_intent_gateway/binance_demo_resolver.py",

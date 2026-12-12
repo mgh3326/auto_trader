@@ -303,7 +303,7 @@ async def test_the_fill_is_booked_from_broker_evidence_not_the_submit_answer(
     ],
 )
 def test_the_answer_is_mapped_to_what_it_proves(answer, accepted, reason) -> None:
-    from app.services.brokers.binance.spot_demo.lifecycle import OperationState
+    from app.core.binance_demo_lifecycle import OperationState
     from app.services.brokers.binance.spot_demo.mcp_orders import SpotDemoOrderService
 
     receipt = SpotDemoOrderService._operation_receipt(answer)
@@ -319,7 +319,7 @@ def test_the_answer_is_mapped_to_what_it_proves(answer, accepted, reason) -> Non
 async def test_the_client_order_id_is_a_function_of_the_child_key_only(
     monkeypatch,
 ) -> None:
-    from app.services.execution_intent_gateway.binance_demo_ids import (
+    from app.core.binance_demo_ids import (
         e1_client_order_id,
     )
 

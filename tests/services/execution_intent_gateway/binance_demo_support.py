@@ -7,8 +7,8 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
+from app.core.binance_demo_lifecycle import OwnedPosition
 from app.schemas.execution_intent import BinanceDemoSubmitChild
-from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition
 from app.services.execution_intent_gateway.binance_demo_issuer import (
     Holding,
     SymbolFilters,

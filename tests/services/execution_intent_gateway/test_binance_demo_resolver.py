@@ -11,10 +11,10 @@ from uuid import uuid4
 
 import pytest
 
-from app.services.execution_intent_gateway import binance_demo_resolver as resolver
-from app.services.execution_intent_gateway.binance_demo_ids import (
+from app.core.binance_demo_ids import (
     e1_client_order_id,
 )
+from app.services.execution_intent_gateway import binance_demo_resolver as resolver
 from app.services.execution_intent_gateway.decisions import ChildState
 from tests.services.execution_intent_gateway.binance_demo_support import (
     ACCOUNT_REF,

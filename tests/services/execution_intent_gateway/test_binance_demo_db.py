@@ -21,9 +21,9 @@ from alembic.operations import Operations
 from sqlalchemy import insert, select, text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.binance_demo_ids import client_order_id_sql
 from app.core.db import AsyncSessionLocal, engine
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
-from app.services.execution_intent_gateway.binance_demo_ids import client_order_id_sql
 from app.services.execution_intent_gateway.binance_demo_store import BinanceDemoStore
 from app.services.execution_intent_gateway.decisions import ChildState
 from tests._run_owned_database import validate_run_owned_database_url
@@ -260,10 +260,10 @@ async def _ledger_row(
     base_net_quantity: str | None = None,
 ) -> str:
     """One hk 8701 ledger row for the E1 child ``key``, through the real service."""
-    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
-    from app.services.execution_intent_gateway.binance_demo_ids import (
+    from app.core.binance_demo_ids import (
         e1_client_order_id,
     )
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 
     cid = e1_client_order_id(key)
     now = datetime.now(UTC)
@@ -325,7 +325,7 @@ async def _accepted_child(intent_id: UUID, key: str) -> None:
 
 
 async def test_the_python_and_sql_client_order_ids_agree() -> None:
-    from app.services.execution_intent_gateway.binance_demo_ids import (
+    from app.core.binance_demo_ids import (
         client_order_id_sql,
         e1_client_order_id,
     )
@@ -451,7 +451,7 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg(
     buy, target, stop = uuid4(), uuid4(), uuid4()
     await _insert_intent(_values(buy))
     buy_key = "lps:" + "a" * 32
-    from app.services.execution_intent_gateway.binance_demo_ids import (
+    from app.core.binance_demo_ids import (
         e1_client_order_id,
     )
 
@@ -572,6 +572,10 @@ async def test_root_bound_ioc_and_absence_recovery_share_the_dispatch_fence(
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+    from app.core.binance_demo_ids import (
+        credential_fingerprint,
+        e1_client_order_id,
+    )
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
     from app.services.brokers.binance.spot_demo.mcp_orders import (
         LedgerScope,
@@ -582,10 +586,6 @@ async def test_root_bound_ioc_and_absence_recovery_share_the_dispatch_fence(
     )
     from app.services.execution_intent_gateway.binance_demo_forwarder import (
         BinanceDemoForwarder,
-    )
-    from app.services.execution_intent_gateway.binance_demo_ids import (
-        credential_fingerprint,
-        e1_client_order_id,
     )
     from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
         FakeBinance,

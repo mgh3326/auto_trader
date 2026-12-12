@@ -768,3 +768,229 @@ async def test_terminal_e1_reconcile_records_proven_dust(
     assert Decimal(root_meta["unsellable_base_dust"]) == Decimal(
         "0.0000099" if settle_buy else "0.00002"
     )
+
+
+async def _seed_e1_row(service, ledger, **fields):
+    client = service._open_client()
+    fingerprint = client.credential_fingerprint
+    await client.aclose()
+    instrument_id = await ledger.resolve_or_create_instrument(
+        venue="binance",
+        product="spot",
+        venue_symbol="BTCUSDT",
+        base_asset="BTC",
+        quote_asset="USDT",
+    )
+    metadata = fields.pop("extra_metadata", {})
+    return ledger.seed(
+        make_row(
+            instrument_id=instrument_id,
+            client_order_id="bdm-" + "e" * 24,
+            extra_metadata={
+                "source": METADATA_SOURCE,
+                "e1_claim": True,
+                "credential_fingerprint": fingerprint,
+                **metadata,
+            },
+            **fields,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_confirmed_partial_cancel_survives_missing_trades_and_replaced_client_id(
+    service,
+    fake,
+    ledger,
+):
+    row = await _seed_e1_row(service, ledger, side="SELL", lifecycle_state="validated")
+    cid = row.client_order_id
+    fake.orders[cid] = {
+        "symbol": "BTCUSDT",
+        "orderId": 888,
+        "clientOrderId": cid,
+        "side": "SELL",
+        "origQty": "0.001",
+        "executedQty": "0.0005",
+        "cummulativeQuoteQty": "25",
+        "status": "PARTIALLY_FILLED",
+    }
+    answer = await service.cancel(client_order_id=cid, confirm=True)
+    assert answer["cancelled"]
+    assert ledger.committed[cid].broker_order_id == "888"
+    assert ledger.committed[cid].lifecycle_state == "submitted"
+
+    del fake.orders[cid]
+    fake.trades.append(
+        {
+            "id": 42,
+            "orderId": 888,
+            "symbol": "BTCUSDT",
+            "price": "50000",
+            "qty": "0.0005",
+            "commissionAsset": "USDT",
+            "commission": "0.01",
+        }
+    )
+    answer = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert answer["results"][0]["action"] == "record_filled"
+    settled = ledger.committed[cid]
+    assert settled.lifecycle_state == "filled"
+    assert Decimal(settled.extra_metadata["base_net_quantity"]) == Decimal("0.0005")
+    assert fake.post_count() == 0
+
+
+@pytest.mark.parametrize("state", ["planned", "previewed"])
+@pytest.mark.asyncio
+async def test_aged_e1_pre_send_claim_can_be_recovered_without_a_post(
+    service,
+    fake,
+    ledger,
+    clock_box,
+    state,
+):
+    from app.services.brokers.binance.demo.errors import (
+        BinanceDemoInvalidStateTransition,
+    )
+
+    old = clock_box["now"] - timedelta(seconds=ABSENCE_MIN_AGE_SECONDS + 1)
+    row = await _seed_e1_row(
+        service,
+        ledger,
+        side="SELL",
+        lifecycle_state=state,
+        planned_at=old,
+        updated_at=old,
+        extra_metadata={"send_state": "claimed"},
+    )
+    cid = row.client_order_id
+    preview = await service.reconcile(client_order_id=cid)
+    assert preview["results"][0]["action"] == "record_cancelled"
+    assert ledger.committed[cid].lifecycle_state == state
+
+    await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert ledger.committed[cid].lifecycle_state == "cancelled"
+    assert ledger.committed[cid].extra_metadata["send_state"] == "rejected_pre_send"
+    advance = ledger.record_previewed if state == "planned" else ledger.record_validated
+    with pytest.raises(BinanceDemoInvalidStateTransition):
+        await advance(client_order_id=cid, now=clock_box["now"])
+    assert fake.post_count() == 0
+
+
+@pytest.mark.parametrize("targeted", [True, False], ids=["targeted", "bulk"])
+@pytest.mark.asyncio
+async def test_e1_dust_settlement_retries_after_filter_read_recovers(
+    service,
+    fake,
+    ledger,
+    monkeypatch,
+    targeted,
+):
+    row = await _seed_e1_row(
+        service,
+        ledger,
+        lifecycle_state="submitted",
+        broker_order_id="888",
+        qty=Decimal("0.00001"),
+    )
+    cid = row.client_order_id
+    fake.orders[cid] = {
+        "symbol": "BTCUSDT",
+        "orderId": 888,
+        "clientOrderId": cid,
+        "side": "BUY",
+        "origQty": "0.00001",
+    }
+    fake.mark_filled(cid, qty="0.00001", price="50000")
+    rules = service._rules
+
+    async def unavailable(*_):
+        raise RuntimeError("exchangeInfo temporarily unavailable")
+
+    monkeypatch.setattr(service, "_rules", unavailable)
+    first = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert first["results"][0]["action"] == "record_filled"
+    assert ledger.committed[cid].lifecycle_state == "filled"
+    trade_snapshot = ledger.committed[cid].extra_metadata["fill_evidence"]
+
+    monkeypatch.setattr(service, "_rules", rules)
+    await service.reconcile(
+        client_order_id=cid if targeted else None, dry_run=False, confirm=True
+    )
+    root = ledger.committed[cid]
+    assert root.lifecycle_state == "closed"
+    assert root.extra_metadata["fill_evidence"] == trade_snapshot
+    assert Decimal(root.extra_metadata["unsellable_base_dust"]) == Decimal("0.0000099")
+
+
+@pytest.mark.asyncio
+async def test_recovering_a_claim_paused_in_order_test_refuses_the_resumed_send(
+    service,
+    fake,
+    ledger,
+    clock_box,
+    monkeypatch,
+):
+    import asyncio
+    from uuid import uuid4
+
+    from app.core.binance_demo_lifecycle import (
+        E1Operation,
+        OperationState,
+    )
+
+    root = await _seed_e1_row(
+        service,
+        ledger,
+        lifecycle_state="filled",
+        broker_order_id="1",
+        extra_metadata={"base_net_quantity": "0.001"},
+    )
+    operation = E1Operation(
+        uuid4(),
+        1,
+        "lps:" + "a" * 32,
+        root.extra_metadata["credential_fingerprint"],
+        root.client_order_id,
+    )
+    order = dict(ORDER, side="SELL", time_in_force="IOC")
+    approval = await service.preview(**order)
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def wait_in_order_test(*_, **__):
+        paused.set()
+        await resume.wait()
+
+    async def authorize(_):
+        return None
+
+    monkeypatch.setattr(
+        BinanceSpotDemoExecutionClient, "order_test", wait_in_order_test
+    )
+    send = asyncio.create_task(
+        service.submit_e1(
+            operation,
+            **order,
+            approval_hash=approval["approval_hash"],
+            confirm=True,
+            authorize=authorize,
+            pre_send_guard=authorize,
+        )
+    )
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=3)
+        cid = operation.client_order_id
+        assert ledger.committed[cid].lifecycle_state == "previewed"
+        clock_box["now"] += timedelta(seconds=ABSENCE_MIN_AGE_SECONDS + 1)
+        recovered = await service.reconcile(
+            client_order_id=cid, dry_run=False, confirm=True
+        )
+        assert recovered["results"][0]["reason"] == "aged_pre_send_claim"
+        resume.set()
+        receipt = await send
+        assert receipt.state is OperationState.NOT_SENT
+        assert ledger.committed[cid].lifecycle_state == "cancelled"
+        assert fake.post_count() == 0
+    finally:
+        resume.set()
+        await asyncio.gather(send, return_exceptions=True)

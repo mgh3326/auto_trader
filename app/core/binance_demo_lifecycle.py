@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from app.services.execution_intent_gateway.binance_demo_ids import e1_client_order_id
+from app.core.binance_demo_ids import e1_client_order_id
 
 _ROOT = re.compile(r"bdm-[0-9a-f]{24}")
 

@@ -25,6 +25,7 @@ from typing import Any
 
 import httpx
 
+from app.core.binance_demo_lifecycle import OwnedPosition, is_e1
 from app.services.brokers.binance.demo.errors import (
     BinanceDemoInvalidStateTransition,
 )
@@ -41,7 +42,6 @@ from app.services.brokers.binance.demo.ledger.service import _ALLOWED_TRANSITION
 from app.services.brokers.binance.spot_demo.execution_client import (
     BinanceSpotDemoExecutionClient,
 )
-from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition, is_e1
 from app.services.brokers.binance.spot_demo.mcp_orders import (
     METADATA_SOURCE,
     LedgerScope,
@@ -88,6 +88,7 @@ def make_row(**kwargs: Any) -> SimpleNamespace:
         "qty": Decimal("0.001"),
         "price": Decimal("50000"),
         "lifecycle_state": "planned",
+        "updated_at": None,
         "broker_order_id": None,
         "anomaly_reason": None,
         "extra_metadata": {},
@@ -216,6 +217,49 @@ class FakeLedger:
         self.events.append("reserved")
         return RootReservationResult(status=RESERVATION_RESERVED, row=row)
 
+    async def e1_recovery_rows(self, *, older_than, now, fingerprint, limit):
+        return [
+            row
+            for row in self.rows.values()
+            if is_e1(row.extra_metadata)
+            and row.extra_metadata.get("credential_fingerprint") == fingerprint
+            and (
+                (
+                    row.lifecycle_state in {"planned", "previewed"}
+                    and row.updated_at is not None
+                    and row.updated_at <= older_than
+                    and row.extra_metadata.get("send_state") == "claimed"
+                )
+                or (
+                    row.lifecycle_state == "filled"
+                    and row.side == "BUY"
+                    and row.parent_client_order_id is None
+                    and row.extra_metadata.get("dust_retry_at") is not None
+                    and row.extra_metadata["dust_retry_at"] <= int(now.timestamp())
+                )
+            )
+        ][:limit]
+
+    async def update_state(
+        self,
+        row,
+        *,
+        new_state,
+        now,
+        broker_order_id=None,
+        extra_metadata_merge,
+        stamp_state=True,
+    ):
+        row.lifecycle_state = new_state
+        row.updated_at = now
+        if broker_order_id is not None:
+            row.broker_order_id = broker_order_id
+        row.extra_metadata.update(extra_metadata_merge)
+        return row
+
+    record_e1_partial_cancel = BinanceDemoLedgerService.record_e1_partial_cancel
+    set_e1_dust_retry = BinanceDemoLedgerService.set_e1_dust_retry
+
     async def record_planned(self, **kw: Any) -> SimpleNamespace:
         if before_claim := kw.get("before_claim"):
             await before_claim(self)
@@ -227,6 +271,7 @@ class FakeLedger:
             order_type=kw["order_type"],
             qty=kw["qty"],
             price=kw["price"],
+            updated_at=kw["now"],
             extra_metadata=dict(kw.get("extra_metadata") or {}),
         )
         row.id = self._next_id
@@ -258,9 +303,11 @@ class FakeLedger:
         return row
 
     async def record_previewed(self, *, client_order_id: str, now: Any, **kw: Any):
-        return self._transition(
+        row = self._transition(
             client_order_id, "previewed", merge=kw.get("extra_metadata_merge")
         )
+        row.updated_at = now
+        return row
 
     async def record_validated(self, *, client_order_id: str, now: Any, **kw: Any):
         return self._transition(
@@ -302,7 +349,7 @@ class FakeLedger:
         )
 
     async def e1_position(self, *, symbol, account_ref, root_id, exclude_key=""):
-        from app.services.execution_intent_gateway.binance_demo_ids import (
+        from app.core.binance_demo_ids import (
             e1_client_order_id,
         )
 

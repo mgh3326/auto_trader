@@ -15,9 +15,8 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.binance_demo_lifecycle import OwnedPosition
 from app.schemas.execution_intent import BINANCE_DEMO_ACCOUNT
-from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
-from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition
 from app.services.execution_intent_gateway.binance_demo_forwarder import (
     default_client,
 )
@@ -124,7 +123,10 @@ class SqlBinanceDemoReads:
         return found
 
     async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
+        from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
         async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
             return await BinanceDemoLedgerService(session).e1_position(
                 symbol=symbol, account_ref=account_ref
             )
@@ -132,12 +134,9 @@ class SqlBinanceDemoReads:
     async def proven_net_quantity(self, symbol: str, account_ref: str) -> Decimal:
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
-            try:
-                return await proven_remaining(
-                    session, symbol=symbol, account_ref=account_ref
-                )
-            finally:
-                await session.rollback()
+            return await proven_remaining(
+                session, symbol=symbol, account_ref=account_ref
+            )
 
     async def intent(self, intent_id: UUID) -> IntentSnapshot | None:
         return await self._store.read_intent(intent_id)

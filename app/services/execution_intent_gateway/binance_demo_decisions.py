@@ -20,13 +20,13 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Final
 
+from app.core.binance_demo_lifecycle import bound_root
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     MAX_BINANCE_DEMO_NOTIONAL_E8,
     AnyChild,
     BinanceDemoSubmitChild,
 )
-from app.services.brokers.binance.spot_demo.lifecycle import bound_root
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
     ChildSnapshot,

@@ -36,13 +36,12 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
-from app.services.brokers.binance.spot_demo.lifecycle import LedgerEvidence, classify
-from app.services.execution_intent_gateway.binance_demo_ids import (
+from app.core.binance_demo_ids import (
     client_order_id_sql,
     credential_fingerprint,
     e1_client_order_id,
 )
+from app.core.binance_demo_lifecycle import LedgerEvidence, classify
 from app.services.execution_intent_gateway.binance_demo_store import BinanceDemoStore
 from app.services.execution_intent_gateway.decisions import ChildState
 
@@ -129,6 +128,8 @@ async def _read(
     session_factory: Callable[[], AsyncSession], cid: str, row: Any
 ) -> LedgerEvidence | None:
     async with session_factory() as session:
+        from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
         await session.execute(text("SET TRANSACTION READ ONLY"))
         evidence = await BinanceDemoLedgerService(session).e1_evidence(
             cid,

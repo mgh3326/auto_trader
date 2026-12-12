@@ -38,6 +38,11 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
 )
 
+from app.core.binance_demo_lifecycle import (
+    LedgerEvidence,
+    OwnedPosition,
+    is_e1,
+)
 from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
 from app.models.crypto_instruments import CryptoInstrument
 from app.services.brokers.binance.demo.errors import (
@@ -50,11 +55,6 @@ from app.services.brokers.binance.demo.ledger.repository import (
 from app.services.brokers.binance.demo.ledger.repository import (
     BinanceDemoLedgerRepository,
     RootReservationResult,
-)
-from app.services.brokers.binance.spot_demo.lifecycle import (
-    LedgerEvidence,
-    OwnedPosition,
-    is_e1,
 )
 
 _ALLOWED_PRODUCTS = frozenset({"spot", "usdm_futures"})
@@ -612,6 +612,64 @@ class BinanceDemoLedgerService:
             if row.lifecycle_state == "cancelled"
             and meta.get("cancel_evidence", {}).get("executed_qty") == "0"
             else None,
+        )
+
+    async def record_e1_partial_cancel(
+        self,
+        cid: str,
+        *,
+        broker_order_id: str,
+        receipt: dict[str, str],
+        now: dt.datetime,
+    ) -> None:
+        """Preserve a verified terminal cancel while its trades remain unsettled."""
+        row = await self.get_by_client_order_id(cid, for_update=True)
+        meta = (row.extra_metadata or {}) if row is not None else {}
+        if (
+            row is None
+            or not is_e1(meta)
+            or row.lifecycle_state not in {"validated", "submitted"}
+            or row.broker_order_id not in (None, broker_order_id)
+            or meta.get("partial_cancel_receipt") not in (None, receipt)
+        ):
+            raise BinanceDemoInvalidStateTransition(
+                "partial cancellation identity changed"
+            )
+        await self._repo.update_state(
+            row,
+            new_state="submitted",
+            now=now,
+            broker_order_id=broker_order_id,
+            stamp_state=row.lifecycle_state == "validated",
+            extra_metadata_merge={"partial_cancel_receipt": receipt},
+        )
+
+    async def e1_recovery_rows(
+        self, *, older_than: dt.datetime, now: dt.datetime, fingerprint: str, limit: int
+    ) -> list[BinanceDemoOrderLedger]:
+        return await self._repo.e1_recovery_rows(
+            older_than=older_than, now=now, fingerprint=fingerprint, limit=limit
+        )
+
+    async def set_e1_dust_retry(
+        self, cid: str, *, retry_at: dt.datetime | None, now: dt.datetime
+    ) -> None:
+        root = await self.get_by_client_order_id(cid, for_update=True)
+        if (
+            root is None
+            or root.lifecycle_state != "filled"
+            or not is_e1(root.extra_metadata or {})
+        ):
+            return
+        due = int(retry_at.timestamp()) if retry_at is not None else None
+        if (root.extra_metadata or {}).get("dust_retry_at") == due:
+            return
+        await self._repo.update_state(
+            root,
+            new_state="filled",
+            now=now,
+            stamp_state=False,
+            extra_metadata_merge={"dust_retry_at": due},
         )
 
     async def repair_e1_cancel_id(

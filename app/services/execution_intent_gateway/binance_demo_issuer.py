@@ -36,6 +36,7 @@ from typing import Any, Final, Protocol
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
+from app.core.binance_demo_lifecycle import OwnedPosition, bound_root
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     BINANCE_DEMO_VENUE,
@@ -47,7 +48,6 @@ from app.schemas.execution_intent import (
     e8_to_usdt,
     usdt_to_e8,
 )
-from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition, bound_root
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
 from app.services.execution_intent_gateway.level_plan_issuer import (
     _NAMESPACE,
