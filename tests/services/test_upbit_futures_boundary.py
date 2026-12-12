@@ -1400,7 +1400,8 @@ def test_c3_4_futures_evidence_writers_each_own_one_typed_state_and_ack_carries_
     ``PRESENT`` when a typed lifecycle state is reached by that kind alone, and
     the map below is the only place that can be read off. ``record_planned`` is
     the insert writer (it reserves the root and inserts ``planned``), so it does
-    not appear among the transition writers.
+    not appear among the transition writers. The Spot E1 receipt writer is
+    pinned separately because it preserves evidence pending settlement.
 
     The ACK half is a value-destination assertion, not a parameter list. Round 2
     asserted only that ``record_submitted`` *had* a ``broker_order_id``
@@ -1421,6 +1422,7 @@ def test_c3_4_futures_evidence_writers_each_own_one_typed_state_and_ack_carries_
             "record_filled",
             "record_closed",
             "record_cancelled",
+            "record_e1_partial_cancel",
             "record_reconciled",
             "record_anomaly",
         }
@@ -1449,6 +1451,31 @@ def test_c3_4_futures_evidence_writers_each_own_one_typed_state_and_ack_carries_
         )
         == []
     )
+
+    # Spot E1 cancellation records an acknowledgement without settling fills
+    # or adding a native Futures receipt state to the transition map.
+    partial_cancel = _method_node(
+        _DEMO_LEDGER_SERVICE, "BinanceDemoLedgerService", "record_e1_partial_cancel"
+    )
+    guard = next(
+        statement for statement in partial_cancel.body if isinstance(statement, ast.If)
+    )
+    assert isinstance(guard.test, ast.BoolOp) and isinstance(guard.test.op, ast.Or)
+    assert any(isinstance(statement, ast.Raise) for statement in guard.body)
+    assert {
+        "row.product != 'spot'",
+        "row.venue_host != 'demo-api.binance.com'",
+        "not is_e1(meta)",
+        "row.lifecycle_state not in {'validated', 'submitted'}",
+    }.issubset(ast.unparse(value) for value in guard.test.values)
+    (partial_update,) = _iter_calls(partial_cancel, "update_state")
+    assert _keyword_values(partial_update) == {
+        "new_state": "'submitted'",
+        "now": "now",
+        "broker_order_id": "broker_order_id",
+        "stamp_state": "row.lifecycle_state == 'validated'",
+        "extra_metadata_merge": "{'partial_cancel_receipt': receipt}",
+    }
 
     # The ACK's broker id must reach the row, not merely be accepted.
     ack_transitions = _iter_calls(

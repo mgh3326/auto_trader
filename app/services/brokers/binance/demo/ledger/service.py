@@ -627,6 +627,8 @@ class BinanceDemoLedgerService:
         meta = (row.extra_metadata or {}) if row is not None else {}
         if (
             row is None
+            or row.product != "spot"
+            or row.venue_host != "demo-api.binance.com"
             or not is_e1(meta)
             or row.lifecycle_state not in {"validated", "submitted"}
             or row.broker_order_id not in (None, broker_order_id)
