@@ -15,7 +15,6 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy.exc import ProgrammingError
 
 from app.services.candidate_scoring import event_direction as ed
 from app.services.candidate_scoring import provisional
@@ -25,6 +24,12 @@ from app.services.candidate_scoring.runs import build_payload
 from app.services.invest_sector_strength import (
     SectorStrengthPoint,
     SectorStrengthSnapshot,
+)
+from app.services.research_candles.rsi_5m import observe_day
+from tests.services.candidate_scoring.rsi_5m_fixture import (
+    WAVE,
+    bucket_minutes,
+    session_minutes,
 )
 
 pytestmark = pytest.mark.unit
@@ -61,15 +66,20 @@ def unused(reason: str) -> dict:
     return {"state": "unused", "reason": reason, **UNUSED_KEYS}
 
 
-def rsi_row(symbol="000660", *, start, rsi=62.5, received=None, stored=None):
-    return {
-        "symbol": symbol,
-        "venue": "KRX",
-        "bucket_start": start,
-        "rsi": rsi,
-        "first_received_at": received or start + timedelta(minutes=5, seconds=10),
-        "stored_at": stored or start + timedelta(minutes=5, seconds=20),
-    }
+def rsi_minutes(symbol="000660", **kwargs):
+    """Seventeen complete buckets whose last one starts 13:55 KST (closes 14:00)."""
+    return session_minutes(symbol, DAY, WAVE, open_at=(12, 35), **kwargs)
+
+
+class _Tuples(list):
+    """Rows of an executed minute query, iterated as plain tuples."""
+
+
+def minute_rows(minutes):
+    return _Tuples(
+        (row.symbol, row.venue, row.time_utc, row.close, row.retrieved_at)
+        for row in minutes
+    )
 
 
 class _Rows:
@@ -150,9 +160,8 @@ def test_every_provisional_factor_is_on_every_row_with_one_verdict():
 
 
 @pytest.mark.asyncio
-async def test_absent_rsi_5m_table_is_not_collected_on_every_kr_row():
-    # Production today: research.kr_rsi_5m does not exist (hk 7901).
-    db = FakeDb(error=ProgrammingError("select", {}, _AbsentTable()))
+async def test_no_stored_minutes_is_not_collected_on_every_kr_row():
+    db = FakeDb(minute_rows([]), _Tuples(), _Scalar(None))
     values = {"000660": priced(2), "000270": priced(1), "005930": priced(3)}
 
     evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
@@ -163,12 +172,14 @@ async def test_absent_rsi_5m_table_is_not_collected_on_every_kr_row():
     for row in rows:
         assert row["provisional_factors"]["rsi_5m"] == unused("not_collected")
         assert row["factors"]["rsi_5m"]["observation"] is None
-    assert payload["factor_validation"]["rsi_5m"]["source_state"] == "not_collected"
+    assert payload["factor_validation"]["rsi_5m"]["source_state"] == "wired"
 
 
 @pytest.mark.asyncio
-async def test_symbol_without_rsi_rows_is_not_collected():
-    db = FakeDb(_Rows([rsi_row(start=kst(DAY, 13, 55))]), _Scalar(date(2026, 11, 27)))
+async def test_symbol_without_minutes_is_not_collected():
+    db = FakeDb(
+        minute_rows(rsi_minutes("000660")), _Tuples(), _Scalar(date(2026, 11, 27))
+    )
     values = {"000660": priced(2), "000270": priced(1)}
 
     evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
@@ -189,15 +200,19 @@ def test_declared_slot_without_reader_is_not_collected():
 
 
 @pytest.mark.asyncio
-async def test_late_stored_latest_bucket_is_time_unproven_not_an_earlier_value():
-    # At 14:02 the latest closed bucket is 13:55 (closes 14:00). Its row was
-    # stored at 14:10, after the cutoff. The 13:50 bucket was stored in time,
-    # but it is not the deciding bucket: the factor is unused, not filled
-    # from the earlier value.
-    late = rsi_row(start=kst(DAY, 13, 55), rsi=80, stored=kst(DAY, 14, 10))
-    early = rsi_row(start=kst(DAY, 13, 50), rsi=40)
-    assert early["stored_at"] < CUTOFF
-    db = FakeDb(_Rows([late, early]), _Scalar(date(2026, 11, 27)))
+async def test_late_received_latest_bucket_is_time_unproven_not_an_earlier_value():
+    # At 14:02 the latest closed bucket is 13:55 (closes 14:00). Its last
+    # minute is received at 14:09, after the cutoff. The 13:50 bucket was
+    # complete in time, but it is not the deciding bucket: the factor is
+    # unused, not filled from the earlier value.
+    minutes = session_minutes("000660", DAY, WAVE[:16], open_at=(12, 35))
+    minutes += bucket_minutes(
+        "000660",
+        kst(DAY, 13, 55),
+        WAVE[16],
+        late={4: timedelta(minutes=9)},
+    )
+    db = FakeDb(minute_rows(minutes), _Tuples(), _Scalar(date(2026, 11, 27)))
     values = {"000660": priced(2), "000270": priced(1)}
 
     evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
@@ -211,10 +226,8 @@ async def test_late_stored_latest_bucket_is_time_unproven_not_an_earlier_value()
 
 @pytest.mark.asyncio
 async def test_latest_bucket_received_after_cutoff_is_time_unproven():
-    late = rsi_row(
-        start=kst(DAY, 13, 55), received=kst(DAY, 14, 5), stored=kst(DAY, 14, 6)
-    )
-    db = FakeDb(_Rows([late]), _Scalar(None))
+    late = bucket_minutes("000660", kst(DAY, 13, 55), 100, delay=timedelta(minutes=10))
+    db = FakeDb(minute_rows(late), _Scalar(None))
     values = {"000660": priced(2)}
 
     evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
@@ -236,9 +249,9 @@ def test_ranking_rejects_a_value_observed_after_the_cutoff_as_time_unproven():
 
 
 @pytest.mark.asyncio
-async def test_latest_rsi_bucket_from_a_previous_session_day_is_stale():
+async def test_symbol_whose_latest_minutes_are_from_a_previous_session_day_is_stale():
     previous = DAY - timedelta(days=3)
-    db = FakeDb(_Rows([rsi_row(start=kst(previous, 15, 15))]), _Scalar(previous))
+    db = FakeDb(minute_rows([]), _Tuples([("000660",)]), _Scalar(previous))
     values = {"000660": priced(2)}
 
     evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
@@ -342,15 +355,13 @@ def test_board_that_does_not_score_the_factor_is_not_applicable():
 
 @pytest.mark.asyncio
 async def test_admissible_latest_bucket_is_used_at_half_weight():
-    db = FakeDb(
-        _Rows(
-            [
-                rsi_row("000660", start=kst(DAY, 13, 55), rsi=70),
-                rsi_row("000270", start=kst(DAY, 13, 55), rsi=30),
-            ]
-        ),
-        _Scalar(date(2026, 11, 27)),
+    minutes = rsi_minutes("000660") + rsi_minutes("000270")
+    expected = next(
+        row
+        for row in observe_day(minutes, as_of=CUTOFF - timedelta(seconds=1))
+        if (row.symbol, row.bucket_start) == ("000660", kst(DAY, 13, 55))
     )
+    db = FakeDb(minute_rows(minutes), _Scalar(date(2026, 11, 27)))
     values = {"000660": priced(2), "000270": priced(1)}
 
     evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
@@ -359,9 +370,9 @@ async def test_admissible_latest_bucket_is_used_at_half_weight():
     assert row["provisional_factors"]["rsi_5m"] == {
         "state": "used",
         "reason": None,
-        "value": "70",
+        "value": str(Decimal(str(expected.rsi))),
         "weight": "0.5",
-        "source": "kr_rsi_5m:KRX",
+        "source": "rsi_5m:KRX",
         "label": "점수 반영 · 미검증",
     }
     assert row["factors"]["rsi_5m"]["percentile"] is not None

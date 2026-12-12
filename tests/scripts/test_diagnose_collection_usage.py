@@ -247,8 +247,8 @@ async def test_time_bounds_compile_to_postgresql_binds():
     connection = _Connection()
     await diagnostic._read_collection(
         connection,
-        "research.kr_rsi_5m",
-        diagnostic._COLLECTIONS["research.kr_rsi_5m"],
+        "public.crypto_candles_1m",
+        diagnostic._COLLECTIONS["public.crypto_candles_1m"],
         date(2026, 11, 26),
         date(2026, 12, 3),
     )
@@ -259,7 +259,7 @@ async def test_time_bounds_compile_to_postgresql_binds():
     assert "CAST(:end_day AS timestamp)" in str(statement)
     assert "start_day" in compiled.params
     assert "end_day" in compiled.params
-    assert "::timestamp" not in compiled.string
+    assert re.search(r"::timestamp(?!tz)", compiled.string) is None
 
 
 @pytest.mark.asyncio

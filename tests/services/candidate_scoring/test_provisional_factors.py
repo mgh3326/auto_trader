@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy.exc import ProgrammingError
 
 from app.services.candidate_scoring import provisional
 from app.services.candidate_scoring.policy import load_policy
@@ -242,7 +241,7 @@ def test_factor_validation_carries_source_and_its_reason():
 
     assert payload["factor_validation"]["rsi_5m"] == {
         "validation_state": "provisional",
-        "source": "research.kr_rsi_5m",
+        "source": "candidate_scoring.rsi_5m",
         "source_state": "wired",
         "first_stored_session": "2026-11-28",
         "first_stored_session_reason": None,
@@ -309,134 +308,7 @@ def test_rsi_5m_is_not_applicable_outside_kr():
     }
 
 
-# --- rsi_5m point in time --------------------------------------------------
-
-
-def rsi_row(
-    symbol="000660", *, start=None, rsi=62.5, received=None, stored=None, venue="KRX"
-):
-    return {
-        "symbol": symbol,
-        "venue": venue,
-        "bucket_start": start if start is not None else kst(DAY, 13, 50),
-        "rsi": rsi,
-        "first_received_at": received
-        if received is not None
-        else CUTOFF - timedelta(seconds=2),
-        "stored_at": stored if stored is not None else CUTOFF - timedelta(seconds=1),
-    }
-
-
-def test_rsi_5m_takes_the_latest_closed_bucket():
-    rows = [
-        rsi_row(start=kst(DAY, 13, 50), rsi=62.5),
-        rsi_row(start=kst(DAY, 13, 45), rsi=10),
-    ]
-    observations = provisional.rsi_5m_observations(rows, CUTOFF)
-
-    kept = observations["000660"]
-    assert kept.value == Decimal("62.5")
-    assert kept.source == "kr_rsi_5m:KRX"
-    assert kept.event_at == kst(DAY, 13, 50)
-    # Availability is the row's own store write, not the minute receipts.
-    assert kept.first_observed_at == CUTOFF - timedelta(seconds=1)
-    assert kept.unavailable_reason(CUTOFF) is None
-
-
-def test_rsi_5m_rejects_a_bucket_that_has_not_closed_yet():
-    # The bucket closes exactly at the cutoff, so it is not strictly before it;
-    # the earlier closed bucket is used instead.
-    rows = [
-        rsi_row(start=kst(DAY, 13, 55), rsi=99),
-        rsi_row(start=kst(DAY, 13, 50), rsi=40),
-    ]
-    assert provisional.rsi_5m_observations(rows, CUTOFF)["000660"].value == Decimal(
-        "40"
-    )
-    # Alone, the open bucket yields nothing at all.
-    assert provisional.rsi_5m_observations(rows[:1], CUTOFF) == {}
-
-
-def test_rsi_5m_grace_confirmed_short_bucket_needs_a_closed_window():
-    # A short bucket can be confirmed before it closes; its receipt is early
-    # but the window is still open, so it must not be admitted.
-    early_receipt = kst(DAY, 13, 52)
-    rows = [
-        rsi_row(
-            start=kst(DAY, 13, 50),
-            rsi=70,
-            received=early_receipt,
-            stored=early_receipt,
-        )
-    ]
-    open_cutoff = kst(DAY, 13, 53)
-    assert provisional.rsi_5m_observations(rows, open_cutoff) == {}
-    closed_cutoff = kst(DAY, 13, 56)
-    assert provisional.rsi_5m_observations(rows, closed_cutoff)[
-        "000660"
-    ].value == Decimal("70")
-
-
-def test_rsi_5m_null_latest_bucket_does_not_fall_back():
-    rows = [
-        rsi_row(start=kst(DAY, 13, 50), rsi=None),
-        rsi_row(start=kst(DAY, 13, 45), rsi=10),
-    ]
-    observations, reasons = provisional.rsi_5m_decisions(rows, CUTOFF)
-    assert observations == {}
-    assert reasons == {"000660": "not_collected"}
-
-
-def test_rsi_5m_rejects_late_or_foreign_rows():
-    previous = DAY - timedelta(days=1)
-    rows = [
-        rsi_row("A", stored=CUTOFF),  # the row appeared at the cutoff
-        rsi_row("B", start=kst(previous, 13, 50)),  # another session day
-        rsi_row("C", received=kst(DAY, 13, 40)),  # received before its bucket
-        rsi_row("D", rsi=150),  # outside 0..100
-        rsi_row("000270", start=kst(DAY, 13, 50), rsi=41, venue="NTX"),
-    ]
-    observations, reasons = provisional.rsi_5m_decisions(rows, CUTOFF)
-
-    assert set(observations) == {"000270"}
-    assert observations["000270"].source == "kr_rsi_5m:NTX"
-    assert reasons == {
-        "A": "time_unproven",
-        "B": "stale",
-        "C": "time_unproven",
-        "D": "not_collected",
-    }
-
-
-def test_rsi_5m_late_deciding_bucket_never_falls_back():
-    # A later recorder run appends the 13:55 bucket at 14:10. At a 14:02 build
-    # that bucket is the latest closed one, so it alone decides: it was not
-    # stored before the cutoff, so the factor is unused (time_unproven) rather
-    # than silently answered by the 13:50 bucket.
-    cutoff = kst(DAY, 14, 2)
-    rows = [
-        rsi_row(
-            start=kst(DAY, 13, 55),
-            rsi=None,
-            received=kst(DAY, 13, 56),
-            stored=kst(DAY, 14, 10),
-        ),
-        rsi_row(start=kst(DAY, 13, 50), rsi=40),
-    ]
-    observations, reasons = provisional.rsi_5m_decisions(rows, cutoff)
-
-    assert observations == {}
-    assert reasons == {"000660": "time_unproven"}
-
-
-def test_rsi_5m_prefers_krx_for_the_same_bucket():
-    rows = [
-        rsi_row(start=kst(DAY, 13, 50), rsi=62.5, venue="KRX"),
-        rsi_row(start=kst(DAY, 13, 50), rsi=10, venue="NTX"),
-    ]
-    assert provisional.rsi_5m_observations(rows, CUTOFF)["000660"].value == Decimal(
-        "62.5"
-    )
+# --- rsi_5m point in time: see test_rsi_5m_on_read.py (hk 8713) -------------
 
 
 class _Rows:
@@ -504,46 +376,9 @@ def _fresh_sector_strength_cache():
 
 
 @pytest.mark.asyncio
-async def test_rsi_5m_reader_attaches_values_and_first_session():
-    db = FakeDb(_Rows([rsi_row()]), _Scalar(date(2026, 11, 27)))
-    values = {"000660": {}}
-
-    evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
-
-    assert values["000660"]["rsi_5m"].value == Decimal("62.5")
-    assert evidence["source_state"] == "wired"
-    assert evidence["first_stored_session"] == date(2026, 11, 27)
-    assert evidence["covered_symbols"] == 1
-
-
-@pytest.mark.asyncio
-async def test_absent_rsi_5m_table_is_not_collected_not_an_error():
-    db = FakeDb(error=ProgrammingError("select", {}, _AbsentTable()))
-    values = {"000660": {}}
-
-    evidence = await provisional._add_rsi_5m(db, CUTOFF, values)
-
-    assert values["000660"] == {}
-    assert evidence["source_state"] == "not_collected"
-    assert evidence["first_stored_session_reason"] == "source_not_collected"
-    assert evidence["source_reason"] == "source_table_absent"
-
-
-@pytest.mark.asyncio
-async def test_other_database_errors_are_not_swallowed():
-    error = ProgrammingError("select", {}, _AbsentTable())
-    error.orig.sqlstate = "42703"
-    db = FakeDb(error=error)
-
-    with pytest.raises(ProgrammingError):
-        await provisional._add_rsi_5m(db, CUTOFF, {"000660": {}})
-
-
-@pytest.mark.asyncio
 async def test_empty_run_still_records_source_evidence():
     db = FakeDb(
-        _Rows([]),  # no minute rows for an empty candidate set
-        _Scalar(None),
+        _Scalar(None),  # rsi_5m: no candidates, only the first stored session
         _Rows(sector_rows()),
         _Rows([]),  # no matching Toss rank rows
         _Scalar(None),

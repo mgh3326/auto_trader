@@ -97,14 +97,6 @@ _NEWS = Source(
       AND updated_at >= :naive_floor AND updated_at < :naive_cutoff
 """,
 )
-_RSI = Source(
-    "research.kr_rsi_5m",
-    """
-    SELECT symbol, stored_at AS received_at FROM research.kr_rsi_5m
-    WHERE symbol IN :symbols AND stored_at >= :floor AND stored_at < :cutoff
-""",
-    ("research.kr_rsi_5m",),
-)
 _TOSS_INVESTOR = Source(
     "research.toss_investor_ranking_snapshots",
     """
@@ -138,7 +130,7 @@ _TOSS_SECTOR = Source(
     ),
 )
 _MARKET_SOURCES = {
-    "kr": (_minutes("kr"), _KR_AUCTION, _RSI, _TOSS_INVESTOR, _TOSS_SECTOR),
+    "kr": (_minutes("kr"), _KR_AUCTION, _TOSS_INVESTOR, _TOSS_SECTOR),
     "us": (_minutes("us"), _TOSS_SECTOR),
     "upbit": (_CRYPTO,),
     "binance": (_CRYPTO,),
