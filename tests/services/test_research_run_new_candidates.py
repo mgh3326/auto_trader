@@ -36,8 +36,10 @@ _SYM_QUALIFIES = "918001"
 _SYM_LOW_MARKET_CAP = "918002"
 _SYM_LOW_TRADE_VALUE = "918003"
 _SNAPSHOT_DATE = dt.date(2099, 12, 31)
-# This test needs its own latest partition; other snapshot suites also seed 2099 dates.
-_GAINERS_SNAPSHOT_DATE = dt.date(9998, 12, 31)
+# This test pins its seeded rows to the last representable snapshot date.
+# These fixtures must be the latest partition even when another shard file has
+# committed a farther-future snapshot.
+_GAINERS_SNAPSHOT_DATE = dt.date.max
 
 
 def _candle_row(*, symbol: str, close: float, time_utc: dt.datetime) -> DailyCandleRow:
@@ -204,7 +206,19 @@ async def test_unknown_market_state_when_only_one_candle(monkeypatch):
 
 
 @pytest.mark.unit
-async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_session):
+async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(
+    db_session, monkeypatch
+):
+    # This test covers the candidate filters, so resolve partitions against its
+    # three-row fixture universe instead of rows another test left in the DB.
+    resolve_partition = svc.resolve_healthy_partition
+
+    async def _resolve_fixture_partition(session, **kwargs):
+        kwargs["universe_count"] = 3
+        return await resolve_partition(session, **kwargs)
+
+    monkeypatch.setattr(svc, "resolve_healthy_partition", _resolve_fixture_partition)
+
     db_session.add_all(
         [
             KRSymbolUniverse(
@@ -274,6 +288,7 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
                 snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 source="naver_finance",
                 market_cap=decimal.Decimal("300000000000"),  # 3000억 >= floor
+                per=decimal.Decimal("10"),
             ),
             MarketValuationSnapshot(
                 market="kr",
@@ -281,6 +296,7 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
                 snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 source="naver_finance",
                 market_cap=decimal.Decimal("50000000000"),  # 500억 < floor
+                per=decimal.Decimal("10"),
             ),
             MarketValuationSnapshot(
                 market="kr",
@@ -288,6 +304,7 @@ async def test_consecutive_gainers_filters_by_market_cap_and_trade_value(db_sess
                 snapshot_date=_GAINERS_SNAPSHOT_DATE,
                 source="naver_finance",
                 market_cap=decimal.Decimal("300000000000"),
+                per=decimal.Decimal("10"),
             ),
         ]
     )
