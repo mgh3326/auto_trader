@@ -574,6 +574,10 @@ class BinanceDemoLedgerService:
     ) -> BinanceDemoOrderLedger | None:
         return await self._repo.open_spot_mcp_root(instrument_id)
 
+    async def has_e1_entry_exposure(self, symbol: str) -> bool:
+        """Read committed E1 buy claims and open roots in one snapshot."""
+        return await self._repo.has_e1_entry_exposure(symbol)
+
     async def e1_evidence(
         self,
         cid: str,

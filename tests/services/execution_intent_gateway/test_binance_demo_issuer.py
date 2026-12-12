@@ -193,7 +193,7 @@ async def test_exchange_filters_and_the_per_order_cap() -> None:
 
 @pytest.mark.asyncio
 async def test_two_runners_never_trade_the_same_plan() -> None:
-    assert (await _refused(reduce_plan_row(), reads=FakeReads(owned=True))).code == (
+    assert (await _refused(plan_row(), reads=FakeReads(owned=True))).code == (
         "python_executor_owns_plan"
     )
     assert (
@@ -362,29 +362,6 @@ async def test_a_row_of_an_older_batch_does_not_issue() -> None:
     read API serves now (a later batch may have dropped the symbol)."""
     refused = await _refused(reduce_plan_row(), reads=FakeReads(current_batch=False))
     assert refused.code == "plan_version_stale"
-
-
-@pytest.mark.asyncio
-async def test_sql_ownership_read_binds_the_json_version_as_text() -> None:
-    from unittest.mock import AsyncMock, MagicMock
-
-    from app.services.execution_intent_gateway.binance_demo_reads import (
-        SqlBinanceDemoReads,
-    )
-
-    async def scalar(statement, parameters):
-        # PostgreSQL infers text from the ->> operand. asyncpg rejects integer
-        # values before returning a row, even when the venue has no orders.
-        assert parameters["version"] == "4"
-        return True
-
-    session = MagicMock()
-    session.execute = AsyncMock()
-    session.rollback = AsyncMock()
-    session.scalar = AsyncMock(side_effect=scalar)
-    scope = MagicMock()
-    scope.__aenter__.return_value = session
-    assert await SqlBinanceDemoReads(lambda: scope).executor_owns_plan("BTCUSDT", 4)
 
 
 @pytest.mark.asyncio

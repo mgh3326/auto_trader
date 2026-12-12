@@ -387,27 +387,33 @@ async def test_the_python_and_sql_client_order_ids_agree() -> None:
     assert sql == e1_client_order_id(key)
 
 
-async def test_issuer_ownership_query_accepts_a_numeric_plan_version() -> None:
-    from app.services.execution_intent_gateway.binance_demo_reads import (
-        SqlBinanceDemoReads,
-    )
+async def test_e1_claim_is_visible_to_python_before_the_lower_root_exists() -> None:
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 
-    assert not await SqlBinanceDemoReads(AsyncSessionLocal).executor_owns_plan(
-        "HK8793TESTUSDT", 4
-    )
+    symbol = "TEST" + uuid4().hex[:6].upper() + "USDT"
+    intent_id = uuid4()
+    await _insert_intent(_values(intent_id, symbol=symbol))
+    async with AsyncSessionLocal() as session:
+        assert not await BinanceDemoLedgerService(session).has_e1_entry_exposure(symbol)
+    await _insert_child(intent_id, "lps:" + uuid4().hex)
+    async with AsyncSessionLocal() as session:
+        ledger = BinanceDemoLedgerService(session)
+        assert await ledger.has_e1_entry_exposure(symbol)
+        assert not await ledger.has_e1_entry_exposure(symbol + "X")
 
 
-async def test_legacy_planned_or_open_position_blocks_across_versions() -> None:
-    from dataclasses import asdict
+async def test_python_entry_exposure_requires_a_claim_or_sellable_position() -> None:
+    from dataclasses import asdict, replace
 
     from app.models.mock_strategy import MockStrategyOrder
     from app.services.execution_intent_gateway.binance_demo_store import (
-        executor_owns_plan,
-        python_has_open_exposure,
+        python_entry_exposure,
     )
     from app.services.level_plan_mock_executor.journal import leg_intent
+    from tests.services.execution_intent_gateway.binance_demo_support import FILTERS
     from tests.services.level_plan_mock_executor.helpers import plan
 
+    filters = replace(FILTERS, max_price=Decimal("1000000"))
     symbol = "TEST" + uuid4().hex[:6].upper() + "USDT"
     previous = plan(symbol=symbol, plan_id=uuid4().int % 10**12 + 1, version=3)
 
@@ -433,20 +439,22 @@ async def test_legacy_planned_or_open_position_blocks_across_versions() -> None:
         entry = row("entry", "buy")
         session.add(entry)
         await session.flush()
-        assert not await executor_owns_plan(session, symbol=symbol, plan_version=4)
-        assert await python_has_open_exposure(session, symbol)
-        assert not await python_has_open_exposure(session, symbol + "X")
-        entry.status = "filled"
-        entry.meta = {**entry.meta, "filled_qty": "1", "net_qty": "0.999"}
+        assert not await python_entry_exposure(session, symbol, filters)
+        entry.status = "sending"
         await session.flush()
-        assert await python_has_open_exposure(session, symbol)
+        assert await python_entry_exposure(session, symbol, filters)
+        assert not await python_entry_exposure(session, symbol + "X", filters)
+        entry.status = "filled"
+        entry.meta = {**entry.meta, "filled_qty": "1", "net_qty": "0.9989999"}
+        await session.flush()
+        assert await python_entry_exposure(session, symbol, filters)
         close = row("target", "sell")
-        close.qty = Decimal("0.999")
+        close.qty = Decimal("0.99899")
         close.status = "filled"
-        close.meta = {**close.meta, "filled_qty": "0.999"}
+        close.meta = {**close.meta, "filled_qty": "0.99899"}
         session.add(close)
         await session.flush()
-        assert not await python_has_open_exposure(session, symbol)
+        assert not await python_entry_exposure(session, symbol, filters)
 
 
 async def test_registry_lock_survives_until_the_send_scope_exits() -> None:
@@ -876,25 +884,28 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
     monkeypatch, scenario, _roundtrip_strategy
 ):
     from dataclasses import replace
+    from unittest.mock import AsyncMock
 
     import httpx
 
     from app.core.binance_demo_ids import e1_client_order_id
     from app.core.config import settings
+    from app.core.price_grid import SpotGrid
     from app.execution_intent_gateway_server import create_app
     from app.models.level_plan import plans
+    from app.services.brokers.binance import public_daily
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
     from app.services.brokers.binance.spot_demo import mcp_orders
     from app.services.execution_intent_gateway.binance_demo_reads import (
         SqlBinanceDemoReads,
     )
-    from app.services.level_plans import v2
-    from app.services.level_plans.producer import MarketPlans
+    from app.services.level_plans.producer import MarketPlans, build_market
     from app.services.level_plans.store import insert_batch
     from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
         FakeBinance,
         build_client,
     )
+    from tests.services.level_plans.test_held import _peak_bars
 
     monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED", True)
     monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_TOKEN", "test-token")
@@ -960,27 +971,13 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
     assert account is not None
     now = datetime.now(UTC)
 
-    async def publish(plan):
-        published = datetime.now(UTC)
+    async def publish(batch):
         async with AsyncSessionLocal() as session:
-            batch_id = await insert_batch(
-                session,
-                MarketPlans(
-                    "binance",
-                    published,
-                    now,
-                    now.date(),
-                    "test",
-                    {},
-                    "absent",
-                    (),
-                    (plan,),
-                ),
-            )
+            batch_id = await insert_batch(session, batch)
             plan_id, version = (
                 await session.execute(
                     select(plans.c.id, plans.c.plan_version).where(
-                        plans.c.batch_id == batch_id
+                        plans.c.batch_id == batch_id, plans.c.symbol == symbol
                     )
                 )
             ).one()
@@ -1031,7 +1028,11 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
             assert receipt["status"] == "accepted", receipt
             return e1_client_order_id(item["journal_key"])
 
-        entry_plan, entry_version = await publish(buy)
+        entry_plan, entry_version = await publish(
+            MarketPlans(
+                "binance", now, now, now.date(), "test", {}, "absent", (), (buy,)
+            )
+        )
         entry = await issue(entry_plan, entry_version, {})
         assert Decimal(entry["max_quantity_decimal"]) == quantity
         assert (
@@ -1059,6 +1060,7 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
             position = await ledger.e1_position(
                 symbol=symbol, account_ref=account, root_id=root_id
             )
+            assert await ledger.has_e1_entry_exposure(symbol) is (scenario != "zero")
             if scenario == "zero":
                 assert root.lifecycle_state == "cancelled" and not open_root
                 assert root.extra_metadata["cancel_evidence"]["executed_qty"] == "0"
@@ -1073,22 +1075,51 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
         if scenario == "partial":
             return
 
-        reduce = replace(
-            buy,
-            buy_limit_price=None,
-            buy_max_price=None,
-            v2=v2.derive_reduce(
-                market="binance",
-                target=target,
-                stop=stop,
-                quantity=quantity,
-                held_quantity=quantity,
-                mock_only=True,
-                cutoff_at=now,
+        published = datetime.now(UTC)
+        klines = tuple(
+            public_daily.DailyKline(
+                open_time=bar.time - timedelta(days=1),
+                close_time=bar.time,
+                open=bar.open * 5,
+                high=bar.high * 5,
+                low=bar.low * 5,
+                close=bar.close * 5,
+                volume=bar.volume or Decimal(0),
+            )
+            for bar in _peak_bars(published)
+        )
+        monkeypatch.setattr(
+            public_daily, "fetch_usdt_spot_candidates", AsyncMock(return_value=[])
+        )
+        monkeypatch.setattr(
+            public_daily,
+            "fetch_daily_klines",
+            AsyncMock(return_value=({symbol: klines}, published, {})),
+        )
+        monkeypatch.setattr(
+            public_daily,
+            "fetch_spot_grids",
+            AsyncMock(
+                return_value={
+                    symbol: SpotGrid(
+                        Decimal("0.01"),
+                        Decimal("0.01"),
+                        Decimal("0.00001"),
+                        Decimal("0.00001"),
+                    )
+                }
             ),
         )
-        exit_plan, exit_version = await publish(reduce)
-        bid = "52000" if scenario == "target" else "47950"
+        async with AsyncSessionLocal() as session:
+            batch = await build_market(session, "binance", top_n=1, now=published)
+        (reduce,) = (row for row in batch.plans if row.symbol == symbol)
+        assert reduce.symbol == symbol and reduce.state == "active", reduce
+        assert reduce.v2 is not None and reduce.v2.side == "reduce"
+        assert "binance_demo_e1_position" in batch.inputs[symbol]["candidate_sources"]
+        exit_plan, exit_version = await publish(batch)
+        bid = str(
+            reduce.sell_target_price if scenario == "target" else reduce.stop_price
+        )
         exit_intent = await issue(
             exit_plan,
             exit_version,
@@ -1124,6 +1155,7 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
             assert not await ledger.has_open_lifecycle_for_instrument(
                 product="spot", instrument_id=root.instrument_id
             )
+            assert not await ledger.has_e1_entry_exposure(symbol)
             if scenario == "target":
                 assert Decimal(root.extra_metadata["unsellable_base_dust"]) == Decimal(
                     "0.0000199"

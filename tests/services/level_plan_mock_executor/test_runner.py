@@ -6,7 +6,6 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -98,42 +97,41 @@ async def test_entry_then_target_after_proven_fill():
 
 
 @pytest.mark.asyncio
-async def test_binance_new_entry_skips_an_open_e1_root(monkeypatch):
+async def test_binance_yields_to_e1_after_committing_its_claim(monkeypatch):
     env = Env(batch_payload(plan()))
     adapter, _, _ = make_binance_adapter()
     for name in ("rules", "quote", "free_balance", "place_limit", "evidence"):
         monkeypatch.setattr(adapter, name, getattr(env.adapter, name))
     env.adapter = adapter
-    root = SimpleNamespace(extra_metadata={"operation_owner": "e1"})
+    entry = env.cid("entry")
 
     @asynccontextmanager
     async def session():
         yield None
 
-    async def resolve(_ledger, *, venue, product, venue_symbol):
-        assert (venue, product) == ("binance", "spot")
-        return 42 if venue_symbol == "ETHUSDT" else None
+    async def old_lookup(_ledger, **kwargs):
+        return None  # Before the Python CAS, the E1 root is not there yet.
 
-    async def open_root(_ledger, instrument_id):
-        assert instrument_id == 42
-        return root
+    async def competing_after_claim(_ledger, symbol):
+        assert symbol == "ETHUSDT"
+        assert env.recorder.rows[entry].status == "sending"
+        return True  # The competing E1 claim has now committed.
 
     monkeypatch.setattr("app.core.db.AsyncSessionLocal", session)
-    monkeypatch.setattr(BinanceDemoLedgerService, "resolve_instrument_id", resolve)
-    monkeypatch.setattr(BinanceDemoLedgerService, "open_spot_mcp_root", open_root)
+    monkeypatch.setattr(BinanceDemoLedgerService, "resolve_instrument_id", old_lookup)
+    monkeypatch.setattr(
+        BinanceDemoLedgerService,
+        "has_e1_entry_exposure",
+        competing_after_claim,
+        raising=False,
+    )
 
     report = await env.run()
     assert env.venue.sent == []
-    assert report["preflight_refusals"] == {"binance_demo_e1_root_open": 1}
-    assert env.recorder.rows[env.cid("entry")].status == "planned"
-    assert await adapter.send_preflight("BTCUSDT", "buy", D("1"), D("100"), "") is None
-    env.venue.balances["ETH"] = D("1")
-    assert await adapter.send_preflight("ETHUSDT", "sell", D("1"), D("110"), "") is None
-
-    # If the position belongs to the manual path, a new entry may proceed.
-    root.extra_metadata = {}
-    await env.run()
-    assert env.venue.sent == [env.cid("entry"), env.cid("target")]
+    assert env.recorder.rows[entry].status == "rejected"
+    assert env.recorder.rows[entry].meta["no_order_proven"] is True
+    (refusal,) = decisions(report, "pre_dispatch_refused")
+    assert refusal["refusal"] == "binance_demo_e1_entry_exposure"
 
 
 @pytest.mark.asyncio

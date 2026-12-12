@@ -29,10 +29,9 @@ from app.services.execution_intent_gateway.binance_demo_issuer import (
 from app.services.execution_intent_gateway.binance_demo_store import (
     _PRIOR_UNSETTLED,
     BinanceDemoStore,
-    executor_owns_plan,
     plan_is_current,
     proven_remaining,
-    python_has_open_exposure,
+    python_entry_exposure,
     strategy_authorized,
     symbol_has_manual_root,
 )
@@ -73,6 +72,28 @@ _RESERVED = text(
 )
 
 
+async def read_symbol_filters(
+    symbol: str, *, client_factory: Callable[[], Any] = default_client
+) -> SymbolFilters:
+    from app.services.brokers.binance.spot_demo.mcp_orders import parse_symbol_rules
+
+    client = client_factory()
+    try:
+        rules = parse_symbol_rules(await client.get_symbol_info(symbol=symbol))
+    finally:
+        await client.aclose()
+    return SymbolFilters(
+        base_asset=rules.base_asset,
+        quote_asset=rules.quote_asset,
+        step_size=rules.step_size,
+        min_qty=rules.min_qty,
+        tick_size=rules.tick_size,
+        min_price=rules.min_price,
+        min_notional=rules.min_notional,
+        max_price=rules.max_price,
+    )
+
+
 class SqlBinanceDemoReads:
     def __init__(
         self,
@@ -95,25 +116,7 @@ class SqlBinanceDemoReads:
             await client.aclose()
 
     async def filters(self, symbol: str) -> SymbolFilters:
-        from app.services.brokers.binance.spot_demo.mcp_orders import (
-            parse_symbol_rules,
-        )
-
-        client = self._client_factory()
-        try:
-            rules = parse_symbol_rules(await client.get_symbol_info(symbol=symbol))
-        finally:
-            await client.aclose()
-        return SymbolFilters(
-            base_asset=rules.base_asset,
-            quote_asset=rules.quote_asset,
-            step_size=rules.step_size,
-            min_qty=rules.min_qty,
-            tick_size=rules.tick_size,
-            min_price=rules.min_price,
-            min_notional=rules.min_notional,
-            max_price=rules.max_price,
-        )
+        return await read_symbol_filters(symbol, client_factory=self._client_factory)
 
     async def holding(self, asset: str) -> Holding:
         client = self._client_factory()
@@ -168,19 +171,10 @@ class SqlBinanceDemoReads:
             await session.rollback()
         return bool(found)
 
-    async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool:
+    async def python_entry_exposure(self, symbol: str, filters: SymbolFilters) -> bool:
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
-            found = await executor_owns_plan(
-                session, symbol=symbol, plan_version=plan_version
-            )
-            await session.rollback()
-        return found
-
-    async def python_has_open_exposure(self, symbol: str) -> bool:
-        async with self._session_factory() as session:
-            await session.execute(text("SET TRANSACTION READ ONLY"))
-            return await python_has_open_exposure(session, symbol)
+            return await python_entry_exposure(session, symbol, filters)
 
     async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
         from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService

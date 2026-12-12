@@ -241,11 +241,8 @@ class FakeReads:
     async def prior_unsettled(self, symbol: str, *, exclude: UUID) -> bool:
         return self.unsettled
 
-    async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool:
-        return self.owned
-
-    async def python_has_open_exposure(self, symbol: str) -> bool:
-        return self.python_open_exposure
+    async def python_entry_exposure(self, symbol: str, filters: SymbolFilters) -> bool:
+        return self.owned or self.python_open_exposure
 
     async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
         return OwnedPosition(ROOT_ID, self.proven, Decimal(0), Decimal(0), False)

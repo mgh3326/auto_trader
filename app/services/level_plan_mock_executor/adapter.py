@@ -18,7 +18,6 @@ from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any, Protocol
 
-from app.core.binance_demo_lifecycle import is_e1
 from app.services.brokers.binance.demo.quantity import venue_order_quantity
 from app.services.level_plan_mock_executor.constants import VENUE_BINANCE_SPOT_DEMO
 from app.services.level_plans import trigger_rules
@@ -134,12 +133,18 @@ def _limit_evidence(
     )
 
 
+class BinanceEntryRefusal(PreDispatchRefusal):
+    def __str__(self) -> str:
+        return self.reason_class
+
+
 class BinanceSpotLimitAdapter:
     """Binance spot demo limit orders over the existing demo execution client."""
 
     venue = VENUE_BINANCE_SPOT_DEMO
     quote_session = "crypto_24h"
     quote_venue = "BINANCE"
+    pre_dispatch_refusal_types = (BinanceEntryRefusal,)
 
     def __init__(
         self, demo: BinanceCryptoDemo, *, clock: Callable[[], datetime] | None = None
@@ -171,25 +176,20 @@ class BinanceSpotLimitAdapter:
     async def free_balance(self, asset: str) -> Decimal:
         return (await self.client.get_asset_balance(asset=asset)).free
 
-    async def send_preflight(
-        self,
-        symbol: str,
-        side: str,
-        qty: Decimal,
-        price: Decimal,
-        _client_order_id: str,
-    ) -> str | None:
-        """Check balances and existing E1 ownership before the executor claims."""
-        asset = "USDT" if side == "buy" else symbol.removesuffix("USDT")
+    async def check_entry_after_claim(self, symbol: str) -> None:
+        """Recheck E1 after the Python entry CAS commits and before the POST."""
+        from app.core.db import AsyncSessionLocal
+        from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
         try:
-            free = await self.free_balance(asset)
+            async with AsyncSessionLocal() as session:
+                competing = await BinanceDemoLedgerService(
+                    session
+                ).has_e1_entry_exposure(symbol)
         except Exception as exc:
-            return f"balance_unreadable:{type(exc).__name__}"
-        if side == "sell":
-            return "insufficient_base_balance" if free < qty else None
-        if await _has_open_e1_root(symbol):
-            return "binance_demo_e1_root_open"
-        return "insufficient_quote_balance" if free < qty * price else None
+            raise BinanceEntryRefusal("binance_demo_e1_exposure_unreadable") from exc
+        if competing:
+            raise BinanceEntryRefusal("binance_demo_e1_entry_exposure")
 
     async def _with_net_fill(
         self, evidence: FillEvidence, *, symbol: str, side: str
@@ -293,21 +293,6 @@ class BinanceSpotLimitAdapter:
 
     async def aclose(self) -> None:
         await self.demo.aclose()
-
-
-async def _has_open_e1_root(symbol: str) -> bool:
-    from app.core.db import AsyncSessionLocal
-    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
-
-    async with AsyncSessionLocal() as session:
-        ledger = BinanceDemoLedgerService(session)
-        instrument_id = await ledger.resolve_instrument_id(
-            venue="binance", product="spot", venue_symbol=symbol
-        )
-        if instrument_id is None:
-            return False
-        root = await ledger.open_spot_mcp_root(instrument_id)
-        return root is not None and is_e1(root.extra_metadata or {})
 
 
 async def build_binance_spot_adapter(

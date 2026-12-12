@@ -808,6 +808,9 @@ class Executor:
             return False
         self.report.entries_started += action.leg == "entry"
         try:
+            check_entry = getattr(self.adapter, "check_entry_after_claim", None)
+            if action.leg == "entry" and check_entry is not None:
+                await check_entry(plan.symbol)
             evidence = await self.adapter.place_limit(
                 symbol=plan.symbol,
                 side=action.side,

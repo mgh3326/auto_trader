@@ -167,9 +167,9 @@ class BinanceDemoIssueReads(Protocol):
 
     async def prior_unsettled(self, symbol: str, *, exclude: UUID) -> bool: ...
 
-    async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool: ...
-
-    async def python_has_open_exposure(self, symbol: str) -> bool: ...
+    async def python_entry_exposure(
+        self, symbol: str, filters: SymbolFilters
+    ) -> bool: ...
 
     async def e1_position(
         self, symbol: str, account_ref: str
@@ -338,8 +338,6 @@ async def issue_binance_intent(
         raise BinanceIssueRefused("plan_version_stale")
     if await reads.symbol_has_manual_root(row.symbol):
         raise BinanceIssueRefused("binance_demo_symbol_has_manual_root")
-    if buy and await reads.python_has_open_exposure(row.symbol):
-        raise BinanceIssueRefused("python_executor_owns_plan")
     issue_day = now.astimezone(KST).date()
     intent_id = intent_id_for(row, issue_day, request.leg)
     strategy = strategy_of(row)
@@ -422,7 +420,7 @@ async def _issue_bound(
         raise BinanceIssueRefused("symbol_rules_unavailable") from exc
     if filters.quote_asset != "USDT":
         raise BinanceIssueRefused("symbol_rules_unavailable")
-    if await reads.executor_owns_plan(row.symbol, row.plan_version):
+    if buy and await reads.python_entry_exposure(row.symbol, filters):
         raise BinanceIssueRefused("python_executor_owns_plan")
     if await reads.prior_unsettled(row.symbol, exclude=intent_id):
         raise BinanceIssueRefused("prior_intent_unsettled")

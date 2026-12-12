@@ -34,6 +34,7 @@ from app.core.binance_demo_lifecycle import (
     OwnedPosition,
     binance_demo_buys_enabled,
     bound_root,
+    floor_exit_price,
 )
 from app.models.binance_demo_order_ledger import (
     BLOCKING_ROOT_LIFECYCLE_STATES,
@@ -52,6 +53,10 @@ from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceDecision,
     BinanceFacts,
     check_before_send,
+)
+from app.services.execution_intent_gateway.binance_demo_issuer import (
+    SymbolFilters,
+    floor_to_grid,
 )
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
@@ -89,32 +94,11 @@ AUTHORIZED_STAGES: Final = frozenset({"mock_running", "live"})
 #: hk 8701's ledger states in which an order is settled (nothing left to reconcile).
 SETTLED_LEDGER_STATES: Final = ("filled", "closed", "cancelled", "reconciled")
 
-_EXECUTOR_OWNS_PLAN = text(
-    """
-    SELECT EXISTS (
-        SELECT 1 FROM review.mock_strategy_orders
-         WHERE venue = 'binance_spot_demo' AND symbol = :symbol
-           AND meta ->> 'executor' = 'level_plan_mock'
-           AND meta ->> 'plan_version' = :version
-    )
-    """
-)
 
-
-async def executor_owns_plan(
-    session: AsyncSession, *, symbol: str, plan_version: int | None
+async def python_entry_exposure(
+    session: AsyncSession, symbol: str, filters: SymbolFilters | None = None
 ) -> bool:
-    if plan_version is None:
-        return False
-    return bool(
-        await session.scalar(
-            _EXECUTOR_OWNS_PLAN, {"symbol": symbol, "version": str(plan_version)}
-        )
-    )
-
-
-async def python_has_open_exposure(session: AsyncSession, symbol: str) -> bool:
-    """Reuse the Python executor's position projection across all plan versions."""
+    """Read committed Python claims and sellable balances across all versions."""
     order = MockStrategyOrder
     rows = (
         await session.scalars(
@@ -127,8 +111,9 @@ async def python_has_open_exposure(session: AsyncSession, symbol: str) -> bool:
     ).all()
     books: dict[tuple[str, str | None], list[MockStrategyOrder]] = {}
     for row in rows:
+        if row.status == "planned":
+            continue
         if row.status in (
-            "planned",
             "sending",
             "uncertain",
             "accepted",
@@ -136,11 +121,38 @@ async def python_has_open_exposure(session: AsyncSession, symbol: str) -> bool:
         ):
             return True
         books.setdefault((row.account_ref, row.meta.get("arm")), []).append(row)
-    return any(
-        episode.position > 0
+    quantities = [
+        episode.position
         for (_, arm), orders in books.items()
         for episode in build_episodes(orders, arm).values()
+        if episode.position > 0
+    ]
+    if not quantities:
+        return False
+    if filters is None:
+        from app.services.execution_intent_gateway.binance_demo_reads import (
+            read_symbol_filters,
+        )
+
+        try:
+            filters = await read_symbol_filters(symbol)
+        except Exception:  # Unreadable exchange rules cannot prove dust.
+            return True
+    if any(
+        not value.is_finite() or value <= 0
+        for value in (filters.step_size, filters.min_qty, filters.min_notional)
+    ):
+        return True
+    maximum = floor_exit_price(
+        filters.max_price, min_price=filters.min_price, tick_size=filters.tick_size
     )
+    for position in quantities:
+        quantity = floor_to_grid(position, step=filters.step_size, base=filters.min_qty)
+        if quantity >= filters.min_qty and (
+            maximum is None or quantity * maximum >= filters.min_notional
+        ):
+            return True
+    return False
 
 
 _PRIOR_UNSETTLED = text(
@@ -313,11 +325,11 @@ async def load_facts(
         session, market=PLAN_MARKET, symbol=intent.symbol
     )
     buys_enabled = binance_demo_buys_enabled()
-    owns = await executor_owns_plan(
-        session, symbol=intent.symbol, plan_version=intent.plan_version
+    owns = (
+        buys_enabled
+        and intent.side == "buy"
+        and await python_entry_exposure(session, intent.symbol)
     )
-    if buys_enabled and intent.side == "buy" and not owns:
-        owns = await python_has_open_exposure(session, intent.symbol)
     unsettled = bool(
         await session.scalar(
             _PRIOR_UNSETTLED,
@@ -584,7 +596,7 @@ class BinanceDemoStore:
                 raise IntentNotStorable(
                     Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
                 )
-            if intent.side == "buy" and await python_has_open_exposure(
+            if intent.side == "buy" and await python_entry_exposure(
                 session, intent.symbol
             ):
                 raise IntentNotStorable("python_executor_owns_plan")
