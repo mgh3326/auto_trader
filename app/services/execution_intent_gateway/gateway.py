@@ -106,6 +106,8 @@ def _metric_labels(account: str) -> tuple[Any, Any]:
         return "upbit", "crypto"
     if account == "toss_live":
         return "toss", "us"
+    if account == "alpaca_paper":
+        return "alpaca", "us"
     return "kis", "kr"
 
 
@@ -1107,6 +1109,11 @@ class IntentGateway:
             forwarded.broker_order_id is not None or not needs_order_id
         )
         proven_unsent = (
+            intent.account == "alpaca_paper"
+            and not accepted
+            and forwarded.broker_order_id is None
+            and forwarded.not_sent_reason == Refusal.LOWER_GUARD_REFUSED.value
+        ) or (
             intent.account in LIVE_FORWARDER_ACCOUNTS
             and not accepted
             and forwarded.broker_order_id is None

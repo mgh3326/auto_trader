@@ -415,6 +415,14 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **범위 밖**: 실계좌, Upbit live, 점수·플랜 규칙 변경, 스케줄러 등록, 감축(`reduce`) 플랜 실행, 실현 손익 기록(체결 증거는 leg meta에 있다).
 - **테스트**: `tests/services/level_plan_mock_executor/`(`test_core.py` 결정표 · `test_runner.py` 가짜 베뉴·저널 · `test_adapter.py` · `test_gates_and_boundary.py`), `tests/scripts/test_dagu_level_plan_mock_dag.py`.
 
+### E1 미국 레벨 플랜 — Alpaca paper (hk 8795)
+
+- 저장된 `us`·`mock` 플랜의 최신 활성 버전만 `alpaca_paper` v3 인텐트로 발급한다. 매수와 감축의 목표·손절에 같은 플랜·계좌 결속을 쓴다. 전략 `level_plan.<rule_version>.e1_alpaca`가 레지스트리에서 `us`의 `mock_running`이어야 하며 발급, 예약, 송신에서 확인한다.
+- 정수 주와 USD 센트만 허용한다. 매수 발급은 계좌 buying power와 기존 예약을 사용하고, 감축은 같은 계좌·전략의 증명된 순체결과 브로커 매도 가능 수량으로 한정한다. 플랜 만료와 XNYS 세션 끝 중 빠른 시각에 권한이 끝난다.
+- 기존 paper URL·예상 계좌·자동 송신 플래그와 E1 호출별 confirm을 모두 확인한다. 기존 Alpaca 지정가 어댑터로 송신한다. 진입·손절은 DAY이고 시세가 필요한 주문은 IEX 시간대 제한을 적용한다. 정규장에 미리 거는 목표는 GTC, 프리·애프터의 지정가는 DAY이며 `extended_hours=true`를 사용한다.
+- E1 자식과 `MockStrategyRecorder` claim을 각각 커밋하고 공유 paper 계좌 잠금 안에서 한 번만 POST한다. 응답이 불명확하면 같은 client order ID로 조회만 한다. 주문과 FILL activity가 일치할 때만 체결을 기록하고, 정확한 주문 조회 HTTP 404만 미확정 무주문을 증명한다. Alpaca 원장 기록은 서비스 계층을 경유한다.
+- 전환할 때 설계 세션은 기존 미국 실행기와 E1의 대상 플랜이 겹치지 않음을 확인한다. 같은 배치를 두 실행기가 읽는 경우 기존 실행기의 신규 송신을 먼저 멈추고 잔여 주문·포지션을 기존 귀속으로 대사한다. 기존 paper 포지션을 E1 전략 소유로 간주하지 않는다.
+
 ### 레벨 플랜 모의 실행기 — Alpaca paper, 미국 세션 (hk 8212)
 
 hk 8211 실행기에 두 번째 베뉴를 더한다: `scripts/level_plan_mock_executor.py --venue alpaca_paper [--arm price_only|full_score|both] [--once] [--dry-run|--confirm]`. 같은 결정 코어(`core`)·journal·runner를 쓰고 베뉴 코드는 `VenueAdapter` 뒤에만 있다(`app/services/level_plan_mock_executor/alpaca_adapter.py`). 🔴 코어 규칙은 바뀌지 않았다. 모의 전용이다: Alpaca **paper** 엔드포인트와 모의 journal만 닿고 실계좌 브로커·주문·승인·MCP·라우터 모듈은 import하지 않는다(정적 AST 테스트와 새 인터프리터 `sys.modules` 검사가 hk 8211 것을 그대로 쓰며 허용 목록에는 Alpaca paper 모듈만 더했다). 스케줄러 등록 없음(`deploy/dagu/at-level-plan-mock/at-level-plan-mock-us.yaml`은 미등록 사본: 평일 04:00–19:59 ET 매분, 호가 기반 주문은 위 IEX 시간대에만 시작).

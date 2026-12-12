@@ -44,6 +44,10 @@ from app.schemas.execution_intent import (
 from app.services.execution_intent_gateway.account_control import (
     PostgresAccountControlStore,
 )
+from app.services.execution_intent_gateway.alpaca_paper_forwarder import (
+    AlpacaPaperEvidence,
+    AlpacaPaperPath,
+)
 from app.services.execution_intent_gateway.decisions import MOCK_ACCOUNTS, Refusal
 from app.services.execution_intent_gateway.exposure import (
     build_kis_exposure,
@@ -69,6 +73,7 @@ from app.services.execution_intent_gateway.level_plan_funding_io import (
     UpbitPositionReader,
 )
 from app.services.execution_intent_gateway.level_plan_issue_http import (
+    AlpacaPaperIssueDeps,
     InvalidIssueRequest,
     IssueBody,
     IssueDeps,
@@ -80,12 +85,14 @@ from app.services.execution_intent_gateway.level_plan_issue_http import (
     issue_version,
 )
 from app.services.execution_intent_gateway.level_plan_issuer import (
+    ALPACA_PAPER_ACCOUNT,
     TOSS_LIVE_ACCOUNT,
     kis_live_account_ref,
     kis_mock_account_ref,
     toss_live_account_ref,
 )
 from app.services.execution_intent_gateway.level_plan_source import (
+    SqlAlpacaPaperFacts,
     SqlLevelPlanSource,
     SqlLiveFacts,
     SqlTossFacts,
@@ -199,6 +206,16 @@ def get_kis_us_day_shadow() -> KisUsDayShadowPath:
     return KisUsDayShadowPath(AsyncSessionLocal)
 
 
+def get_alpaca_paper_path() -> AlpacaPaperPath:
+    from app.services.mock_strategy.recorder import MockStrategyRecorder
+
+    return AlpacaPaperPath(
+        MockStrategyRecorder(AsyncSessionLocal),
+        session_factory=AsyncSessionLocal,
+        plan_source=SqlLevelPlanSource(AsyncSessionLocal),
+    )
+
+
 def get_intent_gateway() -> IntentGateway:
     """The served gateway, with the v3 plan guard at both of its places.
 
@@ -216,6 +233,7 @@ def get_intent_gateway() -> IntentGateway:
         store=store,
         forwarders={
             "kis_mock": KisMockForwarder(journal=store),
+            ALPACA_PAPER_ACCOUNT: get_alpaca_paper_path(),
             "kis_live": KisLiveForwarder(
                 session_factory=AsyncSessionLocal,
                 kill_switch=live_kill,
@@ -256,9 +274,12 @@ def get_level_plan_issue_deps(
         # working; the request is its own, so the confirmation is too.
         return await gateway.handle(child, confirm=True)
 
+    alpaca = get_alpaca_paper_path()
     return IssueDeps(
         source=SqlLevelPlanSource(AsyncSessionLocal),
-        evidence=SqlLedgerEvidenceReader(AsyncSessionLocal),
+        evidence=AlpacaPaperEvidence(
+            alpaca, SqlLedgerEvidenceReader(AsyncSessionLocal)
+        ),
         writer=store,
         funding=Funding(
             cash=KisMockCashReader(),
@@ -290,6 +311,17 @@ def get_level_plan_issue_deps(
             account_ref=toss_live_account_ref,
             facts=SqlTossFacts(AsyncSessionLocal),
         ),
+        alpaca=AlpacaPaperIssueDeps(
+            funding=Funding(
+                cash=alpaca,
+                lock=SqlAccountLock(),
+                recorder=SqlFundingRecorder(AsyncSessionLocal),
+                account=ALPACA_PAPER_ACCOUNT,
+            ),
+            account_ref=alpaca.account_ref,
+            facts=SqlAlpacaPaperFacts(AsyncSessionLocal),
+            reduce_quantities=alpaca.reduce_quantities,
+        ),
         upbit=UpbitLiveIssueDeps(
             funding=Funding(
                 cash=UpbitCashReader(),
@@ -310,11 +342,15 @@ def get_gateway_reader() -> GatewayReader:
 
 
 def get_evidence_reader() -> LedgerEvidenceReader:
-    return SqlLedgerEvidenceReader(AsyncSessionLocal)
+    return AlpacaPaperEvidence(
+        get_alpaca_paper_path(), SqlLedgerEvidenceReader(AsyncSessionLocal)
+    )
 
 
 def get_fills_reader() -> IntentFillsReader:
-    return SqlLedgerEvidenceReader(AsyncSessionLocal)
+    return AlpacaPaperEvidence(
+        get_alpaca_paper_path(), SqlLedgerEvidenceReader(AsyncSessionLocal)
+    )
 
 
 async def _read_bounded_json(request: Request) -> Any:

@@ -84,7 +84,7 @@ import re
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any, Final, Protocol
@@ -97,6 +97,7 @@ from app.schemas.execution_intent import (
     MAX_INTENT_NOTIONAL_KRW,
     MAX_SLIPPAGE_BPS,
     TOSS_LIVE_STAGE_ONE_NOTIONAL_CENTS,
+    AlpacaPaperLevelPlanIntentV3,
     CancelChild,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
@@ -191,12 +192,14 @@ NXT_SESSIONS: Final[frozenset[str]] = frozenset({"nxt_pre", "nxt_after"})
 #: in the registry.
 ACCOUNTS: Final[Mapping[str, str]] = {
     "kis_mock": "mock",
+    "alpaca_paper": "mock",
     "kis_live": "live",
     # hk 8354: the Toss live US regular session. Same level plan binding, whole
     # USD cents in the ``*_krw`` fields, its strategy ``live`` for market ``us``.
     "toss_live": "live",
     "upbit_live": "live",
 }
+ALPACA_PAPER_ACCOUNT: Final = "alpaca_paper"
 LIVE_ACCOUNT: Final = "kis_live"
 TOSS_LIVE_ACCOUNT: Final = "toss_live"
 UPBIT_LIVE_ACCOUNT: Final = "upbit_live"
@@ -211,6 +214,7 @@ REGISTRY_MARKET: Final[Mapping[str, str]] = {
     "kis_live": "kr",
     "toss_live": "us",
     "upbit_live": "upbit",
+    "alpaca_paper": "us",
 }
 SIDE: Final = "buy"
 HORIZON: Final = "short"
@@ -224,6 +228,13 @@ HORIZON: Final = "short"
 TRIGGER_KIND: Final = "ask_at_or_below"
 PRICE_METHOD: Final = "limit_at_plan"
 RULE_PREFIX: Final = "level_plan."
+
+
+def strategy_for_account(account: str, rule_version: str) -> str:
+    if account == ALPACA_PAPER_ACCOUNT:
+        return f"{RULE_PREFIX}{rule_version}.e1_alpaca"
+    return f"{RULE_PREFIX}{rule_version}"
+
 
 #: hk 8063: the reduce rule this issuer acts on (``trigger_rules``): the trigger
 #: compares the best bid with the target (with depth) and the stop, and the order is a
@@ -581,6 +592,10 @@ _TOSS_SCOPE: Final = Scope(
 )
 
 
+_ALPACA_SCOPE: Final = replace(
+    _TOSS_SCOPE, plan_sessions=frozenset({"us_pre", "us_regular", "us_post"})
+)
+
 _NXT_SCOPE: Final = Scope(
     market=NXT_MARKET,
     plan_venue=NXT_VENUE,
@@ -614,6 +629,8 @@ def scope_for(account: str, market: str | None = None) -> Scope:
     """
     if account == UPBIT_LIVE_ACCOUNT:
         return _UPBIT_SCOPE
+    if account == ALPACA_PAPER_ACCOUNT:
+        return _ALPACA_SCOPE
     if account == TOSS_LIVE_ACCOUNT:
         return _TOSS_SCOPE
     if account == LIVE_ACCOUNT and market == NXT_MARKET:
@@ -702,6 +719,7 @@ def build_level_plan_intent(
 ) -> (
     LevelPlanIntentV3
     | LiveKisLevelPlanIntentV3
+    | AlpacaPaperLevelPlanIntentV3
     | TossLiveLevelPlanIntentV3
     | UpbitLevelPlanIntentV3
 ):
@@ -753,7 +771,7 @@ def build_level_plan_intent(
                     "intent_id": level_plan_intent_id(
                         row.market, row.symbol, row.plan_version, issue_day
                     ),
-                    "strategy": f"{RULE_PREFIX}{rule_version}",
+                    "strategy": strategy_for_account(account, rule_version),
                     "account": account,
                     "venue": "upbit",
                     "execution_mode": "live",
@@ -790,8 +808,10 @@ def build_level_plan_intent(
             )
         except ValidationError as exc:
             raise LevelPlanRefused("intent_invalid") from exc
-    if account == TOSS_LIVE_ACCOUNT:
-        model: Any = TossLiveLevelPlanIntentV3
+    if account == ALPACA_PAPER_ACCOUNT:
+        model: Any = AlpacaPaperLevelPlanIntentV3
+    elif account == TOSS_LIVE_ACCOUNT:
+        model = TossLiveLevelPlanIntentV3
     elif account == LIVE_ACCOUNT:
         model = LiveKisLevelPlanIntentV3
     else:
@@ -803,7 +823,7 @@ def build_level_plan_intent(
                 "intent_id": level_plan_intent_id(
                     row.market, row.symbol, row.plan_version, issue_day
                 ),
-                "strategy": f"{RULE_PREFIX}{rule_version}",
+                "strategy": strategy_for_account(account, rule_version),
                 "account": account,
                 "venue": scope.intent_venue,
                 "symbol": row.symbol,
@@ -1026,9 +1046,9 @@ def check_reduce_row(
     if not scope.symbol.fullmatch(row.symbol):
         raise LevelPlanRefused("symbol_invalid")
 
-    floor = _whole(row.price_lower, "price_not_whole_krw")
-    target = _whole(row.price_upper, "price_not_whole_krw")
-    stop = _whole(row.stop_price, "price_not_whole_krw")
+    floor = _whole(row.price_lower, scope.price_code, scale=scope.scale)
+    target = _whole(row.price_upper, scope.price_code, scale=scope.scale)
+    stop = _whole(row.stop_price, scope.price_code, scale=scope.scale)
     if not floor <= stop < target:
         raise LevelPlanRefused("price_zone_invalid")
 
@@ -1038,15 +1058,15 @@ def check_reduce_row(
     params = row.trigger_params or {}
     if any(key not in params for key in _TRIGGER_KEYS):
         raise LevelPlanRefused("reduce_bounds_invalid", {"field": "trigger_params"})
-    if _decimal_param(params, "target_price") != target:
+    if _decimal_param(params, "target_price") * scope.scale != target:
         raise LevelPlanRefused("reduce_bounds_invalid", {"field": "target_price"})
-    if _decimal_param(params, "stop_price") != stop:
+    if _decimal_param(params, "stop_price") * scope.scale != stop:
         raise LevelPlanRefused("reduce_bounds_invalid", {"field": "stop_price"})
     _decimal_param(params, "min_bid_depth")
-    if row.sell_target_price is None or row.sell_target_price != target:
+    if row.sell_target_price is None or row.sell_target_price * scope.scale != target:
         raise LevelPlanRefused("reduce_bounds_invalid", {"field": "sell_target_price"})
     method = row.price_params or {}
-    if _decimal_param(method, "stop_price") != stop:
+    if _decimal_param(method, "stop_price") * scope.scale != stop:
         raise LevelPlanRefused("reduce_bounds_invalid", {"field": "price_params"})
     slippage = _decimal_param(method, "max_slippage_bps")
     if not 0 <= slippage < 10_000 or slippage != slippage.to_integral_value():
@@ -1128,11 +1148,12 @@ def decide_order_price(
         return parsed.target
     if quote is None:
         raise LevelPlanRefused("trigger_required", {"delivery": delivery, "leg": leg})
+    scope = scope_for(ALPACA_PAPER_ACCOUNT if row.market == "us" else "kis_mock")
     decision = trigger_rules.evaluate(
         trigger_kind=REDUCE_TRIGGER_KIND,
         trigger_params={k: str(v) for k, v in (row.trigger_params or {}).items()},
-        price_lower=Decimal(parsed.floor),
-        price_upper=Decimal(parsed.target),
+        price_lower=Decimal(parsed.floor) / scope.scale,
+        price_upper=Decimal(parsed.target) / scope.scale,
         quote=quote,
         now=now,
     )
@@ -1144,7 +1165,7 @@ def decide_order_price(
         raise LevelPlanRefused(
             "trigger_not_fired", {"reason": "leg_mismatch", "fired": decision.leg}
         )
-    return _whole(decision.order_price, "price_not_whole_krw")
+    return _whole(decision.order_price, scope.price_code, scale=scope.scale)
 
 
 def build_reduce_intent(
@@ -1161,7 +1182,12 @@ def build_reduce_intent(
     leg: str,
     account: str = "kis_mock",
     order_price: int | None = None,
-) -> LevelPlanReduceIntentV3 | LiveKisLevelPlanIntentV3 | UpbitLevelPlanIntentV3:
+) -> (
+    LevelPlanReduceIntentV3
+    | LiveKisLevelPlanIntentV3
+    | AlpacaPaperLevelPlanIntentV3
+    | UpbitLevelPlanIntentV3
+):
     """Pure: the sell intent of one leg of a checked reduce row. Reads no clock.
 
     The quantity is the plan's planned quantity less what the same lineage already
@@ -1214,7 +1240,7 @@ def build_reduce_intent(
                     "intent_id": reduce_intent_id(
                         row.market, row.symbol, row.plan_version, issue_day, leg
                     ),
-                    "strategy": f"{RULE_PREFIX}{rule_version}",
+                    "strategy": strategy_for_account(account, rule_version),
                     "account": account,
                     "venue": "upbit",
                     "execution_mode": "live",
@@ -1255,9 +1281,17 @@ def build_reduce_intent(
             )
         except ValidationError as exc:
             raise LevelPlanRefused("intent_invalid") from exc
-    model = (
-        LiveKisLevelPlanIntentV3 if account == LIVE_ACCOUNT else LevelPlanReduceIntentV3
-    )
+    scope = scope_for(account, row.market)
+    if account == ALPACA_PAPER_ACCOUNT:
+        model: Any = AlpacaPaperLevelPlanIntentV3
+        if order_price is not None:
+            if not floor_price <= order_price <= ceiling:
+                raise LevelPlanRefused("trigger_not_fired", {"reason": "invalid_price"})
+            floor_price = ceiling = order_price
+    elif account == LIVE_ACCOUNT:
+        model = LiveKisLevelPlanIntentV3
+    else:
+        model = LevelPlanReduceIntentV3
     try:
         return model.model_validate(
             {
@@ -1265,9 +1299,9 @@ def build_reduce_intent(
                 "intent_id": reduce_intent_id(
                     row.market, row.symbol, row.plan_version, issue_day, leg
                 ),
-                "strategy": f"{RULE_PREFIX}{rule_version}",
+                "strategy": strategy_for_account(account, rule_version),
                 "account": account,
-                "venue": "krx",
+                "venue": scope.intent_venue,
                 "symbol": row.symbol,
                 "side": "sell",
                 "max_quantity": quantity,
@@ -1583,6 +1617,7 @@ class IntentWriter(Protocol):
             LevelPlanIntentV3
             | LevelPlanReduceIntentV3
             | LiveKisLevelPlanIntentV3
+            | AlpacaPaperLevelPlanIntentV3
             | TossLiveLevelPlanIntentV3
             | UpbitLevelPlanIntentV3
         ),
@@ -1775,6 +1810,7 @@ class Prepared:
         LevelPlanIntentV3
         | LevelPlanReduceIntentV3
         | LiveKisLevelPlanIntentV3
+        | AlpacaPaperLevelPlanIntentV3
         | TossLiveLevelPlanIntentV3
         | UpbitLevelPlanIntentV3
     )
@@ -1919,16 +1955,16 @@ async def _prepare(
         raise LevelPlanRefused("account_unassigned")
 
     facts: LiveFacts | TossFacts | None = None
-    if account in LIVE_ACCOUNTS:
+    if account in LIVE_ACCOUNTS or account == ALPACA_PAPER_ACCOUNT:
         # hk 8274/8354: only a strategy the registry shows ``live`` for the
         # account's market (``kr`` for KIS, ``us`` for Toss). Read here, under the
         # account lock, before anything is read or cancelled; the gateway reads it
         # again at reservation and holds it through the send.
-        facts = toss if account == TOSS_LIVE_ACCOUNT else live
+        facts = toss if account in (TOSS_LIVE_ACCOUNT, ALPACA_PAPER_ACCOUNT) else live
         if facts is None:
             raise LevelPlanRefused("strategy_unavailable")
         market = REGISTRY_MARKET[account]
-        strategy = f"{RULE_PREFIX}{row.rule_version or ''}"
+        strategy = strategy_for_account(account, row.rule_version or "")
         try:
             is_live = await facts.strategy_live(strategy, market=market)
         except Exception as exc:  # noqa: BLE001 - unreadable authority fails closed
@@ -1944,6 +1980,7 @@ async def _prepare(
     sellable = 0
     resolve = reduce_quantities is not None and (
         account == UPBIT_LIVE_ACCOUNT
+        or (reduce and account == ALPACA_PAPER_ACCOUNT)
         or (
             reduce
             and account == "kis_mock"
@@ -1952,7 +1989,11 @@ async def _prepare(
     )
     if reduce:
         if position < 1 and not (
-            resolve and (request.resolve_position or account == UPBIT_LIVE_ACCOUNT)
+            resolve
+            and (
+                request.resolve_position
+                or account in (UPBIT_LIVE_ACCOUNT, ALPACA_PAPER_ACCOUNT)
+            )
         ):
             raise LevelPlanRefused("position_invalid")
         delivery, leg = check_delivery(request)
@@ -1969,11 +2010,30 @@ async def _prepare(
         session_close,
         nxt_session=row.session if scope.p2_pilot else None,
     )
+    if account == ALPACA_PAPER_ACCOUNT:
+        from app.services.level_plan_mock_executor.alpaca_adapter import (
+            ET,
+            POST_CLOSE,
+            us_session,
+        )
+
+        if us_session(now) != row.session:
+            raise LevelPlanRefused("session_closed")
+        status, close = us_session_close(issue_day)
+        if row.session == "us_pre":
+            close = us_session_open(issue_day)
+        elif row.session == "us_post":
+            close = datetime.combine(issue_day, POST_CLOSE, ET)
     if status == "unknown":
         raise LevelPlanRefused("calendar_unknown")
     if close is None or now >= close:
         raise LevelPlanRefused("session_closed")
-    if reduce and delivery == "pre_submit" and leg == "target":
+    if (
+        reduce
+        and delivery == "pre_submit"
+        and leg == "target"
+        and account != ALPACA_PAPER_ACCOUNT
+    ):
         # A resting take-profit is placed only when the regular session is open.
         opened = (
             datetime.combine(issue_day, time.min, _KST)
@@ -2057,7 +2117,9 @@ async def _prepare(
         if reduce:
             sellable = check_sellable(position, sellable, account=account)
 
-    if account == UPBIT_LIVE_ACCOUNT and reduce_quantities is None:
+    if (
+        account == UPBIT_LIVE_ACCOUNT or (account == ALPACA_PAPER_ACCOUNT and reduce)
+    ) and reduce_quantities is None:
         raise LevelPlanRefused("sellable_unproven")
 
     # Everything that does not depend on the remainder is decided before any order
@@ -2145,7 +2207,7 @@ async def _prepare(
         assert leg is not None and delivery is not None and parsed_reduce is not None
         quote_observed_at = None
         quote_max_age_seconds = None
-        if account in LIVE_ACCOUNTS and not (
+        if (account in LIVE_ACCOUNTS or account == ALPACA_PAPER_ACCOUNT) and not (
             delivery == "pre_submit" and leg == "target"
         ):
             # Account, holdings and prior-order reads may all wait after the
@@ -2569,7 +2631,9 @@ async def reserved_for_account(
                 )
             )
         return reserved_book(held)
-    for prior in await source.account_buy_intents(since=now - RESERVATION_LOOKBACK):
+    for prior in await source.account_buy_intents(
+        since=now - RESERVATION_LOOKBACK, account=account
+    ):
         # The same children the other readers pass: a child proven never sent is
         # not an order and has nothing to read.
         sent = tuple(c for c in prior.children if c.state not in NEVER_SENT_STATES)
@@ -3091,7 +3155,9 @@ async def _store_reduces(
         else:
             if isinstance(intent, UpbitLevelPlanIntentV3):
                 snapshot = snapshot_of_upbit_level_plan(intent)
-            elif isinstance(intent, LiveKisLevelPlanIntentV3):
+            elif isinstance(
+                intent, (LiveKisLevelPlanIntentV3, AlpacaPaperLevelPlanIntentV3)
+            ):
                 snapshot = snapshot_of_level_plan(intent)
             elif isinstance(intent, LevelPlanReduceIntentV3):
                 snapshot = snapshot_of_level_plan_reduce(intent)

@@ -222,6 +222,7 @@ class AlpacaFake:
                 price=order.limit_price,
                 side=order.side,
                 order_id=order.id,
+                transaction_time=self.now,
             )
         )
 
