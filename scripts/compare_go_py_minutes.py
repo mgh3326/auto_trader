@@ -34,8 +34,9 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
@@ -238,6 +239,14 @@ _VERDICT_EXIT = {
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    session_zone = ZoneInfo("Asia/Seoul" if args.market == "kr" else "America/New_York")
+    if args.date < datetime.now(session_zone).date() - timedelta(days=90):
+        print(
+            json.dumps(
+                {"status": "outside_public_minute_retention", "retention_days": 90}
+            )
+        )
+        return EXIT_USAGE
     setup_logging_and_sentry(service_name="compare-go-py-minutes")
 
     symbols: list[str] | None = None

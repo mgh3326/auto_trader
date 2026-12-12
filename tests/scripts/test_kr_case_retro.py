@@ -317,3 +317,13 @@ def test_json_output_serialises_uuid_values() -> None:
 def test_a_future_decision_time_is_refused_before_any_query(monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://x@127.0.0.1/none")
     assert retro.main(["--date", "2999-01-01"]) == 2
+
+
+def test_case_retro_refuses_dates_outside_public_retention(capsys, monkeypatch):
+    async def unexpected_db(*args):
+        pytest.fail("the CLI must refuse the date before a DB read")
+
+    monkeypatch.setattr(retro, "_collect_all", unexpected_db)
+    status = retro.main(["--date", "2000-01-01", "--symbols", "005930"])
+    assert status == 2
+    assert "outside public minute retention" in capsys.readouterr().err

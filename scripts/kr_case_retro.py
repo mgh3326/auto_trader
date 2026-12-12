@@ -790,6 +790,11 @@ def _replay(args: argparse.Namespace, url: str) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.date < datetime.now(KST).date() - timedelta(days=90):
+        print(
+            "refused: date outside public minute retention (90 days)", file=sys.stderr
+        )
+        return 2
     if args.out is not None and args.out.exists():
         print(f"refused: {args.out} exists", file=sys.stderr)
         return 2

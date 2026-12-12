@@ -327,7 +327,7 @@ def test_retiring_minute_bridge_checks_activity_and_preserves_history(monkeypatc
     assert "IF kr_after > kr_before OR us_after > us_before THEN" in upgrade
     assert "RAISE EXCEPTION 'Research minute INSERT counter increased" in upgrade
     assert upgrade.count("WHERE retrieved_at > now() - INTERVAL '30 minutes'") == 2
-    assert "RAISE EXCEPTION 'Research minute receipt in the last 30 minutes'" in upgrade
+    assert "RAISE EXCEPTION 'Research minute receipt in the last 30 minutes:" in upgrade
     assert "DROP TABLE" not in upgrade
     assert "DROP MATERIALIZED VIEW" not in upgrade
     assert "DROP TRIGGER guard_" not in upgrade
@@ -377,3 +377,24 @@ def test_retiring_minute_bridge_checks_activity_and_preserves_history(monkeypatc
             == normalized(original).split(bridge_start)[1].split(bridge_end)[0]
         )
         assert bridge_end in downgrade
+
+
+def test_bridge_retirement_guards_missing_tables_and_lock_waits(monkeypatch):
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    migration = directory.get_revision("20261214_hk8723_retire_bridge").module
+    upgrade = offline_sql(migration)
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "upgrade", migration.downgrade)
+        downgrade = offline_sql(migration)
+
+    assert "IF kr_table IS NULL AND us_table IS NULL THEN" in upgrade
+    assert upgrade.index(
+        "IF kr_table IS NULL AND us_table IS NULL THEN"
+    ) < upgrade.index("pg_sleep(120)")
+    assert "SET LOCAL lock_timeout = '5s'" in upgrade
+    for market in ("kr", "us"):
+        table = f"research.{market}_candles_1m"
+        assert f"{market}_table regclass := to_regclass('{table}')" in upgrade
+        assert f"IF {market}_table IS NOT NULL THEN" in upgrade
+        assert f"IF to_regclass('{table}') IS NOT NULL THEN" in upgrade
+        assert f"IF to_regclass('{table}_retired_8723') IS NOT NULL THEN" in downgrade

@@ -69,7 +69,9 @@ def test_statements_are_run_inside_read_only_transaction_with_timeout():
 def test_only_the_two_public_evidence_views_are_read():
     tables = set()
     for sql in _sql_literals(_tree()):
-        tables.update(re.findall(r"FROM\s+((?:public|research)\.[a-z_0-9]+)", sql, re.IGNORECASE))
+        tables.update(
+            re.findall(r"FROM\s+((?:public|research)\.[a-z_0-9]+)", sql, re.IGNORECASE)
+        )
     assert tables == {"public.kr_candles_1m_evidence", "public.us_candles_1m_evidence"}
 
 
@@ -213,7 +215,19 @@ def test_report_blocks_on_a_whole_missing_session():
     assert report["blocking"]["missing_symbols_on_go"] == ["005930"]
 
 
-def test_main_exits_usage_on_a_bad_go_file_before_any_database_work(tmp_path):
+@pytest.fixture
+def comparison_clock(monkeypatch):
+    class ComparisonClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 24, 12, tzinfo=tz)
+
+    monkeypatch.setattr(cli, "datetime", ComparisonClock)
+
+
+def test_main_exits_usage_on_a_bad_go_file_before_any_database_work(
+    tmp_path, comparison_clock
+):
     path = _write(tmp_path, ["not json"])
     code = cli.main(["--market", "kr", "--date", "2026-11-24", "--go-jsonl", str(path)])
     assert code == cli.EXIT_USAGE
@@ -277,7 +291,9 @@ def test_requested_symbols_that_normalise_to_nothing_are_usage():
     assert cli._requested_symbols("kr", ["5930", " 000660 "]) == ["000660", "005930"]
 
 
-def test_main_rejects_empty_symbol_list_before_reading_anything(tmp_path):
+def test_main_rejects_empty_symbol_list_before_reading_anything(
+    tmp_path, comparison_clock
+):
     path = _write(tmp_path, [GOOD])
     code = cli.main(
         [
@@ -304,3 +320,23 @@ def test_report_reports_inconclusive_with_reasons():
     )
     assert report["verdict"] == cmp.INCONCLUSIVE
     assert "go_rows_empty" in report["inconclusive_reasons"]
+
+
+def test_comparison_refuses_dates_outside_public_retention(
+    tmp_path, capsys, comparison_clock
+):
+    status = cli.main(
+        [
+            "--market",
+            "us",
+            "--date",
+            "2000-01-01",
+            "--go-jsonl",
+            str(tmp_path / "missing.jsonl"),
+        ]
+    )
+    assert status == cli.EXIT_USAGE
+    assert (
+        json.loads(capsys.readouterr().out)["status"]
+        == "outside_public_minute_retention"
+    )

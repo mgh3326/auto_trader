@@ -18,9 +18,9 @@ RETIRED_SUFFIX = "_retired_8723"
 _INSERT_COUNTS = """
     WITH RECURSIVE relations(market, oid) AS (
         SELECT market, oid FROM (VALUES
-            ('kr', 'research.kr_candles_1m'::regclass::oid),
-            ('us', 'research.us_candles_1m'::regclass::oid)
-        ) AS parents(market, oid)
+            ('kr', kr_table::oid),
+            ('us', us_table::oid)
+        ) AS parents(market, oid) WHERE oid IS NOT NULL
         UNION
         SELECT rel.market, child.inhrelid
         FROM relations rel JOIN pg_catalog.pg_inherits child ON child.inhparent = rel.oid
@@ -36,14 +36,39 @@ _INSERT_COUNTS = """
 def _observe_and_lock() -> None:
     before = _INSERT_COUNTS.format(kr="kr_before", us="us_before")
     after = _INSERT_COUNTS.format(kr="kr_after", us="us_after")
+    locks = "\n".join(
+        f"""
+            IF {market}_table IS NOT NULL THEN
+                LOCK TABLE research.{market}_candles_1m IN ACCESS EXCLUSIVE MODE;
+            END IF;
+        """
+        for market, _, _ in MARKETS
+    )
+    receipts = "\n".join(
+        f"""
+            IF {market}_table IS NOT NULL THEN
+                IF EXISTS (SELECT 1 FROM research.{market}_candles_1m
+                           WHERE retrieved_at > now() - INTERVAL '30 minutes') THEN
+                    RAISE EXCEPTION 'Research minute receipt in the last 30 minutes: {market}';
+                END IF;
+            END IF;
+        """
+        for market, _, _ in MARKETS
+    )
     op.execute(f"""
         DO $observe$
         DECLARE
+            kr_table regclass := to_regclass('research.kr_candles_1m');
+            us_table regclass := to_regclass('research.us_candles_1m');
             kr_before numeric;
             us_before numeric;
             kr_after numeric;
             us_after numeric;
         BEGIN
+            -- Some migration-chain fixtures start from ORM metadata.
+            IF kr_table IS NULL AND us_table IS NULL THEN
+                RETURN;
+            END IF;
             IF current_setting('track_counts') <> 'on' THEN
                 RAISE EXCEPTION 'Cannot observe research minute INSERT counters with track_counts off';
             END IF;
@@ -51,45 +76,41 @@ def _observe_and_lock() -> None:
             PERFORM pg_catalog.pg_stat_clear_snapshot();
             {before}
             PERFORM pg_catalog.pg_sleep(120);
-            LOCK TABLE research.kr_candles_1m, research.us_candles_1m IN ACCESS EXCLUSIVE MODE;
+            {locks}
             PERFORM pg_catalog.pg_stat_clear_snapshot();
             {after}
             IF kr_after > kr_before OR us_after > us_before THEN
                 RAISE EXCEPTION 'Research minute INSERT counter increased during observation';
             END IF;
 
-            IF EXISTS (SELECT 1 FROM research.kr_candles_1m
-                       WHERE retrieved_at > now() - INTERVAL '30 minutes')
-               OR EXISTS (SELECT 1 FROM research.us_candles_1m
-                          WHERE retrieved_at > now() - INTERVAL '30 minutes') THEN
-                RAISE EXCEPTION 'Research minute receipt in the last 30 minutes';
-            END IF;
+            {receipts}
+        EXCEPTION WHEN lock_not_available THEN
+            RAISE EXCEPTION 'Timed out locking research minute tables for hk 8723'
+                USING ERRCODE = '55P03';
         END
         $observe$;
     """)
 
 
-def _rename_caggs(market: str, *, restore: bool) -> None:
+def _rename_caggs_sql(market: str, *, restore: bool) -> str:
+    statements = []
     for bucket in BUCKETS:
         name = f"{market}_candles_{bucket}"
         retired = name + RETIRED_SUFFIX
         source, target = (retired, name) if restore else (name, retired)
-        op.execute(
-            f"ALTER MATERIALIZED VIEW IF EXISTS research.{source} RENAME TO {target}"
+        statements.append(
+            f"ALTER MATERIALIZED VIEW IF EXISTS research.{source} RENAME TO {target};"
         )
+    return "\n".join(statements)
 
 
-def _writer_acl(research: str, *, restore: bool) -> None:
+def _writer_acl_sql(research: str, *, restore: bool) -> str:
     verb, direction = ("GRANT", "TO") if restore else ("REVOKE", "FROM")
-    op.execute(f"""
-        DO $acl$
-        BEGIN
-            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_marketdata_writer') THEN
-                {verb} INSERT ON TABLE {research} {direction} at_marketdata_writer;
-            END IF;
-        END
-        $acl$;
-    """)
+    return f"""
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_marketdata_writer') THEN
+            {verb} INSERT ON TABLE {research} {direction} at_marketdata_writer;
+        END IF;
+    """
 
 
 def _guard_sql(market: str, venue: str, day: str, *, restore: bool) -> str:
@@ -226,41 +247,47 @@ def _bridge_sql(market: str, venue: str, day: str) -> str:
 
 
 def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
     _observe_and_lock()
     for market, venue, day in MARKETS:
         name = f"{market}_candles_1m"
         research = f"research.{name}"
         bridge = f"bridge_{name}_to_public"
-        _writer_acl(research, restore=False)
         op.execute(f"""
             DO $retire$
             BEGIN
-                IF to_regclass('public.{name}') IS NOT NULL THEN
-                    {_guard_sql(market, venue, day, restore=False)}
-                    DROP TRIGGER {bridge} ON {research};
-                    DROP FUNCTION research.{bridge}();
+                IF to_regclass('{research}') IS NOT NULL THEN
+                    {_writer_acl_sql(research, restore=False)}
+                    IF to_regclass('public.{name}') IS NOT NULL THEN
+                        {_guard_sql(market, venue, day, restore=False)}
+                        DROP TRIGGER {bridge} ON {research};
+                        DROP FUNCTION research.{bridge}();
+                    END IF;
+                    ALTER TABLE {research} RENAME TO {name}{RETIRED_SUFFIX};
+                    {_rename_caggs_sql(market, restore=False)}
                 END IF;
-                ALTER TABLE {research} RENAME TO {name}{RETIRED_SUFFIX};
             END
             $retire$;
         """)
-        _rename_caggs(market, restore=False)
 
 
 def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
     for market, venue, day in MARKETS:
         name = f"{market}_candles_1m"
         research = f"research.{name}"
-        op.execute(f"ALTER TABLE {research}{RETIRED_SUFFIX} RENAME TO {name}")
-        _rename_caggs(market, restore=True)
         op.execute(f"""
             DO $restore$
             BEGIN
-                IF to_regclass('public.{name}') IS NOT NULL THEN
-                    {_guard_sql(market, venue, day, restore=True)}
-                    {_bridge_sql(market, venue, day)}
+                IF to_regclass('{research}{RETIRED_SUFFIX}') IS NOT NULL THEN
+                    ALTER TABLE {research}{RETIRED_SUFFIX} RENAME TO {name};
+                    {_rename_caggs_sql(market, restore=True)}
+                    IF to_regclass('public.{name}') IS NOT NULL THEN
+                        {_guard_sql(market, venue, day, restore=True)}
+                        {_bridge_sql(market, venue, day)}
+                    END IF;
+                    {_writer_acl_sql(research, restore=True)}
                 END IF;
             END
             $restore$;
         """)
-        _writer_acl(research, restore=True)
