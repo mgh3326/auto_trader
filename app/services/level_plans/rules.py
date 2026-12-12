@@ -14,6 +14,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any
 
+from app.core.price_grid import SpotGrid
 from app.core.upbit_tick import upbit_krw_tick
 from app.services.level_plans.vocabulary import (
     ALWAYS_MOCK_MARKETS,
@@ -123,6 +124,7 @@ class PlanRequest:
     #: this market in the registry, read at build time. ``False`` is the default, so
     #: a caller that does not read the registry plans a mock level.
     strategy_live: bool = False
+    spot_grid: SpotGrid | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,14 +181,34 @@ def _tick(market: str, price: Decimal) -> Decimal:
     raise ValueError(f"unknown market {market!r}")
 
 
-def floor_tick(market: str, price: Decimal) -> Decimal:
-    tick = _tick(market, price)
-    return (price / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+def _project(value: Decimal, step: Decimal, origin: Decimal, rounding: str) -> Decimal:
+    if step == 0:
+        return value
+    return (
+        origin + ((value - origin) / step).to_integral_value(rounding=rounding) * step
+    )
 
 
-def ceil_tick(market: str, price: Decimal) -> Decimal:
-    tick = _tick(market, price)
-    return (price / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+def floor_tick(market: str, price: Decimal, *, grid: SpotGrid | None = None) -> Decimal:
+    if grid is not None:
+        return _project(price, grid.tick, grid.min_price, ROUND_FLOOR)
+    return _project(price, _tick(market, price), Decimal(0), ROUND_FLOOR)
+
+
+def ceil_tick(market: str, price: Decimal, *, grid: SpotGrid | None = None) -> Decimal:
+    if grid is not None:
+        return _project(
+            max(price, grid.min_price), grid.tick, grid.min_price, ROUND_CEILING
+        )
+    return _project(price, _tick(market, price), Decimal(0), ROUND_CEILING)
+
+
+def crypto_quantity(raw: Decimal, grid: SpotGrid | None) -> Decimal:
+    if grid is None:
+        return raw.quantize(CRYPTO_QTY_STEP, rounding=ROUND_FLOOR)
+    if raw < grid.min_qty:
+        return Decimal(0)
+    return _project(raw, grid.step, grid.min_qty, ROUND_FLOOR)
 
 
 def true_ranges(bars: tuple[Bar, ...]) -> list[Decimal]:
@@ -373,8 +395,8 @@ def build_plan(request: PlanRequest) -> Plan:
         return _watch(
             request, "zone_empty", rationale=tuple(rationale), atr_value=atr_value
         )
-    buy_limit = floor_tick(market, limit_pre)
-    buy_max = floor_tick(market, close)
+    buy_limit = floor_tick(market, limit_pre, grid=request.spot_grid)
+    buy_max = floor_tick(market, close, grid=request.spot_grid)
     if buy_limit <= 0 or buy_limit >= buy_max:
         return _watch(
             request, "zone_empty", rationale=tuple(rationale), atr_value=atr_value
@@ -393,7 +415,9 @@ def build_plan(request: PlanRequest) -> Plan:
         else:
             resistance = close + TARGET_ATR_FALLBACK * atr_value
             rationale.append("atr_target_fallback")
-    sell_target = ceil_tick(market, max(resistance, close + atr_value))
+    sell_target = ceil_tick(
+        market, max(resistance, close + atr_value), grid=request.spot_grid
+    )
     min_return = (
         MIN_TARGET_RETURN_EQUITY
         if market in EQUITY_MARKETS
@@ -426,11 +450,17 @@ def build_plan(request: PlanRequest) -> Plan:
             support=support,
             resistance=resistance,
         )
-    stop = floor_tick(market, raw_stop)
-    invalidation = floor_tick(market, raw_invalidation)
+    stop = floor_tick(market, raw_stop, grid=request.spot_grid)
+    invalidation = floor_tick(market, raw_invalidation, grid=request.spot_grid)
     rationale.append("atr_stop")
     rationale.append("support_invalidation")
-    if stop <= 0 or invalidation <= 0 or stop >= buy_limit:
+    min_price = request.spot_grid.min_price if request.spot_grid else Decimal(0)
+    if (
+        stop <= 0
+        or invalidation <= 0
+        or stop >= buy_limit
+        or min(stop, invalidation) < min_price
+    ):
         return _watch(
             request,
             "risk_too_wide",
@@ -485,7 +515,11 @@ def build_plan(request: PlanRequest) -> Plan:
             )
         if request.watchlist.max_buy_price is not None:
             rationale.append("watchlist_bounds_applied")
-            capped = floor_tick(market, min(buy_max, request.watchlist.max_buy_price))
+            capped = floor_tick(
+                market,
+                min(buy_max, request.watchlist.max_buy_price),
+                grid=request.spot_grid,
+            )
             if capped < buy_max:
                 rationale.append("watchlist_max_buy_clamped")
                 buy_max = capped
@@ -501,7 +535,9 @@ def build_plan(request: PlanRequest) -> Plan:
                     resistance=resistance,
                 )
         if request.watchlist.min_sell_price is not None:
-            raised = ceil_tick(market, request.watchlist.min_sell_price)
+            raised = ceil_tick(
+                market, request.watchlist.min_sell_price, grid=request.spot_grid
+            )
             if raised > sell_target:
                 rationale.append("watchlist_min_sell_raised")
                 sell_target = raised
@@ -549,7 +585,9 @@ def build_plan(request: PlanRequest) -> Plan:
             )
         rationale.append("daily_plan_bounds_applied")
         if bound.max_buy_price is not None:
-            capped = floor_tick(market, min(buy_max, bound.max_buy_price))
+            capped = floor_tick(
+                market, min(buy_max, bound.max_buy_price), grid=request.spot_grid
+            )
             if capped < buy_max:
                 rationale.append("daily_plan_max_buy_clamped")
                 buy_max = capped
@@ -565,7 +603,10 @@ def build_plan(request: PlanRequest) -> Plan:
                     resistance=resistance,
                 )
         if bound.min_sell_price is not None:
-            sell_target = max(sell_target, ceil_tick(market, bound.min_sell_price))
+            sell_target = max(
+                sell_target,
+                ceil_tick(market, bound.min_sell_price, grid=request.spot_grid),
+            )
         if bound.valid_until is not None:
             request = _replace_expiry(
                 request, min(request.expires_at, bound.valid_until)
@@ -599,9 +640,7 @@ def build_plan(request: PlanRequest) -> Plan:
                 resistance=resistance,
             )
     else:
-        quantity = (effective_budget / buy_limit).quantize(
-            CRYPTO_QTY_STEP, rounding=ROUND_FLOOR
-        )
+        quantity = crypto_quantity(effective_budget / buy_limit, request.spot_grid)
         if quantity <= 0:
             return _watch(
                 request,
@@ -679,6 +718,7 @@ def _replace_expiry(request: PlanRequest, expires_at: datetime) -> PlanRequest:
         mock_unlisted=request.mock_unlisted,
         halted=request.halted,
         nxt_eligible=request.nxt_eligible,
+        spot_grid=request.spot_grid,
     )
 
 

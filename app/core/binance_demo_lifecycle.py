@@ -70,6 +70,10 @@ class OwnedPosition:
     exit_plan_id: int | None = None
 
     @property
+    def residual(self) -> Decimal:
+        return max(self.acquired - self.settled, Decimal(0))
+
+    @property
     def available(self) -> Decimal:
         return max(self.acquired - self.settled - self.working, Decimal(0))
 

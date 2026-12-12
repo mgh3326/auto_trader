@@ -311,7 +311,7 @@ TREND_CODE_SHA = (
     "0a7dac2d4dccfb750ad16b7e25cddce600842f94"  # git blob of trend/constants.py
 )
 LEVEL_CODE_SHA = (
-    "6b1317004b4ce7da298f9ebe1bf57841bc6deec7"  # git blob of level_plans/rules.py
+    "b2d563a59f64fb4f7d132dc007dd9cbf6acb0c57"  # git blob of level_plans/rules.py
 )
 
 

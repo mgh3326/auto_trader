@@ -46,3 +46,53 @@ def test_explicitly_spot_disabled_symbol_cannot_consume_a_top_n_slot():
     candidates = select_usdt_spot_candidates(ticker, exchange_info, limit=1)
 
     assert [row.symbol for row in candidates] == ["ADAUSDT"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_spot_grids_read_pinned_public_filters(monkeypatch):
+    from decimal import Decimal
+
+    import httpx
+
+    from app.services.brokers.binance import public_daily
+
+    def response(request):
+        assert str(request.url) == public_daily.EXCHANGE_INFO_URL
+        assert request.method == "GET"
+        assert "X-MBX-APIKEY" not in request.headers
+        return httpx.Response(
+            200,
+            json={
+                "symbols": [
+                    {
+                        "symbol": "BTCUSDT",
+                        "filters": [
+                            {
+                                "filterType": "PRICE_FILTER",
+                                "tickSize": "0.01",
+                                "minPrice": "0.01",
+                            },
+                            {
+                                "filterType": "LOT_SIZE",
+                                "stepSize": "0.001",
+                                "minQty": "0.001",
+                            },
+                        ],
+                    },
+                    {"symbol": "ETHUSDT", "filters": []},
+                ]
+            },
+        )
+
+    monkeypatch.setattr(
+        public_daily,
+        "build_demo_data_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(response)),
+    )
+    grids = await public_daily.fetch_spot_grids(["BTCUSDT", "ETHUSDT"])
+    assert grids == {
+        "BTCUSDT": public_daily.SpotGrid(
+            Decimal("0.01"), Decimal("0.01"), Decimal("0.001"), Decimal("0.001")
+        )
+    }

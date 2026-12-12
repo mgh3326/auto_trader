@@ -17,6 +17,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from app.core.price_grid import SpotGrid
 from app.services.level_plans import trigger_rules
 from app.services.level_plans.vocabulary import MARKET_VENUE_SESSIONS
 
@@ -200,6 +201,7 @@ def derive_reduce(
     stop: Decimal,
     quantity: Decimal,
     held_quantity: Decimal | None,
+    spot_grid: SpotGrid | None = None,
     mock_only: bool,
     cutoff_at: datetime,
 ) -> PlanV2:
@@ -218,6 +220,7 @@ def derive_reduce(
         stop=stop,
         quantity=quantity,
         held_quantity=held_quantity,
+        spot_grid=spot_grid,
     )
     return PlanV2(
         session=session,

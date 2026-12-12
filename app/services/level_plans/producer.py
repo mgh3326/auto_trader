@@ -30,6 +30,7 @@ from app.services.level_plans.rules import (
     Plan,
     PlanRequest,
     WatchlistBound,
+    _watch,
     build_plan,
     failed_plan,
 )
@@ -47,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 #: Batch warning for each run holdings state that is not a usable read. A
 #: confirmed empty read is a fact and carries none; it is in ``params`` only.
+BINANCE_POSITIONS_READ_FAILED = "binance_demo_positions_read_failed"
+
 HOLDINGS_WARNINGS = {
     "read_failed": "holdings_read_failed",
     "unavailable": "holdings_unavailable",
@@ -89,6 +92,7 @@ class HeldInputs:
     reservations: readers.SellReservations
     theses: Mapping[str, str]
     sell_symbols: frozenset[str]
+    exit_price_ceilings: Mapping[str, Decimal | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +107,12 @@ class MarketPlans:
     warnings: tuple[str, ...]
     plans: tuple[Plan, ...]
     inputs: dict[str, dict] = field(default_factory=dict)
+
+    @property
+    def publication_block_reason(self) -> str | None:
+        if self.market == "binance" and BINANCE_POSITIONS_READ_FAILED in self.warnings:
+            return BINANCE_POSITIONS_READ_FAILED
+        return None
 
 
 async def _fx_for(
@@ -312,6 +322,36 @@ async def build_market(
             # either: the sell-board symbols are left out and the batch says why.
             candidates = [s for s in candidates if s not in held_inputs.sell_symbols]
             warnings.append("held_reduce_skipped")
+    if market == "binance":
+        try:
+            positions = await readers.binance_demo_positions(db)
+        except Exception as exc:  # noqa: BLE001 - optional ledger read
+            logger.warning(
+                "level_plans Binance demo positions failed: %s", type(exc).__name__
+            )
+            warnings.append(BINANCE_POSITIONS_READ_FAILED)
+            held_inputs = None
+        else:
+            quantities = {
+                symbol: position.residual for symbol, position in positions.items()
+            }
+            held_inputs = HeldInputs(
+                scoring.HeldPositions(True, None, quantities),
+                readers.SellReservations(True, None),
+                theses,
+                frozenset(quantities),
+                {
+                    symbol: position.exit_price_ceiling
+                    for symbol, position in positions.items()
+                },
+            )
+            candidates.extend(sorted(quantities.keys() - set(candidates)))
+            for symbol in quantities:
+                candidate_sources[symbol] = (
+                    *candidate_sources.get(symbol, ()),
+                    "binance_demo_e1_position",
+                )
+
     # A candidate whose symbol cannot be stored is skipped and counted, so one
     # malformed screener row never fails the whole market batch.
     symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
@@ -553,12 +593,23 @@ async def _assemble(
     excluded = excluded or {}
     held_excluded = held_excluded or {}
 
+    grids = {}
     if market == "binance":
+        from app.services.brokers.binance.public_daily import fetch_spot_grids
+
         bars, cutoff_at, source_observed_at, binance_warnings = await _binance_inputs(
             symbols
         )
         observed_at = max(observed_at, source_observed_at)
         extra_warnings.extend(binance_warnings)
+        try:
+            grids = await fetch_spot_grids(symbols)
+        except Exception as exc:  # noqa: BLE001 - missing grids produce watch rows
+            logger.warning(
+                "level_plans Binance exchangeInfo failed: %s", type(exc).__name__
+            )
+        if any(symbol not in grids for symbol in symbols):
+            extra_warnings.append("binance_exchange_info_unavailable")
         halted: set[str] = set()
     else:
         bars = await readers.bars_for(db, market, symbols, cutoff=cutoff_at)
@@ -634,10 +685,23 @@ async def _assemble(
             nxt_eligible=symbol in nxt_eligible,
             scoring_excluded=None if accumulating else excluded.get(symbol),
             strategy_live=live,
+            spot_grid=grids.get(symbol),
         )
         held_record: dict | None = None
         try:
-            if held_for_reduce is not None:
+            if market == "binance" and request.spot_grid is None:
+                if held_for_reduce is None:
+                    plan = _watch(
+                        request,
+                        "price_missing",
+                        detail="binance_exchange_info_unavailable",
+                    )
+                else:
+                    held_plan = held_rules.exchange_info_unavailable(
+                        request, _held_context(held_for_reduce, symbol, session)
+                    )
+                    plan, held_record = held_plan.plan, held_plan.record
+            elif held_for_reduce is not None:
                 held_plan = held_rules.plan_held(
                     request, _held_context(held_for_reduce, symbol, session)
                 )
@@ -705,6 +769,11 @@ async def _assemble(
             if scoring_run is not None
             else {}
         ),
+        **(
+            {"held": _held_params(held, plans, symbols)}
+            if market == "binance" and held is not None
+            else {}
+        ),
         **({"account": "kis_mock", "mock_account": mock_record} if mock_record else {}),
     }
     if failed_symbols:
@@ -742,6 +811,7 @@ def _held_context(
         reserved_quantity=reserved,
         reservation_reason=held.reservations.reason,
         thesis_state=held.theses.get(symbol),
+        exit_price_ceiling=held.exit_price_ceilings.get(symbol),
         session_date=session,
     )
 

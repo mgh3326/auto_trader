@@ -38,6 +38,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Final, Literal
 
+from app.core.price_grid import SpotGrid
 from app.services.level_plans.rules import ceil_tick
 
 __all__ = [
@@ -172,6 +173,7 @@ def reduce_rule(
     stop: Decimal,
     quantity: Decimal,
     held_quantity: Decimal | None,
+    spot_grid: SpotGrid | None = None,
     max_slippage_bps: int = MAX_SLIPPAGE_BPS,
 ) -> OrderRule:
     """The one reduce method: bid reaches the target with depth, or falls to the stop.
@@ -191,7 +193,9 @@ def reduce_rule(
         raise RuleRefused("max_slippage_invalid")
     # Rounded up to the venue tick (an order price must sit on the tick grid); the
     # stop is already on the grid, so the floor never exceeds it.
-    floor = ceil_tick(market, stop * (1 - Decimal(max_slippage_bps) / 10000))
+    floor = ceil_tick(
+        market, stop * (1 - Decimal(max_slippage_bps) / 10000), grid=spot_grid
+    )
     return OrderRule(
         trigger_kind=REDUCE_TRIGGER_KIND,
         trigger_params={
