@@ -1,0 +1,13 @@
+{
+  "symbols": [
+    {"symbol":"BTCUSDT","status":"TRADING","baseAsset":"BTC","quoteAsset":"USDT","isSpotTradingAllowed":true},
+    {"symbol":"ETHUSDT","status":"TRADING","baseAsset":"ETH","quoteAsset":"USDT","isSpotTradingAllowed":true},
+    {"symbol":"ADAUSDT","status":"TRADING","baseAsset":"ADA","quoteAsset":"USDT","isSpotTradingAllowed":true},
+    {"symbol":"NOSPOTUSDT","status":"TRADING","baseAsset":"NOSPOT","quoteAsset":"USDT","isSpotTradingAllowed":false},
+    {"symbol":"BTCUPUSDT","status":"TRADING","baseAsset":"BTCUP","quoteAsset":"USDT"},
+    {"symbol":"USDCUSDT","status":"TRADING","baseAsset":"USDC","quoteAsset":"USDT"},
+    {"symbol":"EURUSDT","status":"TRADING","baseAsset":"EUR","quoteAsset":"USDT"},
+    {"symbol":"OLDUSDT","status":"BREAK","baseAsset":"OLD","quoteAsset":"USDT","isSpotTradingAllowed":true},
+    {"symbol":"ETHBTC","status":"TRADING","baseAsset":"ETH","quoteAsset":"BTC"}
+  ]
+}

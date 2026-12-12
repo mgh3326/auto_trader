@@ -1,7 +1,8 @@
 """hk 6067 — Binance Spot Demo read-only stream collector (manual CLI).
 
-Default off: requires ``BINANCE_SPOT_DEMO_STREAMS_ENABLED=true`` plus
-``--symbols`` (or ``BINANCE_SPOT_DEMO_STREAMS_SYMBOLS``). Subscribes to the
+Default off: requires ``BINANCE_SPOT_DEMO_STREAMS_ENABLED=true``. Uses
+``--symbols`` or ``BINANCE_SPOT_DEMO_STREAMS_SYMBOLS`` when supplied; otherwise
+it follows the latest Binance level plan and watchlist. Subscribes to the
 Spot Demo market streams and the user data stream and writes only Redis
 streams (``book:binance_spot_demo:<SYM>``, ``fills:binance_spot_demo``) and an
 optional JSONL recording. No orders, no ledger writes, no scheduler. There is
@@ -22,6 +23,7 @@ from pathlib import Path
 
 from app.services.brokers.binance.demo.errors import BinanceDemoCredentialError
 from app.services.brokers.binance.spot_demo_streams.collector import (
+    SYMBOLS_ENV,
     JsonlRecorder,
     SpotDemoStreamCollector,
     SpotDemoStreamsDisabled,
@@ -49,14 +51,36 @@ async def _run(args: argparse.Namespace) -> int:
 
     from app.core.config import settings as app_settings
 
+    StreamSettings.require_enabled(os.environ)
+
+    symbols_override = (
+        args.symbols if args.symbols is not None else os.environ.get(SYMBOLS_ENV)
+    )
+    symbols_source = None
+    if symbols_override:
+        initial_symbols = symbols_override
+    else:
+
+        async def read_symbols() -> tuple[str, ...]:
+            from app.services.brokers.binance.stream_symbols import (
+                BINANCE_FALLBACK_SYMBOLS,
+                read_binance_stream_symbols,
+            )
+
+            symbols = await read_binance_stream_symbols()
+            return symbols or BINANCE_FALLBACK_SYMBOLS
+
+        symbols_source = read_symbols
+        initial_symbols = ",".join(await read_symbols())
     stream_settings = StreamSettings.from_env(
-        os.environ, symbols=args.symbols, enable_user_stream=not args.no_user_stream
+        os.environ, symbols=initial_symbols, enable_user_stream=not args.no_user_stream
     )
     client = aioredis.from_url(app_settings.get_redis_url(), decode_responses=True)
     collector = SpotDemoStreamCollector(
         stream_settings,
         client,
         recorder=JsonlRecorder(args.record_dir) if args.record_dir else None,
+        symbols_source=symbols_source,
     )
     try:
         if args.duration_s:
