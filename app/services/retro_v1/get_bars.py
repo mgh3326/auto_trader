@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.fillwire_chart import client as fillwire_chart
-from app.services.retro_v1 import daily_bars
+from app.services.retro_v1 import aggregated_bars, daily_bars
 from app.services.retro_v1.envelope import (
     DEFAULT_LIMIT,
     MAX_SOURCE_ROWS,
@@ -36,7 +36,7 @@ from app.services.retro_v1.market import (
     symbol_for_market,
 )
 
-TIMEFRAMES = ("1m", "5m", "60m", "1d")
+TIMEFRAMES = ("1m", "5m", "15m", "60m", "1h", "4h", "1d")
 
 
 def _currency(market: MarketInfo, symbol: str) -> str:
@@ -243,6 +243,127 @@ async def _read_db_bars(
     return bars, total
 
 
+def agg_bar_row(bar: aggregated_bars.AggBar, market: MarketInfo) -> Row:
+    """One aggregated bar (hk 8829); a null is explained by ``missing_reason``."""
+    adjusted: bool | None = None if market.key == "kr" else False
+    hints: dict[str, str] = {}
+    missing: str | None = None
+    if adjusted is None:
+        hints["adjusted"] = "unavailable"
+        missing = "unavailable"
+    if bar.source is None:
+        reason = "source_mixed" if bar.source_mixed else "unavailable"
+        hints["source"] = reason
+        missing = missing or reason
+    if bar.volume is None:
+        hints["quantity"] = "unavailable"
+        missing = missing or "unavailable"
+    row: dict[str, Any] = {
+        "symbol": bar.symbol,
+        "market": market.key,
+        "time": iso(bar.start),
+        "open_price": dec(bar.open),
+        "high_price": dec(bar.high),
+        "low_price": dec(bar.low),
+        "close_price": dec(bar.close),
+        "quantity": dec(bar.volume),
+        "currency": _currency(market, bar.symbol),
+        "unit": market.quantity_unit,
+        "source": bar.source,
+        "venue": bar.venue,
+        "adjusted": adjusted,
+        "missing_reason": missing,
+        "basis": "inference",
+        "minutes_expected": bar.minutes_expected,
+        "minutes_present": bar.minutes_present,
+    }
+    if bar.session_segment is not None:
+        row["session_segment"] = bar.session_segment
+    if bar.value is not None:
+        row["value"] = dec(bar.value)
+    else:
+        row["value_reason"] = "unavailable"
+    if bar.coverage_reason is not None:
+        row["coverage_reason"] = bar.coverage_reason
+    return row, hints
+
+
+async def _read_aggregated(
+    session: AsyncSession,
+    unknowns: Unknowns,
+    market_info: MarketInfo,
+    tf: str,
+    normalized: str,
+    lo: datetime,
+    hi: datetime,
+    as_of: datetime,
+) -> tuple[list[Row], int | None, datetime | None]:
+    """15m/1h/4h from the stored 1m rows: ``(rows, total, data_as_of)``."""
+    size = timedelta(minutes=aggregated_bars.AGGREGATED_TIMEFRAMES[tf])
+    # A bucket starting before ``hi`` may run past it; read its minutes too.
+    load_hi = hi + size
+    cap = aggregated_bars.MINUTE_ROW_CAP
+    rows: list[Row] = []
+    total: int | None = None
+    data_as_of: datetime | None = None
+    async with read_snapshot(session):
+
+        async def read() -> list[daily_bars.Bar]:
+            return await daily_bars.load_bars(
+                session, market_info, "1m", [normalized], lo=lo, hi=load_hi, cap=cap
+            )
+
+        minutes, ok = await guarded(session, unknowns, "data", read, [])
+        if not ok:
+            return rows, total, data_as_of
+        truncated = len(minutes) >= cap
+        if truncated:
+            unknowns.note("data", "incomplete_evidence")
+        # Same coverage unknowns as the 1m path (hk 6244).
+        if not minutes and market_info.key == "crypto":
+            unknowns.note("data", "missing_data")
+        if daily_bars.has_minute_extras(market_info, "1m"):
+
+            async def earliest() -> datetime | None:
+                return await daily_bars.earliest_minute_time(
+                    session, market_info, normalized
+                )
+
+            first, covered = await guarded(session, unknowns, "data", earliest, None)
+            if covered and (first is None or lo < first):
+                unknowns.note("data", "missing_data")
+        aggregation = aggregated_bars.aggregate_minutes(minutes, market_info.key, tf)
+        if aggregation.unaligned_minutes:
+            # No stored session start (US day market / unknown segment).
+            unknowns.note("data", "unsupported")
+        loaded_until = (
+            max(bar.time for bar in minutes) if truncated and minutes else None
+        )
+        closed = aggregated_bars.select_closed(
+            aggregation.bars, lo=lo, hi=hi, as_of=as_of, loaded_until=loaded_until
+        )
+        ranges: list[tuple[datetime, datetime]] | None = None
+        if market_info.key == "crypto" and any(
+            aggregated_bars.needs_coverage(bar) for bar in closed
+        ):
+
+            async def coverage() -> list[tuple[datetime, datetime]]:
+                return await aggregated_bars.load_upbit_coverage(
+                    session, normalized, lo=lo, hi=load_hi, as_of=as_of
+                )
+
+            ranges_read, ranges_ok = await guarded(
+                session, unknowns, "coverage", coverage, []
+            )
+            ranges = ranges_read if ranges_ok else None
+        closed = aggregated_bars.apply_coverage(closed, market_info.key, ranges)
+        rows = [agg_bar_row(bar, market_info) for bar in closed]
+        if not truncated:
+            total = len(rows)
+        data_as_of = max((bar.start for bar in closed), default=None)
+    return rows, total, data_as_of
+
+
 async def read_get_bars(
     session: AsyncSession,
     *,
@@ -283,6 +404,22 @@ async def read_get_bars(
         digest_values["source"] = "fillwire" if chart_bars else "db"
     digest = params_digest(**digest_values)
     offset = decode_cursor(cursor, digest)
+
+    if tf in aggregated_bars.AGGREGATED_TIMEFRAMES:
+        agg_rows, agg_total, agg_as_of = await _read_aggregated(
+            session, unknowns, market_info, tf, normalized, lo, hi, as_of
+        )
+        return build_response(
+            as_of=as_of,
+            data_as_of=agg_as_of,
+            rows=agg_rows,
+            total=agg_total,
+            limit=limit,
+            cursor=cursor,
+            digest=digest,
+            offset=offset,
+            unknowns=unknowns,
+        )
 
     bars: list[daily_bars.Bar]
     total: int | None
