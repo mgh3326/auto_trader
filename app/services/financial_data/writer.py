@@ -85,35 +85,60 @@ def _state(
 class FinancialDataWriter:
     """Single writer. Construct with the caller's session; never commits by itself."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, *, source: str = SOURCE) -> None:
         self._session = session
+        self._source = source
 
     async def _history(
-        self, symbol: str, categories: Sequence[str]
+        self, symbol: str, categories: Sequence[str], observed_date: date
     ) -> dict[
-        tuple[Any, ...], list[tuple[date, int, int, tuple[Decimal | None, str | None]]]
+        tuple[Any, ...],
+        list[tuple[date, int, int, tuple[Decimal | None, str | None], int]],
     ]:
-        """Every stored revision of each fact: (observed_date, seq, id, state)."""
+        """Confirmed revisions: (confirming date, revision seq, value id, state, confirmation id)."""
+        eligible = CollectionObservation.observed_date <= observed_date
         rows = (
             await self._session.execute(
                 select(
                     *_FACT_KEY,
-                    FinancialStatementValue.observed_date,
-                    FinancialStatementValue.revision_seq,
+                    CollectionObservation.observed_date,
+                    func.max(FinancialStatementValue.revision_seq).over(
+                        partition_by=_FACT_KEY
+                    ),
                     FinancialStatementValue.id,
                     FinancialStatementValue.value,
                     FinancialStatementValue.value_reason,
-                ).where(
-                    FinancialStatementValue.source == SOURCE,
+                    FinancialStatementConfirmation.id,
+                )
+                .select_from(FinancialStatementValue)
+                .join(
+                    FinancialStatementConfirmation,
+                    FinancialStatementConfirmation.value_id
+                    == FinancialStatementValue.id,
+                )
+                .join(
+                    CollectionObservation,
+                    CollectionObservation.id
+                    == FinancialStatementConfirmation.observation_id,
+                )
+                .where(
+                    FinancialStatementValue.source == self._source,
                     FinancialStatementValue.symbol == symbol,
                     FinancialStatementValue.category.in_(categories),
+                )
+                .distinct(*_FACT_KEY, eligible)
+                .order_by(
+                    *_FACT_KEY,
+                    eligible,
+                    CollectionObservation.observed_date.desc(),
+                    FinancialStatementConfirmation.id.desc(),
                 )
             )
         ).all()
         history: dict[tuple[Any, ...], list[Any]] = {}
         for row in rows:
             history.setdefault(tuple(row[:7]), []).append(
-                (row[7], row[8], row[9], _state(row[10], row[11]))
+                (row[7], row[8], row[9], _state(row[10], row[11]), row[12])
             )
         return history
 
@@ -134,7 +159,9 @@ class FinancialDataWriter:
         if not facts:
             return 0, 0, 0
         history = await self._history(
-            parsed.symbol, sorted({fact.category for fact in facts})
+            parsed.symbol,
+            sorted({fact.category for fact in facts}),
+            parsed.observed_date,
         )
         revision_payload: list[dict[str, Any]] = []
         revised: list[StatementFact] = []
@@ -146,7 +173,7 @@ class FinancialDataWriter:
             # precede rows a live collector already wrote. The confirmation, not the
             # revision number, is what readers order by.
             known = [r for r in revisions if r[0] <= parsed.observed_date]
-            previous = max(known, key=lambda r: (r[0], r[1]), default=None)
+            previous = max(known, key=lambda r: (r[0], r[4]), default=None)
             if previous is not None and previous[3] == _state(
                 fact.value, fact.value_reason
             ):
@@ -154,7 +181,7 @@ class FinancialDataWriter:
                 continue
             revision_payload.append(
                 {
-                    "source": SOURCE,
+                    "source": self._source,
                     "market": "kr",
                     "symbol": parsed.symbol,
                     "category": fact.category,
@@ -231,7 +258,7 @@ class FinancialDataWriter:
         payload: list[dict[str, Any]] = []
         for estimate in estimates:
             row: dict[str, Any] = {
-                "source": SOURCE,
+                "source": self._source,
                 "market": "kr",
                 "symbol": parsed.symbol,
                 "metric": estimate.metric,
@@ -269,7 +296,7 @@ class FinancialDataWriter:
         payload = []
         for report in parsed.reports:
             row: dict[str, Any] = {
-                "source": SOURCE,
+                "source": self._source,
                 "symbol": parsed.symbol,
                 "report_hash": report.report_hash,
                 "report_date": report.report_date,
@@ -314,7 +341,7 @@ class FinancialDataWriter:
             )
         )
         observation: dict[str, Any] = {
-            "source": SOURCE,
+            "source": self._source,
             "dataset": dataset_of(parsed.page),
             "page": parsed.page,
             "symbol": parsed.symbol,

@@ -41,7 +41,7 @@ class FakeSession:
     """Answers the observation insert and the revision history; records inserts.
 
     ``latest`` rows are the history select's result: the seven key columns, then
-    ``(observed_date, revision_seq, id, value, value_reason)``. An inserted revision gets
+    ``(observed_date, revision_seq, id, value, value_reason, confirmation_id)``. An inserted revision gets
     the next id from ``first_new_id`` and is returned the way ``RETURNING`` does.
     """
 
@@ -91,7 +91,7 @@ def _same(row, fact):
 
 
 def _history(fact, observed, seq, row_id, value, reason=None):
-    return (*fact.key, observed, seq, row_id, value, reason)
+    return (*fact.key, observed, seq, row_id, value, reason, row_id)
 
 
 @pytest.mark.asyncio

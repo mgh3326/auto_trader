@@ -101,29 +101,103 @@ _KNOWN_COMMITTED = f"""CASE
 #: filter runs before the latest confirmation per fact is chosen, so a newer confirmation
 #: that is not yet provable never hides an older one that is. Order is the confirming
 #: observation's date (the confirmation id only breaks a tie), never the revision number.
+_LEGACY_COMMIT = """CASE WHEN current_setting('track_commit_timestamp') = 'on'
+                            THEN pg_xact_commit_timestamp(s.xmin) END"""
+_LEGACY_RECEIVED = "GREATEST(s.fetched_at, s.created_at)"
 _FACT_SQL = """
     WITH visible AS (
         SELECT r.symbol, r.category, r.account_code, r.account_name, r.account_group,
-               r.qualifier, r.period_end, r.period_scope, r.value,
+               r.qualifier, r.period_end, r.period_scope, r.value, r.source, r.unit,
                o.observed_date AS confirmed_date, c.id AS confirmation_id,
                {known} AS known_at
         FROM public.financial_statement_confirmations AS c
         JOIN public.collection_observations AS o ON o.id = c.observation_id
         JOIN public.financial_statement_values AS r ON r.id = c.value_id
-        WHERE o.source = 'fnguide' AND r.source = 'fnguide'
+        WHERE o.source = r.source AND r.source IN ('fnguide', 'opendart')
           AND r.symbol = ANY(:symbols)
           AND o.observed_date <= :day
           AND {received} < :cutoff
-          AND ({where})
+          AND (r.source = 'opendart' OR ({where}))
     ), latest AS (
-        SELECT DISTINCT ON ({key}) *
+        SELECT DISTINCT ON (source, {key}) *
         FROM visible
         WHERE known_at < :cutoff
-        ORDER BY {key}, confirmed_date DESC, confirmation_id DESC
+        ORDER BY source, {key}, confirmed_date DESC, confirmation_id DESC
+    ), dart AS (
+        SELECT r.symbol, r.known_at, m.category, m.account_name, m.account_group,
+               r.period_end, r.period_scope,
+               CASE WHEN m.account_name = 'EPS' THEN r.value ELSE r.value * 0.00000001 END AS value,
+               split_part(r.qualifier, '|', 1) AS division
+        FROM latest r
+        JOIN (VALUES
+            ('IS', 'ifrs-full_Revenue', 'income', '매출액(수익)', ''),
+            ('IS', 'ifrs-full_GrossProfit', 'income', '매출총이익', ''),
+            ('IS', 'dart_OperatingIncomeLoss', 'income', '영업이익', ''),
+            ('IS', 'ifrs-full_ProfitLoss', 'income', '당기순이익', ''),
+            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'income', '(지배주주지분)당기순이익', ''),
+            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'valuation_index', '당기순이익(지배)', ''),
+            ('IS', 'ifrs-full_ProfitLossBeforeTax', 'income', '법인세비용차감전계속사업이익', ''),
+            ('IS', 'ifrs-full_IncomeTaxExpenseContinuingOperations', 'income', '법인세비용', ''),
+            ('IS', 'ifrs-full_BasicEarningsLossPerShare', 'valuation_index', 'EPS', '3'),
+            ('BS', 'ifrs-full_Assets', 'balance', '자산총계', ''),
+            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'balance', '지배주주지분', ''),
+            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'valuation_index', '자본총계(지배)', ''),
+            ('BS', 'ifrs-full_Equity', 'balance', '자본총계', ''),
+            ('BS', 'ifrs-full_Liabilities', 'balance', '부채총계', ''),
+            ('BS', 'ifrs-full_CurrentAssets', 'balance', '유동자산', ''),
+            ('BS', 'ifrs-full_CurrentLiabilities', 'balance', '유동부채', ''),
+            ('BS', 'ifrs-full_CashAndCashEquivalents', 'balance', '현금및현금성자산', ''),
+            ('CF', 'ifrs-full_CashFlowsFromUsedInOperatingActivities', 'cashflow', '영업활동으로인한현금흐름', '')
+        ) AS m(sheet, code, category, account_name, account_group)
+          ON m.code = split_part(r.qualifier, '|', 3)
+         AND (m.sheet = split_part(r.qualifier, '|', 2)
+              OR (m.sheet = 'IS' AND split_part(r.qualifier, '|', 2) = 'CIS'))
+        WHERE r.source = 'opendart' AND r.unit = 'KRW' AND r.value IS NOT NULL
+    ), legacy_pages AS (
+        SELECT DISTINCT ON (s.symbol, s.page)
+               s.id, s.symbol, s.xmin AS page_xid, {legacy_known} AS known_at
+        FROM public.fnguide_snapshots s
+        WHERE s.page IN ('Finance', 'Invest') AND s.symbol = ANY(:symbols)
+          AND s.observed_date <= :day AND {legacy_received} < :cutoff
+          {legacy_commit_filter}
+        ORDER BY s.symbol, s.page, s.observed_date DESC, s.id DESC
+    ), legacy AS (
+        SELECT s.symbol, s.known_at,
+               CASE v.section WHEN 'finIncome' THEN 'income' WHEN 'finBalance' THEN 'balance'
+                    WHEN 'finCashFlow' THEN 'cashflow' WHEN 'invValueIndex' THEN 'valuation_index'
+                    WHEN 'invDividend' THEN 'dividend' END AS category,
+               v.item_name AS account_name,
+               COALESCE(substring(v.item_qualifier from '(?:^|[|])GRP_CD=([^|]*)'), '') AS account_group,
+               CAST(to_date(left(v.column_label, 7), 'YYYY/MM') + interval '1 month - 1 day' AS date) AS period_end,
+               CASE WHEN v.section LIKE 'fin%' AND v.column_key IN ('VAL4', 'VAL5')
+                      OR v.section = 'invValueIndex' AND v.column_key = 'VAL5'
+                    THEN 'interim' ELSE 'annual' END AS period_scope,
+               CAST(v.value_text AS numeric) AS value
+        FROM legacy_pages s
+        JOIN public.fnguide_values v ON v.snapshot_id = s.id {legacy_cell_filter}
+        WHERE v.column_key IN ('VAL1', 'VAL2', 'VAL3', 'VAL4', 'VAL5')
+          AND v.column_label ~ '^[1-9][0-9]{{3}}/(0[1-9]|1[0-2])( [(](최근분기|전년동기)[)])?$'
+          AND NOT (v.section = 'invDividend' AND v.column_key = 'VAL5')
+    ), candidates AS (
+        SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
+               r.period_end, r.period_scope, r.value, 1 AS priority
+        FROM latest r WHERE r.source = 'fnguide'
+        UNION ALL
+        SELECT r.*, 0 AS priority FROM legacy r WHERE ({where})
+        UNION ALL
+        SELECT r.symbol, r.known_at, r.category, r.account_name, r.account_group,
+               r.period_end, r.period_scope, r.value,
+               CASE r.division WHEN 'CFS' THEN 3 ELSE 2 END AS priority
+        FROM dart r WHERE ({where})
+    ), preferred AS (
+        SELECT *, max(priority) OVER (
+            PARTITION BY symbol, category, account_name, account_group, period_end, period_scope
+        ) AS best
+        FROM candidates
     )
     SELECT symbol, known_at, category, account_name, account_group, period_end,
            period_scope, value
-    FROM latest
+    FROM preferred WHERE priority = best
 """
 
 
@@ -134,6 +208,14 @@ def _facts_sql(where: str, *, committed: bool) -> TextClause:
             received=_RECEIVED,
             where=where,
             key=_FACT_KEY,
+            legacy_known=(
+                f"GREATEST({_LEGACY_RECEIVED}, {_LEGACY_COMMIT})"
+                if committed
+                else _LEGACY_RECEIVED
+            ),
+            legacy_received=_LEGACY_RECEIVED,
+            legacy_commit_filter=f"AND {_LEGACY_COMMIT} < :cutoff" if committed else "",
+            legacy_cell_filter="AND v.xmin = s.page_xid" if committed else "",
         )
     )
 

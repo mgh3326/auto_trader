@@ -27,7 +27,7 @@ from app.models.financial_data import (
 )
 from app.models.fnguide import FnguideSnapshot, FnguideValue
 from app.services.financial_data.backfill import BackfillReport, backfill_symbols
-from app.services.financial_data.facts import StatementFact
+from app.services.financial_data.facts import EstimateFact, StatementFact
 from app.services.financial_data.writer import FinancialDataWriter
 from app.services.fnguide_consensus.parser import ParsedPage
 from app.services.fnguide_consensus.query import (
@@ -470,12 +470,15 @@ async def test_two_pages_of_one_symbol_written_at_once_keep_every_fact(db_sessio
     assert observations == confirmations == 2
 
 
-async def _legacy_snapshot(session, code, observed, *, extra_value_later=False):
+async def _legacy_snapshot(
+    session, code, observed, *, extra_value_later=False, page="Finance"
+):
     """A legacy fnguide snapshot with its values, written like the old collector."""
-    parsed = pages.parse(pages.finance_page(code), code, "Finance")
+    fixture = pages.finance_page if page == "Finance" else pages.consensus_page
+    parsed = pages.parse(fixture(code), code, page)
     snapshot = FnguideSnapshot(
         symbol=code,
-        page="Finance",
+        page=page,
         observed_date=observed,
         fetched_at=parsed.fetched_at,
         source_url=parsed.source_url,
@@ -604,3 +607,75 @@ async def test_a_live_claim_of_the_page_day_is_a_conflict_not_a_replay(db_sessio
         )
     ).scalar_one()
     assert imported is None
+
+
+async def test_statement_reader_prefers_opendart_only_after_its_receipt_and_write(
+    db_session,
+):
+    code = _symbol()
+    await _legacy_snapshot(db_session, code, D1)
+    before = await _clock(db_session)
+
+    async def read(cutoff):
+        rows = await db_session.execute(
+            _facts_sql(
+                "r.account_name = '영업이익' AND r.period_end = DATE '2025-12-31' AND r.period_scope = 'annual'",
+                committed=False,
+            ),
+            {"day": D2, "symbols": [code], "cutoff": cutoff},
+        )
+        return [row.value for row in rows]
+
+    old = await read(before)
+    assert len(old) == 1 and old[0] is not None
+    parsed = await _page(
+        db_session,
+        code,
+        D2,
+        [
+            replace(
+                _fact("영업이익", 123_000_000),
+                qualifier="CFS|IS|dart_OperatingIncomeLoss|-",
+                period_end=date(2025, 12, 31),
+                period_label="2025/12",
+                unit="KRW",
+            )
+        ],
+        fetched_at=before + timedelta(minutes=1),
+    )
+    await FinancialDataWriter(db_session, source="opendart").write_page(parsed)
+    await db_session.commit()
+    assert await read(before) == old
+    assert await read(before + timedelta(minutes=2)) == [Decimal("1.23")]
+
+
+async def test_consensus_uses_legacy_before_cutoff_and_never_compares_across_providers(
+    db_session,
+):
+    code = _symbol()
+    await _legacy_snapshot(db_session, code, D1, page="Consensus")
+    before = await _clock(db_session)
+    old = await read_latest_consensus(db_session, code, through=D2, cutoff=before)
+    assert old is not None
+    assert old["observed_date"] == D1.isoformat()
+    parsed = replace(
+        await _page(db_session, code, D2, [], fetched_at=before + timedelta(minutes=1)),
+        page="Consensus",
+        source_url="https://m.stock.naver.com",
+        estimates=[
+            EstimateFact(
+                "목표주가", "current", None, Decimal(314159), None, "KRW", None
+            )
+        ],
+    )
+    await FinancialDataWriter(db_session, source="naver").write_page(parsed)
+    await db_session.commit()
+    assert (
+        await read_latest_consensus(db_session, code, through=D2, cutoff=before) == old
+    )
+    new = await read_latest_consensus(
+        db_session, code, through=D2, cutoff=before + timedelta(minutes=2)
+    )
+    assert new["observed_date"] == D2.isoformat()
+    assert new["revision"]["목표주가"]["current"]["value"] == "314159"
+    assert new["revision"]["목표주가"]["vs_previous_day"] is None

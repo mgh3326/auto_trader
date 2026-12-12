@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -26,12 +26,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core.timezone import KST
 from app.models.financial_data import (
     CollectionObservation,
     ConsensusEstimate,
     FinancialStatementConfirmation,
     FinancialStatementValue,
 )
+from app.models.fnguide import FnguideSnapshot, FnguideValue
+from app.services.financial_data.providers import NAVER_SOURCE
 from app.services.financial_data.writer import (
     DATASET_ESTIMATES,
     DATASET_STATEMENTS,
@@ -226,10 +229,10 @@ def _to_value_meta(row: ConsensusEstimate) -> ValueMeta:
     )
 
 
-def _observation_filters(page: str, symbol: str) -> list[Any]:
+def _observation_filters(page: str, symbol: str, source: str = SOURCE) -> list[Any]:
     dataset = DATASET_ESTIMATES if page == "Consensus" else DATASET_STATEMENTS
     return [
-        CollectionObservation.source == SOURCE,
+        CollectionObservation.source == source,
         CollectionObservation.dataset == dataset,
         CollectionObservation.page == page,
         CollectionObservation.symbol == symbol,
@@ -241,15 +244,24 @@ async def _latest_estimates(
     symbol: str,
     observed_date: date,
     *,
+    source: str = SOURCE,
+    cutoff: datetime | None = None,
     metrics: Sequence[str] | None = None,
     lookbacks: Sequence[str] | None = None,
 ) -> list[ConsensusEstimate]:
     """The latest revision of every (metric, lookback) observed on ``observed_date``."""
     filters = [
-        ConsensusEstimate.source == SOURCE,
+        ConsensusEstimate.source == source,
         ConsensusEstimate.symbol == symbol,
         ConsensusEstimate.observed_date == observed_date,
     ]
+    if cutoff is not None:
+        filters.extend(
+            (
+                ConsensusEstimate.first_received_at < cutoff,
+                ConsensusEstimate.created_at < cutoff,
+            )
+        )
     if metrics is not None:
         filters.append(ConsensusEstimate.metric.in_(metrics))
     if lookbacks is not None:
@@ -273,59 +285,148 @@ async def _latest_estimates(
     return list(rows)
 
 
-async def read_latest_consensus(
-    session: AsyncSession, symbol: str, *, through: date | None = None
+async def _legacy_consensus(
+    session: AsyncSession,
+    symbol: str,
+    through: date | None,
+    cutoff: datetime | None,
 ) -> dict[str, Any] | None:
-    """Latest stored Consensus observation for ``symbol`` with its revision, or None."""
-    filters = _observation_filters("Consensus", symbol)
+    filters = [FnguideSnapshot.symbol == symbol, FnguideSnapshot.page == "Consensus"]
     if through is not None:
-        filters.append(CollectionObservation.observed_date <= through)
-    snap = (
-        await session.execute(
+        filters.append(FnguideSnapshot.observed_date <= through)
+    if cutoff is not None:
+        filters.extend(
+            (FnguideSnapshot.fetched_at < cutoff, FnguideSnapshot.created_at < cutoff)
+        )
+    snaps = list(
+        (
+            await session.scalars(
+                select(FnguideSnapshot)
+                .where(*filters)
+                .order_by(FnguideSnapshot.observed_date.desc())
+                .limit(1)
+            )
+        ).all()
+    )
+    if not snaps:
+        return None
+    snap = snaps[0]
+
+    async def cells(snapshot_id: int) -> list[ValueMeta]:
+        rows = await session.scalars(
+            select(FnguideValue).where(
+                FnguideValue.snapshot_id == snapshot_id,
+                FnguideValue.section == "consensus",
+                FnguideValue.column_key.in_(LOOKBACK_COLUMN.values()),
+            )
+        )
+        return [
+            ValueMeta(
+                r.item_name,
+                r.unit,
+                r.digit,
+                r.column_key,
+                r.column_label,
+                r.value_text,
+                r.value_reason,
+            )
+            for r in rows
+        ]
+
+    prev = await session.scalar(
+        select(FnguideSnapshot)
+        .where(
+            *filters,
+            FnguideSnapshot.observed_date < snap.observed_date,
+            FnguideSnapshot.status == "parsed",
+        )
+        .order_by(FnguideSnapshot.observed_date.desc())
+        .limit(1)
+    )
+    meta = SnapshotMeta(
+        snap.symbol,
+        snap.observed_date,
+        snap.fetched_at,
+        snap.source_url,
+        snap.company_name,
+        snap.status,
+        snap.reason,
+    )
+    previous = PreviousDay(prev.observed_date, await cells(prev.id)) if prev else None
+    return build_consensus_view(meta, await cells(snap.id), previous)
+
+
+async def read_latest_consensus(
+    session: AsyncSession,
+    symbol: str,
+    *,
+    through: date | None = None,
+    cutoff: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Newest eligible observation of the preferred provider, with same-source revisions."""
+    if cutoff is None and through is not None:
+        cutoff = datetime.combine(through + timedelta(days=1), time.min, tzinfo=KST)
+    for source in (NAVER_SOURCE, SOURCE):
+        filters = _observation_filters("Consensus", symbol, source)
+        if source == NAVER_SOURCE:
+            filters.append(CollectionObservation.status == "parsed")
+        if through is not None:
+            filters.append(CollectionObservation.observed_date <= through)
+        if cutoff is not None:
+            filters.extend(
+                (
+                    CollectionObservation.fetched_at < cutoff,
+                    CollectionObservation.created_at < cutoff,
+                )
+            )
+        snap = await session.scalar(
             select(CollectionObservation)
             .where(*filters)
             .order_by(CollectionObservation.observed_date.desc())
             .limit(1)
         )
-    ).scalar_one_or_none()
-    if snap is None:
-        return None
-    rows = await _latest_estimates(session, symbol, snap.observed_date)
-    previous: PreviousDay | None = None
-    prev_snap = (
-        await session.execute(
+        if snap is None:
+            continue
+        rows = await _latest_estimates(
+            session, symbol, snap.observed_date, source=source, cutoff=cutoff
+        )
+        if source == NAVER_SOURCE and not any(row.value is not None for row in rows):
+            continue
+        prev_snap = await session.scalar(
             select(CollectionObservation)
             .where(
-                *_observation_filters("Consensus", symbol),
+                *filters,
                 CollectionObservation.status == "parsed",
                 CollectionObservation.observed_date < snap.observed_date,
             )
             .order_by(CollectionObservation.observed_date.desc())
             .limit(1)
         )
-    ).scalar_one_or_none()
-    if prev_snap is not None:
-        prev_rows = await _latest_estimates(
-            session,
-            symbol,
-            prev_snap.observed_date,
-            metrics=REVISION_ITEMS,
-            lookbacks=("current",),
+        previous = None
+        if prev_snap is not None:
+            prev_rows = await _latest_estimates(
+                session,
+                symbol,
+                prev_snap.observed_date,
+                source=source,
+                cutoff=cutoff,
+                metrics=REVISION_ITEMS,
+                lookbacks=("current",),
+            )
+            previous = PreviousDay(
+                prev_snap.observed_date, [_to_value_meta(r) for r in prev_rows]
+            )
+        meta = SnapshotMeta(
+            snap.symbol,
+            snap.observed_date,
+            snap.fetched_at,
+            snap.source_url,
+            snap.company_name,
+            snap.status,
+            snap.reason,
         )
-        previous = PreviousDay(
-            observed_date=prev_snap.observed_date,
-            values=[_to_value_meta(r) for r in prev_rows],
-        )
-    meta = SnapshotMeta(
-        symbol=snap.symbol,
-        observed_date=snap.observed_date,
-        fetched_at=snap.fetched_at,
-        source_url=snap.source_url,
-        company_name=snap.company_name,
-        status=snap.status,
-        reason=snap.reason,
-    )
-    return build_consensus_view(meta, [_to_value_meta(r) for r in rows], previous)
+        return build_consensus_view(meta, [_to_value_meta(r) for r in rows], previous)
+    return await _legacy_consensus(session, symbol, through, cutoff)
 
 
 async def _facts_as_of(

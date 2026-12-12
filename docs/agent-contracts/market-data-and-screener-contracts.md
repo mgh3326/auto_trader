@@ -1685,6 +1685,37 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **유니버스·실행**: 기본 대상은 `kr_symbol_universe`의 활성 KOSPI·KOSDAQ 중 `security_type='STOCK'`이다. 수동 CLI `uv run python -m scripts.collect_fnguide_consensus [--symbols …|--limit N] [--pages …] [--dry-run|--commit]`이며 기본은 dry-run이다. `--symbols`를 주면 DB를 열지 않는다. 스케줄은 `deploy/dagu/at-fnguide-consensus/`의 사본이며 저장소가 등록하지 않는다.
 - **테스트**: `tests/services/fnguide_consensus/`(저장된 HTML 픽스처 005930·000660·028300·005930 invest, 네트워크 없음), `tests/services/financial_data/`(사실 매핑·writer·옛 화면 함수와의 동등 비교·마이그레이션 모양), DB 왕복은 CI다. 정적 테스트가 패키지의 주문·브로커·MCP·승인 모듈 import가 없음을 고정한다.
 - **운영 주의**: 보존 기간 정책은 별도 운영자 결정 대상이다. 다른 데이터 종류(애널리스트 목표가·투자자 수급·공매도·대차·신용·증시자금)의 표 정리는 후속 hk 작업이다(`docs/design/8730-data-model.md`).
+
+### OpenDART·네이버 재무 데이터 수집 (hk 8780)
+
+- 활성 KOSPI·KOSDAQ의 숫자 6자리 `STOCK`을 대상으로
+  `uv run python -m scripts.collect_financial_data [--source all|opendart|naver] [--symbols …] [--limit N] [--dart-budget N] [--commit]`을 실행한다.
+  기본은 DB 쓰기 없는 dry-run이다. Dagu 사본은 `deploy/dagu/at-financial-data/at-financial-data.yaml`에 있다.
+- OpenDART `fnlttSinglAcntAll.json`에 `corpCode` 레지스트리의 유일한 종목 매핑, 사업연도, 보고서 종류를 전달한다.
+  연결(`CFS`)의 무자료 코드 `013`에서만 별도(`OFS`)를 요청한다. 호출 간 최소 250ms,
+  실행당 최대 19,000회(레지스트리 몫 포함)이며 제한 응답 시 해당 소스 수집을 중단한다.
+  직전 연도 사업보고서와 현재 연도의 끝난 분기 보고서를 다시 확인한다.
+  전체 재무제표 응답에는 기간 말일이 없으므로 `company.json`이 12월 결산을 확인한 회사만
+  현재 구현에서 발행하고 다른 결산월은 집계한다.
+  [OpenDART 단일회사 전체 재무제표](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS003&apiId=2019020)
+- `source='opendart'`의 계정 값은 원통화 단위로 저장한다.
+  `qualifier`에 연결/별도, 표 종류, 계정 ID 원문, 계정 상세를 남긴다.
+  자본변동표는 `balance`에 표 종류 `SCE`로 구분하며 분기 비교열은 저장하지 않는다.
+  분기 손익은 1분기의 3개월 값과 반기·3분기의 누적 열을 쓰고
+  전년 동기 또한 같은 방식으로 저장한다. 분기 재무상태표의 전기말 열은 직전 연말,
+  현금흐름의 전기 열은 전년 동기다. 수집 시각과 KST 관측일로 hk 8730의 관측·확인·개정 계약을 적용한다.
+- `source='naver'`는 모바일 종목 integration의 `consensusInfo.priceTargetMean`(평균 목표주가, 원),
+  `recommMean`(평균 투자의견 점수), `totalInfos.cnsEps`(추정 주당순이익, 원)를 `current`로 저장한다.
+  목표가와 의견의 제공자 기준일 `createDate`는 `source_label`에 보존한다.
+  EPS 응답은 회계 기간이나 제공자 기준일을 표시하지 않는다. 세 값의 PIT는 모두 실제 수신·기록 시각을 따른다.
+  [네이버 모바일 integration 응답](https://m.stock.naver.com/api/stock/005930/integration)
+- 스크리너는 OpenDART의 원화 계정을 기존 계산 단위인 억원으로 투영한다(EPS는 원).
+  같은 계정·기간의 자격 있는 연결 → 별도 → 데이터 종류 표의 FnGuide → 이전 FnGuide 저장 행 순으로 읽는다.
+  원시 재무 지표는 확인의 커밋 증명을 요구하며 이전 행도 스냅샷 커밋과 값 행의 같은 트랜잭션을 요구한다.
+  연간 ROE·등급과 컨센서스는 수신·기록 컷오프를 적용한다.
+  컨센서스 리비전은 같은 소스의 두 관측으로 계산한다. 네이버 목표가가 두 날 쌓이기 전에는 점수 계산에 FnGuide
+  이력을 사용할 수 있다.
+
 - **쓰기 실패 분류**: 일시 오류(OperationalError, 연결 무효화, SQLSTATE 40001/40P01)만 2회까지 재시도한다. 재시도는 writer 가 세 자연키 `ON CONFLICT DO NOTHING` 이라 안전하다. 그 밖의 오류(무결성·CHECK)는 즉시 기록한다. 연속 5회 쓰기 실패면 수집을 멈추고(대기 중인 가져오기 취소) 종료 코드 1 로 끝나며, 그때까지 쓴 행은 남는다. 유니버스는 `cmp_cd` 로 쓸 수 있는 6자리 숫자 코드만 받고, 그 밖의 행은 제외 수를 보고서에 남긴다.
 
 ### KR 관리·시장경고·정리매매·거래정지 플래그 (hk 6503)

@@ -305,7 +305,8 @@ def test_committed_read_requires_a_provable_commit_and_orders_by_observation_dat
         "confirmation_id DESC"
     )
     assert (
-        "ORDER BY symbol, category, account_code, account_name, account_group," in query
+        "ORDER BY source, symbol, category, account_code, account_name, account_group,"
+        in query
     )
     # Every statement reader goes through the confirmations, not the revision rows.
     for statement in (_FNGUIDE, _FNGUIDE_ROE, _FNGUIDE_FINANCE):
