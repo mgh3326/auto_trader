@@ -1,7 +1,7 @@
-# 미등록 사본. 평일 07:30 KST에 직전 정착 세션을 기록한다.
+# 평일 07:40 KST에 (07:30 at-kr-signals 와 겹치지 않게, dr-8708-1) 직전 정착 세션을 기록한다.
 description: "KR market temperature snapshot"
 schedule:
-  - "CRON_TZ=Asia/Seoul 30 7 * * 1-5"
+  - "CRON_TZ=Asia/Seoul 40 7 * * 1-5"
 max_active_runs: 1
 hist_retention_days: 30
 worker_selector:
