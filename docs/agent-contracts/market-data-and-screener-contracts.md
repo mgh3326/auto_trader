@@ -1687,6 +1687,33 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 - **운영 주의**: 보존 기간 정책은 별도 운영자 결정 대상이다. 다른 데이터 종류(애널리스트 목표가·투자자 수급·공매도·대차·신용·증시자금)의 표 정리는 후속 hk 작업이다(`docs/design/8730-data-model.md`).
 - **쓰기 실패 분류**: 일시 오류(OperationalError, 연결 무효화, SQLSTATE 40001/40P01)만 2회까지 재시도한다. 재시도는 writer 가 세 자연키 `ON CONFLICT DO NOTHING` 이라 안전하다. 그 밖의 오류(무결성·CHECK)는 즉시 기록한다. 연속 5회 쓰기 실패면 수집을 멈추고(대기 중인 가져오기 취소) 종료 코드 1 로 끝나며, 그때까지 쓴 행은 남는다. 유니버스는 `cmp_cd` 로 쓸 수 있는 6자리 숫자 코드만 받고, 그 밖의 행은 제외 수를 보고서에 남긴다.
 
+### OpenDART·네이버 재무 데이터 수집 (hk 8780)
+
+- 활성 KOSPI·KOSDAQ의 숫자 6자리 `STOCK`을 대상으로
+  `uv run python -m scripts.collect_financial_data [--source all|opendart|naver] [--symbols …] [--limit N] [--dart-budget N] [--commit]`을 실행한다.
+  기본은 DB 쓰기 없는 dry-run이다. Dagu 사본은 `deploy/dagu/at-financial-data/at-financial-data.yaml`에 있다.
+- OpenDART `fnlttSinglAcntAll.json`에 `corpCode` 레지스트리의 유일한 종목 매핑, 사업연도, 보고서 종류를 전달한다.
+  연결(`CFS`)의 무자료 코드 `013`에서만 별도(`OFS`)를 요청한다. 호출 간 최소 250ms,
+  실행당 최대 19,000회(레지스트리 몫 포함)이며 제한 응답 시 해당 소스 수집을 중단한다.
+  기본 유니버스의 시작 위치는 실행일과 시각에 따라 순환해 제한으로 밀린 종목을 다음 실행에서 확인한다.
+  직전 연도 사업보고서와 현재 연도의 끝난 분기 보고서를 다시 확인한다.
+  전체 재무제표 응답에는 기간 말일이 없으므로 `company.json`이 12월 결산을 확인한 회사만
+  현재 구현에서 발행하고 다른 결산월은 집계한다.
+  [OpenDART 단일회사 전체 재무제표](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS003&apiId=2019020)
+- `source='opendart'`의 계정 값은 원통화 단위로 저장한다.
+  `qualifier`에 연결/별도, 표 종류, 계정 ID 원문, 직접기·비교기 구분, 계정 상세를 남긴다.
+  관측의 `source_url`에는 접수번호(`rcept_no`)가 포함된 DART 공시 링크를 남긴다.
+  자본변동표는 `balance`에 표 종류 `SCE`로 구분하며 분기 비교열은 저장하지 않는다.
+  분기 손익은 1분기의 3개월 값과 반기·3분기의 누적 열을 쓰고
+  전년 동기 또한 같은 방식으로 저장한다. 분기 재무상태표의 전기말 열은 직전 연말,
+  현금흐름의 전기 열은 전년 동기다. 수집 시각과 KST 관측일로 hk 8730의 관측·확인·개정 계약을 적용한다.
+  OpenDART는 통화만 달라져도 새 개정으로 기록한다. 같은 계정의 금액이 있는 행과 전액 결측 행이 함께 오면 금액이 있는 행을 저장한다. 전액 결측 행만 있으면 기간과 결측 사유를 저장한다.
+- `source='naver'`는 모바일 종목 integration의 `consensusInfo.priceTargetMean`(평균 목표주가, 원),
+  `recommMean`(평균 투자의견 점수), `totalInfos.cnsEps`(추정 주당순이익, 원)를 `current`로 저장한다.
+  목표가와 의견의 제공자 기준일 `createDate`는 `source_label`에 보존한다.
+  EPS 응답은 회계 기간이나 제공자 기준일을 표시하지 않는다. 세 값의 PIT는 모두 실제 수신·기록 시각을 따른다.
+  [네이버 모바일 integration 응답](https://m.stock.naver.com/api/stock/005930/integration)
+
 ### KR 관리·시장경고·정리매매·거래정지 플래그 (hk 6503)
 
 국내 종목의 관리종목·시장경고·정리매매·거래정지 상태를 `public.kr_symbol_trading_flags`(PK `(symbol, category)`, 마이그레이션 `20261125_hk6503_kr_trading_flags`, 추가형)에 둔다. 🔴 **행이 없으면 unknown 이며 `none` 이 아니다.** `none` 은 소스가 명시한 값(KIS `N`, 네이버 `tradeStopYn=N`, 시장경고 `00`)에서만 온다.
