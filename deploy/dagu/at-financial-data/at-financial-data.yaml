@@ -1,0 +1,14 @@
+# 배포된 이미지에서 OpenDART·네이버 데이터를 수집하는 Dagu 설치용 사본(hk 8780).
+# 실제 등록과 첫 실행은 배포 절차에 따른다.
+description: "OpenDART statements and Naver consensus"
+schedule:
+  - "CRON_TZ=Asia/Seoul 50 16 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 60
+worker_selector:
+  host: pi
+steps:
+  - name: collect
+    script: |
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_financial_data --commit
+    timeout_sec: 21600
