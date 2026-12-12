@@ -80,6 +80,9 @@ tests/research/crypto_universe/test_crypto_universe_build.py
 tests/research/data_plane/test_data_plane_broker_guards.py
 tests/research/data_plane/test_data_plane_broker_sources.py
 tests/research/dfc_v22_research_min/test_a2_golden.py
+tests/research/entry_confirm/test_entries.py
+tests/research/entry_confirm/test_registration.py
+tests/research/entry_confirm/test_stats.py
 tests/research/eval_contract/test_eval_contract_rob1383_q2.py
 tests/research/fib_reaction/test_bars.py
 tests/research/fib_reaction/test_events.py
