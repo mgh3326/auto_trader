@@ -217,7 +217,7 @@ async def _ledger_row(
     key: str,
     *,
     side: str,
-    broker_id: str = "1",
+    broker_id: str | None = "1",
     filled: str | None = None,
     fingerprint: str = FINGERPRINT,
     parent_client_order_id: str | None = None,
@@ -254,9 +254,10 @@ async def _ledger_row(
         )
         await service.record_previewed(client_order_id=cid, now=now)
         await service.record_validated(client_order_id=cid, now=now)
-        await service.record_submitted(
-            client_order_id=cid, broker_order_id=broker_id, now=now
-        )
+        if broker_id is not None:
+            await service.record_submitted(
+                client_order_id=cid, broker_order_id=broker_id, now=now
+            )
         if filled is not None:
             await service.record_filled(
                 client_order_id=cid,
@@ -335,6 +336,58 @@ async def test_registry_lock_survives_until_the_send_scope_exits() -> None:
     assert await can_lock_registry()
 
 
+async def test_send_scope_blocks_publication_that_omits_the_symbol() -> None:
+    from app.services.level_plans.producer import MarketPlans
+    from app.services.level_plans.store import insert_batch
+
+    intent_id = uuid4()
+    key = "lps:" + "7" * 32
+    await _insert_intent(_values(intent_id))
+    child_id = await _insert_child(intent_id, key)
+    store = BinanceDemoStore(AsyncSessionLocal)
+    intent = await store.read_intent(intent_id)
+    assert intent is not None
+    now = datetime.now(UTC)
+    empty = MarketPlans("binance", now, now, now.date(), "test", {}, "absent", (), ())
+    async with store.hold_send_facts(intent, key, child_id):
+        async with AsyncSessionLocal() as publisher:
+            await publisher.execute(text("SET LOCAL lock_timeout = '100ms'"))
+            with pytest.raises(DBAPIError, match="lock timeout"):
+                await insert_batch(publisher, empty)
+    async with AsyncSessionLocal() as publisher:
+        assert await insert_batch(publisher, empty) > 0
+        await publisher.rollback()
+
+
+async def test_unclaimed_recovery_keeps_a_child_if_a_claim_has_committed() -> None:
+    intent_id = uuid4()
+    key = "lps:" + "6" * 32
+    await _insert_intent(_values(intent_id))
+    child_id = await _insert_child(intent_id, key)
+    store = BinanceDemoStore(AsyncSessionLocal)
+    async with store.hold_claim_ownership(intent_id, child_id, key) as owned:
+        assert owned
+        await _ledger_row(key, side="BUY", broker_id=None)
+    # The resolver's earlier absent snapshot cannot release this child now.
+    assert not await store.finish_unclaimed(
+        child_id, intent_id=intent_id, child_key=key, now=datetime.now(UTC)
+    )
+    assert (await store.read_children(intent_id))[0].state is ChildState.SENDING
+
+
+async def test_released_child_cannot_claim() -> None:
+    intent_id = uuid4()
+    key = "lps:" + "5" * 32
+    await _insert_intent(_values(intent_id))
+    child_id = await _insert_child(intent_id, key)
+    store = BinanceDemoStore(AsyncSessionLocal)
+    assert await store.finish_unclaimed(
+        child_id, intent_id=intent_id, child_key=key, now=datetime.now(UTC)
+    )
+    async with store.hold_claim_ownership(intent_id, child_id, key) as owned:
+        assert not owned
+
+
 @pytest.mark.parametrize(
     ("outcome", "remaining"),
     [
@@ -382,7 +435,7 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg(
     sell_cid = await _ledger_row(
         "lps:" + "b" * 32,
         side="SELL",
-        broker_id="2",
+        broker_id="2" if outcome in {"filled", "partial"} else None,
         parent_client_order_id=buy_cid,
     )
     assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == Decimal(0)
@@ -407,6 +460,7 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg(
             await ledger.record_cancelled(
                 client_order_id=sell_cid,
                 now=datetime.now(UTC),
+                broker_order_id="2" if outcome == "zero_fill" else None,
                 extra_metadata_merge={
                     "send_state": "cancelled",
                     "cancel_evidence": {

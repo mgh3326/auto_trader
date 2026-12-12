@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.binance_demo_order_ledger import BinanceDemoOrderLedger
 from app.models.execution_intent import ExecutionChildRequest, ExecutionIntent
 from app.schemas.execution_intent import (
     AnyChild,
@@ -40,6 +41,7 @@ from app.services.execution_intent_gateway.binance_demo_decisions import (
 from app.services.execution_intent_gateway.binance_demo_ids import (
     client_order_id_sql,
     credential_fingerprint,
+    e1_client_order_id,
 )
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
@@ -62,6 +64,7 @@ from app.services.execution_intent_gateway.store import (
     _intent_snapshot,
     lock_child_key,
 )
+from app.services.level_plans.store import lock_binance_publication
 from app.services.level_plans.vocabulary import live_batch_predicate
 
 logger = logging.getLogger(__name__)
@@ -241,6 +244,7 @@ async def load_facts(
     authorized = await strategy_authorized(
         session, intent.strategy, reader=strategy_reader
     )
+    await lock_binance_publication(session, shared=True)
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
         {"key": f"level-plan:{PLAN_MARKET}:{intent.symbol}"},
@@ -320,6 +324,39 @@ class BinanceDemoStore:
             return facts
 
     @asynccontextmanager
+    async def hold_claim_ownership(
+        self, intent_id: UUID, child_id: int, child_key: str
+    ) -> AsyncIterator[bool]:
+        """Keep recovery ordered against the commit of the lower ledger claim."""
+        async with self._session_factory() as session:
+            yield await self._lock_sending_child(
+                session, intent_id, child_id, child_key, shared=True
+            )
+
+    @staticmethod
+    async def _lock_sending_child(
+        session: AsyncSession,
+        intent_id: UUID,
+        child_id: int,
+        child_key: str,
+        *,
+        shared: bool,
+    ) -> bool:
+        return (
+            await session.scalar(
+                select(ExecutionChildRequest.id)
+                .where(
+                    ExecutionChildRequest.id == child_id,
+                    ExecutionChildRequest.idempotency_key == child_key,
+                    ExecutionChildRequest.intent_id == intent_id,
+                    ExecutionChildRequest.state == ChildState.SENDING.value,
+                )
+                .with_for_update(read=shared)
+            )
+            is not None
+        )
+
+    @asynccontextmanager
     async def hold_send_facts(
         self, intent: IntentSnapshot, child_key: str, child_id: int
     ) -> AsyncIterator[BinanceFacts | None]:
@@ -336,16 +373,9 @@ class BinanceDemoStore:
             facts = await load_facts(
                 session, intent, exclude_key=child_key, strategy_reader=reader
             )
-            state = await session.scalar(
-                select(ExecutionChildRequest.state)
-                .where(
-                    ExecutionChildRequest.id == child_id,
-                    ExecutionChildRequest.intent_id == intent.intent_id,
-                    ExecutionChildRequest.idempotency_key == child_key,
-                )
-                .with_for_update(read=True)
-            )
-            if state != ChildState.SENDING.value:
+            if not await self._lock_sending_child(
+                session, intent.intent_id, child_id, child_key, shared=True
+            ):
                 yield None
                 return
             if facts.strategy_authorized and not await reader.send_lock_still_owned(
@@ -353,6 +383,45 @@ class BinanceDemoStore:
             ):
                 raise RuntimeError("lost Binance demo send locks")
             yield facts
+
+    async def finish_unclaimed(
+        self, child_id: int, *, intent_id: UUID, child_key: str, now: datetime
+    ) -> bool:
+        """Finish a stale child only if the claim is absent under its row lock."""
+        cid = e1_client_order_id(child_key)
+        async with self._session_factory() as session:
+            await session.execute(
+                text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            )
+            if not await self._lock_sending_child(
+                session, intent_id, child_id, child_key, shared=False
+            ):
+                return False
+            # This must be a separate READ COMMITTED statement, after the lock
+            # wait, so a claim committed during that wait is visible.
+            claim = await session.scalar(
+                select(BinanceDemoOrderLedger.id).where(
+                    BinanceDemoOrderLedger.client_order_id == cid
+                )
+            )
+            if claim is not None:
+                return False
+            await session.execute(
+                update(ExecutionChildRequest)
+                .where(ExecutionChildRequest.id == child_id)
+                .values(
+                    state=ChildState.NOT_SENT.value,
+                    refusal_reason="lower_guard_refused",
+                    result={
+                        "status": "not_sent",
+                        "client_order_id": cid,
+                        "resolver": "no_ledger_row",
+                    },
+                    finished_at=now,
+                )
+            )
+            await session.commit()
+            return True
 
     # ----------------------------------------------------------------- intent
 

@@ -19,9 +19,8 @@ either order and recovery still converges:
 * a cancelled row is ``not_sent`` only when it proves it: absence at the broker with
   no symbol trade since the send, a definite broker rejection, or a refusal before the
   POST (``/order/test`` or the pre-send guard);
-* no ledger row, on a ``sending`` child older than ten minutes, is ``not_sent``: the
-  lower claim commits before the POST, and a sender that is still alive re-reads its
-  own E1 row immediately before the POST (the guard), so a released child cannot send;
+* on a ``sending`` child older than ten minutes, recovery locks the child, rechecks
+  the lower claim and records ``not_sent`` only if the claim is still absent;
 * a ledger row from another demo account than the one configured now is left
   unresolved and never read through the wrong credentials;
 * ``uncertain`` is never rewritten (the journal is immutable once it left ``sending``).
@@ -45,7 +44,7 @@ from app.services.execution_intent_gateway.binance_demo_ids import (
 from app.services.execution_intent_gateway.binance_demo_store import BinanceDemoStore
 from app.services.execution_intent_gateway.decisions import ChildState
 
-#: A ``sending`` child older than this with no ledger row cannot still be mid-claim.
+#: Minimum age for considering a ``sending`` child for unclaimed recovery.
 STALE_UNCLAIMED_AGE: Final = timedelta(minutes=10)
 
 ReconcileFn = Callable[..., Awaitable[dict[str, Any]]]
@@ -60,7 +59,7 @@ UNSENT_SEND_STATES: Final = frozenset(
 
 _CANDIDATES = text(
     f"""
-    SELECT c.id, c.state, c.idempotency_key, c.created_at, i.plan_account_ref
+    SELECT c.id, c.intent_id, c.state, c.idempotency_key, c.created_at, i.plan_account_ref
       FROM review.execution_child_requests c
       JOIN review.execution_intents i ON i.id = c.intent_id
       LEFT JOIN public.binance_demo_order_ledger l
@@ -267,21 +266,15 @@ async def _resolve_one(
 
     evidence = await _read(session_factory, cid)
     if evidence is None:
-        # No claim was ever committed. Only an old ``sending`` row proves no send.
+        # The snapshot selects candidates. A sender may commit while we wait.
         if row.state == "sending" and moment - row.created_at >= STALE_UNCLAIMED_AGE:
-            if apply:
-                await store.finish(
-                    int(row.id),
-                    state=ChildState.NOT_SENT,
-                    broker_order_id=None,
-                    result={
-                        "status": "not_sent",
-                        "client_order_id": cid,
-                        "resolver": "no_ledger_row",
-                    },
-                    now=moment,
-                    refusal_reason="lower_guard_refused",
-                )
+            if apply and not await store.finish_unclaimed(
+                int(row.id),
+                intent_id=row.intent_id,
+                child_key=row.idempotency_key,
+                now=moment,
+            ):
+                return done("unresolved", reason="child_or_claim_changed")
             return done("not_sent_no_ledger_row")
         return done("unresolved", reason="not_in_ledger")
     if classify(evidence)[0] != "open":

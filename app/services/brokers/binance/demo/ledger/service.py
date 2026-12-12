@@ -466,6 +466,14 @@ class BinanceDemoLedgerService:
                 f"{row.lifecycle_state!r} → {new_state!r} not allowed "
                 f"(allowed from {row.lifecycle_state!r}: {sorted(allowed)})"
             )
+        if (
+            new_state == "cancelled"
+            and broker_order_id is not None
+            and row.broker_order_id not in (None, broker_order_id)
+        ):
+            raise BinanceDemoInvalidStateTransition(
+                "cancel evidence has a different order id"
+            )
         self._validate_fill_metadata_merge(
             row,
             new_state=new_state,
@@ -557,12 +565,14 @@ class BinanceDemoLedgerService:
         *,
         client_order_id: str,
         now: dt.datetime,
+        broker_order_id: str | None = None,
         extra_metadata_merge: dict[str, Any] | None = None,
     ) -> BinanceDemoOrderLedger:
         return await self._transition(
             client_order_id=client_order_id,
             new_state="cancelled",
             now=now,
+            broker_order_id=broker_order_id,
             extra_metadata_merge=extra_metadata_merge,
         )
 

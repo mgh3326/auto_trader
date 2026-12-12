@@ -36,7 +36,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
@@ -109,6 +109,7 @@ class OrderRefused(Exception):
 
 #: hk 8793: returns a refusal reason to stop a claimed order just before the POST.
 PreSendGuard = Callable[[], Awaitable[str | None]]
+ClaimGuard = Callable[[], AbstractAsyncContextManager[bool]]
 
 
 @dataclass(frozen=True)
@@ -669,6 +670,7 @@ class SpotDemoOrderService:
         dry_run: bool = True,
         confirm: bool = False,
         client_order_id: str | None = None,
+        claim_guard: ClaimGuard | None = None,
         pre_send_guard: PreSendGuard | None = None,
         **order: Any,
     ) -> dict[str, Any]:
@@ -676,7 +678,8 @@ class SpotDemoOrderService:
 
         ``client_order_id`` (hk 8793) lets a caller that owns a durable identity for the
         order (the E1 gateway: its child key) fix the id instead of the day-derived one;
-        the same validation applies. ``pre_send_guard`` runs after the claim and
+        the same validation applies. ``claim_guard`` protects the caller's ownership
+        through the durable claim. ``pre_send_guard`` runs after the claim and
         ``/order/test``, immediately before the POST: a reason it returns cancels the
         claimed row as proven unsent and nothing is sent.
         """
@@ -733,6 +736,7 @@ class SpotDemoOrderService:
                     canonical,
                     client_order_id,
                     now,
+                    claim_guard=claim_guard,
                     pre_send_guard=pre_send_guard,
                 )
             finally:
@@ -748,6 +752,7 @@ class SpotDemoOrderService:
         client_order_id: str,
         now: datetime,
         *,
+        claim_guard: ClaimGuard | None = None,
         pre_send_guard: PreSendGuard | None = None,
     ) -> dict[str, Any]:
         rules, _reference, notional, balance = await self._validated_context(
@@ -791,17 +796,20 @@ class SpotDemoOrderService:
             }
             if isinstance(fingerprint, str) and fingerprint:
                 metadata["credential_fingerprint"] = fingerprint
-            claim_error = await self._claim(
-                scope,
-                intent=intent,
-                instrument_id=instrument_id,
-                client_order_id=client_order_id,
-                notional=notional,
-                parent=parent,
-                metadata=metadata,
-                digest=digest,
-                now=now,
-            )
+            async with claim_guard() if claim_guard else nullcontext(True) as owned:
+                if not owned:
+                    raise OrderRefused("claim_ownership_lost", "caller lost ownership")
+                claim_error = await self._claim(
+                    scope,
+                    intent=intent,
+                    instrument_id=instrument_id,
+                    client_order_id=client_order_id,
+                    notional=notional,
+                    parent=parent,
+                    metadata=metadata,
+                    digest=digest,
+                    now=now,
+                )
             if claim_error is not None:
                 return claim_error
             return await self._send_claimed(
@@ -1424,10 +1432,12 @@ class SpotDemoOrderService:
                 )
             status = str(order.get("status", ""))
             executed = _safe_decimal(order.get("executedQty"))
-            broker_order_id = str(order.get("orderId", ""))
+            broker_order_id = str(order.get("orderId") or "")
             out["broker_status"] = status
             out["executed_qty"] = None if executed is None else format(executed, "f")
-            if executed is None or not broker_order_id:
+            if executed is None or not (
+                broker_order_id.isascii() and broker_order_id.isdecimal()
+            ):
                 out.update(action="no_change", reason="broker_payload_unreadable")
                 return out
             if status in _OPEN_BROKER_STATUSES:
@@ -1445,7 +1455,7 @@ class SpotDemoOrderService:
                     out.update(action="no_change", reason="filled_without_quantity")
                     return out
                 return await self._apply_cancelled(
-                    scope, row, status, out, now, apply=apply
+                    scope, row, status, broker_order_id, out, now, apply=apply
                 )
             return await self._apply_filled(
                 scope,
@@ -1556,6 +1566,7 @@ class SpotDemoOrderService:
         scope: LedgerScope,
         row: Any,
         status: str,
+        broker_order_id: str,
         out: dict[str, Any],
         now: datetime,
         *,
@@ -1567,9 +1578,14 @@ class SpotDemoOrderService:
             await scope.ledger.record_cancelled(
                 client_order_id=row.client_order_id,
                 now=now,
+                broker_order_id=broker_order_id,
                 extra_metadata_merge={
                     "send_state": "cancelled",
-                    "cancel_evidence": {"broker_status": status, "executed_qty": "0"},
+                    "cancel_evidence": {
+                        "broker_status": status,
+                        "executed_qty": "0",
+                        "broker_order_id": broker_order_id,
+                    },
                 },
             )
             await scope.commit()

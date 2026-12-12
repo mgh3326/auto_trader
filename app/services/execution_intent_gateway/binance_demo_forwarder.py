@@ -30,6 +30,7 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
+from uuid import UUID
 
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
@@ -175,6 +176,9 @@ class BinanceDemoForwarder:
         *,
         service_factory: Callable[[], SpotDemoOrderService] = default_service,
         facts_before_send: Callable[[IntentSnapshot, str], Any],
+        hold_claim_ownership: Callable[
+            [UUID, int, str], AbstractAsyncContextManager[bool]
+        ],
         hold_send_facts: Callable[
             [IntentSnapshot, str, int], AbstractAsyncContextManager[BinanceFacts | None]
         ],
@@ -185,6 +189,7 @@ class BinanceDemoForwarder:
     ) -> None:
         self._service_factory = service_factory
         self._facts_before_send = facts_before_send
+        self._hold_claim_ownership = hold_claim_ownership
         self._hold_send_facts = hold_send_facts
         self._client_factory = client_factory
         self._environment = os.environ if environment is None else environment
@@ -264,6 +269,9 @@ class BinanceDemoForwarder:
                 dry_run=False,
                 confirm=True,
                 client_order_id=e1_client_order_id(request.idempotency_key),
+                claim_guard=lambda: self._hold_claim_ownership(
+                    intent.intent_id, child_id, request.idempotency_key
+                ),
                 pre_send_guard=guard,
                 **order,
             )

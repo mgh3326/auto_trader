@@ -349,3 +349,19 @@ async def test_a_hold_row_keeps_its_version_until_the_thesis_changes() -> None:
     await _write(db, hold("unreviewed"))  # thesis state and review date change
     assert db.versions() == [1, 1, 2]
     assert db.rows[-1]["judgement"] == "hold"
+
+
+@pytest.mark.asyncio
+async def test_empty_binance_batch_takes_publication_lock_before_insert() -> None:
+    class RecordingDb(_Db):
+        statements: list[str] = []
+
+        async def execute(self, statement, params=None):
+            self.statements.append(str(statement))
+            return await super().execute(statement, params)
+
+    db = RecordingDb()
+    await store.insert_batch(db, replace(_batch(_plan()), market="binance", plans=()))
+    assert len(db.statements) == 2
+    assert "pg_advisory_xact_lock(" in db.statements[0]
+    assert "INSERT INTO public.level_plan_batches" in db.statements[1]

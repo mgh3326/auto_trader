@@ -223,6 +223,7 @@ def get_binance_demo_path() -> BinanceDemoGatewayPath:
         store=store,
         forwarder=BinanceDemoForwarder(
             facts_before_send=store.facts_before_send,
+            hold_claim_ownership=store.hold_claim_ownership,
             hold_send_facts=store.hold_send_facts,
             environment=os.environ,
         ),

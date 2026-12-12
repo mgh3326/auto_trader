@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.level_plans import v2, versioning
 from app.services.level_plans.producer import MarketPlans, input_sha256
 
-__all__ = ["insert_batch"]
+__all__ = ["insert_batch", "lock_binance_publication"]
 
 _INSERT_BATCH = text(
     """
@@ -32,6 +32,21 @@ _INSERT_BATCH = text(
 )
 
 _LOCK_SYMBOL = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))")
+_LOCK_BINANCE_PUBLICATION = text(
+    "SELECT pg_advisory_xact_lock(hashtextextended('level-plan-batch:binance', 7464))"
+)
+_LOCK_BINANCE_PUBLICATION_SHARED = text(
+    "SELECT pg_advisory_xact_lock_shared("
+    "hashtextextended('level-plan-batch:binance', 7464))"
+)
+
+
+async def lock_binance_publication(db: AsyncSession, *, shared: bool) -> None:
+    """Order publisher commits against sends, including dropped symbols."""
+    await db.execute(
+        _LOCK_BINANCE_PUBLICATION_SHARED if shared else _LOCK_BINANCE_PUBLICATION
+    )
+
 
 _NEXT_VERSION = text(
     """
@@ -81,6 +96,8 @@ _INSERT_PLAN = text(
 async def insert_batch(db: AsyncSession, batch: MarketPlans) -> int:
     """Insert one market batch and its plans; the caller owns the transaction."""
     scoring_run_id = _scoring_run_id(batch.params)
+    if batch.market == "binance":
+        await lock_binance_publication(db, shared=False)
     batch_id = (
         await db.execute(
             _INSERT_BATCH,

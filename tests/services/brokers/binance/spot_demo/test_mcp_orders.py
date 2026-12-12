@@ -603,3 +603,31 @@ async def test_nonzero_balances_drop_account_level_fields(
     assert [(b.asset, b.free, b.locked) for b in rows] == [
         ("USDT", Decimal("5"), Decimal("1"))
     ]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_keeps_broker_id_of_zero_fill_ioc_after_timeout(
+    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+) -> None:
+    fake.post_mode = "timeout"
+    order = dict(ORDER, side="SELL", time_in_force="IOC")
+    preview = await service.preview(**order)
+    uncertain = await service.submit(
+        **order, approval_hash=preview["approval_hash"], dry_run=False, confirm=True
+    )
+    cid = uncertain["client_order_id"]
+    assert uncertain["status"] == "uncertain"
+    assert ledger.rows[cid].broker_order_id is None
+    fake.orders[cid] = {
+        "symbol": "BTCUSDT",
+        "orderId": 888,
+        "clientOrderId": cid,
+        "executedQty": "0",
+        "status": "EXPIRED",
+    }
+    result = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert result["results"][0]["reason"] == "broker_status_expired_without_fill"
+    state, metadata = ledger.committed_state(cid)
+    assert state == "cancelled" and metadata["cancel_evidence"]["executed_qty"] == "0"
+    assert ledger.rows[cid].broker_order_id == "888"
+    assert fake.post_count() == 1

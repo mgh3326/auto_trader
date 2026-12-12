@@ -53,6 +53,11 @@ class Rig:
         )
         self.monkeypatch = monkeypatch
         self.environment: dict[str, str] = dict(ENV)
+        self.claim_owned = True
+
+    @asynccontextmanager
+    async def hold_claim_ownership(self, *_):
+        yield self.claim_owned
 
     def forwarder(self, *, reconcile: bool = True) -> fw.BinanceDemoForwarder:
         async def facts(_: Any, __: str = "") -> BinanceFacts:
@@ -65,6 +70,7 @@ class Rig:
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
+            hold_claim_ownership=self.hold_claim_ownership,
             hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
@@ -201,6 +207,7 @@ async def test_unreadable_facts_never_authorize(monkeypatch) -> None:
     forwarder = fw.BinanceDemoForwarder(
         service_factory=lambda: rig.service,
         facts_before_send=broken,
+        hold_claim_ownership=rig.hold_claim_ownership,
         hold_send_facts=hold_facts,
         client_factory=lambda: build_client(monkeypatch, rig.fake),
         environment=rig.environment,
@@ -286,6 +293,7 @@ async def test_the_client_order_id_is_a_function_of_the_child_key_only(
         forwarder = fw.BinanceDemoForwarder(
             service_factory=lambda r=rig: r.service,
             facts_before_send=facts,
+            hold_claim_ownership=rig.hold_claim_ownership,
             hold_send_facts=hold_facts,
             client_factory=lambda r=rig: build_client(monkeypatch, r.fake),
             environment=rig.environment,
@@ -327,6 +335,7 @@ class GuardRig(Rig):
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
+            hold_claim_ownership=self.hold_claim_ownership,
             hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
@@ -396,6 +405,20 @@ async def test_a_sender_whose_child_was_released_cannot_post(monkeypatch) -> Non
         intent, submit_request(intent.intent_id), child_id=1
     )
     assert not result.accepted and rig.fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_sender_released_before_claim_cannot_create_a_ledger_row(
+    monkeypatch,
+) -> None:
+    rig = Rig(monkeypatch)
+    rig.claim_owned = False
+    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    result = await rig.forwarder().submit(
+        intent, submit_request(intent.intent_id), child_id=1
+    )
+    assert result.not_sent_reason is not None
+    assert not rig.ledger.rows and rig.fake.post_count() == 0
 
 
 @pytest.mark.asyncio

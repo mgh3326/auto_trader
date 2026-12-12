@@ -279,7 +279,10 @@ class FakeLedger:
 
     async def record_cancelled(self, *, client_order_id: str, now: Any, **kw: Any):
         return self._transition(
-            client_order_id, "cancelled", merge=kw.get("extra_metadata_merge")
+            client_order_id,
+            "cancelled",
+            broker_order_id=kw.get("broker_order_id"),
+            merge=kw.get("extra_metadata_merge"),
         )
 
 

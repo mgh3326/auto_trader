@@ -7,6 +7,7 @@ from __future__ import annotations
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -39,6 +40,12 @@ def ev(state, *, broker="888", send=None, fingerprint=FINGERPRINT):
 class FakeStore:
     def __init__(self) -> None:
         self.finished: list[dict[str, Any]] = []
+        self.claim_now_exists = False
+
+    async def finish_unclaimed(self, child_id: int, **kw: Any) -> bool:
+        if self.claim_now_exists:
+            return False
+        return await self.finish(child_id, state=ChildState.NOT_SENT, now=kw["now"])
 
     async def finish(self, child_id: int, **kw: Any) -> bool:
         self.finished.append({"child_id": child_id, **kw})
@@ -97,6 +104,7 @@ class Rig:
     ):
         row = SimpleNamespace(
             id=7,
+            intent_id=uuid4(),
             state=state,
             idempotency_key=KEY,
             created_at=NOW - age,
@@ -241,3 +249,11 @@ async def test_a_failed_reconcile_is_unresolved_never_proof() -> None:
     rig.reconcile_answer = {"success": False, "error_code": "demo_unavailable"}
     out = await rig.run()
     assert out.outcome == "unresolved" and rig.store.finished == []
+
+
+@pytest.mark.asyncio
+async def test_stale_absence_does_not_release_a_new_claim() -> None:
+    rig = Rig(None)
+    rig.store.claim_now_exists = True  # claim committed after the candidate lookup
+    resolution = await rig.run(age=timedelta(minutes=11))
+    assert (resolution.outcome, rig.store.finished) == ("unresolved", [])
