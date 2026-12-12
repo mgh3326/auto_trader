@@ -267,6 +267,12 @@ _CALLER_CLASSIFICATION = {
         "p6_g1_lease",
         1,
     ),
+    # hk 8795: E1 uses the gated Alpaca paper-only adapter after claiming its
+    # paper journal row. Reductions are bounded by the strategy's proven fills.
+    "app/services/execution_intent_gateway/alpaca_paper_forwarder.py:AlpacaPaperPath.submit:place_limit": (
+        "mock_only",
+        1,
+    ),
     # hk 8211: the level-plan mock executor sends Binance spot DEMO limit orders
     # only, through the mock journal CAS; no live account or protected quantity.
     "app/services/level_plan_mock_executor/runner.py:Executor._place:place_limit": (
