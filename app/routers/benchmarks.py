@@ -3,10 +3,11 @@
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,8 +20,10 @@ from app.services.benchmarks.capture import CaptureBusy, capture
 from app.services.benchmarks.comparison import compare_membership
 from app.services.benchmarks.quantus import fetch_signals
 from app.services.benchmarks.screeners import (
+    COIN_TV_FIELDS,
     fetch_quantus_screener,
     fetch_tradingview,
+    fetch_tradingview_coin,
     preset_parameters,
     tv_supported,
 )
@@ -28,13 +31,22 @@ from app.services.benchmarks.store import BenchmarkRow, BenchmarkRun, Provider, 
 from app.services.kr_screener.catalog import METRICS, PRESETS
 from app.services.kr_screener.store import read_runs
 from app.services.kr_signals.reader import read_signals
+from app.services.kr_signals.store import SignalMarket, table_prefix
+from app.services.upbit_krw_strategy.universe import (
+    base_of_krw_market,
+    exclusion_reason,
+)
 
 router = APIRouter(prefix="/trading/api/benchmarks", tags=["benchmarks"])
 Database = Annotated[AsyncSession, Depends(get_db)]
 
-_SIGNAL_MISSES = text("""
-    SELECT undeterminable -> CAST(:signal AS text) FROM research.kr_signal_runs WHERE id = :run_id
-""")
+_SIGNAL_MISSES = {
+    market: text(
+        f"SELECT undeterminable -> CAST(:signal AS text) FROM {table_prefix(market)}runs "
+        "WHERE id = :run_id"
+    )
+    for market in ("kr", "coin")
+}
 
 
 def _is_signal_member(signal: str, row: BenchmarkRow) -> bool:
@@ -57,6 +69,7 @@ class RunRequest(BaseModel):
 
 
 class CaptureRequest(RunRequest):
+    market: SignalMarket = "kr"
     preset: Literal["high52", "vol", "rs"]
 
 
@@ -66,10 +79,14 @@ async def run_quantus_signals(body: CaptureRequest, db: Database) -> dict:
         async with httpx.AsyncClient(
             timeout=10, follow_redirects=False, trust_env=False
         ) as client:
+            if body.market == "coin":
+                return await fetch_signals(
+                    client, body.preset, body.date, market="coin"
+                )
             return await fetch_signals(client, body.preset, body.date)
 
     run = await _capture_or_conflict(
-        db, "quantus_signals", body.preset, body.date, fetch
+        db, "quantus_signals", body.preset, body.date, fetch, market=body.market
     )
     return _run_response(run)
 
@@ -80,8 +97,12 @@ async def _capture_or_conflict(
     preset: str,
     day: date,
     fetch: Callable[[], Awaitable[BenchmarkRun]],
+    *,
+    market: SignalMarket = "kr",
 ) -> BenchmarkRun:
     try:
+        if market == "coin":
+            return await capture(db, provider, preset, day, fetch, market="coin")
         return await capture(db, provider, preset, day, fetch)
     except CaptureBusy as exc:
         raise HTTPException(409, "benchmark_provider_busy") from exc
@@ -115,6 +136,7 @@ class QuantusScreenerRequest(RunRequest):
 
 
 class TradingViewRequest(RunRequest):
+    market: SignalMarket = "kr"
     preset: Annotated[str, Field(min_length=1, max_length=120)]
 
 
@@ -156,6 +178,22 @@ async def run_quantus_screener(body: QuantusScreenerRequest, db: Database) -> di
 
 @router.post("/tradingview_screener/runs")
 async def run_tradingview_screener(body: TradingViewRequest, db: Database) -> dict:
+    if body.market == "coin":
+        if body.preset not in COIN_TV_FIELDS:
+            raise HTTPException(422, "Unsupported TradingView coin preset")
+
+        async def fetch_coin():
+            return await fetch_tradingview_coin(body.preset, body.date)
+
+        run = await _capture_or_conflict(
+            db,
+            "tradingview_screener",
+            body.preset,
+            body.date,
+            fetch_coin,
+            market="coin",
+        )
+        return _run_response(run)
     preset = PRESETS.get(body.preset)
     if preset is None or not tv_supported(preset):
         raise HTTPException(422, "Unsupported TradingView preset")
@@ -169,15 +207,50 @@ async def run_tradingview_screener(body: TradingViewRequest, db: Database) -> di
     return _run_response(run)
 
 
+class TossCoinRequest(RunRequest):
+    market: Literal["coin"]
+    preset: Literal["high52", "vol", "rs"]
+
+
+@router.post("/toss_screener/runs")
+async def record_toss_unsupported(body: TossCoinRequest, db: Database) -> dict:
+    async def unsupported() -> BenchmarkRun:
+        return BenchmarkRun(
+            uuid4(),
+            "toss_screener",
+            body.preset,
+            body.date,
+            datetime.now(UTC),
+            {"market": "coin"},
+            {},
+            "failed",
+            failure_reason="unsupported",
+        )
+
+    run = await _capture_or_conflict(
+        db,
+        "toss_screener",
+        body.preset,
+        body.date,
+        unsupported,
+        market="coin",
+    )
+    return _run_response(run)
+
+
 @router.get("/compare")
 async def compare(
     db: Database,
     provider: Provider,
     preset: Annotated[str, Query(min_length=1, max_length=120)],
     session_date: Annotated[date, Query(alias="date")],
+    market: SignalMarket = "kr",
 ) -> dict:
     await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-    benchmark = await latest(db, provider, preset, session_date)
+    if market == "coin":
+        benchmark = await latest(db, provider, preset, session_date, market="coin")
+    else:
+        benchmark = await latest(db, provider, preset, session_date)
     if benchmark is None:
         raise HTTPException(404, "Benchmark run not found")
     if benchmark.status == "session_mismatch":
@@ -195,7 +268,17 @@ async def compare(
         "benchmark_observed": len(benchmark.rows),
         "benchmark_truncated": benchmark.truncated,
     }
-    if provider != "quantus_signals":
+    if market == "coin":
+        response.update(market=market, benchmark_evidence=benchmark.evidence)
+        if benchmark.status == "failed":
+            return {
+                **response,
+                "ours_run_id": None,
+                **compare_membership(
+                    benchmark, {}, {}, ours_ranked=False, theirs_ranked=False
+                ),
+            }
+    if market == "kr" and provider != "quantus_signals":
         runs = await read_runs(db, preset, session_date)
         screener = runs[0] if runs else None
         return {
@@ -214,30 +297,50 @@ async def compare(
                 or screener["status"] == "not_computable",
             ),
         }
-    ours = await read_signals(db, session_date, signal=preset, limit=None)
+    if market == "coin":
+        ours = await read_signals(
+            db, session_date, signal=preset, limit=None, market="coin"
+        )
+    else:
+        ours = await read_signals(db, session_date, signal=preset, limit=None)
     ours_run_id = ours["run"]["run_id"] if ours["run"] is not None else None
     miss_reasons = {}
     if ours_run_id is not None:
         result = await db.execute(
-            _SIGNAL_MISSES, {"signal": preset, "run_id": ours_run_id}
+            _SIGNAL_MISSES[market], {"signal": preset, "run_id": ours_run_id}
         )
         reasons = result.scalar_one() or {}
         miss_reasons = {
             symbol: reason for reason, symbols in reasons.items() for symbol in symbols
         }
+    venues = ("Upbit",) if market == "coin" else ("KOSPI", "KOSDAQ")
+    matching_rows = tuple(row for row in benchmark.rows if row.venue in venues)
+    if market == "coin":
+        matching_rows = tuple(
+            row
+            for row in matching_rows
+            if (base := base_of_krw_market(row.symbol)) is not None
+            and exclusion_reason(base) != "stable_list"
+        )
+        response["benchmark_comparable_observed"] = len(matching_rows)
+    is_board = provider == "quantus_signals"
     determinate = {
         row.symbol
-        for row in benchmark.rows
-        if preset != "rs" or row.values["rs"]["value"] is not None
+        for row in matching_rows
+        if not is_board or preset != "rs" or row.values["rs"]["value"] is not None
     }
     observed = replace(
         benchmark,
-        rows=tuple(row for row in benchmark.rows if _is_signal_member(preset, row)),
+        rows=tuple(
+            row
+            for row in matching_rows
+            if not is_board or _is_signal_member(preset, row)
+        ),
     )
     active = {
         row["symbol"]: None
         for row in ours["signals"]
-        if row["exchange"] in ("KOSPI", "KOSDAQ") and row["symbol"] in determinate
+        if row["exchange"] in venues and row["symbol"] in determinate
     }
     return {
         **response,

@@ -14,10 +14,11 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import TextClause
 
 from app.services.kr_signals.definitions import Definition
 from app.services.kr_signals.rules import Event
@@ -69,6 +70,19 @@ _INSERT_EVENT = text(
 )
 
 
+SignalMarket = Literal["kr", "coin"]
+
+
+def table_prefix(market: SignalMarket) -> str:
+    return "research.coin_signal_" if market == "coin" else "research.kr_signal_"
+
+
+def signal_statement(statement: TextClause, market: SignalMarket) -> TextClause:
+    if market == "kr":
+        return statement
+    return text(statement.text.replace(table_prefix("kr"), table_prefix(market)))
+
+
 class DefinitionDrift(RuntimeError):
     """The code's definition differs from the stored one of the same version."""
 
@@ -85,12 +99,17 @@ def _dumps(value: object) -> str:
 
 
 async def ensure_definitions(
-    session: AsyncSession, definitions: Mapping[str, Definition]
+    session: AsyncSession,
+    definitions: Mapping[str, Definition],
+    *,
+    market: SignalMarket = "kr",
 ) -> None:
     """Insert missing definitions and refuse any whose stored content differs."""
+    insert = signal_statement(_INSERT_DEFINITION, market)
+    load = signal_statement(_LOAD_DEFINITION, market)
     for definition in definitions.values():
         await session.execute(
-            _INSERT_DEFINITION,
+            insert,
             {
                 "name": definition.name,
                 "version": definition.version,
@@ -102,7 +121,7 @@ async def ensure_definitions(
         )
         stored = (
             await session.execute(
-                _LOAD_DEFINITION,
+                load,
                 {"name": definition.name, "version": definition.version},
             )
         ).scalar_one()
@@ -118,6 +137,7 @@ async def insert_run(
     session: AsyncSession,
     *,
     session_date: date,
+    market: SignalMarket = "kr",
     input_basis_at: datetime | None,
     last_good_receipt_at: datetime | None,
     definition_versions: Mapping[str, str],
@@ -128,7 +148,7 @@ async def insert_run(
 ) -> tuple[int, datetime]:
     row = (
         await session.execute(
-            _INSERT_RUN,
+            signal_statement(_INSERT_RUN, market),
             {
                 "session_date": session_date,
                 "input_basis_at": input_basis_at,
@@ -149,15 +169,17 @@ async def insert_events(
     *,
     run_id: int,
     session_date: date,
+    market: SignalMarket = "kr",
     first_captured_at: datetime,
     definition_versions: Mapping[str, str],
     events: Sequence[Event],
 ) -> int:
     """Insert events not already captured. Returns the number actually inserted."""
     inserted = 0
+    statement = signal_statement(_INSERT_EVENT, market)
     for event in events:
         result = await session.execute(
-            _INSERT_EVENT,
+            statement,
             {
                 "run_id": run_id,
                 "session_date": session_date,

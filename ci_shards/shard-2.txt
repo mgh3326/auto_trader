@@ -182,6 +182,7 @@ tests/scripts/test_dagu_toss_ai_signals_dag.py
 tests/scripts/test_dagu_toss_fill_poll_dag.py
 tests/scripts/test_dagu_us_premarket_forward.py
 tests/scripts/test_daily_candle_and_night_sweep_clis.py
+tests/scripts/test_daily_indicators_bounded_backfill.py
 tests/scripts/test_deploy_ci_gate_anonymous.py
 tests/scripts/test_kr_signals_cli.py
 tests/scripts/test_kr_symbol_funnel_cli.py
@@ -229,6 +230,7 @@ tests/services/action_report/snapshot_backed/test_pending_orders_collector.py
 tests/services/action_report/snapshot_backed/test_symbol_derivation.py
 tests/services/analysis_snapshot_bundle/test_schemas.py
 tests/services/benchmarks/test_benchmark_capture.py
+tests/services/benchmarks/test_coin_benchmarks.py
 tests/services/benchmarks/test_http.py
 tests/services/benchmarks/test_migration_shape.py
 tests/services/benchmarks/test_quantus.py
@@ -376,6 +378,7 @@ tests/services/kr_session_replay/test_book_tape.py
 tests/services/kr_session_replay/test_evaluator.py
 tests/services/kr_session_replay/test_report_and_cli.py
 tests/services/kr_session_replay/test_segments.py
+tests/services/kr_signals/test_coin_signals.py
 tests/services/kr_signals/test_kr_signals_db.py
 tests/services/kr_signals/test_kr_signals_definitions.py
 tests/services/kr_signals/test_kr_signals_intraday.py

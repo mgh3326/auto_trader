@@ -30,6 +30,7 @@ async def get_kr_signals(
     session_date: Annotated[date, Query(alias="date")],
     signal: Literal["high52", "vol", "rs"] | None = None,
     stage: str | None = None,
+    market: Literal["kr", "coin"] = "kr",
     basis: Literal["confirmed", "provisional"] = "confirmed",
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -37,6 +38,8 @@ async def get_kr_signals(
 ) -> dict[str, object]:
     if stage is not None and stage not in _ALL_STAGES:
         raise HTTPException(status_code=422, detail="unknown stage")
+    if market == "coin" and basis == "provisional":
+        raise HTTPException(422, "coin signals require confirmed basis")
     await db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
     body = await read_signals(
         db,
@@ -47,9 +50,10 @@ async def get_kr_signals(
         offset=offset,
         version=version,
         basis=basis,
+        **({"market": "coin"} if market == "coin" else {}),
     )
     return {
-        "schema_version": "kr-signals/v1",
+        "schema_version": f"{market}-signals/v1",
         "session_date": session_date.isoformat(),
         **body,
     }

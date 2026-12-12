@@ -121,6 +121,7 @@ tests/scripts/test_compare_go_py_minutes.py
 tests/scripts/test_dagu_binance_usdm_quote_compare.py
 tests/scripts/test_dagu_fnguide_consensus_dag.py
 tests/scripts/test_dagu_kofia_freesis.py
+tests/scripts/test_dagu_kr_screener_daily.py
 tests/scripts/test_dagu_kr_short_credit.py
 tests/scripts/test_dagu_level_plan_mock_dag.py
 tests/scripts/test_dagu_level_plan_mock_us_dag.py

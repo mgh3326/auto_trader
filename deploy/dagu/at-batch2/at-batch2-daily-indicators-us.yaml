@@ -1,0 +1,26 @@
+# Fillwire DAG를 child run으로 성공 완료한 뒤 US 지표를 새기는 복사본. 등록은 설계 세션이 한다.
+description: "미국 일봉 동기화 뒤 일봉 지표 갱신"
+schedule: "CRON_TZ=UTC 30 22 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 60
+worker_selector:
+  host: pi
+steps:
+  - name: fillwire
+    action: dag.run
+    with:
+      dag: fillwire-daily-candles-us
+    worker_selector:
+      host: pi
+    timeout_sec: 21600
+  - name: refresh
+    depends:
+      - fillwire
+    run: |
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.refresh_us_daily_indicators
+    timeout_sec: 1800
+handler_on:
+  success:
+    run: 'logger -t at-dagu-batch "dag=at-batch2-daily-indicators-us status=success"'
+  failure:
+    run: 'logger -t at-dagu-batch "dag=at-batch2-daily-indicators-us status=failure"'
