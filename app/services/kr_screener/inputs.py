@@ -105,7 +105,30 @@ _LEGACY_COMMIT = """CASE WHEN current_setting('track_commit_timestamp') = 'on'
                             THEN pg_xact_commit_timestamp(s.xmin) END"""
 _LEGACY_RECEIVED = "GREATEST(s.fetched_at, s.created_at)"
 _FACT_SQL = """
-    WITH visible AS (
+    WITH dart_accounts(sheet, code, category, account_name, account_group) AS (VALUES
+            ('IS', 'ifrs-full_Revenue', 'income', '매출액(수익)', ''),
+            ('IS', 'ifrs-full_GrossProfit', 'income', '매출총이익', ''),
+            ('IS', 'dart_OperatingIncomeLoss', 'income', '영업이익', ''),
+            ('IS', 'ifrs-full_ProfitLoss', 'income', '당기순이익', ''),
+            ('OFS/IS', 'ifrs-full_ProfitLoss', 'income', '(지배주주지분)당기순이익', ''),
+            ('OFS/IS', 'ifrs-full_ProfitLoss', 'valuation_index', '당기순이익(지배)', ''),
+            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'income', '(지배주주지분)당기순이익', ''),
+            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'valuation_index', '당기순이익(지배)', ''),
+            ('IS', 'ifrs-full_ProfitLossBeforeTax', 'income', '법인세비용차감전계속사업이익', ''),
+            ('IS', 'ifrs-full_IncomeTaxExpenseContinuingOperations', 'income', '법인세비용', ''),
+            ('IS', 'ifrs-full_BasicEarningsLossPerShare', 'valuation_index', 'EPS', '3'),
+            ('BS', 'ifrs-full_Assets', 'balance', '자산총계', ''),
+            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'balance', '지배주주지분', ''),
+            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'valuation_index', '자본총계(지배)', ''),
+            ('BS', 'ifrs-full_Equity', 'balance', '자본총계', ''),
+            ('OFS/BS', 'ifrs-full_Equity', 'balance', '지배주주지분', ''),
+            ('OFS/BS', 'ifrs-full_Equity', 'valuation_index', '자본총계(지배)', ''),
+            ('BS', 'ifrs-full_Liabilities', 'balance', '부채총계', ''),
+            ('BS', 'ifrs-full_CurrentAssets', 'balance', '유동자산', ''),
+            ('BS', 'ifrs-full_CurrentLiabilities', 'balance', '유동부채', ''),
+            ('BS', 'ifrs-full_CashAndCashEquivalents', 'balance', '현금및현금성자산', ''),
+            ('CF', 'ifrs-full_CashFlowsFromUsedInOperatingActivities', 'cashflow', '영업활동으로인한현금흐름', '')
+    ), visible AS (
         SELECT r.symbol, r.category, r.account_code, r.account_name, r.account_group,
                r.qualifier, r.period_end, r.period_scope, r.value, r.source, r.unit,
                o.observed_date AS confirmed_date, c.id AS confirmation_id,
@@ -117,7 +140,9 @@ _FACT_SQL = """
           AND r.symbol = ANY(:symbols)
           AND o.observed_date <= :day
           AND {received} < :cutoff
-          AND (r.source = 'opendart' OR ({where}))
+          AND ((r.source = 'fnguide' AND ({where}))
+               OR (r.source = 'opendart' AND r.unit = 'KRW'
+                   AND split_part(r.qualifier, '|', 3) IN (SELECT code FROM dart_accounts)))
     ), latest AS (
         SELECT DISTINCT ON (source, {key}) *
         FROM visible
@@ -129,29 +154,13 @@ _FACT_SQL = """
                CASE WHEN m.account_name = 'EPS' THEN r.value ELSE r.value * 0.00000001 END AS value,
                split_part(r.qualifier, '|', 1) AS division
         FROM latest r
-        JOIN (VALUES
-            ('IS', 'ifrs-full_Revenue', 'income', '매출액(수익)', ''),
-            ('IS', 'ifrs-full_GrossProfit', 'income', '매출총이익', ''),
-            ('IS', 'dart_OperatingIncomeLoss', 'income', '영업이익', ''),
-            ('IS', 'ifrs-full_ProfitLoss', 'income', '당기순이익', ''),
-            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'income', '(지배주주지분)당기순이익', ''),
-            ('IS', 'ifrs-full_ProfitLossAttributableToOwnersOfParent', 'valuation_index', '당기순이익(지배)', ''),
-            ('IS', 'ifrs-full_ProfitLossBeforeTax', 'income', '법인세비용차감전계속사업이익', ''),
-            ('IS', 'ifrs-full_IncomeTaxExpenseContinuingOperations', 'income', '법인세비용', ''),
-            ('IS', 'ifrs-full_BasicEarningsLossPerShare', 'valuation_index', 'EPS', '3'),
-            ('BS', 'ifrs-full_Assets', 'balance', '자산총계', ''),
-            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'balance', '지배주주지분', ''),
-            ('BS', 'ifrs-full_EquityAttributableToOwnersOfParent', 'valuation_index', '자본총계(지배)', ''),
-            ('BS', 'ifrs-full_Equity', 'balance', '자본총계', ''),
-            ('BS', 'ifrs-full_Liabilities', 'balance', '부채총계', ''),
-            ('BS', 'ifrs-full_CurrentAssets', 'balance', '유동자산', ''),
-            ('BS', 'ifrs-full_CurrentLiabilities', 'balance', '유동부채', ''),
-            ('BS', 'ifrs-full_CashAndCashEquivalents', 'balance', '현금및현금성자산', ''),
-            ('CF', 'ifrs-full_CashFlowsFromUsedInOperatingActivities', 'cashflow', '영업활동으로인한현금흐름', '')
-        ) AS m(sheet, code, category, account_name, account_group)
+        JOIN dart_accounts m
           ON m.code = split_part(r.qualifier, '|', 3)
          AND (m.sheet = split_part(r.qualifier, '|', 2)
-              OR (m.sheet = 'IS' AND split_part(r.qualifier, '|', 2) = 'CIS'))
+              OR (m.sheet = 'IS' AND split_part(r.qualifier, '|', 2) = 'CIS')
+              OR (split_part(r.qualifier, '|', 1) = 'OFS'
+                  AND m.sheet = 'OFS/' || CASE split_part(r.qualifier, '|', 2)
+                           WHEN 'CIS' THEN 'IS' ELSE split_part(r.qualifier, '|', 2) END))
         WHERE r.source = 'opendart' AND r.unit = 'KRW' AND r.value IS NOT NULL
     ), legacy_pages AS (
         SELECT DISTINCT ON (s.symbol, s.page)
