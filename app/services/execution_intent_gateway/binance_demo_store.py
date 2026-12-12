@@ -43,6 +43,7 @@ from app.schemas.execution_intent import (
     BinanceDemoSubmitChild,
     contract_digest,
 )
+from app.services.execution_intent_gateway import binance_demo_decisions
 from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceDecision,
     BinanceFacts,
@@ -62,11 +63,14 @@ from app.services.execution_intent_gateway.live_authority import (
     arm_transaction_timeouts,
 )
 from app.services.execution_intent_gateway.store import (
+    ACCOUNT_BARRIER_SHARED,
+    ACCOUNT_LOCK_HELD,
     MAX_INTENT_LIFETIME,
     IntentConflict,
     IntentNotStorable,
     _child_snapshot,
     _intent_snapshot,
+    account_barrier_key,
     lock_child_key,
 )
 from app.services.level_plans.store import lock_binance_publication
@@ -489,7 +493,12 @@ class BinanceDemoStore:
     # ----------------------------------------------------------------- intent
 
     async def store_intent(
-        self, intent: BinanceDemoLevelPlanIntentV3, *, now: datetime, **_: Any
+        self,
+        intent: BinanceDemoLevelPlanIntentV3,
+        *,
+        now: datetime,
+        account_lock: tuple[int, int] | None = None,
+        **_: Any,
     ) -> None:
         """Insert an authorized intent. Same contents again is a no-op."""
         if intent.expires_at <= now or intent.expires_at - now > MAX_INTENT_LIFETIME:
@@ -497,13 +506,17 @@ class BinanceDemoStore:
         digest = contract_digest(intent)
         plan = intent.level_plan
         inventory = intent.inventory
-        if intent.side == "buy":
-            raise IntentNotStorable(Refusal.BINANCE_DEMO_EXIT_UNVERIFIED.value)
-        if plan.delivery != "trigger":
-            raise IntentNotStorable(Refusal.DELIVERY_NOT_APPLICABLE.value)
         root_id = bound_root(intent.authorization_ref)
-        if root_id is None:
-            raise IntentNotStorable(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
+        if intent.side == "buy":
+            if refusal := binance_demo_decisions.buy_release_refusal():
+                raise IntentNotStorable(refusal.value)
+            if account_lock is None:
+                raise IntentNotStorable("account_lock_lost")
+        else:
+            if plan.delivery != "trigger":
+                raise IntentNotStorable(Refusal.DELIVERY_NOT_APPLICABLE.value)
+            if root_id is None:
+                raise IntentNotStorable(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
         async with self._session_factory() as session:
             try:
                 stage = await SqlStrategyReader(session).current(intent.strategy)
@@ -532,17 +545,17 @@ class BinanceDemoStore:
                 raise IntentNotStorable(
                     Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
                 )
-            from app.services.brokers.binance.demo.ledger import (
-                BinanceDemoLedgerService,
-            )
-
-            position = await BinanceDemoLedgerService(session).e1_position(
-                symbol=intent.symbol, account_ref=plan.account_ref, root_id=root_id
-            )
-            if position is None or position.available < Decimal(
-                intent.max_quantity_decimal
-            ):
-                raise IntentNotStorable(Refusal.QUANTITY_CAP_EXCEEDED.value)
+            if intent.side == "sell":
+                position = await _owned_position(
+                    session,
+                    symbol=intent.symbol,
+                    account_ref=plan.account_ref,
+                    root_id=root_id,
+                )
+                if position is None or position.available < Decimal(
+                    intent.max_quantity_decimal
+                ):
+                    raise IntentNotStorable(Refusal.QUANTITY_CAP_EXCEEDED.value)
             await session.execute(
                 insert(ExecutionIntent)
                 .values(
@@ -591,6 +604,20 @@ class BinanceDemoStore:
                     ExecutionIntent.id == intent.intent_id
                 )
             )
+            if account_lock is not None:
+                key, pid = account_lock
+                await session.execute(
+                    ACCOUNT_BARRIER_SHARED, {"key": account_barrier_key(key)}
+                )
+                if not await session.scalar(
+                    ACCOUNT_LOCK_HELD,
+                    {
+                        "pid": pid,
+                        "classid": (key >> 32) & 0xFFFFFFFF,
+                        "objid": key & 0xFFFFFFFF,
+                    },
+                ):
+                    raise IntentNotStorable("account_lock_lost")
             await session.commit()
         if stored != digest:
             raise IntentConflict("intent id is stored with different contents")

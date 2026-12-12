@@ -196,7 +196,7 @@ class BinanceDemoForwarder:
         service = self._service_factory()
 
         root_id = bound_root(intent.authorization_ref)
-        if root_id is None:
+        if intent.side == "sell" and root_id is None:
             return await self._unsent(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
         operation = E1Operation(
             intent.intent_id,

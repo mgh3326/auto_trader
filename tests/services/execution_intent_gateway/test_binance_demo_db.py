@@ -774,6 +774,288 @@ def _buy_plan_for_test(now, symbol, *, target=Decimal("52")):
     )
 
 
+@pytest.mark.parametrize("scenario", ["zero", "partial", "target", "stop"])
+async def test_e1_ioc_entry_and_exit_over_signed_demo_http(monkeypatch, scenario):
+    from dataclasses import replace
+
+    import httpx
+
+    from app.core.binance_demo_ids import e1_client_order_id
+    from app.core.config import settings
+    from app.execution_intent_gateway_server import create_app
+    from app.models.level_plan import plans
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+    from app.services.brokers.binance.spot_demo import mcp_orders
+    from app.services.execution_intent_gateway import binance_demo_decisions
+    from app.services.execution_intent_gateway.binance_demo_reads import (
+        SqlBinanceDemoReads,
+    )
+    from app.services.level_plans import trigger_rules, v2
+    from app.services.level_plans.producer import MarketPlans
+    from app.services.level_plans.store import insert_batch
+    from app.services.strategy_registry import StrategyEvent, append_strategy_event
+    from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
+        FakeBinance,
+        build_client,
+    )
+
+    # Exercise the exact restored path while production entry is still closed.
+    monkeypatch.setattr(binance_demo_decisions, "buy_release_refusal", lambda: None)
+    monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_ROUTE_ENABLED", True)
+    monkeypatch.setattr(settings, "EXECUTION_INTENT_GATEWAY_TOKEN", "test-token")
+    monkeypatch.setattr(
+        settings, "EXECUTION_INTENT_GATEWAY_TOKEN_HEADER", "X-Test-Token"
+    )
+    monkeypatch.setenv("EXECUTION_INTENT_GATEWAY_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_SPOT_DEMO_ENABLED", "true")
+    fake = FakeBinance(balances={"BTC": ("0", "0"), "USDT": ("100", "0")})
+    at_post = []
+    symbol = "BTCUSDT"
+    quantity = Decimal("0.002")
+    stop, target = Decimal("48000"), Decimal("52000")
+    net = Decimal("0.001") if scenario == "stop" else Decimal("0.0009999")
+
+    async def signed_handler(request):
+        response = fake.handler(request)
+        if request.method != "POST" or request.url.path != "/api/v3/order":
+            return response
+        params = request.url.params
+        assert request.url.host == "demo-api.binance.com"
+        assert params["signature"] and params["timeInForce"] == "IOC"
+        assert params["type"] == "LIMIT"
+        cid = params["newClientOrderId"]
+        async with AsyncSessionLocal() as session:
+            ledger = BinanceDemoLedgerService(session)
+            row = await ledger.get_by_client_order_id(cid)
+            assert row is not None
+            assert row.lifecycle_state == "validated"
+            assert row.extra_metadata["send_state"] == "sending"
+            assert row.extra_metadata["operation_owner"] == "e1"
+            at_post.append((params["side"], row.parent_client_order_id))
+        if params["side"] == "BUY":
+            if scenario != "zero":
+                fake.mark_filled(
+                    cid,
+                    qty="0.001",
+                    price="50000",
+                    commission_asset="USDT" if scenario == "stop" else "BTC",
+                )
+                fake.balances["BTC"] = (str(net), "0")
+            fake.orders[cid]["status"] = "EXPIRED"
+        else:
+            fake.mark_filled(
+                cid,
+                qty="0.00098" if scenario == "target" else params["quantity"],
+                price=params["price"],
+                commission_asset="USDT",
+            )
+            if scenario == "target":
+                fake.orders[cid]["status"] = "EXPIRED"
+        return response
+
+    def client():
+        broker = build_client(monkeypatch, fake)
+        broker._client._transport = httpx.MockTransport(signed_handler)
+        return broker
+
+    monkeypatch.setattr(mcp_orders, "default_client_factory", client)
+    reads = SqlBinanceDemoReads(AsyncSessionLocal)
+    account = await reads.account_ref()
+    assert account is not None
+    now = datetime.now(UTC)
+    async with AsyncSessionLocal() as session:
+        await append_strategy_event(
+            session,
+            StrategyEvent(
+                strategy_id=f"level_plan_e1.{trigger_rules.RULE_VERSION}",
+                code_sha="a" * 40,
+                markets=["binance"],
+                price_inputs=[],
+                non_price_inputs=[],
+                stage="mock_running",
+                evidence_refs=["test/hk-8823"],
+                metrics={},
+            ),
+        )
+        await session.commit()
+
+    async def publish(plan):
+        published = datetime.now(UTC)
+        async with AsyncSessionLocal() as session:
+            batch_id = await insert_batch(
+                session,
+                MarketPlans(
+                    "binance",
+                    published,
+                    now,
+                    now.date(),
+                    "test",
+                    {},
+                    "absent",
+                    (),
+                    (plan,),
+                ),
+            )
+            plan_id, version = (
+                await session.execute(
+                    select(plans.c.id, plans.c.plan_version).where(
+                        plans.c.batch_id == batch_id
+                    )
+                )
+            ).one()
+            await session.commit()
+        return plan_id, version
+
+    buy = replace(
+        _buy_plan_for_test(now, symbol, target=target),
+        buy_limit_price=Decimal("50000"),
+        buy_max_price=Decimal("50100"),
+        stop_price=stop,
+        invalidation_price=Decimal("47000"),
+        quantity=quantity,
+        notional=Decimal("100"),
+        budget=Decimal("100"),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app()),
+        base_url="http://gateway.test",
+        headers={"X-Test-Token": "test-token"},
+    ) as http:
+
+        async def issue(plan_id, version, body):
+            response = await http.post(
+                f"/execution-intents/level-plans/{plan_id}/versions/{version}/intents",
+                headers={"X-Execution-Intent-Confirm": f"lp:{plan_id}:{version}"},
+                json=body,
+            )
+            assert response.status_code == 200, response.text
+            (item,) = response.json()["intents"]
+            assert item["status"] == "issued", item
+            return item
+
+        async def submit(item):
+            response = await http.post(
+                "/execution-intents/children",
+                headers={"X-Execution-Intent-Confirm": item["journal_key"]},
+                json={
+                    "action": "submit",
+                    "intent_id": item["intent_id"],
+                    "idempotency_key": item["journal_key"],
+                    "quantity_decimal": item["max_quantity_decimal"],
+                    "limit_price_usdt": item["order_price_usdt"],
+                },
+            )
+            assert response.status_code == 200, response.text
+            receipt = response.json()
+            assert receipt["status"] == "accepted", receipt
+            return e1_client_order_id(item["journal_key"])
+
+        entry_plan, entry_version = await publish(buy)
+        entry = await issue(entry_plan, entry_version, {})
+        assert Decimal(entry["max_quantity_decimal"]) == quantity
+        assert (
+            await reads.reserved_notional_e8(
+                account, now=datetime.now(UTC), exclude=UUID(int=0)
+            )
+            == 100 * 10**8
+        )
+        root_id = await submit(entry)
+        assert fake.post_count() == 1
+        assert at_post == [("BUY", None)]
+        assert (
+            await reads.reserved_notional_e8(
+                account, now=datetime.now(UTC), exclude=UUID(int=0)
+            )
+            == 0
+        )
+        async with AsyncSessionLocal() as session:
+            ledger = BinanceDemoLedgerService(session)
+            root = await ledger.get_by_client_order_id(root_id)
+            assert root is not None and root.broker_order_id is not None
+            open_root = await ledger.has_open_lifecycle_for_instrument(
+                product="spot", instrument_id=root.instrument_id
+            )
+            position = await ledger.e1_position(
+                symbol=symbol, account_ref=account, root_id=root_id
+            )
+            if scenario == "zero":
+                assert root.lifecycle_state == "cancelled" and not open_root
+                assert root.extra_metadata["cancel_evidence"]["executed_qty"] == "0"
+                assert position is None
+                return
+            assert root.lifecycle_state == "filled" and open_root
+            assert position is not None and position.available == net
+            assert not position.unresolved and position.exit_plan_id == entry_plan
+            assert (
+                root.extra_metadata["fill_evidence"]["source"] == "order_query+myTrades"
+            )
+        if scenario == "partial":
+            return
+
+        reduce = replace(
+            buy,
+            buy_limit_price=None,
+            buy_max_price=None,
+            v2=v2.derive_reduce(
+                market="binance",
+                target=target,
+                stop=stop,
+                quantity=quantity,
+                held_quantity=quantity,
+                mock_only=True,
+                cutoff_at=now,
+            ),
+        )
+        exit_plan, exit_version = await publish(reduce)
+        bid = "52000" if scenario == "target" else "47950"
+        exit_intent = await issue(
+            exit_plan,
+            exit_version,
+            {
+                "delivery": "trigger",
+                "legs": [
+                    {
+                        "leg": scenario,
+                        "quote": {
+                            "session": "crypto_24h",
+                            "venue": "BINANCE",
+                            "observed_at": datetime.now(UTC).isoformat(),
+                            "best_bid": bid,
+                            "bid_depth": str(quantity),
+                        },
+                    }
+                ],
+            },
+        )
+        assert Decimal(exit_intent["order_price_usdt"]) == Decimal(bid)
+        assert Decimal(exit_intent["max_quantity_decimal"]) == (
+            Decimal("0.00099") if scenario == "target" else net
+        )
+        exit_id = await submit(exit_intent)
+        assert fake.post_count() == 2
+        assert at_post == [("BUY", None), ("SELL", root_id)]
+        async with AsyncSessionLocal() as session:
+            ledger = BinanceDemoLedgerService(session)
+            exit_order = await ledger.get_by_client_order_id(exit_id)
+            assert exit_order is not None and exit_order.lifecycle_state == "filled"
+            root = await ledger.get_by_client_order_id(root_id)
+            assert root is not None and root.lifecycle_state == "closed"
+            assert not await ledger.has_open_lifecycle_for_instrument(
+                product="spot", instrument_id=root.instrument_id
+            )
+            if scenario == "target":
+                assert Decimal(root.extra_metadata["unsellable_base_dust"]) == Decimal(
+                    "0.0000199"
+                )
+                assert (
+                    root.extra_metadata["dust_price_basis"] == "entry_plan_exit_ceiling"
+                )
+                assert root.extra_metadata["dust_exit_plan_id"] == entry_plan
+                assert Decimal(root.extra_metadata["dust_price_ceiling"]) == target
+            else:
+                assert "unsellable_base_dust" not in root.extra_metadata
+
+
 async def test_current_batch_accepts_the_same_execution_version_and_rejects_removal():
     from dataclasses import replace
 

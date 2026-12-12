@@ -700,9 +700,9 @@ class SpotDemoOrderService:
         pre_send_guard: PreSendGuard,
         **order: Any,
     ) -> OperationReceipt:
-        """Admit an E1 exit through the same durable Spot Demo lifecycle."""
+        """Admit an E1 root or exit through the durable Spot Demo lifecycle."""
         if (
-            order.get("side") != "SELL"
+            order.get("side") != ("BUY" if operation.root_id is None else "SELL")
             or order.get("time_in_force") != "IOC"
             or order.get("order_type") != "LIMIT"
         ):
@@ -944,7 +944,7 @@ class SpotDemoOrderService:
                     "base_commission_unproven", "BNB fee debit could consume the base"
                 )
             parent = None
-            if operation is not None:
+            if operation is not None and operation.root_id is not None:
                 parent = await ledger.get_by_client_order_id(
                     operation.root_id, for_update=True
                 )
@@ -1026,6 +1026,7 @@ class SpotDemoOrderService:
                 operation=operation,
                 pre_send_guard=pre_send_guard,
                 rules=rules,
+                notional=notional,
             )
 
     @staticmethod
@@ -1167,6 +1168,7 @@ class SpotDemoOrderService:
         operation: E1Operation | None = None,
         pre_send_guard: PreSendGuard | None = None,
         rules: SymbolRules | None = None,
+        notional: Decimal,
     ) -> dict[str, Any]:
         ledger = scope.ledger
         row = None
@@ -1242,9 +1244,7 @@ class SpotDemoOrderService:
         if pre_send_guard is not None and scope.session is not None:
             try:
                 balance = (
-                    await self._balance_check(
-                        client, intent, rules, notional=Decimal(0)
-                    )
+                    await self._balance_check(client, intent, rules, notional=notional)
                     if rules is not None
                     else {}
                 )

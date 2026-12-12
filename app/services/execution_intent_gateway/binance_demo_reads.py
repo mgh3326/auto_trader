@@ -8,6 +8,7 @@ the env switch, credentials and host allowlist) and never place or cancel anythi
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.binance_demo_ids import client_order_id_sql, credential_fingerprint
 from app.core.binance_demo_lifecycle import OwnedPosition
 from app.schemas.execution_intent import BINANCE_DEMO_ACCOUNT
 from app.services.execution_intent_gateway.binance_demo_forwarder import (
@@ -34,6 +36,40 @@ from app.services.execution_intent_gateway.binance_demo_store import (
     symbol_has_manual_root,
 )
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
+
+_RESERVED = text(
+    f"""
+    SELECT COALESCE(SUM(
+               CASE WHEN i.expires_at > :now
+                    THEN GREATEST(i.max_notional_krw - COALESCE(s.sent, 0), 0)
+                    ELSE 0 END
+               + COALESCE(s.inflight, 0)), 0)
+      FROM review.execution_intents i
+      LEFT JOIN LATERAL (
+          SELECT SUM(x.notional) AS sent,
+                 SUM(CASE WHEN x.settled THEN 0 ELSE x.notional END) AS inflight
+            FROM (
+                SELECT CEIL(c.quantity_decimal * c.limit_price_krw) AS notional,
+                       l.lifecycle_state IN ('filled', 'closed', 'cancelled',
+                                             'reconciled') AS settled
+                  FROM review.execution_child_requests c
+                  LEFT JOIN public.binance_demo_order_ledger l
+                    ON l.client_order_id = {client_order_id_sql("c")}
+                   AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
+                   AND l.side = 'BUY' AND l.parent_client_order_id IS NULL
+                   AND l.metadata ->> 'credential_fingerprint' = :fingerprint
+                   AND l.metadata ->> 'operation_owner' = 'e1'
+                   AND l.metadata ->> 'execution_intent_id' = CAST(i.id AS text)
+                   AND l.metadata ->> 'execution_child_id' = CAST(c.id AS text)
+                   AND l.metadata ->> 'execution_child_key' = c.idempotency_key
+                 WHERE c.intent_id = i.id AND c.action = 'submit'
+                   AND c.state IN ('sending', 'uncertain', 'accepted')
+            ) x
+      ) s ON TRUE
+     WHERE i.account = 'binance_spot_demo' AND i.side = 'buy'
+       AND i.plan_account_ref = :account_ref AND i.id <> :exclude
+    """
+)
 
 
 class SqlBinanceDemoReads:
@@ -85,6 +121,23 @@ class SqlBinanceDemoReads:
         finally:
             await client.aclose()
         return Holding(free=balance.free, locked=balance.locked)
+
+    async def reserved_notional_e8(
+        self, account_ref: str, *, now: datetime, exclude: UUID
+    ) -> int:
+        """Unspent authorization plus live orders awaiting ledger settlement."""
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            value = await session.scalar(
+                _RESERVED,
+                {
+                    "account_ref": account_ref,
+                    "fingerprint": credential_fingerprint(account_ref),
+                    "now": now,
+                    "exclude": exclude,
+                },
+            )
+            return int(value)
 
     async def strategy_authorized(self, strategy: str) -> bool:
         async with self._session_factory() as session:

@@ -367,6 +367,7 @@ def get_level_plan_issue_deps(
             source=SqlLevelPlanSource(AsyncSessionLocal),
             reads=SqlBinanceDemoReads(AsyncSessionLocal),
             writer=BinanceDemoStore(AsyncSessionLocal),
+            lock=SqlAccountLock(),
         ),
     )
 

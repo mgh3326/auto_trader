@@ -45,7 +45,7 @@ class E1Operation:
     child_id: int
     child_key: str
     fingerprint: str
-    root_id: str
+    root_id: str | None
 
     @property
     def client_order_id(self) -> str:
