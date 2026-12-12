@@ -347,10 +347,13 @@ async def fetch_ohlcv(
 ) -> pd.DataFrame:
     """최근 *days*개 OHLCV DataFrame 반환 (Upbit)."""
     normalized_period = _normalize_upbit_interval(period)
-    request_count = min(max(int(days), 1), 200)
+    request_count = max(int(days), 1)
+    if normalized_period != "day" or request_count <= 200:
+        request_count = min(request_count, 200)
 
     if (
-        normalized_period in {"day", "week", "month"}
+        request_count <= 200
+        and normalized_period in {"day", "week", "month"}
         and settings.upbit_ohlcv_cache_enabled
     ):
         upbit_ohlcv_cache_service = _get_upbit_ohlcv_cache_service()
@@ -396,6 +399,10 @@ async def _fetch_candles_raw(
         params["to"] = end_date.strftime("%Y-%m-%dT%H:%M:%S")
 
     rows = await _request_json(url, params)
+    return _candle_rows_to_frame(rows, endpoint)
+
+
+def _candle_rows_to_frame(rows: list[dict[str, Any]], endpoint: str) -> pd.DataFrame:
     is_minute_interval = endpoint.startswith("minutes/")
 
     if not rows:
@@ -471,15 +478,74 @@ async def _fetch_ohlcv_raw(
     period: str = "day",
     end_date: datetime | None = None,
 ) -> pd.DataFrame:
-    if days > 200:
-        raise ValueError("Upbit API는 최대 200개까지 요청 가능합니다.")
     normalized_period = _normalize_upbit_interval(period)
+    if days > 200:
+        if normalized_period != "day":
+            raise ValueError("Upbit API는 최대 200개까지 요청 가능합니다.")
+        return await _fetch_daily_ohlcv_pages(
+            market=market, count=days, end_date=end_date
+        )
     return await _fetch_candles_raw(
         market=market,
         count=days,
         interval=normalized_period,
         end_date=end_date,
     )
+
+
+def _upbit_daily_candle_utc(row: dict[str, Any]) -> datetime:
+    value = row.get("candle_date_time_utc")
+    if value is not None:
+        timestamp = pd.Timestamp(value)
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.tz_localize(UTC)
+        return timestamp.tz_convert(UTC).to_pydatetime()
+
+    # Recorded/legacy-shaped rows may omit the UTC field. Upbit's daily KST
+    # candle timestamp is the same candle's UTC start plus nine hours.
+    timestamp = pd.Timestamp(row["candle_date_time_kst"])
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.tz_localize("Asia/Seoul")
+    return timestamp.tz_convert(UTC).to_pydatetime()
+
+
+async def _fetch_daily_ohlcv_pages(
+    *, market: str, count: int, end_date: datetime | None
+) -> pd.DataFrame:
+    """Fetch >200 daily bars with Upbit's exclusive UTC ``to`` cursor."""
+    url = f"{UPBIT_REST}/candles/days"
+    remaining = max(int(count), 1)
+    cursor = end_date.strftime("%Y-%m-%dT%H:%M:%S") if end_date else None
+    cursors: set[str] = set()
+    rows_by_time: dict[datetime, dict[str, Any]] = {}
+
+    while remaining:
+        page_count = min(remaining, 200)
+        params: dict[str, Any] = {"market": market, "count": page_count}
+        if cursor is not None:
+            params["to"] = cursor
+        rows = await _request_json(url, params)
+        if not rows:
+            break
+
+        page_times = [_upbit_daily_candle_utc(row) for row in rows]
+        for candle_time, row in zip(page_times, rows, strict=True):
+            rows_by_time.setdefault(candle_time, row)
+
+        if len(rows) < page_count:
+            break
+        remaining = count - len(rows_by_time)
+        if remaining <= 0:
+            break
+
+        next_cursor = min(page_times).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if next_cursor in cursors or next_cursor == cursor:
+            break
+        cursors.add(next_cursor)
+        cursor = next_cursor
+
+    ordered_rows = [rows_by_time[key] for key in sorted(rows_by_time)]
+    return _candle_rows_to_frame(ordered_rows, "days")
 
 
 def _filter_closed_buckets(
