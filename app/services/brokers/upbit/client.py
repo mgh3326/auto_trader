@@ -9,6 +9,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, timezone
+from datetime import time as datetime_time
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -351,6 +352,29 @@ async def fetch_ohlcv(
     if normalized_period != "day" or request_count <= 200:
         request_count = min(request_count, 200)
 
+    if normalized_period == "day" and request_count > 200:
+        closed_as_of = datetime.now(UTC)
+        cache_service = _get_upbit_ohlcv_cache_service()
+        latest_closed_date = cache_service.get_last_closed_bucket_kst(
+            normalized_period, closed_as_of
+        )
+        closed_boundary = datetime.combine(
+            latest_closed_date + timedelta(days=1), datetime_time.min, tzinfo=UTC
+        )
+        caller_cutoff = _upbit_datetime_utc(end_date) if end_date is not None else None
+        page_cutoff = (
+            min(closed_boundary, caller_cutoff)
+            if caller_cutoff is not None
+            else closed_boundary
+        )
+        raw = await _fetch_ohlcv_raw(
+            market=market,
+            days=request_count,
+            period=normalized_period,
+            end_date=page_cutoff,
+        )
+        return _filter_closed_buckets(raw, normalized_period, now=closed_as_of)
+
     if (
         request_count <= 200
         and normalized_period in {"day", "week", "month"}
@@ -509,18 +533,28 @@ def _upbit_daily_candle_utc(row: dict[str, Any]) -> datetime:
     return timestamp.tz_convert(UTC).to_pydatetime()
 
 
+def _upbit_datetime_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 async def _fetch_daily_ohlcv_pages(
     *, market: str, count: int, end_date: datetime | None
 ) -> pd.DataFrame:
     """Fetch >200 daily bars with Upbit's exclusive UTC ``to`` cursor."""
     url = f"{UPBIT_REST}/candles/days"
     remaining = max(int(count), 1)
-    cursor = end_date.strftime("%Y-%m-%dT%H:%M:%S") if end_date else None
+    cursor = (
+        _upbit_datetime_utc(end_date).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if end_date
+        else None
+    )
     cursors: set[str] = set()
     rows_by_time: dict[datetime, dict[str, Any]] = {}
 
     while remaining:
-        page_count = min(remaining, 200)
+        page_count = min(remaining + (1 if remaining == 1 else 0), 200)
         params: dict[str, Any] = {"market": market, "count": page_count}
         if cursor is not None:
             params["to"] = cursor
@@ -544,7 +578,8 @@ async def _fetch_daily_ohlcv_pages(
         cursors.add(next_cursor)
         cursor = next_cursor
 
-    ordered_rows = [rows_by_time[key] for key in sorted(rows_by_time)]
+    ordered_times = sorted(rows_by_time)[-count:]
+    ordered_rows = [rows_by_time[key] for key in ordered_times]
     return _candle_rows_to_frame(ordered_rows, "days")
 
 
