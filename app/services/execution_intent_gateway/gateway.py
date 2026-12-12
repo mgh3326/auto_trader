@@ -106,6 +106,8 @@ def _metric_labels(account: str) -> tuple[Any, Any]:
         return "upbit", "crypto"
     if account == "toss_live":
         return "toss", "us"
+    if account == "alpaca_paper":
+        return "alpaca", "us"
     return "kis", "kr"
 
 
@@ -456,6 +458,18 @@ class IntentGateway:
                         outcome_not_recorded=True,
                     )
                 return _refused(refusal, child.child_id)
+            if intent.account == "alpaca_paper" and request.action == "submit":
+                current = await self._store.read_intent_journal(intent.intent_id)
+                if current is None:
+                    return _refused(Refusal.INTENT_NOT_FOUND)
+                reserved = next(
+                    (row for row in current.children if row.child_id == child.child_id),
+                    None,
+                )
+                if reserved is None:
+                    return _refused(Refusal.INTENT_NOT_FOUND)
+                if reserved.state is not ChildState.SENDING:
+                    return _replay(reserved)
             return await self._forward_and_record(request, intent, child, decision)
         finally:
             await hook.__aexit__(None, None, None)
@@ -1107,6 +1121,11 @@ class IntentGateway:
             forwarded.broker_order_id is not None or not needs_order_id
         )
         proven_unsent = (
+            intent.account == "alpaca_paper"
+            and not accepted
+            and forwarded.broker_order_id is None
+            and forwarded.not_sent_reason == Refusal.LOWER_GUARD_REFUSED.value
+        ) or (
             intent.account in LIVE_FORWARDER_ACCOUNTS
             and not accepted
             and forwarded.broker_order_id is None

@@ -32,10 +32,11 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from decimal import Decimal
 from typing import Any, Final, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.execution_intent import (
+    AlpacaPaperLevelPlanIntentV3,
     ExecutionIntentV3,
     LevelPlanIntentV3,
     LevelPlanReduceIntentV3,
@@ -158,6 +159,10 @@ class PlanFacts(Protocol):
     ) -> bool: ...
 
     async def upbit_reduce_exceeds_plan(
+        self, session: AsyncSession, intent: IntentSnapshot
+    ) -> bool: ...
+
+    async def alpaca_reduce_exceeds_plan(
         self, session: AsyncSession, intent: IntentSnapshot
     ) -> bool: ...
 
@@ -330,6 +335,37 @@ class SqlPlanFacts:
                 if live_intent_unsettled(children, settled):
                     return True
                 continue
+            if intent.account == "alpaca_paper":
+                from app.models.mock_strategy import MockStrategyOrder
+                from app.services.execution_intent_gateway.alpaca_paper_forwarder import (
+                    broker_client_id,
+                    intent_account_ref,
+                )
+                from app.services.execution_intent_gateway.store import _intent_snapshot
+
+                if not order_roots(children):
+                    continue
+                previous = await session.get(ExecutionIntent, other)
+                if previous is None:
+                    return True
+                journal = await session.scalar(
+                    select(MockStrategyOrder).where(
+                        MockStrategyOrder.client_order_id
+                        == broker_client_id(_intent_snapshot(previous))
+                    )
+                )
+                if (
+                    journal is None
+                    or intent_account_ref(journal.account_ref)
+                    != intent.plan_account_ref
+                    or journal.episode_id != str(other)
+                    or (
+                        journal.meta.get("terminal") is not True
+                        and journal.meta.get("no_order_proven") is not True
+                    )
+                ):
+                    return True
+                continue
             if intent.account == "toss_live":
                 from app.services.execution_intent_gateway.kis_live_final_fill import (
                     live_intent_unsettled,
@@ -352,6 +388,48 @@ class SqlPlanFacts:
             if intent_unsettled(children, terminal):
                 return True
         return False
+
+    async def alpaca_reduce_exceeds_plan(
+        self, session: AsyncSession, intent: IntentSnapshot
+    ) -> bool:
+        from app.models.level_plan import plans
+        from app.models.mock_strategy import MockStrategyOrder
+
+        approved = await session.scalar(
+            select(plans.c.quantity).where(
+                plans.c.id == intent.level_plan_id,
+                plans.c.plan_version == intent.plan_version,
+                plans.c.market == "us",
+                plans.c.side == "reduce",
+                plans.c.account_type == "mock",
+            )
+        )
+        if not isinstance(approved, Decimal) or not approved.is_finite():
+            return True
+        filled = Decimal(0)
+        rows = await session.scalars(
+            select(MockStrategyOrder).where(
+                MockStrategyOrder.venue == "alpaca_paper",
+                MockStrategyOrder.strategy_id == intent.strategy,
+                MockStrategyOrder.symbol == intent.symbol,
+                MockStrategyOrder.side == "sell",
+                MockStrategyOrder.meta["plan_version"].as_integer()
+                == intent.plan_version,
+                MockStrategyOrder.meta["intent_account_ref"].as_string()
+                == intent.plan_account_ref,
+            )
+        )
+        for row in rows:
+            amount = Decimal(row.meta.get("filled_qty", "0"))
+            if (
+                row.qty is None
+                or not amount.is_finite()
+                or not 0 <= amount <= row.qty
+                or amount != amount.to_integral_value()
+            ):
+                return True
+            filled += amount
+        return filled + intent.max_quantity > approved
 
     async def upbit_reduce_exceeds_plan(
         self, session: AsyncSession, intent: IntentSnapshot
@@ -443,6 +521,11 @@ async def decide_under_lock(
     await lock_plan_row(
         session, intent.plan_account_ref, intent.symbol, intent.plan_venue
     )
+    if intent.account == "alpaca_paper":
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
+            {"key": f"level-plan:us:{intent.symbol}"},
+        )
     latest = await facts.latest_change_seq(session, intent)
     prior = action == "submit" and await facts.prior_unsettled(session, intent)
     refusal = plan_refusal(
@@ -497,6 +580,8 @@ class SqlPlanGuard:
                 return Refusal.STRATEGY_NOT_LIVE
             return None
         refusal = await decide_under_lock(session, self._facts, intent, action)
+        if intent.account == "alpaca_paper" and action == "submit" and refusal is None:
+            return await self._alpaca_strategy(session, intent)
         live_market = {"kis_live": "kr", "toss_live": "us"}.get(intent.account)
         if refusal is not None or action == "cancel" or live_market is None:
             return refusal
@@ -517,6 +602,24 @@ class SqlPlanGuard:
             logger.error("strategy check failed: error_class=%s", type(exc).__name__)
             return Refusal.STRATEGY_UNAVAILABLE
         return None if live else Refusal.STRATEGY_NOT_LIVE
+
+    async def _alpaca_strategy(
+        self, session: AsyncSession, intent: IntentSnapshot
+    ) -> Refusal | None:
+        from app.services.execution_intent_gateway.live_authority import (
+            SqlStrategyReader,
+            check_alpaca_paper_strategy,
+        )
+
+        if not await check_alpaca_paper_strategy(
+            SqlStrategyReader(session), intent.strategy
+        ):
+            return Refusal.STRATEGY_NOT_LIVE
+        if intent.side == "sell" and await self._facts.alpaca_reduce_exceeds_plan(
+            session, intent
+        ):
+            return Refusal.QUANTITY_CAP_EXCEEDED
+        return None
 
     @asynccontextmanager
     async def pre_send(
@@ -541,6 +644,12 @@ class SqlPlanGuard:
             # The lock and the read share this transaction; it ends (and the
             # lock is released) only after the caller's first send returned.
             refusal = await decide_under_lock(session, self._facts, intent, action)
+            if (
+                intent.account == "alpaca_paper"
+                and action == "submit"
+                and refusal is None
+            ):
+                refusal = await self._alpaca_strategy(session, intent)
             try:
                 yield refusal
             finally:
@@ -579,7 +688,7 @@ def snapshot_of_v3(intent: ExecutionIntentV3) -> IntentSnapshot:
 
 
 def snapshot_of_level_plan(
-    intent: LevelPlanIntentV3 | LiveKisLevelPlanIntentV3,
+    intent: LevelPlanIntentV3 | LiveKisLevelPlanIntentV3 | AlpacaPaperLevelPlanIntentV3,
 ) -> IntentSnapshot:
     """The stored form of a level plan v3 intent, as :func:`store._intent_snapshot`
     reads it (``plan_head_id``, ``plan_row_key`` and ``plan_action`` stay ``None``).
@@ -612,10 +721,14 @@ def snapshot_of_level_plan(
         scoring_run_id=binding.scoring_run_id,
         level_plan_side=binding.side,
         level_plan_leg=binding.leg
-        if isinstance(intent, LiveKisLevelPlanIntentV3)
+        if isinstance(intent, (LiveKisLevelPlanIntentV3, AlpacaPaperLevelPlanIntentV3))
         else None,
         level_plan_delivery=(
-            binding.delivery if isinstance(intent, LiveKisLevelPlanIntentV3) else None
+            binding.delivery
+            if isinstance(
+                intent, (LiveKisLevelPlanIntentV3, AlpacaPaperLevelPlanIntentV3)
+            )
+            else None
         ),
     )
 

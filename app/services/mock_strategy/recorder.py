@@ -210,8 +210,12 @@ class MockStrategyRecorder:
                     session.expunge(row)
         return [by_id[intent.client_order_id] for intent in intents]
 
-    async def get(self, client_order_id: str) -> MockStrategyOrder | None:
+    async def get(
+        self, client_order_id: str, *, read_only: bool = False
+    ) -> MockStrategyOrder | None:
         async with self._sessions() as session:
+            if read_only:
+                await session.execute(text("SET TRANSACTION READ ONLY"))
             return (
                 await session.scalars(
                     select(MockStrategyOrder).where(
