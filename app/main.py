@@ -39,6 +39,7 @@ from app.routers import (
     candidate_discovery,
     candidate_scoring,
     collection_status,
+    crypto_market_temperature,
     deprecated_pages,
     execution_ledger_ingest,
     health,
@@ -103,6 +104,7 @@ from app.routers import (
     trader_page,
     trader_spa,
     tradingview_alerts,
+    upbit_market_snapshot,
     user_defaults,
     websocket,
 )
@@ -293,6 +295,7 @@ def create_app() -> FastAPI:
     # RESEARCH_MINUTES_INGEST_ENABLED is exactly true.
     app.include_router(candidate_scoring.router)
     app.include_router(kr_market_temperature.router)
+    app.include_router(crypto_market_temperature.router)
     app.include_router(kr_on_demand.router)
     app.include_router(kr_screener.router)
     app.include_router(technical_rating.router)
@@ -304,6 +307,7 @@ def create_app() -> FastAPI:
     app.include_router(collection_status.router)
     app.include_router(research_latest_context.router)
     app.include_router(market_snapshot.router)
+    app.include_router(upbit_market_snapshot.router)
     # hk 7464 — read-only level plans for fillwire. Always mounted; the
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # LEVEL_PLANS_ENABLED is exactly true.
