@@ -86,6 +86,7 @@ from app.routers import (
     portfolio_actions,
     preopen,
     research_latest_context,
+    research_market_context,
     research_minutes_ingest,
     research_minutes_latest,
     research_pipeline,
@@ -306,6 +307,7 @@ def create_app() -> FastAPI:
     app.include_router(research_minutes_latest.router)
     app.include_router(collection_status.router)
     app.include_router(research_latest_context.router)
+    app.include_router(research_market_context.router)
     app.include_router(market_snapshot.router)
     app.include_router(upbit_market_snapshot.router)
     # hk 7464 — read-only level plans for fillwire. Always mounted; the

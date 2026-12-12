@@ -505,8 +505,12 @@ async def fetch_binance_settlement_funding_prints(
     *,
     symbol: str = "BTCUSDT",
     now: dt.datetime | None = None,
+    end_time: dt.datetime | None = None,
 ) -> CryptoInsightProviderResult:
     """The last FUNDING_PRINT_COUNT settlement prints, one row per settlement.
+
+    ``end_time`` (aware) asks for the prints ending at that time instead of the latest
+    ones; first_available_at is still the receipt time, so such rows are backfilled.
 
     snapshot_at is the settlement time, so re-running the job hits the same rows
     (which the repository then keeps as first written). All-or-nothing: fewer, more,
@@ -521,10 +525,10 @@ async def fetch_binance_settlement_funding_prints(
     close_client = client is None
     http = client or httpx.AsyncClient(timeout=10.0)
     try:
-        response = await http.get(
-            BINANCE_FUNDING_HISTORY_URL,
-            params={"symbol": symbol, "limit": FUNDING_PRINT_COUNT},
-        )
+        params: dict[str, Any] = {"symbol": symbol, "limit": FUNDING_PRINT_COUNT}
+        if end_time is not None:
+            params["endTime"] = int(end_time.timestamp() * 1000)
+        response = await http.get(BINANCE_FUNDING_HISTORY_URL, params=params)
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, list):
@@ -604,6 +608,113 @@ async def fetch_binance_settlement_funding_prints(
             )
         )
     return CryptoInsightProviderResult(metrics=tuple(metrics))
+
+
+BINANCE_OPEN_INTEREST_URL = "https://fapi.binance.com/fapi/v1/openInterest"
+BINANCE_OPEN_INTEREST_HIST_URL = (
+    "https://fapi.binance.com/futures/data/openInterestHist"
+)
+OPEN_INTEREST_METRIC = "open_interest"
+OPEN_INTEREST_PROVIDER = "binance_usdm"
+OPEN_INTEREST_HIST_PERIOD = "5m"
+
+
+async def fetch_binance_open_interest(
+    client: httpx.AsyncClient | None = None,
+    *,
+    symbol: str = "BTCUSDT",
+    now: dt.datetime | None = None,
+    as_of: dt.datetime | None = None,
+) -> CryptoInsightProviderResult:
+    """One USD-M open-interest observation (base-asset quantity), GET only, no key.
+
+    ``as_of`` None reads the current value (``/fapi/v1/openInterest``). A past ``as_of``
+    reads the newest 5m history bar at or before it (``/futures/data/openInterestHist``,
+    which Binance keeps for about 30 days). The row is insert-only (it carries a timing
+    record) and first_available_at is the real receipt time, so a value fetched for a past
+    ``as_of`` is never usable at that ``as_of``. An unreadable payload yields a warning and
+    no metric, never a zero.
+    """
+    close_client = client is None
+    http = client or httpx.AsyncClient(timeout=10.0)
+    try:
+        if as_of is None:
+            response = await http.get(
+                BINANCE_OPEN_INTEREST_URL, params={"symbol": symbol}
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or str(payload.get("symbol")) != symbol:
+                raise ValueError("open interest payload symbol mismatch")
+            event_at = _epoch_to_utc(payload.get("time"), unit="ms")
+            quantity = _finite_decimal(payload.get("openInterest"))
+            notional = None
+            endpoint, source_url = "openInterest", BINANCE_OPEN_INTEREST_URL
+            source_at: dt.datetime | None = event_at
+        else:
+            response = await http.get(
+                BINANCE_OPEN_INTEREST_HIST_URL,
+                params={
+                    "symbol": symbol,
+                    "period": OPEN_INTEREST_HIST_PERIOD,
+                    "limit": 1,
+                    "endTime": int(as_of.timestamp() * 1000),
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, list):
+                raise ValueError("unexpected open interest history payload")
+            if not payload:
+                # A readable "nothing at that time" answer: not an error, not a value.
+                return CryptoInsightProviderResult()
+            row = payload[0]
+            if not isinstance(row, dict) or str(row.get("symbol")) != symbol:
+                raise ValueError("open interest history symbol mismatch")
+            event_at = _epoch_to_utc(row.get("timestamp"), unit="ms")
+            quantity = _finite_decimal(row.get("sumOpenInterest"))
+            notional = _finite_decimal(row.get("sumOpenInterestValue"))
+            endpoint, source_url = "openInterestHist", BINANCE_OPEN_INTEREST_HIST_URL
+            source_at = None
+        if quantity is None or quantity < 0:
+            raise ValueError("open interest value missing or unreadable")
+    except Exception as exc:  # noqa: BLE001
+        return CryptoInsightProviderResult(
+            warnings=(f"{OPEN_INTEREST_PROVIDER}:{symbol}: {exc}",)
+        )
+    finally:
+        if close_client:
+            await http.aclose()
+    received_at = _utc_now()
+    freshness_base = (now or received_at).astimezone(dt.UTC)
+    return CryptoInsightProviderResult(
+        metrics=(
+            CryptoInsightMetric(
+                metric=OPEN_INTEREST_METRIC,
+                provider=OPEN_INTEREST_PROVIDER,
+                symbol=symbol,
+                value=quantity,
+                unit="base_asset",
+                label=None,
+                source_url=source_url,
+                observed_at=event_at,
+                freshness_seconds=max(
+                    0, int((freshness_base - event_at).total_seconds())
+                ),
+                raw_payload={
+                    "symbol": symbol,
+                    "endpoint": endpoint,
+                    "open_interest": str(quantity),
+                    "notional_usd": None if notional is None else str(notional),
+                    TIMING_KEY: {
+                        "event_at": _iso(event_at),
+                        "source_at": None if source_at is None else _iso(source_at),
+                        "first_available_at": _iso(received_at),
+                    },
+                },
+            ),
+        )
+    )
 
 
 def _matches_defillama_slug(row: dict[str, Any], slug: str) -> bool:
