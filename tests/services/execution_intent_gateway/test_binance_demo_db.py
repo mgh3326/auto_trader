@@ -879,7 +879,9 @@ def _buy_plan_for_test(now, symbol, *, target=Decimal("52")):
     )
 
 
-@pytest.mark.parametrize("scenario", ["zero", "partial", "target", "stop"])
+@pytest.mark.parametrize(
+    "scenario", ["zero", "partial", "target", "stop", "uncertain_zero"]
+)
 async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
     monkeypatch, scenario, _roundtrip_strategy
 ):
@@ -896,6 +898,9 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
     from app.services.brokers.binance import public_daily
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
     from app.services.brokers.binance.spot_demo import mcp_orders
+    from app.services.execution_intent_gateway.binance_demo_forwarder import (
+        default_service,
+    )
     from app.services.execution_intent_gateway.binance_demo_reads import (
         SqlBinanceDemoReads,
     )
@@ -940,7 +945,7 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
             assert row.extra_metadata["operation_owner"] == "e1"
             at_post.append((params["side"], row.parent_client_order_id))
         if params["side"] == "BUY":
-            if scenario != "zero":
+            if scenario not in {"zero", "uncertain_zero"}:
                 fake.mark_filled(
                     cid,
                     qty="0.001",
@@ -949,6 +954,10 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
                 )
                 fake.balances["BTC"] = (str(net), "0")
             fake.orders[cid]["status"] = "EXPIRED"
+            if scenario == "uncertain_zero":
+                raise httpx.ReadTimeout(
+                    "test lost the IOC acknowledgement", request=request
+                )
         else:
             fake.mark_filled(
                 cid,
@@ -1011,7 +1020,7 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
             assert item["status"] == "issued", item
             return item
 
-        async def submit(item):
+        async def submit(item, *, status="accepted"):
             response = await http.post(
                 "/execution-intents/children",
                 headers={"X-Execution-Intent-Confirm": item["journal_key"]},
@@ -1025,7 +1034,7 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
             )
             assert response.status_code == 200, response.text
             receipt = response.json()
-            assert receipt["status"] == "accepted", receipt
+            assert receipt["status"] == status, receipt
             return e1_client_order_id(item["journal_key"])
 
         entry_plan, entry_version = await publish(
@@ -1041,9 +1050,31 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
             )
             == 100 * 10**8
         )
-        root_id = await submit(entry)
+        root_id = await submit(
+            entry, status="uncertain" if scenario == "uncertain_zero" else "accepted"
+        )
         assert fake.post_count() == 1
         assert at_post == [("BUY", None)]
+        if scenario == "uncertain_zero":
+            async with AsyncSessionLocal() as session:
+                assert await BinanceDemoLedgerService(session).has_e1_entry_exposure(
+                    symbol
+                )
+            await default_service().reconcile(
+                client_order_id=root_id, dry_run=False, confirm=True
+            )
+            async with AsyncSessionLocal() as session:
+                ledger = BinanceDemoLedgerService(session)
+                root = await ledger.get_by_client_order_id(root_id)
+                assert root is not None and root.lifecycle_state == "cancelled"
+                assert root.extra_metadata["cancel_evidence"]["executed_qty"] == "0"
+                assert not await ledger.has_e1_entry_exposure(symbol)
+            (child,) = await BinanceDemoStore(AsyncSessionLocal).read_children(
+                UUID(entry["intent_id"])
+            )
+            assert child.state is ChildState.UNCERTAIN
+            assert fake.post_count() == 1
+            return
         assert (
             await reads.reserved_notional_e8(
                 account, now=datetime.now(UTC), exclude=UUID(int=0)
@@ -1094,7 +1125,9 @@ async def test_e1_ioc_entry_and_exit_over_signed_demo_http(
         monkeypatch.setattr(
             public_daily,
             "fetch_daily_klines",
-            AsyncMock(return_value=({symbol: klines}, published, {})),
+            AsyncMock(
+                side_effect=lambda _symbols: ({symbol: klines}, datetime.now(UTC), {})
+            ),
         )
         monkeypatch.setattr(
             public_daily,

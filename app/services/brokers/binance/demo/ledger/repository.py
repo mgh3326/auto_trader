@@ -95,14 +95,33 @@ _E1_ENTRY_EXPOSURE = text(
            AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
            AND l.side = 'BUY' AND l.parent_client_order_id IS NULL
            AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
+           AND l.metadata ->> 'operation_owner' = 'e1'
+           AND l.metadata ->> 'credential_fingerprint'
+               = substr(i.plan_account_ref, length('binance_spot_demo:') + 1)
            AND l.metadata ->> 'execution_intent_id' = CAST(i.id AS text)
            AND l.metadata ->> 'execution_child_id' = CAST(c.id AS text)
            AND l.metadata ->> 'execution_child_key' = c.idempotency_key
+           AND EXISTS (
+                SELECT 1 FROM public.crypto_instruments k
+                 WHERE k.id = l.instrument_id AND k.venue = 'binance'
+                   AND k.product = 'spot' AND k.venue_symbol = i.symbol
+           )
          WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
            AND i.side = 'buy' AND c.action = 'submit'
-           AND (c.state IN ('sending', 'uncertain')
-                OR (c.state = 'accepted' AND (l.id IS NULL
-                    OR l.lifecycle_state NOT IN ('filled', 'closed', 'cancelled', 'reconciled'))))
+           AND (
+                c.state = 'sending'
+                OR (c.state IN ('uncertain', 'accepted') AND NOT COALESCE((
+                    (l.lifecycle_state = 'cancelled' AND (
+                        l.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send', 'absent_at_broker')
+                        OR (l.broker_order_id IS NOT NULL
+                            AND l.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0')
+                    ))
+                    OR (l.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                        AND l.broker_order_id IS NOT NULL
+                        AND l.metadata -> 'fill_evidence' ->> 'source'
+                            IN ('order_query+myTrades', 'cancel_receipt+myTrades'))
+                ), false))
+           )
     )
     """
 ).bindparams(bindparam("open_states", expanding=True))

@@ -285,14 +285,9 @@ async def test_live_authority_timeouts_are_transaction_local_and_never_relaxed()
 
 async def _live_sending_child() -> tuple[SqlAlchemyGatewayStore, Any, Any, SubmitChild]:
     """One valid v3 live intent and its already-committed sending child."""
-    from tests.services.execution_intent_gateway.test_live_kis_migration import (
-        MIGRATION,
-    )
-
     intent_id, run_id = uuid4(), uuid4()
     key = f"live-guard-{uuid4().hex[:16]}"
     async with AsyncSessionLocal() as session:
-        await session.execute(text(MIGRATION.GUARD_DDL[0]))
         await session.execute(
             text(
                 "INSERT INTO review.execution_intents "
