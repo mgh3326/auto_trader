@@ -1670,12 +1670,11 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
 
 `scripts/compare_go_py_minutes.py` 는 Go `market-tap` JSONL 과 `research.{kr,us}_candles_1m` 을 `(time_utc, symbol, venue)` 로 맞춰 전환 판정을 낸다. 판정 함수는 `app/services/research_candles/go_py_compare.py`(순수, DB·네트워크 없음)이며 막는 조건은 **통째로 없는 종목 또는 (종목, venue, 거래일) 세션**뿐이다. 비교할 근거가 없으면(한쪽 0행, 겹치는 봉 0개, 요청 종목이 양쪽에 없음) PASS 가 아니라 `INCONCLUSIVE`(종료 코드 4)다. Python 쪽은 세션 수집기 행(`batch_id` 접두어 `session-minutes-`)만 본다. 행 수 허용오차 밖, 표본 OHLCV 불일치, value 차이, 부분 결손은 목록에만 남는다. CLI 는 `READ ONLY` 트랜잭션과 `statement_timeout 8s` 안에서 SELECT 만 실행하고 주문·원장·브로커 모듈을 import 하지 않는다(정적 테스트 고정). Go JSONL 에는 수신 시각이 없어 수신 지연은 `unavailable` 로 보고한다. 실패 코드는 hk 6299 어휘로 매핑하는 표(`FAILURE_CODE_MAP`)를 가지며 테스트가 고정한다. 런북 `docs/runbooks/session-minutes.md` §5.
 
-### KR 5분봉 RSI 관측 저장소 (hk 7790, 마이그레이션 hk 7901)
+### KR 5분봉 RSI 관측 저장소 (hk 7790, 마이그레이션 hk 7901) — 은퇴 (hk 8713)
 
-`research.kr_rsi_5m`은 저장된 `public.kr_candles_1m` 분봉에서 계산한 종목·venue(`KRX`|`NTX`)·5분 버킷 시작·정책 버전별 RSI(14) 관측의 추가 전용 저장소다. 기본 키는 `(symbol, venue, bucket_start, policy_version)`이고 `rsi`가 NULL이면 `reason`이 `insufficient_bars`|`undefined_rsi` 중 하나여야 하며 둘은 항상 한쪽만 채워진다(CHECK `(rsi IS NULL) = (reason IS NOT NULL)`). `first_received_at`은 Wilder 입력 접두사의 실행 최대 수신 시각, `late`는 입력 5분 봉이 마감+180초 뒤에 수신됐는지, `stored_at`은 DB `clock_timestamp()` 기본값이다. 마이그레이션 `20261202_hk7901_kr_rsi_5m`이 hk 7790 초안 DDL을 그대로 적용했고 초안 파일은 폐기했다. BEFORE UPDATE OR DELETE OR TRUNCATE 문장 트리거 `reject_mutation`이 `research.kr_rsi_5m_reject_mutation()`을 통해 `restrict_violation`을 던진다. `at_app`에는 역할이 있을 때만 schema `research` USAGE + SELECT·INSERT, `at_factortrail_reader`에는 역할이 있을 때만 schema `research` USAGE + SELECT를 준다(하드룰 18). 행이 있으면 downgrade를 거부한다.
+`research.kr_rsi_5m`은 저장된 `public.kr_candles_1m` 분봉에서 계산한 종목·venue(`KRX`|`NTX`)·5분 버킷 시작·정책 버전별 RSI(14) 관측의 추가 전용 저장소였다. 기본 키는 `(symbol, venue, bucket_start, policy_version)`이고 `rsi`가 NULL이면 `reason`이 `insufficient_bars`|`undefined_rsi` 중 하나여야 하며 둘은 항상 한쪽만 채워진다(CHECK `(rsi IS NULL) = (reason IS NOT NULL)`). `first_received_at`은 Wilder 입력 접두사의 실행 최대 수신 시각, `late`는 입력 5분 봉이 마감+180초 뒤에 수신됐는지, `stored_at`은 DB `clock_timestamp()` 기본값이다. 마이그레이션 `20261202_hk7901_kr_rsi_5m`(및 `20261211_hk8674_receipt_indexes`의 색인)은 그대로 있고 **표와 그 행은 삭제하지 않았다**(나중의 정리 작업이 다룬다). 트리거 `reject_mutation`·권한·downgrade 거부도 그대로다.
 
-- **기록기**: `scripts.record_rsi_5m --date YYYY-MM-DD [--symbols …] [--commit]` — 기본은 드라이런으로 읽기 전용 트랜잭션이고, `--symbols`를 생략하면 그 KST 날짜에 `public.kr_candles_1m` 분봉이 저장된 모든 종목을 대상으로 한다. `--commit`만 `ON CONFLICT (symbol, venue, bucket_start, policy_version) DO NOTHING`으로 쓰며 첫 저장 관측과 그 수신 시각을 유지한다. 스케줄은 `deploy/dagu/at-rsi-5m/`의 미등록 복사본(평일 08:02–20:12 KST 5분 간격, 분봉 수집기 +2분)이며 저장소가 등록하지 않는다.
-- **읽기**: 후보 점수 정책 v5의 잠정 요인 `rsi_5m`이 이 표를 읽는다(위 「정책 v5」 절). 표가 없는 DB는 회차를 실패시키지 않고 `not_collected`로 읽는다.
+- **은퇴 (hk 8713)**: 이 표에는 이제 **쓰는 코드도 읽는 코드도 없다.** 기록기 `scripts.record_rsi_5m`, 미등록 Dagu 사본 `deploy/dagu/at-rsi-5m/`, 표를 읽던 후보 점수 리더, 변경 감지의 `research.kr_rsi_5m` 소스, 사용량 진단 항목을 삭제했다. `rsi_5m` 요인은 읽을 때 분봉에서 직접 계산한다(아래 「정책 v5」의 `rsi_5m`). 순수 기준 구현 `app/services/research_candles/rsi_5m.py::observe_day`(기록기가 저장했을 값)는 남아 있고 골든 테스트가 읽기 쪽 값과의 일치를 고정한다. 🔴 `app/`·`scripts/`의 코드는 이 표 이름을 쓰지 않는다(`rsi_5m.py` 모듈 설명의 노트 하나만 예외, 정적 테스트가 고정). 스케줄이 이미 설치된 호스트의 `at-rsi-5m` DAG 제거는 운영자 몫이다.
 
 ### FnGuide 컨센서스·추정치·투자지표 일별 스냅샷 (hk 6508)
 
@@ -2795,22 +2794,34 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   참여하고 `data_readiness`의 분모에서 빠진다. 검증되지 않은 요인이 보드를 통째로
   순위 없이 만들면 "게이트 추가"가 되기 때문이다.
 - **`rsi_5m`** (KR 전용, 가중치 1 → 0.5, buy −1·sell +1 — 일봉 `rsi`와 같은 방향):
-  hk 7790 저장소 `research.kr_rsi_5m`(마이그레이션 `20261202_hk7901_kr_rsi_5m`,
-  위 「KR 5분봉 RSI 관측 저장소」 절)에서 **가장 늦은 닫힌** 5분 봉 RSI(14)를
-  쓴다(hk 7900). 닫힘이란 봉 종료(`bucket_start + 5분`)가 컷오프보다 엄격히 앞선
-  것이다. 🔴 **그 봉 하나만 판단한다**: 그 봉의 행이 컷오프보다 엄격히 앞서
-  수신(`first_received_at`)·저장(`stored_at`)되지 않았거나 수신이 봉 시작보다
-  이르거나 저장보다 늦으면 요인은 쓰이지 않고 사유가 `time_unproven`이며, **더 이른
-  봉으로 대체하지 않는다**(hk 7856의 "늦게 저장된 봉은 더 이른 봉으로 넘어간다"를
-  대체한다). 읽기는 컷오프 이후에 저장된 행까지 읽어 그 봉이 결정 봉임을 안다.
-  관측 가용 시각(`first_observed_at`)은 `stored_at`이다. 유예(grace) 경로로 확인된
-  짧은 봉은 닫히기 전에 결정 봉이 되지 않는다. 같은 봉에서는 받아들일 수 있는 행 중
-  KRX를 NTX보다 먼저 쓴다. 결정 봉이 컷오프의 KST 세션 날짜가 아니면 `stale`이다.
-  결정 봉의 첫 행의 `rsi`가 NULL·범위 밖이면(저장소의 `undefined_rsi` 등)
-  `not_collected`이며 더 오래된 봉으로 대체하지 않는다. 최근 14일 안에 닫힌 봉이
-  없는 종목은 `not_collected`다. 마이그레이션 미적용 DB(표 없음, SQLSTATE
-  `42P01`)는 회차를 실패시키지 않고 `source_state="not_collected"`이며
-  모든 KR 행의 `rsi_5m`이 `not_collected`다.
+  hk 8713부터 **읽을 때 계산한다** — 저장된 RSI 행(hk 7790 표)은 읽지 않는다.
+  입력은 컷오프의 KST 세션 날짜의 `public.kr_candles_1m_evidence`(첫 수신 분봉만:
+  `backfill`·`promote-` 배치 제외, venue `KRX`·`NTX`, 분봉 시작이 컷오프 이전)이고,
+  RSI는 `technical_math.calculate_rsi_series`(Wilder, 이전 기록기와 같은 산식)를
+  `research_candles.rsi_5m.observe_day`로 컷오프 시점에 평가한 것이다.
+  **가장 늦은 닫힌** 5분 봉(`bucket_start + 5분`이 컷오프보다 엄격히 앞섬)이 결정
+  봉이고, 결정 봉은 수신이 컷오프 뒤인 분봉까지 포함한 모든 저장 분봉으로 정한다.
+  🔴 **그 봉 하나만 판단한다**: 결정 봉의 분봉 중 하나라도 `retrieved_at`(첫 수신)이
+  컷오프 이상이거나, 컷오프 시점에 확정되지 않았거나(다섯 분이 다 모이지 않았고
+  마감+180초 유예도 끝나지 않음), 확정 시각이 컷오프 이전이 아니면(유예로 확정된
+  봉은 마감+180초) 요인은 쓰이지 않고 사유가 `time_unproven`이며 **더 이른 봉으로
+  대체하지 않는다**. 값에 쓴 분봉은 모두 수신이 컷오프보다 엄격히 앞선다(이전 봉의
+  늦게 수신된 분봉도 값에 들어가지 않는다). 관측 가용 시각(`first_observed_at`)은
+  Wilder 입력 접두사의 최대 수신 시각이고, 유예로 확정된 짧은 봉은 마감+180초와의
+  늦은 쪽이다. 같은 봉에서는 받아들일 수 있는 venue 중 KRX를 NTX보다 먼저 쓴다.
+  결정 봉이 컷오프의 KST 세션 날짜가 아니면 `stale`이다(그날 닫힌 봉이 없고 최근
+  14일 안에 분봉이 있는 종목도 `stale`). 먼저 쓸 venue의 결정 봉에 RSI가 없으면
+  (Wilder 준비 봉 14개 미만, 또는 정의되지 않은 RSI) `not_collected`이며 더 오래된
+  봉이나 다른 venue로 대체하지 않는다. 닫힌 봉도 최근 분봉도 없는 종목은
+  `not_collected`다. 🔴 **이전 기록기와 같은 값**: 정상 수신 분봉에서 이 값은
+  `observe_day`가 컷오프 직전에 저장했을 값과 같다(골든 테스트
+  `tests/services/candidate_scoring/test_rsi_5m_on_read.py`). 달라지는 경우는 둘이다 —
+  기록기가 늦게 돌아 저장하지 못한 봉은 이전에는 이른 봉으로 대체됐지만 지금은
+  `time_unproven`이고, 확정 뒤 늦게 도착한 분봉은 저장 행에는 없었지만 컷오프 전에
+  수신됐다면 지금 값에 들어간다. `loaded`는 읽은 종목(오늘 분봉이 있거나 이전 날
+  분봉이 있는 종목) 수다. 요인 증거의 `source`는 `candidate_scoring.rsi_5m`, 행의
+  출처 표지는 `rsi_5m:<venue>`다. 변경 감지(hk 7911)는 `public.kr_candles_1m`의 분봉
+  수신을 이미 보므로 별도 소스가 없다.
 - **`sector_strength`** (KR·US, 가중치 1 → 0.5, buy +1·sell −1): hk 7325 뷰
   (`app/services/invest_sector_strength.py`)의 정산 스냅샷을 읽는다
   (`sector_strength_at`, hk 8736). `public.sector_strength_daily`는 시장·정산 세션일·전체
@@ -2935,7 +2946,8 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `not_tracked`는 소스 자체가 없는 요인에만 쓴다. 후보가 0건인 회차도 읽기를
   건너뛰고 증거를 남기지 않는 대신 `wired`(또는 `not_collected`)와 그 소스의 첫
   저장 세션을 기록한다. `rsi_5m`의 첫 세션은
-  `first_received_at < cutoff`·`stored_at < cutoff`인 봉의 최소 KST 날짜이고, `sector_strength`는 뷰가
+  컷오프 이전에 첫 수신된 KR 분봉의 최소 KST 날짜(`intraday_move`와 같은 시장 전체
+  값, hk 8713)이고, `sector_strength`는 뷰가
   실제로 쓴 봉 중 가장 이른 세션이다. 기존 요인은 `not_tracked`다. 이 값을
   hk 7858이 20세션 검증의 기준으로 쓴다. 과거 회차는 소급하지 않는다.
 - **계약**: `contracts/candidate-scoring/v1/openapi.yaml`의 `Factor`에 선택 필드

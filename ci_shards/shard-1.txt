@@ -158,7 +158,6 @@ tests/scripts/test_dagu_kr_valuation_dag.py
 tests/scripts/test_dagu_level_plan_mock_kr_dag.py
 tests/scripts/test_dagu_level_plans_dag.py
 tests/scripts/test_dagu_naver_disclosures_dag.py
-tests/scripts/test_dagu_rsi_5m_dag.py
 tests/scripts/test_dagu_session_minutes_dags.py
 tests/scripts/test_dagu_upbit_squeeze_shadow.py
 tests/scripts/test_dagu_us_momentum_retention.py

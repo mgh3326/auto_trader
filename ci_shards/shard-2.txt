@@ -299,6 +299,7 @@ tests/services/candidate_scoring/test_provisional_factors.py
 tests/services/candidate_scoring/test_provisional_factors_db.py
 tests/services/candidate_scoring/test_provisional_reasons.py
 tests/services/candidate_scoring/test_ranking.py
+tests/services/candidate_scoring/test_rsi_5m_on_read.py
 tests/services/candidate_scoring/test_runs_db.py
 tests/services/candidate_scoring/test_surfaces.py
 tests/services/candidate_scoring/test_usdm_daily.py

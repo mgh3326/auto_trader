@@ -341,7 +341,9 @@ def test_change_detection_watches_minute_receipts_not_the_rsi_store():
 
     assert "public.kr_candles_1m" in names
     assert all("rsi" not in name for name in names)
-    assert all("kr_rsi_5m" not in source.query for source in changes._MARKET_SOURCES["kr"])
+    assert all(
+        "kr_rsi_5m" not in source.query for source in changes._MARKET_SOURCES["kr"]
+    )
     assert all(
         "kr_rsi_5m" not in table
         for source in changes._MARKET_SOURCES["kr"]
