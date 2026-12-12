@@ -125,6 +125,20 @@ def test_buckets_are_disjoint():
     assert "decision_table_apply" in PERSISTENCE_TOOLS
     assert "decision_table_apply" in MUTATION_TOOLS
     assert "decision_table_apply" not in READ_ONLY_ADVISORY_TOOLS
+    for name in ("get_kr_market_snapshot", "run_kr_screener", "get_kr_grades"):
+        assert name in PERSISTENCE_TOOLS
+        assert name in MUTATION_TOOLS
+        assert name not in READ_ONLY_ADVISORY_TOOLS
+    for name in (
+        "get_kr_screener_presets",
+        "get_kr_screener_run",
+        "get_kr_market_temperature",
+        "get_technical_rating",
+        "get_kr_signals",
+        "get_sector_strength",
+    ):
+        assert name in READ_ONLY_ADVISORY_TOOLS
+        assert name not in MUTATION_TOOLS
 
 
 def test_mutation_action_taxonomy_is_disjoint_and_total():
@@ -262,6 +276,12 @@ def test_read_only_bucket_has_no_phantom_tools():
         "get_parking_exclusion",
         # hk 7356: gated by settings.upbit_exec_candidates_enabled (default off).
         "get_upbit_exec_candidates",
+        # hk 8747: candidate-scoring MCP readers are absent when the feature gate is off.
+        "get_kr_screener_presets",
+        "get_kr_screener_run",
+        "get_kr_market_temperature",
+        "get_technical_rating",
+        "get_kr_signals",
     }
     phantom = READ_ONLY_ADVISORY_TOOLS - default - _FLAG_GATED_OR_OPTIONAL
     assert not phantom, (

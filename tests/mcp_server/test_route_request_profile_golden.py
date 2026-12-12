@@ -79,6 +79,9 @@ def collect_route_descriptions(monkeypatch: pytest.MonkeyPatch) -> dict[str, str
         for name in type(settings).model_fields:
             if name.lower().endswith("enabled"):
                 gate_patch.setattr(settings, name, True)
+        # Gated tools register only when the call-time gate passes (hk 8747).
+        gate_patch.setattr(settings, "candidate_scoring_read_token", "set")
+        gate_patch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", "set")
         descriptions: dict[str, str] = {}
         for profile in McpProfile:
             recorder = _ListingRecorder()
@@ -98,6 +101,9 @@ def collect_route_responses(
         for name in type(settings).model_fields:
             if name.lower().endswith("enabled"):
                 gate_patch.setattr(settings, name, gates_enabled)
+        if gates_enabled:
+            gate_patch.setattr(settings, "candidate_scoring_read_token", "set")
+            gate_patch.setattr(settings, "RESEARCH_MINUTES_INGEST_TOKEN", "set")
         responses: dict[str, dict[str, dict[str, Any]]] = {}
         for profile in McpProfile:
             recorder = _ListingRecorder()
@@ -182,6 +188,21 @@ _7356_TOOLS = {"get_upbit_exec_candidates"}
 _7857_TOOLS = {"get_toss_ai_signals"}
 # hk 8013: read-only KR symbol funnel trace, advisory on the DEFAULT route (ungated).
 _8013_TOOLS = {"get_kr_symbol_funnel"}
+# hk 8747: stored-data and catalog reads are advisory; possible publisher tools
+# are routed as persistence actions.
+_8747_READ_TOOLS = {
+    "get_kr_screener_presets",
+    "get_kr_screener_run",
+    "get_kr_market_temperature",
+    "get_technical_rating",
+    "get_kr_signals",
+    "get_sector_strength",
+}
+_8747_PERSISTENCE_TOOLS = {
+    "get_kr_market_snapshot",
+    "run_kr_screener",
+    "get_kr_grades",
+}
 # hk 8701: DEFAULT-only Binance Spot Demo order tools (BINANCE_SPOT_DEMO_ENABLED).
 _8701_TOOLS = {
     "binance_demo_cancel_order",
@@ -193,7 +214,12 @@ _8701_TOOLS = {
     "binance_demo_submit_order",
 }
 _DEFAULT_ONLY_READ_TOOLS = (
-    _6664_TOOLS | _7203_TOOLS | _7356_TOOLS | _7857_TOOLS | _8013_TOOLS
+    _6664_TOOLS
+    | _7203_TOOLS
+    | _7356_TOOLS
+    | _7857_TOOLS
+    | _8013_TOOLS
+    | _8747_READ_TOOLS
 )
 
 
@@ -268,6 +294,25 @@ def _undo_6664(
     return undone
 
 
+def _undo_8747(
+    responses: dict[str, dict[str, dict[str, Any]]],
+) -> tuple[dict[str, dict[str, dict[str, Any]]], set[str]]:
+    """Remove the route hints added for the hk 8747 publisher tools."""
+    undone: dict[str, dict[str, dict[str, Any]]] = {}
+    seen: set[str] = set()
+    for profile, cases in responses.items():
+        undone[profile] = {}
+        for case, response in cases.items():
+            if _8747_PERSISTENCE_TOOLS & set(response.get("blocked_actions", [])):
+                response = copy.deepcopy(response)
+                response["blocked_actions"] = sorted(
+                    set(response["blocked_actions"]) - _8747_PERSISTENCE_TOOLS
+                )
+                seen.add(f"{profile}:{case}")
+            undone[profile][case] = response
+    return undone, seen
+
+
 def _digests(responses: dict[str, dict[str, dict[str, Any]]]) -> dict[str, Any]:
     return {
         profile: {
@@ -293,6 +338,7 @@ def test_route_request_is_byte_identical_to_main(
     undone, moved = _undo_1040(responses)
     undone = _undo_3717(undone)
     undone, seen_8701 = _undo_8701(undone)
+    undone, seen_8747 = _undo_8747(undone)
     if gates_enabled:
         assert seen_8701["default"], "hk 8701 undo matched no route case"
     else:
@@ -307,6 +353,7 @@ def test_route_request_is_byte_identical_to_main(
                 assert not allowed & _DEFAULT_ONLY_READ_TOOLS, (profile, case)
     if gates_enabled:
         assert _DEFAULT_ONLY_READ_TOOLS <= kr_tools_seen_on_default
+        assert seen_8747, "hk 8747 persistence tools were not routed as blocked actions"
     else:
         assert _6664_TOOLS | _7203_TOOLS <= kr_tools_seen_on_default
         assert not _7356_TOOLS & kr_tools_seen_on_default
@@ -349,6 +396,7 @@ def test_regenerate_golden(monkeypatch: pytest.MonkeyPatch) -> None:
         undone, _moved = _undo_1040(responses)
         # Same transforms the byte-identity test applies (hk 1040, 3717, 8701, 6664).
         undone, _seen = _undo_8701(_undo_3717(undone))
+        undone, _seen_8747 = _undo_8747(undone)
         golden[key] = _digests(_mask_policy_hash(_undo_6664(undone)))
     GOLDEN_PATH.write_text(
         json.dumps(golden, indent=2, sort_keys=True) + "\n", encoding="utf-8"

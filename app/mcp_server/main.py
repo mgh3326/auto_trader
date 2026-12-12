@@ -92,6 +92,11 @@ def _validate_profile_auth_token(
             "Kiwoom US mutation exposure requires non-empty MCP_AUTH_TOKEN "
             "for network transports"
         )
+    if profile is McpProfile.DEFAULT:
+        raise RuntimeError(
+            "MCP_PROFILE=default requires non-empty MCP_AUTH_TOKEN "
+            "for network transports"
+        )
 
 
 def _validate_profile_runtime_settings(profile: McpProfile) -> None:

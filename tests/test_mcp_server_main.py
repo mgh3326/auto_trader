@@ -58,7 +58,7 @@ def _load_env_utils_module() -> ModuleType:
 def _load_main_module(
     monkeypatch: pytest.MonkeyPatch,
     *,
-    auth_token: str = "",
+    auth_token: str = "test-mcp-auth-token",
     paper_execution: bool = False,
     paper_execution_enabled: bool = False,
     kiwoom_kr: bool = False,
@@ -423,7 +423,22 @@ class TestMcpServerMain:
             RuntimeError,
             match="Kiwoom US mutation exposure requires non-empty MCP_AUTH_TOKEN",
         ):
-            _load_main_module(monkeypatch, kiwoom_mock_us_enabled=True)
+            _load_main_module(monkeypatch, auth_token="", kiwoom_mock_us_enabled=True)
+
+        assert _FakeFastMCP.init_count == 0
+
+    @pytest.mark.parametrize("transport", ["streamable-http", "sse"])
+    def test_default_network_profile_requires_auth(
+        self, monkeypatch: pytest.MonkeyPatch, transport: str
+    ) -> None:
+        monkeypatch.setenv("MCP_TYPE", transport)
+        monkeypatch.delenv("MCP_AUTH_TOKEN", raising=False)
+
+        with pytest.raises(
+            RuntimeError,
+            match="MCP_PROFILE=default requires non-empty MCP_AUTH_TOKEN",
+        ):
+            _load_main_module(monkeypatch, auth_token="")
 
         assert _FakeFastMCP.init_count == 0
 
@@ -441,7 +456,7 @@ class TestMcpServerMain:
             RuntimeError,
             match="MCP_PROFILE=kiwoom_kr requires non-empty MCP_AUTH_TOKEN",
         ):
-            _load_main_module(monkeypatch, kiwoom_kr=True)
+            _load_main_module(monkeypatch, auth_token="", kiwoom_kr=True)
 
         assert _FakeFastMCP.init_count == 0
 

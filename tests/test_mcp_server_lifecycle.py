@@ -71,12 +71,13 @@ def test_lifespan_logs_startup_and_shutdown(caplog: pytest.LogCaptureFixture) ->
 
 
 @pytest.mark.unit
-def test_main_module_wires_health_route() -> None:
+def test_main_module_wires_health_route(monkeypatch: pytest.MonkeyPatch) -> None:
     # Importing the production module must register /health on the real server
     # instance. _additional_http_routes is where @custom_route appends (fastmcp 3.2.0).
     # (Lifespan wiring is covered by test_lifespan_logs_startup_and_shutdown + the
     # visible FastMCP(lifespan=...) ctor change; FastMCP's default _lifespan is a
     # non-None default_lifespan, so an "is not None" check here would false-pass.)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "test-mcp-auth-token")
     import app.mcp_server.main as main_mod
 
     paths = {getattr(r, "path", None) for r in main_mod.mcp._additional_http_routes}
