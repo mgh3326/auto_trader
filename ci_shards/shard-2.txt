@@ -182,6 +182,7 @@ tests/scripts/test_dagu_toss_ai_signals_dag.py
 tests/scripts/test_dagu_toss_fill_poll_dag.py
 tests/scripts/test_dagu_us_premarket_forward.py
 tests/scripts/test_daily_candle_and_night_sweep_clis.py
+tests/scripts/test_daily_indicators_bounded_backfill.py
 tests/scripts/test_deploy_ci_gate_anonymous.py
 tests/scripts/test_kr_signals_cli.py
 tests/scripts/test_kr_symbol_funnel_cli.py
