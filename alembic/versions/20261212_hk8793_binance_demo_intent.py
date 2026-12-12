@@ -19,7 +19,7 @@ from typing import Any
 from alembic import op
 
 revision: str = "20261212_hk8793_binance_demo"
-down_revision: str | None = "20261212_hk8773_coin_signals"
+down_revision: str | None = "20261212_hk8772_coin_temp"
 branch_labels: str | None = None
 depends_on: str | None = None
 
