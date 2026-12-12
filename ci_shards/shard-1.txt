@@ -569,6 +569,7 @@ tests/test_hk8411_kis_mock_venue_migration.py
 tests/test_hk8655_momentum_raw_null_migration.py
 tests/test_hk8847_ft_market_grants_migration.py
 tests/test_hk8857_writer_receipt_grant_migration.py
+tests/test_hk8865_ft_minute_grants_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py
