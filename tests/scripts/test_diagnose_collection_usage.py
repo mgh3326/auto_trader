@@ -247,8 +247,8 @@ async def test_time_bounds_compile_to_postgresql_binds():
     connection = _Connection()
     await diagnostic._read_collection(
         connection,
-        "research.kr_rsi_5m",
-        diagnostic._COLLECTIONS["research.kr_rsi_5m"],
+        "public.crypto_candles_1m",
+        diagnostic._COLLECTIONS["public.crypto_candles_1m"],
         date(2026, 11, 26),
         date(2026, 12, 3),
     )

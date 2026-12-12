@@ -37,15 +37,6 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
         "bar_time": "time",
         "partition": "exchange",
     },
-    "research.kr_rsi_5m": {
-        "day": "(bucket_start AT TIME ZONE 'Asia/Seoul')::date",
-        "symbol": "symbol",
-        "late": "late",
-        "bar_time": "bucket_start",
-        "partition": "venue",
-        "gap_interval": "5 minutes",
-        "where": "bucket_start >= (CAST(:start_day AS timestamp) AT TIME ZONE 'Asia/Seoul') AND bucket_start < (CAST(:end_day AS timestamp) AT TIME ZONE 'Asia/Seoul')",
-    },
     "research.toss_investor_ranking_snapshots": {
         "day": "(ranked_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
