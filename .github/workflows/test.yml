@@ -262,6 +262,7 @@ jobs:
     runs-on: ${{ github.event_name != 'pull_request' && vars.AUTO_TRADER_POST_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.13"]
         # ROB-1312: each matrix shard runs the fixed, committed file list in
