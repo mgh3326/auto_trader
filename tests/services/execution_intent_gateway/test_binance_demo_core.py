@@ -47,7 +47,10 @@ def _migration():
 
 
 FACTS = rules.BinanceFacts(
-    latest_plan_version=4, prior_unsettled=False, executor_owns_plan=False
+    latest_plan_version=4,
+    prior_unsettled=False,
+    executor_owns_plan=False,
+    remaining_proven=Decimal("1"),
 )
 
 
@@ -89,7 +92,7 @@ def test_the_child_wire_is_decimal_strings_and_routes_by_price_field() -> None:
             parse_child_request(bad)
 
 
-def test_a_buy_inside_the_bounds_is_allowed() -> None:
+def test_a_buy_inside_the_bounds_is_closed_until_exit_is_verified() -> None:
     intent = binance_intent()
     decision = rules.decide_binance_child(
         submit_request(intent.intent_id),
@@ -98,7 +101,7 @@ def test_a_buy_inside_the_bounds_is_allowed() -> None:
         facts=FACTS,
         now=NOW,
     )
-    assert decision.refusal is None and decision.journal
+    assert decision.refusal is Refusal.BINANCE_DEMO_EXIT_UNVERIFIED and decision.journal
 
 
 @pytest.mark.parametrize(
@@ -111,7 +114,9 @@ def test_a_buy_inside_the_bounds_is_allowed() -> None:
     ],
 )
 def test_the_facts_refuse_and_the_row_is_kept(facts, expected) -> None:
-    intent = binance_intent()
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8,
+    )
     decision = rules.decide_binance_child(
         submit_request(intent.intent_id),
         intent=intent,
@@ -123,7 +128,9 @@ def test_the_facts_refuse_and_the_row_is_kept(facts, expected) -> None:
 
 
 def test_expiry_price_bound_and_caps() -> None:
-    intent = binance_intent()
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8,
+    )
     request = submit_request(intent.intent_id)
     late = rules.decide_binance_child(
         request,
@@ -133,7 +140,7 @@ def test_expiry_price_bound_and_caps() -> None:
         now=intent.expires_at + timedelta(seconds=1),
     )
     assert late.refusal is Refusal.AUTHORIZATION_EXPIRED
-    dear = request.model_copy(update={"limit_price_usdt": "50000.01"})
+    dear = request.model_copy(update={"limit_price_usdt": "49999.99"})
     assert (
         rules.decide_binance_child(
             dear, intent=intent, children=[], facts=FACTS, now=NOW
@@ -148,7 +155,8 @@ def test_expiry_price_bound_and_caps() -> None:
         ).refusal
         is Refusal.QUANTITY_CAP_EXCEEDED
     )
-    big = binance_intent(
+    big = reduce_intent(
+        limit_price_krw=50_000 * 10**8,
         max_quantity_decimal=Decimal("1"),
         max_position_after_decimal=Decimal("1"),
         max_notional_krw=10_000 * 10**8,
@@ -214,7 +222,7 @@ def test_both_reduce_legs_draw_on_one_pool_of_proven_fills() -> None:
         assert (decision.refusal is Refusal.QUANTITY_CAP_EXCEEDED) is refused
 
 
-def test_a_buy_is_not_limited_by_the_proven_pool() -> None:
+def test_a_buy_with_no_proven_position_is_still_closed() -> None:
     intent = binance_intent()
     facts = rules.BinanceFacts(4, False, False, remaining_proven=Decimal("0"))
     decision = rules.decide_binance_child(
@@ -224,11 +232,13 @@ def test_a_buy_is_not_limited_by_the_proven_pool() -> None:
         facts=facts,
         now=NOW,
     )
-    assert decision.refusal is None
+    assert decision.refusal is Refusal.BINANCE_DEMO_EXIT_UNVERIFIED
 
 
 def test_a_paused_strategy_or_a_dropped_batch_refuses_reservation_and_send() -> None:
-    intent = binance_intent()
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8,
+    )
     request = submit_request(intent.intent_id)
     paused = rules.BinanceFacts(4, False, False, strategy_authorized=False)
     dropped = rules.BinanceFacts(4, False, False, in_current_batch=False)

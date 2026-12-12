@@ -8,7 +8,6 @@ the env switch, credentials and host allowlist) and never place or cancel anythi
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -17,11 +16,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.execution_intent import BINANCE_DEMO_ACCOUNT
+from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition
 from app.services.execution_intent_gateway.binance_demo_forwarder import (
     default_client,
-)
-from app.services.execution_intent_gateway.binance_demo_ids import (
-    client_order_id_sql,
 )
 from app.services.execution_intent_gateway.binance_demo_issuer import (
     Holding,
@@ -37,36 +35,6 @@ from app.services.execution_intent_gateway.binance_demo_store import (
     symbol_has_manual_root,
 )
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
-
-#: What every other buy intent of the account still holds of the demo's free USDT:
-#: the unsent room of an unexpired one, plus every order in flight (a child whose
-#: hk 8701 ledger row is not settled) until the ledger settles it -- a ``sending``
-#: child is not yet reflected in the broker balance, so it is never credited as spent.
-_RESERVED = text(
-    f"""
-    SELECT COALESCE(SUM(
-               CASE WHEN i.expires_at > :now
-                    THEN GREATEST(i.max_notional_krw - COALESCE(s.sent, 0), 0)
-                    ELSE 0 END
-               + COALESCE(s.inflight, 0)), 0)
-      FROM review.execution_intents i
-      LEFT JOIN LATERAL (
-          SELECT SUM(x.n) AS sent,
-                 SUM(CASE WHEN x.settled THEN 0 ELSE x.n END) AS inflight
-            FROM (
-                SELECT CEIL(c.quantity_decimal * c.limit_price_krw) AS n,
-                       (l.lifecycle_state IN ('filled', 'closed', 'cancelled',
-                                              'reconciled')) AS settled
-                  FROM review.execution_child_requests c
-                  LEFT JOIN public.binance_demo_order_ledger l
-                    ON l.client_order_id = {client_order_id_sql("c")}
-                 WHERE c.intent_id = i.id AND c.state NOT IN ('refused', 'not_sent')
-            ) x
-      ) s ON TRUE
-     WHERE i.account = 'binance_spot_demo' AND i.side = 'buy'
-       AND i.id <> :exclude
-    """
-)
 
 
 class SqlBinanceDemoReads:
@@ -155,12 +123,11 @@ class SqlBinanceDemoReads:
             await session.rollback()
         return found
 
-    async def reserved_notional_e8(self, *, now: datetime, exclude: UUID) -> int:
+    async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
         async with self._session_factory() as session:
-            await session.execute(text("SET TRANSACTION READ ONLY"))
-            value = await session.scalar(_RESERVED, {"now": now, "exclude": exclude})
-            await session.rollback()
-        return int(value or 0)
+            return await BinanceDemoLedgerService(session).e1_position(
+                symbol=symbol, account_ref=account_ref
+            )
 
     async def proven_net_quantity(self, symbol: str, account_ref: str) -> Decimal:
         async with self._session_factory() as session:

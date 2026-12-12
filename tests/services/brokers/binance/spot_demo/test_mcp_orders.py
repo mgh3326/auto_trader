@@ -605,49 +605,166 @@ async def test_nonzero_balances_drop_account_level_fields(
     ]
 
 
+@pytest.mark.parametrize("direct_cancel", [False, True])
 @pytest.mark.asyncio
-async def test_reconcile_keeps_broker_id_of_zero_fill_ioc_after_timeout(
-    service: SpotDemoOrderService, fake: FakeBinance, ledger: FakeLedger
+async def test_zero_fill_ioc_keeps_broker_id_after_timeout(
+    service: SpotDemoOrderService,
+    fake: FakeBinance,
+    ledger: FakeLedger,
+    direct_cancel: bool,
 ) -> None:
-    async def e1_claim(_session):
-        return None
-
-    buy = dict(ORDER, time_in_force="IOC")
-    buy_preview = await service.preview(**buy)
-    placed = await service.submit(
-        **buy,
-        approval_hash=buy_preview["approval_hash"],
-        dry_run=False,
-        confirm=True,
-        claim_guard=e1_claim,
+    client = service._open_client()
+    fingerprint = client.credential_fingerprint
+    await client.aclose()
+    root = "bdm-" + "c" * 24
+    instrument_id = await ledger.resolve_or_create_instrument(
+        venue="binance",
+        product="spot",
+        venue_symbol="BTCUSDT",
+        base_asset="BTC",
+        quote_asset="USDT",
     )
-    root = placed["client_order_id"]
-    fake.mark_filled(root, qty="0.001", price="50000", commission_asset="USDT")
-    await service.reconcile(client_order_id=root, dry_run=False, confirm=True)
-
-    fake.post_mode = "timeout"
-    order = dict(ORDER, side="SELL", time_in_force="IOC")
-    preview = await service.preview(**order)
-    uncertain = await service.submit(
-        **order,
-        approval_hash=preview["approval_hash"],
-        dry_run=False,
-        confirm=True,
-        claim_guard=e1_claim,
+    ledger.seed(
+        make_row(
+            client_order_id=root,
+            instrument_id=instrument_id,
+            lifecycle_state="filled",
+            broker_order_id="887",
+            extra_metadata={
+                "source": METADATA_SOURCE,
+                "e1_claim": True,
+                "credential_fingerprint": fingerprint,
+                "base_net_quantity": "0.001",
+            },
+        )
     )
-    cid = uncertain["client_order_id"]
-    assert uncertain["status"] == "uncertain"
+
+    cid = "bdm-" + "d" * 24
+    ledger.seed(
+        make_row(
+            client_order_id=cid,
+            parent_client_order_id=root,
+            instrument_id=instrument_id,
+            side="SELL",
+            lifecycle_state="validated",
+            extra_metadata={
+                "source": METADATA_SOURCE,
+                "e1_claim": True,
+                "credential_fingerprint": fingerprint,
+                "send_state": "sending",
+            },
+        )
+    )
     assert ledger.rows[cid].broker_order_id is None
     fake.orders[cid] = {
         "symbol": "BTCUSDT",
         "orderId": 888,
         "clientOrderId": cid,
+        "side": "SELL",
         "executedQty": "0",
-        "status": "EXPIRED",
+        "status": "NEW" if direct_cancel else "EXPIRED",
     }
-    result = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
-    assert result["results"][0]["reason"] == "broker_status_expired_without_fill"
+    if direct_cancel:
+        assert (await service.cancel(client_order_id=cid, confirm=True))["cancelled"]
+    else:
+        result = await service.reconcile(
+            client_order_id=cid, dry_run=False, confirm=True
+        )
+        assert result["results"][0]["reason"] == "broker_status_expired_without_fill"
     state, metadata = ledger.committed_state(cid)
     assert state == "cancelled" and metadata["cancel_evidence"]["executed_qty"] == "0"
     assert ledger.rows[cid].broker_order_id == "888"
-    assert fake.post_count() == 2
+    assert fake.post_count() == 0
+
+
+@pytest.mark.parametrize(
+    "settle_buy",
+    [True, False],
+    ids=["buy_fee_below_lot", "partial_sell_below_notional"],
+)
+@pytest.mark.asyncio
+async def test_terminal_e1_reconcile_records_proven_dust(
+    service: SpotDemoOrderService,
+    fake: FakeBinance,
+    ledger: FakeLedger,
+    monkeypatch,
+    settle_buy: bool,
+) -> None:
+    from dataclasses import replace
+
+    original_rules = service._rules
+
+    async def fixed_rules(*args):
+        return replace(await original_rules(*args), max_price=Decimal("52000"))
+
+    monkeypatch.setattr(service, "_rules", fixed_rules)
+    client = service._open_client()
+    fingerprint = client.credential_fingerprint
+    await client.aclose()
+    instrument_id = await ledger.resolve_or_create_instrument(
+        venue="binance",
+        product="spot",
+        venue_symbol="BTCUSDT",
+        base_asset="BTC",
+        quote_asset="USDT",
+    )
+    metadata = {
+        "source": METADATA_SOURCE,
+        "e1_claim": True,
+        "credential_fingerprint": fingerprint,
+        "lot_step_size": "0.00001",
+    }
+    root_id = "bdm-" + "c" * 24
+    qty = "0.00001" if settle_buy else "0.002"
+    ledger.seed(
+        make_row(
+            client_order_id=root_id,
+            instrument_id=instrument_id,
+            qty=Decimal(qty),
+            lifecycle_state="submitted" if settle_buy else "filled",
+            broker_order_id="888",
+            extra_metadata={
+                **metadata,
+                **({} if settle_buy else {"base_net_quantity": "0.002"}),
+            },
+        )
+    )
+    if settle_buy:
+        cid = root_id
+    else:
+        cid = "bdm-" + "d" * 24
+        ledger.seed(
+            make_row(
+                client_order_id=cid,
+                instrument_id=instrument_id,
+                qty=Decimal(qty),
+                parent_client_order_id=root_id,
+                side="SELL",
+                lifecycle_state="submitted",
+                broker_order_id="889",
+                extra_metadata=metadata,
+            )
+        )
+
+    fake.orders[cid] = {
+        "symbol": "BTCUSDT",
+        "clientOrderId": cid,
+        "side": "BUY" if settle_buy else "SELL",
+        "orderId": 888 if settle_buy else 889,
+        "origQty": qty,
+    }
+    fake.mark_filled(
+        cid,
+        qty=qty if settle_buy else "0.00198",
+        price="52000",
+        commission_asset="BTC" if settle_buy else "USDT",
+    )
+    if not settle_buy:
+        fake.orders[cid]["status"] = "EXPIRED"
+    evidence = await service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    assert evidence["results"][0]["action"] == "record_filled"
+    state, root_meta = ledger.committed_state(root_id)
+    assert state == "closed"
+    assert Decimal(root_meta["unsellable_base_dust"]) == Decimal(
+        "0.0000099" if settle_buy else "0.00002"
+    )

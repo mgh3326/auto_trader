@@ -223,7 +223,7 @@ def get_binance_demo_path() -> BinanceDemoGatewayPath:
         store=store,
         forwarder=BinanceDemoForwarder(
             facts_before_send=store.facts_before_send,
-            claim_is_owned=store.claim_is_owned,
+            authorize_claim=store.authorize_claim,
             hold_send_facts=store.hold_send_facts,
             environment=os.environ,
         ),
@@ -367,7 +367,6 @@ def get_level_plan_issue_deps(
             source=SqlLevelPlanSource(AsyncSessionLocal),
             reads=SqlBinanceDemoReads(AsyncSessionLocal),
             writer=BinanceDemoStore(AsyncSessionLocal),
-            lock=SqlAccountLock(),
         ),
     )
 

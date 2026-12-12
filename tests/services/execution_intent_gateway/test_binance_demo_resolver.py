@@ -32,8 +32,14 @@ def ev(state, *, broker="888", send=None, fingerprint=FINGERPRINT):
     return SimpleNamespace(
         lifecycle_state=state,
         broker_order_id=broker,
-        send_state=send,
-        fingerprint=fingerprint,
+        product="spot",
+        venue_host="demo-api.binance.com",
+        extra_metadata={
+            "source": "hk8701-binance-demo-mcp",
+            "e1_claim": True,
+            "send_state": send,
+            "credential_fingerprint": fingerprint,
+        },
     )
 
 
@@ -56,7 +62,7 @@ class Result:
     def __init__(self, row: Any) -> None:
         self.row = row
 
-    def first(self) -> Any:
+    def scalar_one_or_none(self) -> Any:
         return self.row
 
 

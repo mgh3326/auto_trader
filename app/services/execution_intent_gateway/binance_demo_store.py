@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 from uuid import UUID
@@ -38,13 +38,15 @@ from app.schemas.execution_intent import (
     BinanceDemoSubmitChild,
     contract_digest,
 )
+from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+from app.services.brokers.binance.spot_demo.lifecycle import bound_root
 from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceDecision,
     BinanceFacts,
+    check_before_send,
 )
 from app.services.execution_intent_gateway.binance_demo_ids import (
     client_order_id_sql,
-    credential_fingerprint,
     e1_client_order_id,
 )
 from app.services.execution_intent_gateway.decisions import (
@@ -156,79 +158,27 @@ async def symbol_has_manual_root(session: AsyncSession, symbol: str) -> bool:
                 ledger.extra_metadata["source"].as_string()
                 == "hk8701-binance-demo-mcp",
                 ledger.extra_metadata["e1_claim"].as_boolean().is_distinct_from(True),
+                ledger.extra_metadata["operation_owner"]
+                .as_string()
+                .is_distinct_from("e1"),
             )
             .limit(1)
         )
     )
 
 
-#: One open E1 root, shared across the target and stop. A sell with no matched
-#: claim holds its full quantity until there is positive evidence about it.
-_PROVEN_LEGS = text(
-    f"""
-    WITH children AS (
-        SELECT c.quantity_decimal, i.side, l.id AS ledger_id, l.client_order_id,
-               l.parent_client_order_id, l.lifecycle_state, l.broker_order_id,
-               l.metadata
-          FROM review.execution_child_requests c
-          JOIN review.execution_intents i ON i.id = c.intent_id
-          LEFT JOIN public.binance_demo_order_ledger l
-            ON l.client_order_id = {client_order_id_sql("c")}
-           AND l.metadata -> 'e1_claim' = 'true'::jsonb
-           AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
-           AND l.metadata ->> 'credential_fingerprint' = :fingerprint
-           AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
-           AND l.side = upper(i.side)
-         WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
-           AND i.plan_account_ref = :account_ref
-           AND c.action = 'submit' AND c.state IN ('sending', 'uncertain', 'accepted')
-           AND c.idempotency_key <> :exclude_key
-    ), roots AS (
-        SELECT client_order_id, CAST(metadata ->> 'base_net_quantity' AS numeric) AS qty
-          FROM children
-         WHERE side = 'buy' AND parent_client_order_id IS NULL
-           AND lifecycle_state = 'filled' AND broker_order_id IS NOT NULL
-           AND metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
-    )
-    SELECT COALESCE((SELECT SUM(qty) FROM roots), 0) AS bought,
-           COALESCE(SUM(CASE
-               WHEN c.lifecycle_state IN ('filled', 'closed', 'reconciled')
-                AND c.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
-               THEN COALESCE(CAST(c.metadata ->> 'base_net_quantity' AS numeric),
-                             c.quantity_decimal)
-               WHEN c.lifecycle_state = 'cancelled'
-                AND (
-                    c.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send',
-                                                     'absent_at_broker')
-                    OR (c.broker_order_id IS NOT NULL
-                        AND c.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0')
-                )
-               THEN 0
-               ELSE c.quantity_decimal END), 0) AS sold
-      FROM children c
-     WHERE c.side = 'sell'
-       AND (c.ledger_id IS NULL
-            OR c.parent_client_order_id IN (SELECT client_order_id FROM roots))
-    """
-)
-
-
 async def proven_remaining(
-    session: AsyncSession, *, symbol: str, account_ref: str, exclude_key: str = ""
+    session: AsyncSession,
+    *,
+    symbol: str,
+    account_ref: str,
+    root_id: str | None = None,
+    exclude_key: str = "",
 ) -> Decimal:
-    """The base asset still covered by this account's proven fills (never negative)."""
-    row = (
-        await session.execute(
-            _PROVEN_LEGS,
-            {
-                "symbol": symbol,
-                "account_ref": account_ref,
-                "fingerprint": credential_fingerprint(account_ref),
-                "exclude_key": exclude_key,
-            },
-        )
-    ).one()
-    return max(Decimal(str(row.bought)) - Decimal(str(row.sold)), Decimal(0))
+    position = await BinanceDemoLedgerService(session).e1_position(
+        symbol=symbol, account_ref=account_ref, root_id=root_id, exclude_key=exclude_key
+    )
+    return Decimal(0) if position is None else position.available
 
 
 async def plan_is_current(
@@ -321,6 +271,7 @@ async def load_facts(
             symbol=intent.symbol,
             account_ref=intent.plan_account_ref,
             exclude_key=exclude_key,
+            root_id=bound_root(intent.authorization_ref),
         )
     return BinanceFacts(
         latest_plan_version=latest,
@@ -379,20 +330,30 @@ class BinanceDemoStore:
             await session.rollback()
             return facts
 
-    async def claim_is_owned(
+    async def authorize_claim(
         self,
         session: AsyncSession,
-        intent_id: UUID,
+        intent: IntentSnapshot,
         child_id: int,
         child_key: str,
-        symbol: str,
-    ) -> bool:
-        """Lock the child in the transaction that commits the lower claim."""
-        if await symbol_has_manual_root(session, symbol):
-            raise IntentRefused(Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT)
-        return await self._lock_sending_child(
-            session, intent_id, child_id, child_key, shared=True
-        )
+        quantity: Decimal,
+        limit_price_e8: int,
+    ) -> str | None:
+        facts = await load_facts(session, intent, exclude_key=child_key)
+        if reason := check_before_send(
+            intent, facts=facts, now=datetime.now(UTC), quantity=quantity
+        ):
+            return reason
+        if not await self._lock_sending_child(
+            session,
+            intent.intent_id,
+            child_id,
+            child_key,
+            shared=True,
+            terms=(quantity, limit_price_e8),
+        ):
+            return "claim_ownership_lost"
+        return None
 
     @staticmethod
     async def _lock_sending_child(
@@ -402,27 +363,37 @@ class BinanceDemoStore:
         child_key: str,
         *,
         shared: bool,
+        terms: tuple[Decimal, int] | None = None,
     ) -> bool:
-        return (
-            await session.scalar(
-                select(ExecutionChildRequest.id)
-                .where(
-                    ExecutionChildRequest.id == child_id,
-                    ExecutionChildRequest.idempotency_key == child_key,
-                    ExecutionChildRequest.intent_id == intent_id,
-                    ExecutionChildRequest.state == ChildState.SENDING.value,
-                )
-                .with_for_update(read=shared)
-            )
-            is not None
+        statement = select(ExecutionChildRequest.id).where(
+            ExecutionChildRequest.id == child_id,
+            ExecutionChildRequest.idempotency_key == child_key,
+            ExecutionChildRequest.intent_id == intent_id,
+            ExecutionChildRequest.state == ChildState.SENDING.value,
         )
+        if terms is not None:
+            quantity, price = terms
+            statement = statement.where(
+                ExecutionChildRequest.action == "submit",
+                ExecutionChildRequest.quantity_decimal == quantity,
+                ExecutionChildRequest.limit_price_krw == price,
+            )
+        return await session.scalar(statement.with_for_update(read=shared)) is not None
 
     @asynccontextmanager
     async def hold_send_facts(
-        self, intent: IntentSnapshot, child_key: str, child_id: int
+        self,
+        intent: IntentSnapshot,
+        child_key: str,
+        child_id: int,
+        send_session: AsyncSession | None = None,
     ) -> AsyncIterator[BinanceFacts | None]:
         """Keep the registry and publisher ordered with the actual POST."""
-        async with self._session_factory() as session:
+        async with (
+            self._session_factory()
+            if send_session is None
+            else nullcontext(send_session)
+        ) as session:
             if not await arm_transaction_timeouts(
                 session,
                 statement_limit_ms=15_000,
@@ -495,6 +466,13 @@ class BinanceDemoStore:
         digest = contract_digest(intent)
         plan = intent.level_plan
         inventory = intent.inventory
+        if intent.side == "buy":
+            raise IntentNotStorable(Refusal.BINANCE_DEMO_EXIT_UNVERIFIED.value)
+        if plan.delivery != "trigger":
+            raise IntentNotStorable(Refusal.DELIVERY_NOT_APPLICABLE.value)
+        root_id = bound_root(intent.authorization_ref)
+        if root_id is None:
+            raise IntentNotStorable(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
         async with self._session_factory() as session:
             try:
                 stage = await SqlStrategyReader(session).current(intent.strategy)
@@ -523,6 +501,13 @@ class BinanceDemoStore:
                 raise IntentNotStorable(
                     Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
                 )
+            position = await BinanceDemoLedgerService(session).e1_position(
+                symbol=intent.symbol, account_ref=plan.account_ref, root_id=root_id
+            )
+            if position is None or position.available < Decimal(
+                intent.max_quantity_decimal
+            ):
+                raise IntentNotStorable(Refusal.QUANTITY_CAP_EXCEEDED.value)
             await session.execute(
                 insert(ExecutionIntent)
                 .values(

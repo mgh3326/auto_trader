@@ -259,6 +259,7 @@ class BinanceSpotDemoExecutionClient:
         params = {
             "symbol": symbol,
             "orderId": order_id,
+            "limit": "1000",
             "recvWindow": str(BINANCE_SPOT_DEMO_RECV_WINDOW_MS),
         }
         signed = _sign_request_params(params=params, api_secret=self._api_secret)

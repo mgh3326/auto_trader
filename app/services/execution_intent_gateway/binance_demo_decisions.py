@@ -26,6 +26,7 @@ from app.schemas.execution_intent import (
     AnyChild,
     BinanceDemoSubmitChild,
 )
+from app.services.brokers.binance.spot_demo.lifecycle import bound_root
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
     ChildSnapshot,
@@ -50,6 +51,9 @@ NOT_SENT_REASONS: Final[frozenset[str]] = frozenset(
         "balance_not_sufficient",
         "demo_unavailable",
         Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value,
+        Refusal.BINANCE_DEMO_EXIT_UNVERIFIED.value,
+        Refusal.BINANCE_DEMO_ROOT_UNBOUND.value,
+        Refusal.DELIVERY_NOT_APPLICABLE.value,
     }
 )
 
@@ -57,6 +61,20 @@ NOT_SENT_REASONS: Final[frozenset[str]] = frozenset(
 def not_sent_reason(reason: str | None) -> str:
     """A reason the journal accepts for a proven non-send (else ``lower_guard_refused``)."""
     return reason if reason in NOT_SENT_REASONS else "lower_guard_refused"
+
+
+def release_refusal(intent: IntentSnapshot) -> Refusal | None:
+    """The shipped route offers only a root-bound triggered exit."""
+    if intent.side == "buy":
+        return Refusal.BINANCE_DEMO_EXIT_UNVERIFIED
+    if intent.level_plan_delivery != "trigger" or intent.level_plan_leg not in {
+        "target",
+        "stop",
+    }:
+        return Refusal.DELIVERY_NOT_APPLICABLE
+    if bound_root(intent.authorization_ref) is None:
+        return Refusal.BINANCE_DEMO_ROOT_UNBOUND
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +181,8 @@ def decide_binance_child(
     assert isinstance(request, BinanceDemoSubmitChild)
     if intent.account != BINANCE_DEMO_ACCOUNT or intent.schema_version != 3:
         return _no_row(Refusal.ACCOUNT_MISMATCH)
+    if refused := release_refusal(intent):
+        return BinanceDecision(refusal=refused)
     if facts.symbol_has_manual_root:
         return BinanceDecision(refusal=Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT)
     if now >= intent.expires_at:
@@ -216,6 +236,8 @@ def check_before_send(
 
     ``facts`` must exclude the child being sent (its own quantity is ``quantity``).
     """
+    if refused := release_refusal(intent):
+        return refused.value
     if now >= intent.expires_at:
         return "authorization_expired"
     if facts.symbol_has_manual_root:
@@ -228,6 +250,8 @@ def check_before_send(
         return "plan_version_stale"
     if facts.executor_owns_plan or not facts.strategy_authorized:
         return "strategy_not_live"
+    if facts.prior_unsettled:
+        return "prior_intent_unsettled"
     if intent.side == "sell" and quantity is not None:
         if facts.remaining_proven is None or quantity > facts.remaining_proven:
             return "quantity_cap_exceeded"

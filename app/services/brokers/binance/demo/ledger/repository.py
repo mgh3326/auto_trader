@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Numeric, and_, cast, func, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,11 @@ from app.models.binance_demo_order_ledger import (
 from app.models.crypto_instruments import CryptoInstrument
 from app.services.brokers.binance.demo.errors import (
     BinanceDemoDuplicateAcknowledgement,
+)
+from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition
+from app.services.execution_intent_gateway.binance_demo_ids import (
+    client_order_id_sql,
+    credential_fingerprint,
 )
 
 # Lifecycle states that block starting a new lifecycle for a symbol: a
@@ -85,6 +90,69 @@ class RootReservationResult:
     status: str
     row: BinanceDemoOrderLedger | None = None
     reason: str | None = None
+
+
+_E1_POSITION = text(
+    f"""
+    WITH children AS (
+        SELECT c.quantity_decimal, i.side,
+               NULLIF(split_part(i.authorization_ref, :root_marker, 2), '') AS bound_root,
+               l.id AS ledger_id, l.client_order_id, l.parent_client_order_id,
+               l.lifecycle_state, l.broker_order_id, l.metadata, l.instrument_id
+          FROM review.execution_child_requests c
+          JOIN review.execution_intents i ON i.id = c.intent_id
+          LEFT JOIN public.binance_demo_order_ledger l
+            ON l.client_order_id = {client_order_id_sql("c")}
+           AND l.metadata ->> 'source' = 'hk8701-binance-demo-mcp'
+           AND (
+                (l.metadata ->> 'operation_owner' = 'e1'
+                 AND l.metadata ->> 'execution_intent_id' = CAST(i.id AS text)
+                 AND l.metadata ->> 'execution_child_id' = CAST(c.id AS text)
+                 AND l.metadata ->> 'execution_child_key' = c.idempotency_key)
+                OR l.metadata -> 'e1_claim' = 'true'::jsonb
+           )
+           AND l.metadata ->> 'credential_fingerprint' = :fingerprint
+           AND l.product = 'spot' AND l.venue_host = 'demo-api.binance.com'
+           AND l.side = upper(i.side)
+           AND EXISTS (SELECT FROM public.crypto_instruments k WHERE k.id = l.instrument_id
+                       AND k.venue = 'binance' AND k.product = 'spot' AND k.venue_symbol = :symbol)
+         WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
+           AND i.plan_account_ref = :account_ref AND c.action = 'submit'
+           AND c.state IN ('sending', 'uncertain', 'accepted')
+           AND c.idempotency_key <> :exclude_key
+    ), roots AS (
+        SELECT client_order_id, CAST(metadata ->> 'base_net_quantity' AS numeric) AS acquired
+          FROM children
+         WHERE side = 'buy' AND parent_client_order_id IS NULL
+           AND lifecycle_state = 'filled' AND broker_order_id IS NOT NULL
+           AND metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
+           AND (CAST(:root_id AS text) IS NULL OR client_order_id = CAST(:root_id AS text))
+    ), debits AS (
+        SELECT r.client_order_id, c.quantity_decimal,
+               CASE
+                   WHEN c.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                    AND c.broker_order_id IS NOT NULL
+                    AND c.metadata -> 'fill_evidence' ->> 'source' = 'order_query+myTrades'
+                   THEN CAST(c.metadata ->> 'base_net_quantity' AS numeric)
+                   WHEN c.lifecycle_state = 'cancelled'
+                    AND (c.metadata ->> 'send_state' IN ('rejected', 'rejected_pre_send', 'absent_at_broker')
+                         OR (c.broker_order_id IS NOT NULL
+                             AND c.metadata -> 'cancel_evidence' ->> 'executed_qty' = '0'))
+                   THEN 0
+               END AS settled
+          FROM roots r JOIN children c ON c.side = 'sell'
+           AND (c.parent_client_order_id = r.client_order_id
+                OR (c.ledger_id IS NULL AND (c.bound_root IS NULL OR c.bound_root = r.client_order_id)))
+    )
+    SELECT r.client_order_id AS root_id, r.acquired,
+           COALESCE(SUM(d.settled), 0) AS settled,
+           COALESCE(SUM(d.quantity_decimal) FILTER (WHERE d.settled IS NULL), 0) AS working,
+           COALESCE(BOOL_OR(d.settled IS NULL) FILTER (WHERE d.client_order_id IS NOT NULL), false)
+             AS unresolved
+      FROM roots r LEFT JOIN debits d ON d.client_order_id = r.client_order_id
+     GROUP BY r.client_order_id, r.acquired
+    """
+)
 
 
 class BinanceDemoLedgerRepository:
@@ -363,28 +431,33 @@ class BinanceDemoLedgerRepository:
             )
         )
 
-    async def proven_e1_close_quantity(
-        self, root: BinanceDemoOrderLedger, fingerprint: str
-    ) -> Decimal:
-        row = BinanceDemoOrderLedger
-        meta = row.extra_metadata
-        quantity = cast(meta["base_net_quantity"].astext, Numeric)
-        sold = await self._session.scalar(
-            select(func.coalesce(func.sum(quantity), 0)).where(
-                row.parent_client_order_id == root.client_order_id,
-                row.instrument_id == root.instrument_id,
-                row.product == root.product,
-                row.venue_host == root.venue_host,
-                row.side == "SELL",
-                row.broker_order_id.is_not(None),
-                row.lifecycle_state.in_(("filled", "closed", "reconciled")),
-                meta["source"].astext == MCP_SPOT_TAG,
-                meta["e1_claim"].as_boolean().is_(True),
-                meta["credential_fingerprint"].astext == fingerprint,
-                meta["fill_evidence"]["source"].astext == "order_query+myTrades",
+    async def e1_position(
+        self,
+        *,
+        symbol: str,
+        account_ref: str,
+        root_id: str | None = None,
+        exclude_key: str = "",
+    ) -> OwnedPosition | None:
+        """Read proven inventory and active debits using the same root identity."""
+        row = (
+            await self._session.execute(
+                _E1_POSITION,
+                {
+                    "symbol": symbol,
+                    "account_ref": account_ref,
+                    "fingerprint": credential_fingerprint(account_ref),
+                    "root_id": root_id,
+                    "root_marker": ":root:",
+                    "exclude_key": exclude_key,
+                },
             )
+        ).one_or_none()
+        if row is None or row.acquired is None:
+            return None
+        return OwnedPosition(
+            row.root_id, row.acquired, row.settled, row.working, row.unresolved
         )
-        return Decimal(sold)
 
     async def get_by_client_order_id(
         self, client_order_id: str, *, for_update: bool = False
@@ -592,6 +665,7 @@ class BinanceDemoLedgerRepository:
         broker_order_id: str | None = None,
         anomaly_reason: str | None = None,
         extra_metadata_merge: dict[str, Any] | None = None,
+        stamp_state: bool = True,
     ) -> BinanceDemoOrderLedger:
         """Mutate ``row`` in place to reflect a lifecycle state transition."""
 
@@ -616,7 +690,7 @@ class BinanceDemoLedgerRepository:
                 "reconciled": "reconciled_at",
                 "anomaly": "anomaly_at",
             }.get(new_state)
-            if timestamp_col_for_state is not None:
+            if stamp_state and timestamp_col_for_state is not None:
                 setattr(row, timestamp_col_for_state, now)
             # ``reconciled`` additionally stamps ``last_reconciled_at`` so
             # repeat reconciliations can refresh the freshness signal.

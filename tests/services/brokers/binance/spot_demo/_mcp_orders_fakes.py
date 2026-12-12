@@ -28,6 +28,7 @@ import httpx
 from app.services.brokers.binance.demo.errors import (
     BinanceDemoInvalidStateTransition,
 )
+from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 from app.services.brokers.binance.demo.ledger.repository import (
     RESERVATION_EXPOSURE_SLOT_TAKEN,
     RESERVATION_IDEMPOTENCY_COLLISION,
@@ -40,6 +41,7 @@ from app.services.brokers.binance.demo.ledger.service import _ALLOWED_TRANSITION
 from app.services.brokers.binance.spot_demo.execution_client import (
     BinanceSpotDemoExecutionClient,
 )
+from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition, is_e1
 from app.services.brokers.binance.spot_demo.mcp_orders import (
     METADATA_SOURCE,
     LedgerScope,
@@ -96,6 +98,7 @@ def make_row(**kwargs: Any) -> SimpleNamespace:
 
 class FakeLedger:
     def __init__(self) -> None:
+        self._repo = self
         self.rows: dict[str, SimpleNamespace] = {}
         self.committed: dict[str, SimpleNamespace] = {}
         self.events: list[str] = []
@@ -123,7 +126,9 @@ class FakeLedger:
         return row
 
     # -- service surface -------------------------------------------------
-    async def get_by_client_order_id(self, cid: str) -> SimpleNamespace | None:
+    async def get_by_client_order_id(
+        self, cid: str, *, for_update: bool = False
+    ) -> SimpleNamespace | None:
         return self.rows.get(cid)
 
     async def rows_with_instruments_by_ids(
@@ -296,29 +301,43 @@ class FakeLedger:
             None,
         )
 
-    async def close_exhausted_e1_root(
-        self, parent_cid, *, fingerprint, now, lot_step_size=None
-    ):
-        parent = self.rows[parent_cid]
-        sold = sum(
-            Decimal(row.extra_metadata["base_net_quantity"])
-            for row in self.rows.values()
-            if row.parent_client_order_id == parent_cid
-            and row.lifecycle_state == "filled"
-            and row.extra_metadata.get("e1_claim") is True
-            and row.extra_metadata.get("credential_fingerprint") == fingerprint
+    async def e1_position(self, *, symbol, account_ref, root_id, exclude_key=""):
+        from app.services.execution_intent_gateway.binance_demo_ids import (
+            e1_client_order_id,
         )
-        dust = Decimal(parent.extra_metadata["base_net_quantity"]) - sold
-        if dust > 0 and (lot_step_size is None or dust >= lot_step_size):
-            return "close_legs_smaller_than_position"
-        await self.record_closed(
-            client_order_id=parent_cid,
-            now=now,
-            extra_metadata_merge={"unsellable_base_dust": format(dust, "f")}
-            if dust > 0
-            else None,
+
+        root = self.rows.get(root_id)
+        if (
+            root is None
+            or root.lifecycle_state != "filled"
+            or not is_e1(root.extra_metadata)
+        ):
+            return None
+        fingerprint = account_ref.split(":", 1)[1]
+        if root.extra_metadata.get("credential_fingerprint") != fingerprint:
+            return None
+        settled = working = Decimal(0)
+        for row in self.rows.values():
+            if (
+                row.parent_client_order_id != root_id
+                or not is_e1(row.extra_metadata)
+                or row.client_order_id == e1_client_order_id(exclude_key)
+                or row.extra_metadata.get("credential_fingerprint") != fingerprint
+            ):
+                continue
+            if row.lifecycle_state == "filled":
+                settled += Decimal(row.extra_metadata["base_net_quantity"])
+            elif row.lifecycle_state != "cancelled":
+                working += row.qty
+        return OwnedPosition(
+            root_id,
+            Decimal(root.extra_metadata["base_net_quantity"]),
+            settled,
+            working,
+            bool(working),
         )
-        return None
+
+    settle_owned_root = BinanceDemoLedgerService.settle_owned_root
 
     async def record_cancelled(self, *, client_order_id: str, now: Any, **kw: Any):
         return self._transition(
@@ -425,7 +444,7 @@ class FakeBinance:
                     400, json={"code": -2011, "msg": "Unknown order sent."}
                 )
             order["status"] = "CANCELED"
-            return httpx.Response(200, json=order)
+            return httpx.Response(200, json={**order, "origClientOrderId": cid})
         if method == "GET" and path == "/api/v3/myTrades":
             if "orderId" in params:
                 return httpx.Response(
@@ -456,6 +475,7 @@ class FakeBinance:
         self.trades.append(
             {
                 "id": 9001 + len(self.trades),
+                "symbol": order["symbol"],
                 "orderId": order["orderId"],
                 "price": price,
                 "qty": qty,
@@ -488,7 +508,10 @@ def build_service(
     @asynccontextmanager
     async def scope():
         yield LedgerScope(
-            ledger=ledger, commit=_acommit(ledger), rollback=_arollback(ledger)
+            ledger=ledger,
+            commit=_acommit(ledger),
+            rollback=_arollback(ledger),
+            session=ledger,
         )
 
     return SpotDemoOrderService(

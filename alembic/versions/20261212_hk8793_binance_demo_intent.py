@@ -107,6 +107,9 @@ BINANCE_NOT_SENT_REASONS = (
     "balance_not_sufficient",
     "demo_unavailable",
     "binance_demo_symbol_has_manual_root",
+    "binance_demo_exit_unverified",
+    "binance_demo_root_unbound",
+    "delivery_not_applicable",
 )
 _OLD_OTHER = _PREVIOUS._PAPER_REASONS
 _ALPACA_EXCLUSION = "AND intent_account IS DISTINCT FROM 'alpaca_paper' "

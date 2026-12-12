@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.schemas.execution_intent import BinanceDemoSubmitChild
+from app.services.brokers.binance.spot_demo.lifecycle import OwnedPosition
 from app.services.execution_intent_gateway.binance_demo_issuer import (
     Holding,
     SymbolFilters,
@@ -23,6 +24,7 @@ NOW = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
 FINGERPRINT = "sha256:" + "c" * 64
 ACCOUNT_REF = f"binance_spot_demo:{FINGERPRINT}"
 SYMBOL = "BTCUSDT"
+ROOT_ID = "bdm-" + "a" * 24
 
 FILTERS = SymbolFilters(
     base_asset="BTC",
@@ -75,6 +77,7 @@ def reduce_intent(**overrides: Any) -> IntentSnapshot:
         "level_plan_side": "reduce",
         "level_plan_leg": "target",
         "level_plan_delivery": "trigger",
+        "authorization_ref": f"level-plan:9:4:root:{ROOT_ID}",
         "limit_price_krw": 52_000 * 10**8,
         "invalidation_price_krw": None,
         "position_at_authorization_decimal": Decimal("0.002"),
@@ -202,7 +205,6 @@ class FakeReads:
         self.base = Holding(free=Decimal("0.01"), locked=Decimal("0"))
         self.unsettled = False
         self.owned = False
-        self.reserved = 0
         self.proven = Decimal("0.01")
         self.existing = None
         self.current_batch = True
@@ -233,8 +235,8 @@ class FakeReads:
     async def executor_owns_plan(self, symbol: str, plan_version: int) -> bool:
         return self.owned
 
-    async def reserved_notional_e8(self, *, now: datetime, exclude: UUID) -> int:
-        return self.reserved
+    async def e1_position(self, symbol: str, account_ref: str) -> OwnedPosition | None:
+        return OwnedPosition(ROOT_ID, self.proven, Decimal(0), Decimal(0), False)
 
     async def proven_net_quantity(self, symbol: str, account_ref: str) -> Decimal:
         return self.proven
@@ -252,37 +254,3 @@ class FakeWriter:
 
     async def store_intent(self, intent: Any, *, now: datetime) -> None:
         self.stored.append(intent)
-
-
-class FakeLock:
-    """An account lock that records what was held and can be made to lose it."""
-
-    def __init__(self, *, busy: bool = False, lost: bool = False) -> None:
-        self.busy, self.lost = busy, lost
-        self.held: list[str] = []
-        self.checked = 0
-
-    def hold(self, account_ref: str):
-        from contextlib import asynccontextmanager
-
-        from app.services.execution_intent_gateway.level_plan_funding import (
-            AccountLockBusy,
-            AccountLockLost,
-        )
-
-        lock = self
-
-        class Held:
-            async def check(self) -> None:
-                lock.checked += 1
-                if lock.lost:
-                    raise AccountLockLost
-
-        @asynccontextmanager
-        async def ctx():
-            if lock.busy:
-                raise AccountLockBusy
-            lock.held.append(account_ref)
-            yield Held()
-
-        return ctx()

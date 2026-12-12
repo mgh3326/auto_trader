@@ -1,0 +1,106 @@
+"""Durable Spot Demo operation identities and receipts for the E1 client."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any
+from uuid import UUID
+
+from app.services.execution_intent_gateway.binance_demo_ids import e1_client_order_id
+
+_ROOT = re.compile(r"bdm-[0-9a-f]{24}")
+
+
+def bound_root(authorization: str) -> str | None:
+    """Legacy authorizations have no root binding and cannot start a new exit."""
+    _, marker, root = authorization.partition(":root:")
+    return root if marker and _ROOT.fullmatch(root) else None
+
+
+@dataclass(frozen=True, slots=True)
+class E1Operation:
+    intent_id: UUID
+    child_id: int
+    child_key: str
+    fingerprint: str
+    root_id: str
+
+    @property
+    def client_order_id(self) -> str:
+        return e1_client_order_id(self.child_key)
+
+
+@dataclass(frozen=True, slots=True)
+class OwnedPosition:
+    root_id: str
+    acquired: Decimal
+    settled: Decimal
+    working: Decimal
+    unresolved: bool
+
+    @property
+    def available(self) -> Decimal:
+        return max(self.acquired - self.settled - self.working, Decimal(0))
+
+
+class OperationState(StrEnum):
+    NOT_SENT = "not_sent"
+    ACCEPTED = "accepted"
+    UNRESOLVED = "unresolved"
+
+
+@dataclass(frozen=True, slots=True)
+class OperationReceipt:
+    state: OperationState
+    detail: dict[str, Any]
+    broker_order_id: str | None = None
+    reason: str | None = None
+
+
+def is_e1(metadata: dict[str, Any]) -> bool:
+    return metadata.get("operation_owner") == "e1" or metadata.get("e1_claim") is True
+
+
+FILLED_STATES = ("filled", "closed", "reconciled")
+UNSENT_SEND_STATES = frozenset({"absent_at_broker", "rejected", "rejected_pre_send"})
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerEvidence:
+    state: str
+    broker_order_id: str | None
+    send_state: str | None
+    fingerprint: str | None
+    legacy_cancel_id: str | None = None
+
+
+def classify(evidence: LedgerEvidence) -> tuple[str, str | None]:
+    """What a ledger row proves: ``(accepted|existed|not_sent|open|unproven, id)``.
+
+    ``existed``: the broker held and ended the order without a fill, but its id was
+    never recorded; the order was sent, so it is never released as unsent.
+    """
+    if evidence.state == "ownership_unproven":
+        return "unproven", None
+    if evidence.state in FILLED_STATES:
+        return (
+            ("accepted", evidence.broker_order_id)
+            if evidence.broker_order_id
+            else (
+                "unproven",
+                None,
+            )
+        )
+    if evidence.state == "cancelled":
+        if evidence.send_state in UNSENT_SEND_STATES:
+            return "not_sent", None
+        # Terminal at the broker with no fill (an IOC that expired): the order existed.
+        if evidence.broker_order_id:
+            return "accepted", evidence.broker_order_id
+        if evidence.send_state == "cancelled":
+            return "existed", None
+        return "unproven", None
+    return "open", None

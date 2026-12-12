@@ -425,8 +425,8 @@ async def test_released_child_cannot_claim() -> None:
         child_id, intent_id=intent_id, child_key=key, now=datetime.now(UTC)
     )
     async with AsyncSessionLocal() as session:
-        assert not await store.claim_is_owned(
-            session, intent_id, child_id, key, "BTCUSDT"
+        assert not await store._lock_sending_child(
+            session, intent_id, child_id, key, shared=True
         )
 
 
@@ -450,7 +450,14 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg(
     reads = SqlBinanceDemoReads(AsyncSessionLocal)
     buy, target, stop = uuid4(), uuid4(), uuid4()
     await _insert_intent(_values(buy))
+    buy_key = "lps:" + "a" * 32
+    from app.services.execution_intent_gateway.binance_demo_ids import (
+        e1_client_order_id,
+    )
+
+    root_id = e1_client_order_id(buy_key)
     sell = {
+        "authorization_ref": f"level-plan:9:4:root:{root_id}",
         "side": "sell",
         "level_plan_side": "reduce",
         "level_plan_leg": "target",
@@ -519,33 +526,6 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg(
     assert (await store.facts_before_send(stop_intent)).remaining_proven == remaining
 
 
-async def test_in_flight_orders_keep_their_cash_held_until_the_ledger_settles() -> None:
-    from app.services.execution_intent_gateway.binance_demo_reads import (
-        SqlBinanceDemoReads,
-    )
-
-    reads = SqlBinanceDemoReads(AsyncSessionLocal)
-    sent, other = uuid4(), uuid4()
-    await _insert_intent(_values(sent))
-    await _insert_intent(_values(other, level_plan_id=12))
-    child_id = await _insert_child(sent, "lps:" + "e" * 32)  # sending, no ledger row
-    now = datetime.now(UTC)
-    # Unsent room of ``other`` (100) + the sending child of ``sent`` (100), unsettled.
-    assert await reads.reserved_notional_e8(now=now, exclude=uuid4()) == 200 * 10**8
-    store = BinanceDemoStore(AsyncSessionLocal)
-    await store.finish(
-        child_id,
-        state=ChildState.ACCEPTED,
-        broker_order_id="1",
-        result={},
-        now=now,
-    )
-    await _ledger_row("lps:" + "e" * 32, side="BUY", filled="0.002")
-    # Settled: the broker balance reflects it, the sent intent holds nothing now.
-    assert await reads.reserved_notional_e8(now=now, exclude=other) == 0
-    assert await reads.reserved_notional_e8(now=now, exclude=sent) == 100 * 10**8
-
-
 async def test_the_resolver_scan_skips_settled_uncertain_children_and_resumes() -> None:
     from app.services.execution_intent_gateway.binance_demo_resolver import (
         resolve_unknown_children,
@@ -582,9 +562,12 @@ async def test_the_resolver_scan_skips_settled_uncertain_children_and_resumes() 
     assert again == []
 
 
-async def test_e1_root_buy_claims_and_posts_with_two_pool_connections(
+@pytest.mark.parametrize("recovery_wins", [False, True])
+async def test_root_bound_ioc_and_absence_recovery_share_the_dispatch_fence(
     monkeypatch,
+    recovery_wins,
 ) -> None:
+    import asyncio
     from contextlib import asynccontextmanager
 
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -600,6 +583,10 @@ async def test_e1_root_buy_claims_and_posts_with_two_pool_connections(
     from app.services.execution_intent_gateway.binance_demo_forwarder import (
         BinanceDemoForwarder,
     )
+    from app.services.execution_intent_gateway.binance_demo_ids import (
+        credential_fingerprint,
+        e1_client_order_id,
+    )
     from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
         FakeBinance,
         build_client,
@@ -609,54 +596,150 @@ async def test_e1_root_buy_claims_and_posts_with_two_pool_connections(
     )
 
     limited_engine = create_async_engine(
-        engine.url, pool_size=2, max_overflow=0, pool_timeout=1
+        engine.url, pool_size=2, max_overflow=0, pool_timeout=3
     )
     sessions = async_sessionmaker(limited_engine, expire_on_commit=False)
     store = BinanceDemoStore(sessions)
     fake = FakeBinance()
+    send_paused = asyncio.Event()
+    resume = asyncio.Event()
+    now = datetime.now(UTC)
+    service_now = now
 
     def client():
         return build_client(monkeypatch, fake)
 
     @asynccontextmanager
-    async def ledger_scope():
+    async def sender_scope():
         async with sessions() as session:
+            commits = 0
+
+            async def commit():
+                nonlocal commits
+                await session.commit()
+                commits += 1
+                if commits == 3 and recovery_wins:
+                    send_paused.set()  # E1 claim, preview and finally durable "sending".
+                    await resume.wait()
+
             yield LedgerScope(
-                BinanceDemoLedgerService(session), session.commit, session.rollback
+                BinanceDemoLedgerService(session), commit, session.rollback, session
             )
 
-    # Exercise the durable claim with the real E1 store and ledger. The other
-    # tests in this file exercise the independent registry/publication scope.
+    @asynccontextmanager
+    async def recovery_scope():
+        async with sessions() as session:
+            yield LedgerScope(
+                BinanceDemoLedgerService(session),
+                session.commit,
+                session.rollback,
+                session,
+            )
+
+    async def admit(session, intent, child_id, key, quantity, price):
+        if not await store._lock_sending_child(
+            session,
+            intent.intent_id,
+            child_id,
+            key,
+            shared=True,
+            terms=(quantity, price),
+        ):
+            return "claim_ownership_lost"
+        return None
+
     async def facts(*_):
-        return BinanceFacts(4, False, False)
+        return BinanceFacts(4, False, False, remaining_proven=Decimal("0.002"))
 
     @asynccontextmanager
     async def send_facts(*_):
+        if not recovery_wins:
+            send_paused.set()  # The sender holds the exact lower row now.
+            await resume.wait()
         yield await facts()
 
+    sender = SpotDemoOrderService(
+        client_factory=client,
+        ledger_scope_factory=sender_scope,
+        clock=lambda: service_now,
+    )
+    recovery = SpotDemoOrderService(
+        client_factory=client,
+        ledger_scope_factory=recovery_scope,
+        clock=lambda: service_now,
+    )
     forwarder = BinanceDemoForwarder(
-        service_factory=lambda: SpotDemoOrderService(
-            client_factory=client, ledger_scope_factory=ledger_scope
-        ),
+        service_factory=lambda: sender,
         facts_before_send=facts,
-        claim_is_owned=store.claim_is_owned,
+        authorize_claim=admit,
         hold_send_facts=send_facts,
         client_factory=client,
         environment={"BINANCE_SPOT_DEMO_ENABLED": "true"},
+        clock=lambda: now,
         reconcile_after_send=False,
     )
     try:
+        account = await forwarder.current_account_ref()
+        assert account is not None
+        buy = uuid4()
+        buy_key = "lps:" + "a" * 32
+        await _insert_intent(_values(buy, plan_account_ref=account))
+        await _accepted_child(buy, buy_key)
+        root = await _ledger_row(
+            buy_key,
+            side="BUY",
+            filled="0.002",
+            fingerprint=credential_fingerprint(account),
+        )
+
         intent_id = uuid4()
         await _insert_intent(
-            _values(intent_id, plan_account_ref=await forwarder.current_account_ref())
+            _values(
+                intent_id,
+                plan_account_ref=account,
+                side="sell",
+                level_plan_side="reduce",
+                level_plan_leg="target",
+                level_plan_delivery="trigger",
+                invalidation_price_krw=None,
+                authorization_ref=f"level-plan:9:4:root:{root}",
+                position_at_authorization_decimal=Decimal("0.002"),
+            )
         )
         intent = await store.read_intent(intent_id)
         assert intent is not None
         request = submit_request(intent_id)
         child_id = await _insert_child(intent_id, request.idempotency_key)
-        result = await forwarder.submit(intent, request, child_id=child_id)
-        assert result.accepted and result.broker_order_id == "777"
-        assert fake.post_count() == 1
+        cid = e1_client_order_id(request.idempotency_key)
+        send = asyncio.create_task(forwarder.submit(intent, request, child_id=child_id))
+        try:
+            await asyncio.wait_for(send_paused.wait(), timeout=5)
+            service_now += timedelta(seconds=301)
+            recover = asyncio.create_task(
+                recovery.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+            )
+            if recovery_wins:
+                result = await asyncio.wait_for(recover, timeout=5)
+                assert (
+                    result["results"][0]["reason"]
+                    == "absent_at_broker_and_no_symbol_trades"
+                )
+                resume.set()
+                result = await send
+                assert (
+                    result.not_sent_reason == "lower_guard_refused"
+                    and fake.post_count() == 0
+                )
+            else:
+                done, _ = await asyncio.wait({recover}, timeout=0.15)
+                assert not done
+                resume.set()
+                assert (await send).accepted and fake.post_count() == 1
+                result = await recover
+                assert result["results"][0]["reason"] == "order_still_open"
+        finally:
+            resume.set()
+            await asyncio.gather(send, return_exceptions=True)
     finally:
         await limited_engine.dispose()
 
@@ -714,51 +797,65 @@ async def test_current_batch_accepts_the_same_execution_version_and_rejects_remo
         await session.rollback()
 
 
-async def test_e1_cumulative_close_counts_only_the_matching_parent_account():
+@pytest.mark.parametrize(
+    ("acquired", "sold", "expected"),
+    [
+        ("0.00000999", None, None),
+        ("0.002", "0.00198", None),
+        ("0.002", "0.00180", "close_legs_smaller_than_position"),
+    ],
+)
+async def test_e1_root_settlement_records_only_proven_lot_or_notional_dust(
+    acquired, sold, expected
+):
     from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 
-    intent_id = uuid4()
-    await _insert_intent(_values(intent_id))
-    buy, first, other_account, second = (
-        "lps:" + ch * 32 for ch in ("a", "b", "c", "d")
-    )
-    for key in (buy, first, other_account, second):
-        await _insert_child(intent_id, key)
-    parent = await _ledger_row(buy, side="BUY", filled="0.002")
-    await _ledger_row(
-        first, side="SELL", broker_id="2", filled="0.001", parent_client_order_id=parent
-    )
-    await _ledger_row(
-        other_account,
-        side="SELL",
-        broker_id="3",
-        filled="0.001",
-        fingerprint="sha256:" + "0" * 64,
-        parent_client_order_id=parent,
-    )
+    buy = uuid4()
+    buy_key = "lps:" + "a" * 32
+    await _insert_intent(_values(buy))
+    await _accepted_child(buy, buy_key)
+    parent = await _ledger_row(buy_key, side="BUY", filled=acquired)
+    if sold:
+        sell = uuid4()
+        key = "lps:" + "b" * 32
+        await _insert_intent(
+            _values(
+                sell,
+                level_plan_id=10,
+                side="sell",
+                level_plan_side="reduce",
+                level_plan_leg="target",
+                level_plan_delivery="trigger",
+                invalidation_price_krw=None,
+                authorization_ref=f"level-plan:9:4:root:{parent}",
+                position_at_authorization_decimal=Decimal("0.002"),
+            )
+        )
+        await _accepted_child(sell, key)
+        await _ledger_row(
+            key, side="SELL", broker_id="2", filled=sold, parent_client_order_id=parent
+        )
     async with AsyncSessionLocal() as session:
         ledger = BinanceDemoLedgerService(session)
-        assert (
-            await ledger.close_exhausted_e1_root(
-                parent, fingerprint=FINGERPRINT, now=datetime.now(UTC)
-            )
-            == "close_legs_smaller_than_position"
+        reason = await ledger.settle_owned_root(
+            parent,
+            symbol="BTCUSDT",
+            fingerprint=FINGERPRINT,
+            now=datetime.now(UTC),
+            step_size=Decimal("0.00001"),
+            min_qty=Decimal("0.00001"),
+            max_price=Decimal("52000"),
+            min_notional=Decimal("5"),
         )
-    await _ledger_row(
-        second,
-        side="SELL",
-        broker_id="4",
-        filled="0.001",
-        parent_client_order_id=parent,
-    )
-    async with AsyncSessionLocal() as session:
-        ledger = BinanceDemoLedgerService(session)
-        assert (
-            await ledger.close_exhausted_e1_root(
-                parent, fingerprint=FINGERPRINT, now=datetime.now(UTC)
+        assert reason == expected
+        row = await ledger.get_by_client_order_id(parent)
+        if expected is None:
+            assert row.lifecycle_state == "closed"
+            assert Decimal(row.extra_metadata["unsellable_base_dust"]) == (
+                Decimal(acquired) - Decimal(sold or 0)
             )
-            is None
-        )
+        else:
+            assert row.lifecycle_state == "filled"
         await session.commit()
 
 

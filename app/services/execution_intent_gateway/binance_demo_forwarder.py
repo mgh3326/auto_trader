@@ -1,24 +1,4 @@
-"""hk 8793 — forward one child of a ``binance_spot_demo`` intent to Binance Spot Demo.
-
-There is no second send implementation: the order goes through hk 8701's
-:class:`SpotDemoOrderService` (claim committed before the POST, deterministic client
-order id, ``/order/test``, one POST, an uncertain send is never resent, fills only from
-order lookup plus ``myTrades``). What this module adds is the E1 side of the contract:
-
-* the proven-unsent checks read again just before the send (expiry, plan version,
-  the Python executor's ownership of the plan, the demo switch and the account);
-* the time in force: ``IOC`` for a buy and for a triggered reduce, so a send never
-  leaves a resting order that this account has no way to cancel; ``GTC`` only for the
-  resting take-profit of a ``pre_submit`` reduce;
-* the closed mapping of the service's answer to ``accepted`` / ``not_sent`` /
-  ``uncertain``; and
-* a best-effort reconcile of the order just accepted, which books the fill from the
-  broker's evidence (never from the submit answer).
-
-The child key is the order's identity: the hk 8701 ``intent_key`` is a function of it,
-so the client order id is a function of (key, order, UTC day) and a second attempt of
-one key can only find its own row.
-"""
+"""Forward root-bound E1 exits through the Spot Demo lifecycle."""
 
 from __future__ import annotations
 
@@ -30,11 +10,15 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
-from uuid import UUID
 
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     BinanceDemoSubmitChild,
+)
+from app.services.brokers.binance.spot_demo.lifecycle import (
+    E1Operation,
+    OperationState,
+    bound_root,
 )
 from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceFacts,
@@ -43,9 +27,7 @@ from app.services.execution_intent_gateway.binance_demo_decisions import (
 )
 from app.services.execution_intent_gateway.binance_demo_ids import (
     credential_fingerprint,
-    e1_client_order_id,
 )
-from app.services.execution_intent_gateway.binance_demo_store import IntentRefused
 from app.services.execution_intent_gateway.decisions import IntentSnapshot, Refusal
 from app.services.execution_intent_gateway.forward_result import ForwardResult
 
@@ -87,6 +69,7 @@ async def default_ledger_scope() -> AsyncIterator[LedgerScope]:
             ledger=BinanceDemoLedgerService(session),
             commit=session.commit,
             rollback=session.rollback,
+            session=session,
         )
 
 
@@ -119,65 +102,8 @@ def intent_key_of(child_key: str) -> str:
     return "e1" + hashlib.sha256(child_key.encode()).hexdigest()[:24]
 
 
-def time_in_force(intent: IntentSnapshot) -> str:
-    """``GTC`` for a resting take-profit only; every other order is immediate-or-cancel."""
-    if (
-        intent.side == "sell"
-        and intent.level_plan_delivery == "pre_submit"
-        and intent.level_plan_leg == "target"
-    ):
-        return "GTC"
-    return "IOC"
-
-
 def _bounded(answer: Mapping[str, Any]) -> dict[str, Any]:
     return {key: answer[key] for key in _RESULT_KEYS if key in answer}
-
-
-def classify_answer(answer: Mapping[str, Any]) -> ForwardResult:
-    """The service's answer as what it proves.
-
-    ``accepted``: the broker gave an order id. ``not_sent``: the request provably
-    never became an order (refused before the claim, ``/order/test`` refused, or a
-    definite broker rejection). Anything else is ``uncertain`` and is never resent.
-    """
-    result = _bounded(answer)
-    status = answer.get("status")
-    code = answer.get("error_code")
-    order_id = answer.get("broker_order_id")
-    if answer.get("submitted") is True and isinstance(order_id, str) and order_id:
-        # ``submitted_unrecorded`` is the same fact with a ledger update to repeat.
-        return ForwardResult(accepted=True, broker_order_id=order_id, result=result)
-    if answer.get("uncertain") is True or status == "uncertain":
-        return ForwardResult(accepted=False, broker_order_id=None, result=result)
-    if code == "intent_already_claimed":
-        # An earlier attempt of this very key left a row: whatever it did is unknown.
-        return ForwardResult(accepted=False, broker_order_id=None, result=result)
-    if status in {"rejected", "rejected_pre_send"}:
-        reason = answer.get("reason")
-        manual_root = Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value
-        return ForwardResult(
-            accepted=False,
-            broker_order_id=None,
-            result=result,
-            not_sent_reason=not_sent_reason(
-                manual_root if reason == manual_root else "lower_guard_refused"
-            ),
-        )
-    if isinstance(code, str):
-        reason = {
-            "balance_not_sufficient": "balance_not_sufficient",
-            "demo_unavailable": "demo_unavailable",
-            "account_mismatch": "account_mismatch",
-            Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value: Refusal.BINANCE_DEMO_SYMBOL_HAS_MANUAL_ROOT.value,
-        }.get(code)
-        return ForwardResult(
-            accepted=False,
-            broker_order_id=None,
-            result=result,
-            not_sent_reason=not_sent_reason(reason),
-        )
-    return ForwardResult(accepted=False, broker_order_id=None, result=result)
 
 
 class BinanceDemoForwarder:
@@ -188,9 +114,13 @@ class BinanceDemoForwarder:
         *,
         service_factory: Callable[[], SpotDemoOrderService] = default_service,
         facts_before_send: Callable[[IntentSnapshot, str], Any],
-        claim_is_owned: Callable[[AsyncSession, UUID, int, str, str], Awaitable[bool]],
+        authorize_claim: Callable[
+            [AsyncSession, IntentSnapshot, int, str, Decimal, int],
+            Awaitable[str | None],
+        ],
         hold_send_facts: Callable[
-            [IntentSnapshot, str, int], AbstractAsyncContextManager[BinanceFacts | None]
+            [IntentSnapshot, str, int, AsyncSession],
+            AbstractAsyncContextManager[BinanceFacts | None],
         ],
         client_factory: Callable[[], Any] = default_client,
         environment: Mapping[str, str] | None = None,
@@ -199,7 +129,7 @@ class BinanceDemoForwarder:
     ) -> None:
         self._service_factory = service_factory
         self._facts_before_send = facts_before_send
-        self._claim_is_owned = claim_is_owned
+        self._authorize_claim = authorize_claim
         self._hold_send_facts = hold_send_facts
         self._client_factory = client_factory
         self._environment = os.environ if environment is None else environment
@@ -249,7 +179,7 @@ class BinanceDemoForwarder:
             "order_type": "LIMIT",
             "qty": Decimal(request.quantity_decimal),
             "price": Decimal(request.limit_price_usdt),
-            "time_in_force": time_in_force(intent),
+            "time_in_force": "IOC",
             "intent_key": intent_key_of(request.idempotency_key),
         }
         from app.services.brokers.binance.spot_demo.mcp_orders import (
@@ -265,38 +195,48 @@ class BinanceDemoForwarder:
         token = encode_approval_token(canonical, now=self._clock())
         service = self._service_factory()
 
-        async def check_claim(session: AsyncSession) -> None:
-            try:
-                owned = await self._claim_is_owned(
-                    session,
-                    intent.intent_id,
-                    child_id,
-                    request.idempotency_key,
-                    intent.symbol,
-                )
-            except IntentRefused as exc:
-                raise OrderRefused(exc.refusal.value, "E1 claim refused") from exc
-            if not owned:
-                raise OrderRefused("claim_ownership_lost", "caller lost ownership")
+        root_id = bound_root(intent.authorization_ref)
+        if root_id is None:
+            return await self._unsent(Refusal.BINANCE_DEMO_ROOT_UNBOUND.value)
+        operation = E1Operation(
+            intent.intent_id,
+            child_id,
+            request.idempotency_key,
+            credential_fingerprint(account),
+            root_id,
+        )
+
+        async def authorize(session: AsyncSession) -> str | None:
+            return await self._authorize_claim(
+                session,
+                intent,
+                child_id,
+                request.idempotency_key,
+                quantity,
+                request.limit_price_e8,
+            )
 
         final_guard_called = False
         try:
             async with AsyncExitStack() as send_scope:
 
-                async def guard() -> str | None:
+                async def guard(session: AsyncSession) -> str | None:
                     nonlocal final_guard_called
                     final_guard_called = True
                     return await self._refusal(
-                        intent, request, child_id, quantity, send_scope=send_scope
+                        intent,
+                        request,
+                        child_id,
+                        quantity,
+                        send_scope=send_scope,
+                        session=session,
                     )
 
-                answer = await service.submit(
+                receipt = await service.submit_e1(
+                    operation,
                     approval_hash=token,
-                    dry_run=False,
                     confirm=True,
-                    client_order_id=e1_client_order_id(request.idempotency_key),
-                    claim_guard=check_claim,
-                    expected_fingerprint=credential_fingerprint(account),
+                    authorize=authorize,
                     pre_send_guard=guard,
                     **order,
                 )
@@ -311,13 +251,21 @@ class BinanceDemoForwarder:
                     "error_class": type(exc).__name__,
                 },
             )
+        answer = receipt.detail
         if answer.get("error_code") == "claim_failed":
             return ForwardResult(
                 accepted=False,
                 broker_order_id=None,
                 result={"error_code": "claim_unconfirmed"},
             )
-        forwarded = classify_answer(answer)
+        forwarded = ForwardResult(
+            accepted=receipt.state is OperationState.ACCEPTED,
+            broker_order_id=receipt.broker_order_id,
+            result=_bounded(answer),
+            not_sent_reason=not_sent_reason(receipt.reason)
+            if receipt.state is OperationState.NOT_SENT
+            else None,
+        )
         if forwarded.accepted and self._reconcile:
             client_order_id = answer.get("client_order_id")
             if isinstance(client_order_id, str) and client_order_id:
@@ -341,15 +289,20 @@ class BinanceDemoForwarder:
         quantity: Decimal,
         *,
         send_scope: AsyncExitStack | None = None,
+        session: AsyncSession | None = None,
     ) -> str | None:
         """The proven-unsent reason now, or ``None``. An unread fact refuses."""
+        if not demo_enabled(self._environment):
+            return "demo_unavailable"
         try:
             facts: BinanceFacts | None
-            if send_scope is None:
+            if send_scope is None or session is None:
                 facts = await self._facts_before_send(intent, request.idempotency_key)
             else:
                 facts = await send_scope.enter_async_context(
-                    self._hold_send_facts(intent, request.idempotency_key, child_id)
+                    self._hold_send_facts(
+                        intent, request.idempotency_key, child_id, session
+                    )
                 )
         except Exception as exc:  # noqa: BLE001 - an unread fact cannot authorize
             logger.error(

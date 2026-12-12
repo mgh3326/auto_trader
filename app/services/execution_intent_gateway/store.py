@@ -214,6 +214,9 @@ def _v2_intent_snapshot(row: ExecutionIntent) -> IntentSnapshot:
             "level_plan_side": row.level_plan_side,
             "level_plan_leg": row.level_plan_leg,
             "level_plan_delivery": row.level_plan_delivery,
+            "authorization_ref": row.authorization_ref
+            if row.account == "binance_spot_demo"
+            else "",
         }
     return IntentSnapshot(
         intent_id=row.id,

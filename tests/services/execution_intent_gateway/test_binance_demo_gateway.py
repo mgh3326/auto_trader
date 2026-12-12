@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -36,8 +37,8 @@ from tests.services.execution_intent_gateway.binance_demo_support import (
     FakeReads,
     FakeSource,
     FakeWriter,
-    binance_intent,
     plan_row,
+    reduce_intent,
     reduce_plan_row,
     submit_request,
 )
@@ -140,12 +141,15 @@ class Forwarder:
 
 
 FACTS = BinanceFacts(
-    latest_plan_version=4, prior_unsettled=False, executor_owns_plan=False
+    latest_plan_version=4,
+    prior_unsettled=False,
+    executor_owns_plan=False,
+    remaining_proven=Decimal("0.01"),
 )
 
 
 def _path(forward: ForwardResult | Exception, *, facts: BinanceFacts = FACTS):
-    store = MemoryStore(binance_intent(), facts)
+    store = MemoryStore(reduce_intent(limit_price_krw=50_000 * 10**8), facts)
     forwarder = Forwarder(store, forward)
     path = BinanceDemoGatewayPath(store=store, forwarder=forwarder, clock=lambda: NOW)
     return path, store, forwarder
@@ -224,7 +228,7 @@ async def test_a_refusal_at_reservation_never_reaches_the_forwarder() -> None:
 
 @pytest.mark.asyncio
 async def test_without_a_forwarder_nothing_is_sent() -> None:
-    store = MemoryStore(binance_intent(), FACTS)
+    store = MemoryStore(reduce_intent(limit_price_krw=50_000 * 10**8), FACTS)
     path = BinanceDemoGatewayPath(store=store, forwarder=None, clock=lambda: NOW)
     outcome = await path.handle(submit_request(store.intent.intent_id))
     assert outcome.status == "refused" and store.children == {}
@@ -259,23 +263,10 @@ def _deps(
 
 
 @pytest.mark.asyncio
-async def test_the_issue_answer_is_decimal_usdt_strings_per_decision_a() -> None:
+async def test_buy_router_returns_closed_reason_and_stores_nothing() -> None:
     deps, writer = _deps()
     answer = await issue_version(deps, plan_id=9, version=4, body=IssueBody())
-    (entry,) = answer["intents"]
-    assert entry["status"] == "issued"
-    assert entry["limit_price_usdt"] == "50000"
-    assert entry["order_price_usdt"] == "50000"
-    assert entry["max_quantity"] == entry["max_quantity_decimal"] == "0.00212000"
-    assert entry["journal_key"] == f"lps:{entry['intent_id']}"
-    assert len(writer.stored) == 1
-
-
-@pytest.mark.asyncio
-async def test_a_refusal_is_a_closed_code_and_stores_nothing() -> None:
-    deps, writer = _deps(reads=FakeReads(authorized=False))
-    answer = await issue_version(deps, plan_id=9, version=4, body=IssueBody())
-    assert answer["intents"][0]["reason"] == "strategy_not_live"
+    assert answer["intents"][0]["reason"] == "binance_demo_exit_unverified"
     assert writer.stored == []
 
 
@@ -306,6 +297,8 @@ async def test_a_reduce_row_issues_per_leg_with_the_trigger_quote() -> None:
     (entry,) = answer["intents"]
     assert entry["status"] == "issued" and entry["order_price_usdt"] == "52000"
     assert writer.stored[0].side == "sell"
+    assert entry["limit_price_usdt"] == "52000"
+    assert entry["max_quantity"] == entry["max_quantity_decimal"] == "0.00200000"
 
 
 @pytest.mark.asyncio

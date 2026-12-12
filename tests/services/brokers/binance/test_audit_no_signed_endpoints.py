@@ -47,7 +47,8 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # name Binance as an account/venue label and hold decisions, ids, store
         # reads and the closed child shapes. None defines an HTTP/WS client,
         # signing, credential or endpoint: the one send goes through hk 8701's
-        # ``SpotDemoOrderService`` inside ``app/services/brokers/binance/``.
+        # ``SpotDemoOrderService.submit_e1`` inside the Spot Demo package. That
+        # service owns the durable claim, signed send and broker evidence.
         "app/models/execution_intent.py",
         "app/routers/execution_intent_gateway.py",
         "app/schemas/execution_intent.py",

@@ -36,6 +36,8 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+from app.services.brokers.binance.spot_demo.lifecycle import LedgerEvidence, classify
 from app.services.execution_intent_gateway.binance_demo_ids import (
     client_order_id_sql,
     credential_fingerprint,
@@ -50,13 +52,6 @@ STALE_UNCLAIMED_AGE: Final = timedelta(minutes=10)
 ReconcileFn = Callable[..., Awaitable[dict[str, Any]]]
 AccountRefFn = Callable[[], Awaitable[str | None]]
 
-SETTLED_STATES: Final = ("filled", "closed", "reconciled", "cancelled")
-FILLED_STATES: Final = ("filled", "closed", "reconciled")
-#: ``send_state`` values of a cancelled row that prove nothing was ever placed.
-UNSENT_SEND_STATES: Final = frozenset(
-    {"absent_at_broker", "rejected", "rejected_pre_send"}
-)
-
 _CANDIDATES = text(
     f"""
     SELECT c.id, c.intent_id, c.state, c.idempotency_key, c.created_at, i.plan_account_ref
@@ -68,19 +63,12 @@ _CANDIDATES = text(
        AND c.state IN ('sending', 'uncertain') AND c.id > :after_id
        AND NOT (c.state = 'uncertain'
                 AND COALESCE(l.lifecycle_state IN ('filled', 'closed', 'reconciled',
-                                                  'cancelled'), FALSE))
+                                                  'cancelled'), FALSE)
+                AND NOT (l.lifecycle_state = 'cancelled'
+                         AND l.broker_order_id IS NULL
+                         AND l.metadata -> 'cancel_evidence' ->> 'broker_order_id' IS NOT NULL))
      ORDER BY c.id
      LIMIT :limit
-    """
-)
-
-_LEDGER = text(
-    """
-    SELECT lifecycle_state, broker_order_id,
-           metadata ->> 'send_state' AS send_state,
-           metadata ->> 'credential_fingerprint' AS fingerprint
-      FROM public.binance_demo_order_ledger
-     WHERE client_order_id = :cid
     """
 )
 
@@ -93,53 +81,6 @@ class Resolution:
     client_order_id: str
     outcome: str
     detail: dict[str, Any]
-
-
-@dataclass(frozen=True, slots=True)
-class LedgerEvidence:
-    state: str
-    broker_order_id: str | None
-    send_state: str | None
-    fingerprint: str | None
-
-
-async def read_ledger(session: AsyncSession, cid: str) -> LedgerEvidence | None:
-    row = (await session.execute(_LEDGER, {"cid": cid})).first()
-    if row is None:
-        return None
-    return LedgerEvidence(
-        state=row.lifecycle_state,
-        broker_order_id=row.broker_order_id,
-        send_state=row.send_state,
-        fingerprint=row.fingerprint,
-    )
-
-
-def classify(evidence: LedgerEvidence) -> tuple[str, str | None]:
-    """What a ledger row proves: ``(accepted|existed|not_sent|open|unproven, id)``.
-
-    ``existed``: the broker held and ended the order without a fill, but its id was
-    never recorded; the order was sent, so it is never released as unsent.
-    """
-    if evidence.state in FILLED_STATES:
-        return (
-            ("accepted", evidence.broker_order_id)
-            if evidence.broker_order_id
-            else (
-                "unproven",
-                None,
-            )
-        )
-    if evidence.state == "cancelled":
-        if evidence.send_state in UNSENT_SEND_STATES:
-            return "not_sent", None
-        # Terminal at the broker with no fill (an IOC that expired): the order existed.
-        if evidence.broker_order_id:
-            return "accepted", evidence.broker_order_id
-        if evidence.send_state == "cancelled":
-            return "existed", None
-        return "unproven", None
-    return "open", None
 
 
 async def resolve_unknown_children(
@@ -185,11 +126,17 @@ async def resolve_unknown_children(
 
 
 async def _read(
-    session_factory: Callable[[], AsyncSession], cid: str
+    session_factory: Callable[[], AsyncSession], cid: str, row: Any
 ) -> LedgerEvidence | None:
     async with session_factory() as session:
         await session.execute(text("SET TRANSACTION READ ONLY"))
-        evidence = await read_ledger(session, cid)
+        evidence = await BinanceDemoLedgerService(session).e1_evidence(
+            cid,
+            intent_id=row.intent_id,
+            child_id=int(row.id),
+            child_key=row.idempotency_key,
+            fingerprint=credential_fingerprint(row.plan_account_ref or ""),
+        )
         await session.rollback()
     return evidence
 
@@ -264,7 +211,7 @@ async def _resolve_one(
             int(row.id), row.idempotency_key, row.state, cid, outcome, detail
         )
 
-    evidence = await _read(session_factory, cid)
+    evidence = await _read(session_factory, cid, row)
     if evidence is None:
         # The snapshot selects candidates. A sender may commit while we wait.
         if row.state == "sending" and moment - row.created_at >= STALE_UNCLAIMED_AGE:
@@ -277,7 +224,9 @@ async def _resolve_one(
                 return done("unresolved", reason="child_or_claim_changed")
             return done("not_sent_no_ledger_row")
         return done("unresolved", reason="not_in_ledger")
-    if classify(evidence)[0] != "open":
+    if evidence.state == "account_mismatch":
+        return done("unresolved", reason="account_mismatch")
+    if classify(evidence)[0] != "open" and not evidence.legacy_cancel_id:
         return await _settle(
             row, cid, evidence, store=store, moment=moment, apply=apply
         )
@@ -299,7 +248,7 @@ async def _resolve_one(
         return done(
             "preview", **{k: first[k] for k in ("action", "reason") if k in first}
         )
-    after = await _read(session_factory, cid)
+    after = await _read(session_factory, cid, row)
     if after is None:
         return done("unresolved", reason="ledger_row_vanished")
     return await _settle(row, cid, after, store=store, moment=moment, apply=apply)

@@ -27,9 +27,9 @@ writes only ``"spot"`` rows; PR 2 will activate ``"usdm_futures"``.
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Awaitable, Callable
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
@@ -45,12 +45,16 @@ from app.services.brokers.binance.demo.errors import (
     BinanceDemoInvalidStateTransition,
 )
 from app.services.brokers.binance.demo.ledger.repository import (
-    MCP_SPOT_TAG,
+    ROUNDTRIP_TAG as ROUNDTRIP_TAG,
+)
+from app.services.brokers.binance.demo.ledger.repository import (
     BinanceDemoLedgerRepository,
     RootReservationResult,
 )
-from app.services.brokers.binance.demo.ledger.repository import (
-    ROUNDTRIP_TAG as ROUNDTRIP_TAG,
+from app.services.brokers.binance.spot_demo.lifecycle import (
+    LedgerEvidence,
+    OwnedPosition,
+    is_e1,
 )
 
 _ALLOWED_PRODUCTS = frozenset({"spot", "usdm_futures"})
@@ -151,9 +155,11 @@ class BinanceDemoLedgerService:
         return self._get_reservation_session_factory()
 
     async def get_by_client_order_id(
-        self, client_order_id: str
+        self, client_order_id: str, *, for_update: bool = False
     ) -> BinanceDemoOrderLedger | None:
-        return await self._repo.get_by_client_order_id(client_order_id)
+        return await self._repo.get_by_client_order_id(
+            client_order_id, for_update=for_update
+        )
 
     async def rows_with_instruments_by_ids(
         self, ids: list[int], *, for_update: bool = False
@@ -271,7 +277,6 @@ class BinanceDemoLedgerService:
         notional_usdt: Decimal | None = None,
         notional_override_reason: str | None = None,
         extra_metadata: dict[str, Any] | None = None,
-        before_claim: Callable[[AsyncSession], Awaitable[None]] | None = None,
         now: dt.datetime,
     ) -> BinanceDemoOrderLedger:
         """Insert a new ledger row in ``planned`` state.
@@ -285,8 +290,6 @@ class BinanceDemoLedgerService:
                 f"product={product!r} not in {sorted(_ALLOWED_PRODUCTS)}"
             )
         self._reject_premature_fill_metadata(extra_metadata)
-        if before_claim is not None:
-            await before_claim(self._owner_session)
         return await self._repo.insert_planned(
             instrument_id=instrument_id,
             product=product,
@@ -324,7 +327,6 @@ class BinanceDemoLedgerService:
         idempotency_metadata: dict[str, Any] | None = None,
         global_open_root_cap: int,
         now: dt.datetime,
-        before_claim: Callable[[AsyncSession], Awaitable[None]] | None = None,
     ) -> RootReservationResult:
         """Atomically reserve a root exposure slot + insert its planned row.
 
@@ -348,8 +350,6 @@ class BinanceDemoLedgerService:
         factory = self._get_reservation_session_factory()
         async with factory() as reservation_session:
             async with reservation_session.begin():
-                if before_claim is not None:
-                    await before_claim(reservation_session)
                 reservation_repo = BinanceDemoLedgerRepository(reservation_session)
                 return await reservation_repo.reserve_root_planned(
                     instrument_id=instrument_id,
@@ -573,52 +573,148 @@ class BinanceDemoLedgerService:
     ) -> BinanceDemoOrderLedger | None:
         return await self._repo.open_spot_mcp_root(instrument_id)
 
-    async def close_exhausted_e1_root(
+    async def e1_evidence(
         self,
-        parent_cid: str,
+        cid: str,
         *,
+        intent_id: UUID,
+        child_id: int,
+        child_key: str,
+        fingerprint: str,
+    ) -> LedgerEvidence | None:
+        row = await self.get_by_client_order_id(cid)
+        if row is None:
+            return None
+        meta = row.extra_metadata or {}
+        if meta.get("credential_fingerprint") != fingerprint:
+            return LedgerEvidence("account_mismatch", None, None, None)
+        if (
+            not is_e1(meta)
+            or meta.get("source") != "hk8701-binance-demo-mcp"
+            or row.product != "spot"
+            or row.venue_host != "demo-api.binance.com"
+            or (
+                meta.get("operation_owner") == "e1"
+                and (
+                    meta.get("execution_intent_id") != str(intent_id)
+                    or meta.get("execution_child_id") != child_id
+                    or meta.get("execution_child_key") != child_key
+                )
+            )
+        ):
+            return LedgerEvidence("ownership_unproven", None, None, None)
+        return LedgerEvidence(
+            row.lifecycle_state,
+            row.broker_order_id,
+            meta.get("send_state"),
+            fingerprint,
+            legacy_cancel_id=meta.get("cancel_evidence", {}).get("broker_order_id")
+            if row.lifecycle_state == "cancelled"
+            and meta.get("cancel_evidence", {}).get("executed_qty") == "0"
+            else None,
+        )
+
+    async def repair_e1_cancel_id(
+        self, cid: str, *, broker_order_id: str, now: dt.datetime
+    ) -> None:
+        row = await self.get_by_client_order_id(cid, for_update=True)
+        meta = (row.extra_metadata or {}) if row is not None else {}
+        evidence = meta.get("cancel_evidence", {})
+        if (
+            row is None
+            or row.lifecycle_state != "cancelled"
+            or row.broker_order_id is not None
+            or not is_e1(meta)
+            or evidence.get("executed_qty") != "0"
+            or evidence.get("broker_order_id") != broker_order_id
+        ):
+            raise BinanceDemoInvalidStateTransition(
+                "legacy cancellation identity changed"
+            )
+        await self._repo.update_state(
+            row,
+            new_state="cancelled",
+            broker_order_id=broker_order_id,
+            now=now,
+            stamp_state=False,
+            extra_metadata_merge={"cancel_id_reverified_at": now.isoformat()},
+        )
+
+    async def e1_position(
+        self,
+        *,
+        symbol: str,
+        account_ref: str,
+        root_id: str | None = None,
+        exclude_key: str = "",
+    ) -> OwnedPosition | None:
+        return await self._repo.e1_position(
+            symbol=symbol,
+            account_ref=account_ref,
+            root_id=root_id,
+            exclude_key=exclude_key,
+        )
+
+    async def settle_owned_root(
+        self,
+        root_id: str,
+        *,
+        symbol: str,
         fingerprint: str,
         now: dt.datetime,
-        lot_step_size: Decimal | None = None,
+        step_size: Decimal | None,
+        min_qty: Decimal | None,
+        min_notional: Decimal | None,
+        max_price: Decimal | None,
     ) -> str | None:
-        """Close a root when its own proven sell legs exhaust its verified buy."""
-        parent = await self._repo.get_by_client_order_id(parent_cid, for_update=True)
-        if parent is None or parent.lifecycle_state != "filled":
+        """Evaluate one projection under the root lock after any terminal receipt."""
+        root = await self._repo.get_by_client_order_id(root_id, for_update=True)
+        if root is None or root.lifecycle_state != "filled":
             return "not_filled"
-        meta = parent.extra_metadata or {}
-        if (
-            not fingerprint
-            or meta.get("credential_fingerprint") != fingerprint
-            or meta.get("source") != MCP_SPOT_TAG
-            or meta.get("e1_claim") is not True
-            or (meta.get("fill_evidence") or {}).get("source") != "order_query+myTrades"
-            or parent.product != "spot"
-            or parent.side != "BUY"
-            or parent.parent_client_order_id is not None
-            or parent.broker_order_id is None
-        ):
-            return "parent_evidence_unproven"
-        try:
-            bought = Decimal(str(meta.get("base_net_quantity")))
-        except InvalidOperation:
-            return "parent_fill_qty_unrecorded"
-        if not bought.is_finite() or bought <= 0:
-            return "parent_fill_qty_unrecorded"
-        sold = await self._repo.proven_e1_close_quantity(parent, fingerprint)
-        dust = bought - sold
-        if dust > 0 and (
-            lot_step_size is None
-            or not lot_step_size.is_finite()
-            or dust >= lot_step_size
-        ):
-            return "close_legs_smaller_than_position"
-        closed = {"closed_by": "hk8701_close_leg_fill"}
-        if dust > 0:
-            closed["unsellable_base_dust"] = format(dust, "f")
+        position = await self.e1_position(
+            symbol=symbol,
+            account_ref=f"binance_spot_demo:{fingerprint}",
+            root_id=root_id,
+        )
+        if position is None or position.unresolved or position.working != 0:
+            return "settlement_unproven"
+        residual = position.acquired - position.settled
+        if not residual.is_finite() or residual < 0:
+            return "settlement_inconsistent"
+        proof = {"closed_by": "spot_demo_settlement"}
+        if residual:
+            if not (
+                step_size is not None
+                and step_size.is_finite()
+                and step_size > 0
+                and min_qty is not None
+                and min_qty.is_finite()
+                and min_qty > 0
+            ):
+                return "residual_unproven"
+            if residual >= min_qty:
+                executable = min_qty + step_size * (
+                    (residual - min_qty) / step_size
+                ).to_integral_value(rounding=ROUND_DOWN)
+                if not (
+                    max_price is not None
+                    and max_price.is_finite()
+                    and max_price > 0
+                    and min_notional is not None
+                    and min_notional.is_finite()
+                    and min_notional > 0
+                ):
+                    return "residual_unproven"
+                if executable * max_price >= min_notional:
+                    return "close_legs_smaller_than_position"
+                proof["dust_price_ceiling"] = format(max_price, "f")
+                proof["dust_price_basis"] = "exchange_info_price_filter"
+                proof["dust_min_notional"] = format(min_notional, "f")
+            proof["unsellable_base_dust"] = format(residual, "f")
+            proof["dust_lot_step"] = format(step_size, "f")
+            proof["dust_min_qty"] = format(min_qty, "f")
         await self.record_closed(
-            client_order_id=parent_cid,
-            now=now,
-            extra_metadata_merge=closed,
+            client_order_id=root_id, now=now, extra_metadata_merge=proof
         )
         return None
 

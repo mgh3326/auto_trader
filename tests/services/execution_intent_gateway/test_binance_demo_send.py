@@ -22,9 +22,11 @@ from tests.services.brokers.binance.spot_demo._mcp_orders_fakes import (
     FakeLedger,
     build_client,
     build_service,
+    make_row,
 )
 from tests.services.execution_intent_gateway.binance_demo_support import (
     NOW,
+    ROOT_ID,
     binance_intent,
     reduce_intent,
     submit_request,
@@ -48,6 +50,7 @@ class Rig:
                 "latest_plan_version": 4,
                 "prior_unsettled": False,
                 "executor_owns_plan": False,
+                "remaining_proven": Decimal("0.002"),
                 **facts,
             }
         )
@@ -55,8 +58,8 @@ class Rig:
         self.environment: dict[str, str] = dict(ENV)
         self.claim_owned = True
 
-    async def claim_is_owned(self, *_):
-        return self.claim_owned
+    async def authorize_claim(self, *_):
+        return None if self.claim_owned else "claim_ownership_lost"
 
     def forwarder(self, *, reconcile: bool = True) -> fw.BinanceDemoForwarder:
         async def facts(_: Any, __: str = "") -> BinanceFacts:
@@ -69,7 +72,7 @@ class Rig:
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
-            claim_is_owned=self.claim_is_owned,
+            authorize_claim=self.authorize_claim,
             hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
@@ -81,52 +84,80 @@ class Rig:
 async def _account_ref(rig: Rig) -> str:
     ref = await rig.forwarder().current_account_ref()
     assert ref is not None
+    if ROOT_ID not in rig.ledger.rows:
+        from app.services.brokers.binance.spot_demo.mcp_orders import METADATA_SOURCE
+
+        instrument_id = await rig.ledger.resolve_or_create_instrument(
+            venue="binance",
+            product="spot",
+            venue_symbol="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+        )
+        rig.ledger.seed(
+            make_row(
+                client_order_id=ROOT_ID,
+                lifecycle_state="filled",
+                broker_order_id="999",
+                instrument_id=instrument_id,
+                qty=Decimal("0.002"),
+                extra_metadata={
+                    "source": METADATA_SOURCE,
+                    "e1_claim": True,
+                    "base_net_quantity": "0.002",
+                    "credential_fingerprint": ref.split(":", 1)[1],
+                },
+            )
+        )
     return ref
 
 
 @pytest.mark.asyncio
-async def test_a_buy_is_one_ioc_post_with_the_claim_committed_first(
-    monkeypatch,
-) -> None:
+async def test_root_bound_exit_commits_claim_before_one_ioc_post(monkeypatch) -> None:
     rig = Rig(monkeypatch)
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
-    result = await rig.forwarder().submit(
-        intent, submit_request(intent.intent_id), child_id=1
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
     )
-    assert result.accepted and result.broker_order_id == "777"
-    assert rig.fake.post_count() == 1
-    order = next(iter(rig.fake.orders.values()))
-    assert order["timeInForce"] == "IOC" and order["side"] == "BUY"
-    assert order["price"] == "50000" and order["origQty"] == "0.002"
-    # hk 8701's own order: the row was committed validated+sending at the POST.
+    request = submit_request(intent.intent_id)
+    sent = await rig.forwarder(reconcile=False).submit(intent, request, child_id=17)
+    assert sent.accepted and rig.fake.post_count() == 1
+    cid = sent.result["client_order_id"]
+    assert rig.fake.orders[cid]["timeInForce"] == "IOC"
+    assert rig.fake.orders[cid]["side"] == "SELL"
     state, meta = rig.fake.at_post[0]
     assert state == "validated" and meta["send_state"] == "sending"
-    meta = next(iter(rig.ledger.rows.values())).extra_metadata
-    assert meta["idempotency"]  # the E1 child key is part of the order's identity
+    assert meta["execution_intent_id"] == str(intent.intent_id)
+    assert meta["execution_child_id"] == 17
+    assert meta["execution_child_key"] == request.idempotency_key
+    assert rig.ledger.rows[cid].parent_client_order_id == ROOT_ID
 
 
 @pytest.mark.asyncio
-async def test_only_a_resting_take_profit_is_gtc(monkeypatch) -> None:
+async def test_buy_and_resting_exit_never_send(monkeypatch) -> None:
     rig = Rig(monkeypatch)
-    ref = await _account_ref(rig)
-    resting = reduce_intent(
-        plan_account_ref=ref, level_plan_delivery="pre_submit", level_plan_leg="target"
-    )
-    triggered = reduce_intent(plan_account_ref=ref)
-    stop = reduce_intent(
-        plan_account_ref=ref, level_plan_delivery="pre_submit", level_plan_leg="stop"
-    )
-    assert fw.time_in_force(resting) == "GTC"
-    assert fw.time_in_force(triggered) == "IOC"
-    assert fw.time_in_force(stop) == "IOC"
-    assert fw.time_in_force(binance_intent()) == "IOC"
+    account = await _account_ref(rig)
+    for intent, reason in (
+        (binance_intent(plan_account_ref=account), "binance_demo_exit_unverified"),
+        (
+            reduce_intent(plan_account_ref=account, level_plan_delivery="pre_submit"),
+            "delivery_not_applicable",
+        ),
+    ):
+        result = await rig.forwarder().submit(
+            intent, submit_request(intent.intent_id), child_id=1
+        )
+        assert result.not_sent_reason == reason
+    assert rig.fake.post_count() == 0
+    assert set(rig.ledger.rows) == {ROOT_ID}
 
 
 @pytest.mark.asyncio
 async def test_an_uncertain_send_is_never_resent(monkeypatch) -> None:
     rig = Rig(monkeypatch)
     rig.fake.post_mode = "timeout"
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     request = submit_request(intent.intent_id)
     first = await rig.forwarder().submit(intent, request, child_id=1)
     assert not first.accepted and first.not_sent_reason is None
@@ -141,7 +172,9 @@ async def test_an_uncertain_send_is_never_resent(monkeypatch) -> None:
 async def test_a_definite_broker_rejection_is_proven_not_sent(monkeypatch) -> None:
     rig = Rig(monkeypatch)
     rig.fake.post_mode = "reject"
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
@@ -170,20 +203,25 @@ async def test_pre_send_refusals_never_reach_the_broker(
         rig.environment = edit["environment"]
     if "facts" in edit:
         rig.facts = dataclasses.replace(rig.facts, **edit["facts"])
-    intent = binance_intent(
-        **{"plan_account_ref": await _account_ref(rig), **edit.get("intent", {})}
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8,
+        **{"plan_account_ref": await _account_ref(rig), **edit.get("intent", {})},
     )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
     assert not result.accepted and result.not_sent_reason == reason
-    assert rig.fake.post_count() == 0 and rig.ledger.rows == {}
+    assert rig.fake.post_count() == 0 and set(rig.ledger.rows) == {ROOT_ID}
 
 
 @pytest.mark.asyncio
 async def test_an_expired_authorization_is_not_sent(monkeypatch) -> None:
     rig = Rig(monkeypatch)
-    intent = binance_intent(plan_account_ref=await _account_ref(rig), expires_at=NOW)
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8,
+        plan_account_ref=await _account_ref(rig),
+        expires_at=NOW,
+    )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
@@ -206,13 +244,15 @@ async def test_unreadable_facts_never_authorize(monkeypatch) -> None:
     forwarder = fw.BinanceDemoForwarder(
         service_factory=lambda: rig.service,
         facts_before_send=broken,
-        claim_is_owned=rig.claim_is_owned,
+        authorize_claim=rig.authorize_claim,
         hold_send_facts=hold_facts,
         client_factory=lambda: build_client(monkeypatch, rig.fake),
         environment=rig.environment,
         clock=lambda: CLOCK,
     )
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     result = await forwarder.submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
@@ -225,7 +265,9 @@ async def test_the_fill_is_booked_from_broker_evidence_not_the_submit_answer(
     monkeypatch,
 ) -> None:
     rig = Rig(monkeypatch)
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     sent = await rig.forwarder(reconcile=False).submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
@@ -256,11 +298,20 @@ async def test_the_fill_is_booked_from_broker_evidence_not_the_submit_answer(
         ({"status": "rejected_pre_send"}, False, "lower_guard_refused"),
         ({"error_code": "balance_not_sufficient"}, False, "balance_not_sufficient"),
         ({"weird": True}, False, None),
+        ({"error_code": "future_unknown_status"}, False, None),
+        ({"error_code": "exposure_slot_taken"}, False, "lower_guard_refused"),
     ],
 )
 def test_the_answer_is_mapped_to_what_it_proves(answer, accepted, reason) -> None:
-    forwarded = fw.classify_answer(answer)
-    assert forwarded.accepted is accepted and forwarded.not_sent_reason == reason
+    from app.services.brokers.binance.spot_demo.lifecycle import OperationState
+    from app.services.brokers.binance.spot_demo.mcp_orders import SpotDemoOrderService
+
+    receipt = SpotDemoOrderService._operation_receipt(answer)
+    assert (receipt.state is OperationState.ACCEPTED) is accepted
+    if receipt.state is OperationState.NOT_SENT:
+        assert fw.not_sent_reason(receipt.reason) == reason
+    else:
+        assert reason is None
 
 
 # ------------------------------------------------ review findings (mergewake)
@@ -292,14 +343,15 @@ async def test_the_client_order_id_is_a_function_of_the_child_key_only(
         forwarder = fw.BinanceDemoForwarder(
             service_factory=lambda r=rig: r.service,
             facts_before_send=facts,
-            claim_is_owned=rig.claim_is_owned,
+            authorize_claim=rig.authorize_claim,
             hold_send_facts=hold_facts,
             client_factory=lambda r=rig: build_client(monkeypatch, r.fake),
             environment=rig.environment,
             clock=lambda c=clock: c,
             reconcile_after_send=False,
         )
-        intent = binance_intent(
+        intent = reduce_intent(
+            limit_price_krw=50_000 * 10**8,
             plan_account_ref=await _account_ref(rig),
             expires_at=NOW + timedelta(days=2),
         )
@@ -334,7 +386,7 @@ class GuardRig(Rig):
         return fw.BinanceDemoForwarder(
             service_factory=lambda: self.service,
             facts_before_send=facts,
-            claim_is_owned=self.claim_is_owned,
+            authorize_claim=self.authorize_claim,
             hold_send_facts=hold_facts,
             client_factory=lambda: build_client(self.monkeypatch, self.fake),
             environment=self.environment,
@@ -359,7 +411,9 @@ async def test_send_authority_stays_locked_during_post_and_is_released(
         return handler(request)
 
     monkeypatch.setattr(rig.fake, "handler", observe)
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
@@ -382,14 +436,16 @@ async def test_a_change_during_the_lower_preflight_never_reaches_the_post(
 ) -> None:
     rig = GuardRig(monkeypatch)
     rig.later = later
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
     assert not result.accepted
     assert result.result["status"] == "rejected_pre_send"
     assert rig.fake.post_count() == 0
-    row = next(iter(rig.ledger.rows.values()))
+    row = next(row for key, row in rig.ledger.rows.items() if key != ROOT_ID)
     assert row.lifecycle_state == "cancelled"  # claimed, then released as unsent
     assert row.extra_metadata["reject_stage"] == "pre_send_guard"
     assert result.not_sent_reason is not None  # proven unsent in the E1 journal
@@ -399,7 +455,9 @@ async def test_a_change_during_the_lower_preflight_never_reaches_the_post(
 async def test_a_sender_whose_child_was_released_cannot_post(monkeypatch) -> None:
     rig = GuardRig(monkeypatch)
     rig.sending = False  # the resolver released the row as unsent
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
@@ -412,12 +470,14 @@ async def test_a_sender_released_before_claim_cannot_create_a_ledger_row(
 ) -> None:
     rig = Rig(monkeypatch)
     rig.claim_owned = False
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
     assert result.not_sent_reason is not None
-    assert not rig.ledger.rows and rig.fake.post_count() == 0
+    assert set(rig.ledger.rows) == {ROOT_ID} and rig.fake.post_count() == 0
 
 
 @pytest.mark.asyncio
@@ -441,31 +501,11 @@ async def test_hk_8701_without_a_guard_or_id_is_unchanged(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_root_claim_releases_the_preliminary_ledger_transaction(
-    monkeypatch,
-) -> None:
-    rig = Rig(monkeypatch)
-    reserve_root = rig.ledger.reserve_root_planned
-
-    async def reserve_after_lookup_closes(**kwargs):
-        assert "rollback" in rig.ledger.events
-        return await reserve_root(**kwargs)
-
-    monkeypatch.setattr(rig.ledger, "reserve_root_planned", reserve_after_lookup_closes)
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
-    result = await rig.forwarder().submit(
-        intent, submit_request(intent.intent_id), child_id=1
-    )
-    assert result.accepted
-
-
-@pytest.mark.asyncio
 async def test_split_e1_reductions_close_the_filled_root_only_after_both_fills(
     monkeypatch,
 ) -> None:
     rig = Rig(monkeypatch, remaining_proven=Decimal("0.002"))
     account = await _account_ref(rig)
-    buy = binance_intent(plan_account_ref=account)
     target = reduce_intent(plan_account_ref=account, limit_price_krw=50_000 * 10**8)
     stop = dataclasses.replace(target, level_plan_leg="stop")
     forwarder = rig.forwarder(reconcile=False)
@@ -491,10 +531,8 @@ async def test_split_e1_reductions_close_the_filled_root_only_after_both_fills(
         assert response["results"][0]["action"] == "record_filled"
         return cid
 
-    root = await fill(buy, "a", "0.002")
-    assert Decimal(
-        rig.ledger.rows[root].extra_metadata["base_net_quantity"]
-    ) == Decimal("0.001989")
+    root = ROOT_ID
+    rig.ledger.rows[root].extra_metadata["base_net_quantity"] = "0.001989"
     await fill(target, "b", "0.001")
     assert rig.ledger.rows[root].lifecycle_state == "filled"
     await fill(stop, "c", "0.00098")
@@ -504,13 +542,7 @@ async def test_split_e1_reductions_close_the_filled_root_only_after_both_fills(
 @pytest.mark.asyncio
 async def test_manual_sell_cannot_close_an_e1_root(monkeypatch) -> None:
     rig = Rig(monkeypatch)
-    buy = binance_intent(plan_account_ref=await _account_ref(rig))
-    result = await rig.forwarder(reconcile=False).submit(
-        buy, submit_request(buy.intent_id), child_id=1
-    )
-    cid = result.result["client_order_id"]
-    rig.fake.mark_filled(cid, qty="0.002", price="50000")
-    await rig.service.reconcile(client_order_id=cid, dry_run=False, confirm=True)
+    await _account_ref(rig)
     order = {
         "symbol": "BTCUSDT",
         "side": "SELL",
@@ -524,7 +556,7 @@ async def test_manual_sell_cannot_close_an_e1_root(monkeypatch) -> None:
         **order, approval_hash=approval["approval_hash"], dry_run=False, confirm=True
     )
     assert denied["error_code"] == "e1_root_not_manual"
-    assert rig.fake.post_count() == 1
+    assert rig.fake.post_count() == 0
 
 
 @pytest.mark.asyncio
@@ -533,7 +565,9 @@ async def test_late_manual_root_refuses_post_with_the_closed_reason(
 ) -> None:
     rig = GuardRig(monkeypatch)
     rig.later = dataclasses.replace(rig.facts, symbol_has_manual_root=True)
-    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    intent = reduce_intent(
+        limit_price_krw=50_000 * 10**8, plan_account_ref=await _account_ref(rig)
+    )
     result = await rig.forwarder().submit(
         intent, submit_request(intent.intent_id), child_id=1
     )
@@ -546,9 +580,9 @@ async def test_e1_reduce_with_no_open_buy_does_not_become_a_new_root(
     monkeypatch,
 ) -> None:
     rig = Rig(monkeypatch, remaining_proven=Decimal("0.002"))
-    sell = reduce_intent(
-        plan_account_ref=await _account_ref(rig), limit_price_krw=50_000 * 10**8
-    )
+    account = await rig.forwarder().current_account_ref()
+    assert account is not None
+    sell = reduce_intent(plan_account_ref=account, limit_price_krw=50_000 * 10**8)
     result = await rig.forwarder().submit(
         sell, submit_request(sell.intent_id), child_id=1
     )
