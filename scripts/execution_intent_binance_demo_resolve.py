@@ -15,24 +15,34 @@ from collections.abc import Sequence
 from dataclasses import asdict
 
 
-async def _run(commit: bool, limit: int) -> int:
+async def _run(commit: bool, limit: int, after_id: int) -> int:
     from app.core.db import AsyncSessionLocal
     from app.services.execution_intent_gateway.binance_demo_forwarder import (
         default_service,
+    )
+    from app.services.execution_intent_gateway.binance_demo_reads import (
+        SqlBinanceDemoReads,
     )
     from app.services.execution_intent_gateway.binance_demo_resolver import (
         resolve_unknown_children,
     )
 
     service = default_service()
-    resolutions = await resolve_unknown_children(
-        AsyncSessionLocal, service.reconcile, apply=commit, limit=limit
+    reads = SqlBinanceDemoReads(AsyncSessionLocal)
+    resolutions, cursor = await resolve_unknown_children(
+        AsyncSessionLocal,
+        service.reconcile,
+        reads.account_ref,
+        apply=commit,
+        limit=limit,
+        after_id=after_id,
     )
     print(
         json.dumps(
             {
                 "commit": commit,
                 "count": len(resolutions),
+                "next_after_id": cursor,
                 "resolutions": [asdict(r) for r in resolutions],
             },
             default=str,
@@ -45,8 +55,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", action="store_true")
     parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument(
+        "--after-id",
+        type=int,
+        default=0,
+        help="resume past the children an earlier run left unresolved",
+    )
     args = parser.parse_args(argv)
-    return asyncio.run(_run(args.commit, args.limit))
+    return asyncio.run(_run(args.commit, args.limit, args.after_id))
 
 
 if __name__ == "__main__":

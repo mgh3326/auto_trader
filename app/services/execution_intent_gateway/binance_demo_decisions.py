@@ -71,6 +71,13 @@ class BinanceFacts:
     #: The retiring Python level-plan executor already traded this plan version
     #: (two runners must never trade the same plan).
     executor_owns_plan: bool
+    #: The strategy's registry stage for market ``binance`` still authorizes sends.
+    strategy_authorized: bool = True
+    #: The intent's plan row belongs to the current live ``binance`` batch.
+    in_current_batch: bool = True
+    #: A sell only: what this account's own proven fills still cover, after the
+    #: settled sells and every pending sell of the symbol. ``None``: not read / buy.
+    remaining_proven: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,9 +169,11 @@ def decide_binance_child(
         or facts.latest_plan_version != intent.plan_version
     ):
         return BinanceDecision(refusal=Refusal.PLAN_VERSION_STALE)
-    if facts.executor_owns_plan:
-        # The Python executor traded this plan version: refuse rather than trade it
-        # twice. Not a new reason in the journal's closed list.
+    if not facts.in_current_batch:
+        return BinanceDecision(refusal=Refusal.PLAN_VERSION_STALE)
+    if facts.executor_owns_plan or not facts.strategy_authorized:
+        # The Python executor traded this plan version, or the strategy's stage no
+        # longer authorizes sends: refuse. Not a new reason in the journal's list.
         return BinanceDecision(refusal=Refusal.STRATEGY_NOT_LIVE)
     if facts.prior_unsettled:
         return BinanceDecision(refusal=Refusal.PRIOR_INTENT_UNSETTLED)
@@ -175,6 +184,12 @@ def decide_binance_child(
     quantity = Decimal(request.quantity_decimal)
     if intent.max_quantity_decimal is None:
         return _no_row(Refusal.ACCOUNT_MISMATCH)
+    if intent.side == "sell" and (
+        facts.remaining_proven is None or quantity > facts.remaining_proven
+    ):
+        # Every leg of every intent of this account and symbol draws on one pool of
+        # proven fills, net of settled and pending sells.
+        return BinanceDecision(refusal=Refusal.QUANTITY_CAP_EXCEEDED)
     sent_quantity, sent_notional = sent_exposure(children)
     if sent_quantity + quantity > intent.max_quantity_decimal:
         return BinanceDecision(refusal=Refusal.QUANTITY_CAP_EXCEEDED)
@@ -187,16 +202,27 @@ def decide_binance_child(
 
 
 def check_before_send(
-    intent: IntentSnapshot, *, facts: BinanceFacts, now: datetime
+    intent: IntentSnapshot,
+    *,
+    facts: BinanceFacts,
+    now: datetime,
+    quantity: Decimal | None = None,
 ) -> str | None:
-    """The proven-unsent reason read again just before the POST, or ``None``."""
+    """The proven-unsent reason read again just before the POST, or ``None``.
+
+    ``facts`` must exclude the child being sent (its own quantity is ``quantity``).
+    """
     if now >= intent.expires_at:
         return "authorization_expired"
     if (
         facts.latest_plan_version is None
         or facts.latest_plan_version != intent.plan_version
+        or not facts.in_current_batch
     ):
         return "plan_version_stale"
-    if facts.executor_owns_plan:
+    if facts.executor_owns_plan or not facts.strategy_authorized:
         return "strategy_not_live"
+    if intent.side == "sell" and quantity is not None:
+        if facts.remaining_proven is None or quantity > facts.remaining_proven:
+            return "quantity_cap_exceeded"
     return None

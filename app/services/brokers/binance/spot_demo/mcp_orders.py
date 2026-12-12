@@ -35,7 +35,7 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -105,6 +105,10 @@ class OrderRefused(Exception):
             "message": self.message,
             **self.detail,
         }
+
+
+#: hk 8793: returns a refusal reason to stop a claimed order just before the POST.
+PreSendGuard = Callable[[], Awaitable[str | None]]
 
 
 @dataclass(frozen=True)
@@ -664,8 +668,18 @@ class SpotDemoOrderService:
         approval_hash: str | None = None,
         dry_run: bool = True,
         confirm: bool = False,
+        client_order_id: str | None = None,
+        pre_send_guard: PreSendGuard | None = None,
         **order: Any,
     ) -> dict[str, Any]:
+        """Preview or send one order.
+
+        ``client_order_id`` (hk 8793) lets a caller that owns a durable identity for the
+        order (the E1 gateway: its child key) fix the id instead of the day-derived one;
+        the same validation applies. ``pre_send_guard`` runs after the claim and
+        ``/order/test``, immediately before the POST: a reason it returns cancels the
+        claimed row as proven unsent and nothing is sent.
+        """
         try:
             intent = normalize_intent(**order)
             if dry_run:
@@ -700,7 +714,8 @@ class SpotDemoOrderService:
             now = self._clock()
             canonical = intent.canonical()
             verify_approval_token(approval_hash, canonical, now=now)
-            client_order_id = derive_client_order_id(canonical, now=now)
+            if client_order_id is None:
+                client_order_id = derive_client_order_id(canonical, now=now)
             try:
                 assert_broker_client_order_id(
                     target=BrokerClientIdTarget.BINANCE_SPOT_DEMO,
@@ -713,7 +728,12 @@ class SpotDemoOrderService:
             client = self._open_client()
             try:
                 return await self._submit_confirmed(
-                    client, intent, canonical, client_order_id, now
+                    client,
+                    intent,
+                    canonical,
+                    client_order_id,
+                    now,
+                    pre_send_guard=pre_send_guard,
                 )
             finally:
                 await client.aclose()
@@ -727,6 +747,8 @@ class SpotDemoOrderService:
         canonical: dict[str, Any],
         client_order_id: str,
         now: datetime,
+        *,
+        pre_send_guard: PreSendGuard | None = None,
     ) -> dict[str, Any]:
         rules, _reference, notional, balance = await self._validated_context(
             client, intent
@@ -782,7 +804,9 @@ class SpotDemoOrderService:
             )
             if claim_error is not None:
                 return claim_error
-            return await self._send_claimed(scope, client, intent, client_order_id)
+            return await self._send_claimed(
+                scope, client, intent, client_order_id, pre_send_guard=pre_send_guard
+            )
 
     @staticmethod
     def _replay_result(row: Any) -> dict[str, Any]:
@@ -904,6 +928,8 @@ class SpotDemoOrderService:
         client: Any,
         intent: OrderIntent,
         client_order_id: str,
+        *,
+        pre_send_guard: PreSendGuard | None = None,
     ) -> dict[str, Any]:
         ledger = scope.ledger
         await ledger.record_previewed(
@@ -952,6 +978,32 @@ class SpotDemoOrderService:
         )
         # The row is durably "sending" before the POST leaves the process.
         await scope.commit()
+        if pre_send_guard is not None:
+            try:
+                refusal = await pre_send_guard()
+            except Exception as exc:  # noqa: BLE001 - an unreadable guard never sends
+                refusal = f"guard_unreadable:{type(exc).__name__}"
+            if refusal is not None:
+                await ledger.record_cancelled(
+                    client_order_id=client_order_id,
+                    now=self._clock(),
+                    extra_metadata_merge={
+                        "send_state": "rejected_pre_send",
+                        "reject_stage": "pre_send_guard",
+                        "reject_reason": refusal,
+                    },
+                )
+                await scope.commit()
+                return {
+                    "success": False,
+                    "source": VENUE,
+                    "submitted": False,
+                    "status": "rejected_pre_send",
+                    "error_code": "pre_send_guard_refused",
+                    "reason": refusal,
+                    "client_order_id": client_order_id,
+                    "message": "the caller's pre-send guard refused; nothing was placed.",
+                }
         try:
             result = await client.submit_order(
                 symbol=intent.symbol,

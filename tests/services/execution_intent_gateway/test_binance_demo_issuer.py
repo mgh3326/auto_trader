@@ -23,8 +23,10 @@ from app.services.execution_intent_gateway.binance_demo_issuer import (
 )
 from app.services.level_plans import trigger_rules
 from tests.services.execution_intent_gateway.binance_demo_support import (
+    ACCOUNT_REF,
     FILTERS,
     NOW,
+    FakeLock,
     FakeReads,
     FakeSource,
     FakeWriter,
@@ -36,7 +38,7 @@ from tests.services.execution_intent_gateway.binance_demo_support import (
 pytestmark = pytest.mark.unit
 
 
-async def _issue(row, request=None, *, reads=None, source=None, writer=None):
+async def _issue(row, request=None, *, reads=None, source=None, writer=None, lock=None):
     writer = writer or FakeWriter()
     result = await issue_binance_intent(
         source or FakeSource(),
@@ -45,6 +47,7 @@ async def _issue(row, request=None, *, reads=None, source=None, writer=None):
         row=row,
         request=request or BinanceIssueRequest(plan_id=row.plan_id),
         now=NOW,
+        lock=lock,
     )
     return result, writer
 
@@ -305,3 +308,36 @@ def test_refusal_codes_are_closed() -> None:
     with pytest.raises(ValueError):
         BinanceIssueRefused("made_up_code")
     assert FILTERS.quote_asset == "USDT"
+
+
+# ------------------------------------------------ review findings (mergewake)
+@pytest.mark.asyncio
+async def test_a_row_of_an_older_batch_does_not_issue() -> None:
+    """The symbol's newest version is not enough: the row must be in the batch the
+    read API serves now (a later batch may have dropped the symbol)."""
+    refused = await _refused(plan_row(), reads=FakeReads(current_batch=False))
+    assert refused.code == "plan_version_stale"
+
+
+@pytest.mark.asyncio
+async def test_a_buy_holds_the_account_lock_from_the_cash_read_to_the_commit() -> None:
+    lock = FakeLock()
+    _, writer = await _issue(plan_row(), lock=lock)
+    assert lock.held == [ACCOUNT_REF] and lock.checked == 1 and len(writer.stored) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_busy_or_lost_account_lock_stores_nothing() -> None:
+    for lock in (FakeLock(busy=True), FakeLock(lost=True)):
+        writer = FakeWriter()
+        refused = await _refused(plan_row(), lock=lock, writer=writer)
+        assert refused.code == "account_busy" and writer.stored == []
+
+
+@pytest.mark.asyncio
+async def test_a_reduce_needs_no_funding_lock() -> None:
+    lock = FakeLock(busy=True)
+    result, _ = await _issue(
+        reduce_plan_row(), _reduce_request("target", "pre_submit"), lock=lock
+    )
+    assert result.created and lock.held == []

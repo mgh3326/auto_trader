@@ -36,6 +36,10 @@ from app.services.execution_intent_gateway.binance_demo_decisions import (
     BinanceDecision,
     BinanceFacts,
 )
+from app.services.execution_intent_gateway.binance_demo_ids import (
+    client_order_id_sql,
+    credential_fingerprint,
+)
 from app.services.execution_intent_gateway.decisions import (
     ChildSnapshot,
     ChildState,
@@ -54,6 +58,7 @@ from app.services.execution_intent_gateway.store import (
     _intent_snapshot,
     lock_child_key,
 )
+from app.services.level_plans.vocabulary import live_batch_predicate
 
 logger = logging.getLogger(__name__)
 
@@ -75,13 +80,13 @@ _EXECUTOR_OWNS_PLAN = text(
 )
 
 _PRIOR_UNSETTLED = text(
-    """
+    f"""
     SELECT EXISTS (
         SELECT 1
           FROM review.execution_child_requests c
           JOIN review.execution_intents i ON i.id = c.intent_id
           LEFT JOIN public.binance_demo_order_ledger l
-            ON l.client_order_id = c.result ->> 'client_order_id'
+            ON l.client_order_id = {client_order_id_sql("c")}
          WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
            AND i.id <> :intent_id AND c.action = 'submit'
            AND c.state IN ('sending', 'uncertain', 'accepted')
@@ -91,6 +96,80 @@ _PRIOR_UNSETTLED = text(
     )
     """
 )
+
+#: The newest live ``binance`` batch (the rule of the level-plan read API).
+_CURRENT_BATCH = text(
+    f"""
+    SELECT id FROM public.level_plan_batches
+     WHERE market = 'binance' AND {live_batch_predicate()}
+     ORDER BY observed_at DESC, id DESC
+     LIMIT 1
+    """
+)
+
+#: What this account's own proven fills still cover for a symbol: the fills of its
+#: buys (booked from order lookup + ``myTrades`` and bound to the account's credential
+#: fingerprint) less every sell: settled sells by their filled quantity, pending or
+#: unknown ones by their whole quantity (nothing proves them smaller). One pool serves
+#: every leg of every intent of the account, so two legs can never spend one fill.
+_PROVEN_LEGS = text(
+    f"""
+    SELECT COALESCE(SUM(CASE
+               WHEN i.side = 'buy'
+                AND l.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                AND l.metadata ->> 'credential_fingerprint' = :fingerprint
+               THEN CAST(l.metadata ->> 'filled_qty' AS numeric) END), 0) AS bought,
+           COALESCE(SUM(CASE
+               WHEN i.side = 'sell' THEN CASE
+                   WHEN l.lifecycle_state IN ('filled', 'closed', 'reconciled')
+                   THEN COALESCE(CAST(l.metadata ->> 'filled_qty' AS numeric),
+                                 c.quantity_decimal)
+                   WHEN l.lifecycle_state = 'cancelled' THEN 0
+                   ELSE c.quantity_decimal END END), 0) AS sold
+      FROM review.execution_child_requests c
+      JOIN review.execution_intents i ON i.id = c.intent_id
+      LEFT JOIN public.binance_demo_order_ledger l
+        ON l.client_order_id = {client_order_id_sql("c")}
+     WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
+       AND i.plan_account_ref = :account_ref
+       AND c.action = 'submit' AND c.state IN ('sending', 'uncertain', 'accepted')
+       AND c.idempotency_key <> :exclude_key
+    """
+)
+
+
+async def proven_remaining(
+    session: AsyncSession, *, symbol: str, account_ref: str, exclude_key: str = ""
+) -> Decimal:
+    """The base asset still covered by this account's proven fills (never negative)."""
+    row = (
+        await session.execute(
+            _PROVEN_LEGS,
+            {
+                "symbol": symbol,
+                "account_ref": account_ref,
+                "fingerprint": credential_fingerprint(account_ref),
+                "exclude_key": exclude_key,
+            },
+        )
+    ).one()
+    return max(Decimal(str(row.bought)) - Decimal(str(row.sold)), Decimal(0))
+
+
+async def batch_is_current(session: AsyncSession, batch_id: int | None) -> bool:
+    current = await session.scalar(_CURRENT_BATCH)
+    return current is not None and batch_id is not None and int(current) == batch_id
+
+
+async def strategy_authorized(session: AsyncSession, strategy: str) -> bool:
+    """The registry stage of ``strategy`` for market ``binance`` (unreadable: no)."""
+    stage = await SqlStrategyReader(session).current(strategy)
+    return (
+        stage is not None
+        and stage.strategy_id == strategy
+        and stage.stage in AUTHORIZED_STAGES
+        and PLAN_MARKET in stage.markets
+    )
 
 
 class IntentRefused(ValueError):
@@ -120,10 +199,15 @@ def _replay_or_conflict(existing: ChildSnapshot, digest: str) -> BinanceReservat
 
 
 async def load_facts(
-    session: AsyncSession, intent: IntentSnapshot, *, take_plan_lock: bool = True
+    session: AsyncSession,
+    intent: IntentSnapshot,
+    *,
+    take_plan_lock: bool = True,
+    exclude_key: str = "",
 ) -> BinanceFacts:
     """Read the facts of one intent. The plan symbol lock orders this read with a
-    publisher that stores a newer version of the same plan."""
+    publisher that stores a newer version of the same plan. ``exclude_key`` leaves
+    one child (the one being sent) out of the sells already counted."""
     if take_plan_lock:
         await session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 7464))"),
@@ -144,8 +228,21 @@ async def load_facts(
             {"symbol": intent.symbol, "intent_id": intent.intent_id},
         )
     )
+    remaining: Decimal | None = None
+    if intent.side == "sell" and intent.plan_account_ref:
+        remaining = await proven_remaining(
+            session,
+            symbol=intent.symbol,
+            account_ref=intent.plan_account_ref,
+            exclude_key=exclude_key,
+        )
     return BinanceFacts(
-        latest_plan_version=latest, prior_unsettled=unsettled, executor_owns_plan=owns
+        latest_plan_version=latest,
+        prior_unsettled=unsettled,
+        executor_owns_plan=owns,
+        strategy_authorized=await strategy_authorized(session, intent.strategy),
+        in_current_batch=await batch_is_current(session, intent.level_plan_batch_id),
+        remaining_proven=remaining,
     )
 
 
@@ -184,13 +281,29 @@ class BinanceDemoStore:
             await session.rollback()
             return children
 
-    async def facts_before_send(self, intent: IntentSnapshot) -> BinanceFacts:
+    async def facts_before_send(
+        self, intent: IntentSnapshot, child_key: str = ""
+    ) -> BinanceFacts:
         """The facts read again just before the POST; a failed read raises."""
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
-            facts = await load_facts(session, intent, take_plan_lock=False)
+            facts = await load_facts(
+                session, intent, take_plan_lock=False, exclude_key=child_key
+            )
             await session.rollback()
             return facts
+
+    async def child_is_sending(self, child_id: int) -> bool:
+        """The E1 row is still the sender's: nobody released it as unsent."""
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            state = await session.scalar(
+                select(ExecutionChildRequest.state).where(
+                    ExecutionChildRequest.id == child_id
+                )
+            )
+            await session.rollback()
+            return state == ChildState.SENDING.value
 
     # ----------------------------------------------------------------- intent
 

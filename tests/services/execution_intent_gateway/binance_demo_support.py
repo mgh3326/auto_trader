@@ -205,6 +205,7 @@ class FakeReads:
         self.reserved = 0
         self.proven = Decimal("0.01")
         self.existing = None
+        self.current_batch = True
         for key, value in over.items():
             setattr(self, key, value)
 
@@ -231,8 +232,11 @@ class FakeReads:
     async def reserved_notional_e8(self, *, now: datetime, exclude: UUID) -> int:
         return self.reserved
 
-    async def proven_net_quantity(self, symbol: str) -> Decimal:
+    async def proven_net_quantity(self, symbol: str, account_ref: str) -> Decimal:
         return self.proven
+
+    async def batch_is_current(self, batch_id: int) -> bool:
+        return self.current_batch
 
     async def intent(self, intent_id: UUID) -> IntentSnapshot | None:
         return self.existing
@@ -244,3 +248,37 @@ class FakeWriter:
 
     async def store_intent(self, intent: Any, *, now: datetime) -> None:
         self.stored.append(intent)
+
+
+class FakeLock:
+    """An account lock that records what was held and can be made to lose it."""
+
+    def __init__(self, *, busy: bool = False, lost: bool = False) -> None:
+        self.busy, self.lost = busy, lost
+        self.held: list[str] = []
+        self.checked = 0
+
+    def hold(self, account_ref: str):
+        from contextlib import asynccontextmanager
+
+        from app.services.execution_intent_gateway.level_plan_funding import (
+            AccountLockBusy,
+            AccountLockLost,
+        )
+
+        lock = self
+
+        class Held:
+            async def check(self) -> None:
+                lock.checked += 1
+                if lock.lost:
+                    raise AccountLockLost
+
+        @asynccontextmanager
+        async def ctx():
+            if lock.busy:
+                raise AccountLockBusy
+            lock.held.append(account_ref)
+            yield Held()
+
+        return ctx()

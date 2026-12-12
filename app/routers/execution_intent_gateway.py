@@ -215,7 +215,9 @@ def get_binance_demo_path() -> BinanceDemoGatewayPath:
     return BinanceDemoGatewayPath(
         store=store,
         forwarder=BinanceDemoForwarder(
-            facts_before_send=store.facts_before_send, environment=os.environ
+            facts_before_send=store.facts_before_send,
+            child_is_sending=store.child_is_sending,
+            environment=os.environ,
         ),
     )
 
@@ -332,6 +334,7 @@ def get_level_plan_issue_deps(
             source=SqlLevelPlanSource(AsyncSessionLocal),
             reads=SqlBinanceDemoReads(AsyncSessionLocal),
             writer=BinanceDemoStore(AsyncSessionLocal),
+            lock=SqlAccountLock(),
         ),
     )
 

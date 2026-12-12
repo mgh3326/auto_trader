@@ -191,3 +191,73 @@ def test_migration_checks_equal_the_model() -> None:
     assert "binance_spot_demo" in migration.INTENT_ACCOUNT_BY_VERSION_SQL
     # Downgrade refuses while a Binance demo row exists (the journal is immutable).
     assert "binance_spot_demo" in migration.DOWNGRADE_GUARD
+
+
+# ------------------------------------------------ review findings (mergewake)
+def test_both_reduce_legs_draw_on_one_pool_of_proven_fills() -> None:
+    """A target and a stop must not spend the same fill: the facts carry what the
+    account's proven fills still cover, net of every settled and pending sell."""
+    intent = reduce_intent(max_quantity_decimal=Decimal("0.002"))
+    request = submit_request(intent.intent_id).model_copy(
+        update={"limit_price_usdt": "52000"}
+    )
+    for remaining, refused in (
+        (Decimal("0.002"), False),
+        (Decimal("0.0019"), True),  # a pending sibling leg already holds part of it
+        (Decimal("0"), True),
+        (None, True),  # unread: unproven
+    ):
+        facts = rules.BinanceFacts(4, False, False, remaining_proven=remaining)
+        decision = rules.decide_binance_child(
+            request, intent=intent, children=[], facts=facts, now=NOW
+        )
+        assert (decision.refusal is Refusal.QUANTITY_CAP_EXCEEDED) is refused
+
+
+def test_a_buy_is_not_limited_by_the_proven_pool() -> None:
+    intent = binance_intent()
+    facts = rules.BinanceFacts(4, False, False, remaining_proven=Decimal("0"))
+    decision = rules.decide_binance_child(
+        submit_request(intent.intent_id),
+        intent=intent,
+        children=[],
+        facts=facts,
+        now=NOW,
+    )
+    assert decision.refusal is None
+
+
+def test_a_paused_strategy_or_a_dropped_batch_refuses_reservation_and_send() -> None:
+    intent = binance_intent()
+    request = submit_request(intent.intent_id)
+    paused = rules.BinanceFacts(4, False, False, strategy_authorized=False)
+    dropped = rules.BinanceFacts(4, False, False, in_current_batch=False)
+    assert (
+        rules.decide_binance_child(
+            request, intent=intent, children=[], facts=paused, now=NOW
+        ).refusal
+        is Refusal.STRATEGY_NOT_LIVE
+    )
+    assert (
+        rules.decide_binance_child(
+            request, intent=intent, children=[], facts=dropped, now=NOW
+        ).refusal
+        is Refusal.PLAN_VERSION_STALE
+    )
+    assert rules.check_before_send(intent, facts=paused, now=NOW) == "strategy_not_live"
+    assert (
+        rules.check_before_send(intent, facts=dropped, now=NOW) == "plan_version_stale"
+    )
+
+
+def test_the_send_check_counts_the_childs_own_quantity_against_the_pool() -> None:
+    intent = reduce_intent()
+    pool = rules.BinanceFacts(4, False, False, remaining_proven=Decimal("0.001"))
+    assert (
+        rules.check_before_send(intent, facts=pool, now=NOW, quantity=Decimal("0.002"))
+        == "quantity_cap_exceeded"
+    )
+    assert (
+        rules.check_before_send(intent, facts=pool, now=NOW, quantity=Decimal("0.001"))
+        is None
+    )

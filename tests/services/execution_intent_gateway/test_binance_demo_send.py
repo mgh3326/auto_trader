@@ -8,7 +8,7 @@ second send implementation to test, only the E1 side around it.
 from __future__ import annotations
 
 import dataclasses
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -54,7 +54,7 @@ class Rig:
         self.environment: dict[str, str] = dict(ENV)
 
     def forwarder(self, *, reconcile: bool = True) -> fw.BinanceDemoForwarder:
-        async def facts(_: Any) -> BinanceFacts:
+        async def facts(_: Any, __: str = "") -> BinanceFacts:
             return self.facts
 
         return fw.BinanceDemoForwarder(
@@ -184,7 +184,7 @@ async def test_an_expired_authorization_is_not_sent(monkeypatch) -> None:
 async def test_unreadable_facts_never_authorize(monkeypatch) -> None:
     rig = Rig(monkeypatch)
 
-    async def broken(_: Any) -> BinanceFacts:
+    async def broken(_: Any, __: str = "") -> BinanceFacts:
         raise RuntimeError("db down")
 
     forwarder = fw.BinanceDemoForwarder(
@@ -243,3 +243,130 @@ async def test_the_fill_is_booked_from_broker_evidence_not_the_submit_answer(
 def test_the_answer_is_mapped_to_what_it_proves(answer, accepted, reason) -> None:
     forwarded = fw.classify_answer(answer)
     assert forwarded.accepted is accepted and forwarded.not_sent_reason == reason
+
+
+# ------------------------------------------------ review findings (mergewake)
+@pytest.mark.asyncio
+async def test_the_client_order_id_is_a_function_of_the_child_key_only(
+    monkeypatch,
+) -> None:
+    from app.services.execution_intent_gateway.binance_demo_ids import (
+        e1_client_order_id,
+    )
+
+    ids = []
+    for clock in (
+        CLOCK,
+        datetime(2026, 12, 13, 0, 0, 1, tzinfo=UTC),
+    ):  # across UTC midnight
+        rig = Rig(monkeypatch)
+        rig.service = build_service(
+            monkeypatch, rig.fake, rig.ledger, clock=lambda c=clock: c
+        )
+
+        async def facts(_: Any, __: str = "", r: Rig = rig) -> BinanceFacts:
+            return r.facts
+
+        forwarder = fw.BinanceDemoForwarder(
+            service_factory=lambda r=rig: r.service,
+            facts_before_send=facts,
+            client_factory=lambda r=rig: build_client(monkeypatch, r.fake),
+            environment=rig.environment,
+            clock=lambda c=clock: c,
+            reconcile_after_send=False,
+        )
+        intent = binance_intent(
+            plan_account_ref=await _account_ref(rig),
+            expires_at=NOW + timedelta(days=2),
+        )
+        request = submit_request(intent.intent_id)
+        result = await forwarder.submit(intent, request, child_id=1)
+        ids.append(result.result["client_order_id"])
+        assert ids[-1] == e1_client_order_id(request.idempotency_key)
+    assert ids[0] == ids[1]
+
+
+class GuardRig(Rig):
+    """A rig whose facts and E1 row state can change after the first read."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self.reads = 0
+        self.later: BinanceFacts | None = None
+        self.sending = True
+
+    def forwarder(self, *, reconcile: bool = True) -> fw.BinanceDemoForwarder:
+        async def facts(_: Any, __: str = "") -> BinanceFacts:
+            self.reads += 1
+            return self.facts if self.reads == 1 or self.later is None else self.later
+
+        async def child_is_sending(_: int) -> bool:
+            return self.sending
+
+        return fw.BinanceDemoForwarder(
+            service_factory=lambda: self.service,
+            facts_before_send=facts,
+            child_is_sending=child_is_sending,
+            client_factory=lambda: build_client(self.monkeypatch, self.fake),
+            environment=self.environment,
+            clock=lambda: CLOCK,
+            reconcile_after_send=reconcile,
+        )
+
+
+@pytest.mark.parametrize(
+    ("later", "reason"),
+    [
+        (BinanceFacts(5, False, False), "plan_version_stale"),  # superseded in flight
+        (BinanceFacts(4, False, False, in_current_batch=False), "plan_version_stale"),
+        (BinanceFacts(4, False, False, strategy_authorized=False), "strategy_not_live"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_change_during_the_lower_preflight_never_reaches_the_post(
+    monkeypatch, later, reason
+) -> None:
+    rig = GuardRig(monkeypatch)
+    rig.later = later
+    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    result = await rig.forwarder().submit(
+        intent, submit_request(intent.intent_id), child_id=1
+    )
+    assert not result.accepted
+    assert result.result["status"] == "rejected_pre_send"
+    assert rig.fake.post_count() == 0
+    row = next(iter(rig.ledger.rows.values()))
+    assert row.lifecycle_state == "cancelled"  # claimed, then released as unsent
+    assert row.extra_metadata["reject_stage"] == "pre_send_guard"
+    assert result.not_sent_reason is not None  # proven unsent in the E1 journal
+
+
+@pytest.mark.asyncio
+async def test_a_sender_whose_child_was_released_cannot_post(monkeypatch) -> None:
+    rig = GuardRig(monkeypatch)
+    rig.sending = False  # the resolver released the row as unsent
+    intent = binance_intent(plan_account_ref=await _account_ref(rig))
+    result = await rig.forwarder().submit(
+        intent, submit_request(intent.intent_id), child_id=1
+    )
+    assert not result.accepted and rig.fake.post_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_hk_8701_without_a_guard_or_id_is_unchanged(monkeypatch) -> None:
+    """The additive parameters default to hk 8701's own behavior."""
+    fake, ledger = FakeBinance(), FakeLedger()
+    service = build_service(monkeypatch, fake, ledger, clock=lambda: CLOCK)
+    order = {
+        "symbol": "BTCUSDT",
+        "side": "BUY",
+        "order_type": "LIMIT",
+        "qty": Decimal("0.001"),
+        "price": Decimal("50000"),
+    }
+    preview = await service.preview(**order)
+    sent = await service.submit(
+        **order, approval_hash=preview["approval_hash"], dry_run=False, confirm=True
+    )
+    assert sent["success"] and sent["client_order_id"].startswith("bdm-")
+    assert fake.post_count() == 1

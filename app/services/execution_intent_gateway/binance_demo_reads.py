@@ -20,6 +20,9 @@ from app.schemas.execution_intent import BINANCE_DEMO_ACCOUNT
 from app.services.execution_intent_gateway.binance_demo_forwarder import (
     default_client,
 )
+from app.services.execution_intent_gateway.binance_demo_ids import (
+    client_order_id_sql,
+)
 from app.services.execution_intent_gateway.binance_demo_issuer import (
     Holding,
     SymbolFilters,
@@ -27,44 +30,40 @@ from app.services.execution_intent_gateway.binance_demo_issuer import (
 from app.services.execution_intent_gateway.binance_demo_store import (
     _EXECUTOR_OWNS_PLAN,
     _PRIOR_UNSETTLED,
-    AUTHORIZED_STAGES,
-    PLAN_MARKET,
     BinanceDemoStore,
+    batch_is_current,
+    proven_remaining,
+    strategy_authorized,
 )
 from app.services.execution_intent_gateway.decisions import IntentSnapshot
-from app.services.execution_intent_gateway.live_authority import SqlStrategyReader
 
-#: Unsent room of every other unexpired buy intent: what it may still spend.
+#: What every other buy intent of the account still holds of the demo's free USDT:
+#: the unsent room of an unexpired one, plus every order in flight (a child whose
+#: hk 8701 ledger row is not settled) until the ledger settles it -- a ``sending``
+#: child is not yet reflected in the broker balance, so it is never credited as spent.
 _RESERVED = text(
-    """
-    SELECT COALESCE(SUM(GREATEST(
-               i.max_notional_krw - COALESCE(s.sent, 0), 0)), 0)
+    f"""
+    SELECT COALESCE(SUM(
+               CASE WHEN i.expires_at > :now
+                    THEN GREATEST(i.max_notional_krw - COALESCE(s.sent, 0), 0)
+                    ELSE 0 END
+               + COALESCE(s.inflight, 0)), 0)
       FROM review.execution_intents i
       LEFT JOIN LATERAL (
-          SELECT SUM(CEIL(c.quantity_decimal * c.limit_price_krw)) AS sent
-            FROM review.execution_child_requests c
-           WHERE c.intent_id = i.id AND c.state NOT IN ('refused', 'not_sent')
+          SELECT SUM(x.n) AS sent,
+                 SUM(CASE WHEN x.settled THEN 0 ELSE x.n END) AS inflight
+            FROM (
+                SELECT CEIL(c.quantity_decimal * c.limit_price_krw) AS n,
+                       (l.lifecycle_state IN ('filled', 'closed', 'cancelled',
+                                              'reconciled')) AS settled
+                  FROM review.execution_child_requests c
+                  LEFT JOIN public.binance_demo_order_ledger l
+                    ON l.client_order_id = {client_order_id_sql("c")}
+                 WHERE c.intent_id = i.id AND c.state NOT IN ('refused', 'not_sent')
+            ) x
       ) s ON TRUE
      WHERE i.account = 'binance_spot_demo' AND i.side = 'buy'
-       AND i.expires_at > :now AND i.id <> :exclude
-    """
-)
-
-#: The fills this account has proven from its own orders: the ledger row of an
-#: accepted or uncertain child, booked by order lookup plus ``myTrades`` (hk 8701).
-_PROVEN_FILLS = text(
-    """
-    SELECT l.side,
-           COALESCE(SUM(CAST(l.metadata ->> 'filled_qty' AS numeric)), 0)
-      FROM review.execution_child_requests c
-      JOIN review.execution_intents i ON i.id = c.intent_id
-      JOIN public.binance_demo_order_ledger l
-        ON l.client_order_id = c.result ->> 'client_order_id'
-     WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
-       AND c.action = 'submit' AND c.state IN ('accepted', 'uncertain')
-       AND l.lifecycle_state IN ('filled', 'closed', 'reconciled')
-       AND l.metadata ->> 'filled_qty' IS NOT NULL
-     GROUP BY l.side
+       AND i.id <> :exclude
     """
 )
 
@@ -121,15 +120,17 @@ class SqlBinanceDemoReads:
     async def strategy_authorized(self, strategy: str) -> bool:
         async with self._session_factory() as session:
             try:
-                stage = await SqlStrategyReader(session).current(strategy)
+                return await strategy_authorized(session, strategy)
             finally:
                 await session.rollback()
-        return (
-            stage is not None
-            and stage.strategy_id == strategy
-            and stage.stage in AUTHORIZED_STAGES
-            and PLAN_MARKET in stage.markets
-        )
+
+    async def batch_is_current(self, batch_id: int) -> bool:
+        async with self._session_factory() as session:
+            await session.execute(text("SET TRANSACTION READ ONLY"))
+            try:
+                return await batch_is_current(session, batch_id)
+            finally:
+                await session.rollback()
 
     async def prior_unsettled(self, symbol: str, *, exclude: UUID) -> bool:
         async with self._session_factory() as session:
@@ -156,15 +157,15 @@ class SqlBinanceDemoReads:
             await session.rollback()
         return int(value or 0)
 
-    async def proven_net_quantity(self, symbol: str) -> Decimal:
+    async def proven_net_quantity(self, symbol: str, account_ref: str) -> Decimal:
         async with self._session_factory() as session:
             await session.execute(text("SET TRANSACTION READ ONLY"))
-            result = await session.execute(_PROVEN_FILLS, {"symbol": symbol})
-            rows = {str(side): Decimal(str(total)) for side, total in result}
-            await session.rollback()
-        return max(
-            rows.get("BUY", Decimal(0)) - rows.get("SELL", Decimal(0)), Decimal(0)
-        )
+            try:
+                return await proven_remaining(
+                    session, symbol=symbol, account_ref=account_ref
+                )
+            finally:
+                await session.rollback()
 
     async def intent(self, intent_id: UUID) -> IntentSnapshot | None:
         return await self._store.read_intent(intent_id)
