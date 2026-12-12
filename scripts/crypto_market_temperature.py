@@ -5,7 +5,6 @@ import asyncio
 import json
 from datetime import UTC, date, datetime, timedelta
 
-from app.core.db import AsyncSessionLocal
 from app.services.crypto_market_temperature import (
     DEFINITION_VERSION,
     build_snapshot,
@@ -18,6 +17,8 @@ async def record(day: date | None, *, commit: bool) -> int:
     if target >= datetime.now(UTC).date():
         print(json.dumps({"status": "refused", "reason": "not_settled_utc_day"}))
         return 2
+    from app.core.db import AsyncSessionLocal
+
     async with AsyncSessionLocal() as db:
         snapshot = await build_snapshot(db, target)
         if snapshot is None:

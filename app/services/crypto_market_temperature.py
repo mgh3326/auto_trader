@@ -25,6 +25,7 @@ _INPUTS = text("""
     FROM public.crypto_candles_1d AS c
     JOIN public.crypto_instruments AS i ON i.id = c.instrument_id
     WHERE i.venue = 'upbit' AND i.product = 'spot' AND i.quote_asset = 'KRW'
+      AND i.status = 'active'
       AND c.is_closed AND c.time >= :start AND c.time < :end
     ORDER BY i.venue_symbol, c.time
 """)
@@ -78,6 +79,8 @@ async def build_snapshot(db: AsyncSession, day: date) -> dict[str, Any] | None:
         universe.setdefault(symbol, {})[row.session_date] = Bar(
             Decimal(row.close), Decimal(row.high), row.session_date < today_utc
         )
+    if not any(day in bars and bars[day].settled for bars in universe.values()):
+        return None
     sessions = [start + timedelta(days=i) for i in range((day - start).days + 1)]
     if not universe:
         return None
