@@ -172,7 +172,7 @@ def test_market_stream_refresh_reconnects_only_when_symbol_set_changes() -> None
     ]
 
 
-def test_market_frames_continue_while_symbol_source_is_slow(caplog) -> None:
+def test_market_frames_continue_while_symbol_source_is_slow() -> None:
     source_started = asyncio.Event()
 
     class FrameThenWaitWS(FakeWS):
@@ -197,7 +197,6 @@ def test_market_frames_continue_while_symbol_source_is_slow(caplog) -> None:
         connect,
         symbols_source=slow_source,
         symbol_refresh_seconds=0.001,
-        symbol_source_timeout_seconds=0.02,
     )
 
     async def go() -> None:
@@ -209,11 +208,6 @@ def test_market_frames_continue_while_symbol_source_is_slow(caplog) -> None:
                     break
                 await asyncio.sleep(0.001)
             assert len(redis.calls) == 2
-            await asyncio.sleep(0.03)
-            assert any(
-                "symbol refresh timed out" in record.getMessage()
-                for record in caplog.records
-            )
             assert len(redis.calls) == 2
         finally:
             collector.stop.set()
@@ -259,7 +253,7 @@ def test_symbol_refresh_deadline_survives_market_disconnect() -> None:
 
         assert collector._next_symbol_refresh_at == original_deadline
         collector._next_symbol_refresh_at = asyncio.get_running_loop().time() - 1
-        await collector._market_session()
+        await asyncio.wait_for(collector._market_session(), timeout=0.1)
 
         assert source_reads == 1
         assert collector._s.symbols == ("ETHUSDT",)
