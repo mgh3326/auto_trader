@@ -73,7 +73,14 @@ async def test_crypto_backfill_builds_symbol_specific_canonical_targets(
     )
     monkeypatch.setattr(cli, "_build_default_service", AsyncMock(return_value=service))
     args = cli._build_parser().parse_args(
-        ["--market", "crypto", "--symbols", "KRW-BTC,USDT-ETH"]
+        [
+            "--market",
+            "crypto",
+            "--symbols",
+            "KRW-BTC,USDT-ETH",
+            "--horizon-bars",
+            "420",
+        ]
     )
 
     assert await cli._amain(args) == 0
@@ -88,6 +95,12 @@ async def test_crypto_backfill_builds_symbol_specific_canonical_targets(
             symbol="USDT-ETH",
             partition="upbit_usdt",
         ),
+    ]
+    assert [
+        call.kwargs["horizon_bars"] for call in service.sync_one.await_args_list
+    ] == [
+        420,
+        420,
     ]
     service.close.assert_awaited_once()
 

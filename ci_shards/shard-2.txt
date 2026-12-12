@@ -733,6 +733,7 @@ tests/test_trade_retrospective_pending.py
 tests/test_trade_retrospective_service.py
 tests/test_trade_retrospective_tools.py
 tests/test_trade_retrospective_web_read.py
+tests/test_upbit_daily_paging.py
 tests/test_upbit_index_service.py
 tests/test_upbit_order_tools.py
 tests/test_upbit_orderbook_service.py
