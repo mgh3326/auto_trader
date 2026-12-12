@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV, LOCKED_LIMITS
 from app.services.level_plan_mock_executor.journal import client_order_id
@@ -23,6 +26,7 @@ from .helpers import (
     batch_payload,
     plan,
 )
+from .test_adapter import make as make_binance_adapter
 
 pytestmark = pytest.mark.unit
 
@@ -91,6 +95,45 @@ async def test_entry_then_target_after_proven_fill():
         assert row.meta["scoring_run_id"] == "run-1"
         assert row.account_ref == "fp-test"
     assert env.recorder.lock_depth == 0
+
+
+@pytest.mark.asyncio
+async def test_binance_new_entry_skips_an_open_e1_root(monkeypatch):
+    env = Env(batch_payload(plan()))
+    adapter, _, _ = make_binance_adapter()
+    for name in ("rules", "quote", "free_balance", "place_limit", "evidence"):
+        monkeypatch.setattr(adapter, name, getattr(env.adapter, name))
+    env.adapter = adapter
+    root = SimpleNamespace(extra_metadata={"operation_owner": "e1"})
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    async def resolve(_ledger, *, venue, product, venue_symbol):
+        assert (venue, product) == ("binance", "spot")
+        return 42 if venue_symbol == "ETHUSDT" else None
+
+    async def open_root(_ledger, instrument_id):
+        assert instrument_id == 42
+        return root
+
+    monkeypatch.setattr("app.core.db.AsyncSessionLocal", session)
+    monkeypatch.setattr(BinanceDemoLedgerService, "resolve_instrument_id", resolve)
+    monkeypatch.setattr(BinanceDemoLedgerService, "open_spot_mcp_root", open_root)
+
+    report = await env.run()
+    assert env.venue.sent == []
+    assert report["preflight_refusals"] == {"binance_demo_e1_root_open": 1}
+    assert env.recorder.rows[env.cid("entry")].status == "planned"
+    assert await adapter.send_preflight("BTCUSDT", "buy", D("1"), D("100"), "") is None
+    env.venue.balances["ETH"] = D("1")
+    assert await adapter.send_preflight("ETHUSDT", "sell", D("1"), D("110"), "") is None
+
+    # If the position belongs to the manual path, a new entry may proceed.
+    root.extra_metadata = {}
+    await env.run()
+    assert env.venue.sent == [env.cid("entry"), env.cid("target")]
 
 
 @pytest.mark.asyncio
