@@ -217,7 +217,7 @@ async def build_market(
     accumulation: set[str] = set()
     if scoring_run is None:
         if market == "binance":
-            from app.services.brokers.binance.public_universe import (
+            from app.services.brokers.binance.public_daily import (
                 fetch_usdt_spot_candidates,
             )
 

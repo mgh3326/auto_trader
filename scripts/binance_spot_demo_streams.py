@@ -49,9 +49,10 @@ async def _run(args: argparse.Namespace) -> int:
     import redis.asyncio as aioredis
 
     from app.core.config import settings as app_settings
-    from app.core.db import AsyncSessionLocal
-    from app.services.level_plans import readers, service
-    from app.services.level_plans.producer import BINANCE_UNIVERSE
+    from app.services.level_plans.stream_symbols import (
+        BINANCE_FALLBACK_SYMBOLS,
+        read_binance_stream_symbols,
+    )
 
     symbols_override = (
         args.symbols if args.symbols is not None else os.environ.get(SYMBOLS_ENV)
@@ -61,18 +62,8 @@ async def _run(args: argparse.Namespace) -> int:
         initial_symbols = symbols_override
     else:
         async def read_symbols() -> tuple[str, ...]:
-            async with AsyncSessionLocal() as session:
-                current = await service.read_current_v2(session, "binance")
-                watchlist = await readers.watchlist_bounds(session, "binance")
-            symbols = {
-                plan["symbol"]
-                for plan in (current or {}).get("plans", ())
-                if isinstance(plan, dict)
-                and plan.get("state") in ("active", "watch")
-                and isinstance(plan.get("symbol"), str)
-            }
-            symbols.update(watchlist or ())
-            return tuple(sorted(symbols or set(BINANCE_UNIVERSE)))
+            symbols = await read_binance_stream_symbols()
+            return symbols or BINANCE_FALLBACK_SYMBOLS
 
         symbols_source = read_symbols
         initial_symbols = ",".join(await read_symbols())

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services.brokers.binance.public_universe import select_usdt_spot_candidates
+from app.services.brokers.binance.public_daily import select_usdt_spot_candidates
 
 FIXTURES = Path(__file__).parents[2] / "fixtures" / "binance_demo"
 

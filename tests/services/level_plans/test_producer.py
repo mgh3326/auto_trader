@@ -443,7 +443,7 @@ async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
     async def candidates_for(db, market: str, **kwargs):
         return list(producer.BINANCE_UNIVERSE)
 
-    from app.services.brokers.binance.public_universe import BinanceSpotCandidate
+    from app.services.brokers.binance.public_daily import BinanceSpotCandidate
 
     async def fetch_universe(limit):
         return tuple(
@@ -457,7 +457,7 @@ async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
         fetch_daily_klines,
     )
     monkeypatch.setattr(
-        "app.services.brokers.binance.public_universe.fetch_usdt_spot_candidates",
+        "app.services.brokers.binance.public_daily.fetch_usdt_spot_candidates",
         fetch_universe,
     )
     batch = await producer.build_market(None, "binance", top_n=4, now=NOW)
@@ -505,7 +505,7 @@ async def test_binance_universe_failure_falls_back_and_records_provenance(
         fetch_daily_klines,
     )
     monkeypatch.setattr(
-        "app.services.brokers.binance.public_universe.fetch_usdt_spot_candidates",
+        "app.services.brokers.binance.public_daily.fetch_usdt_spot_candidates",
         fail_universe,
     )
 
