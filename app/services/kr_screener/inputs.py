@@ -170,10 +170,10 @@ _FACT_SQL = """
         FROM dart_mapped
     ), dart AS (
         SELECT symbol, max(known_at) AS known_at, category, account_name,
-               account_group, period_end, period_scope, min(value) AS value, division
+               account_group, period_end, period_scope,
+               CASE WHEN count(DISTINCT value) = 1 THEN min(value) END AS value, division
         FROM dart_ranked WHERE filing_rank = 1
         GROUP BY symbol, category, account_name, account_group, period_end, period_scope, division
-        HAVING count(DISTINCT value) = 1
     )
     SELECT symbol, known_at, category, account_name, account_group, period_end,
            period_scope, value, 'fnguide' AS basis
