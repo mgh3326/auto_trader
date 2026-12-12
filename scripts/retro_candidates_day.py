@@ -77,19 +77,20 @@ SELECT symbol, time, close, source
  ORDER BY symbol, time
 """
 MINUTES = """
-SELECT b.symbol, b.time_utc AS bar_start, b.time_utc = :close AS auction,
+SELECT b.symbol, b.time AS bar_start, b.time = :close AS auction,
        COALESCE(r.open, b.open) AS open, COALESCE(r.close, b.close) AS close,
        COALESCE(r.low, b.low) AS low, COALESCE(r.high, b.high) AS high
-  FROM research.kr_candles_1m b
-  LEFT JOIN research.kr_auction_minute_revisions r USING (symbol, venue, time_utc)
+  FROM public.kr_candles_1m_evidence b
+  LEFT JOIN research.kr_auction_minute_revisions r
+    ON r.symbol = b.symbol AND r.venue = b.venue AND r.time_utc = b.time
  WHERE b.venue = 'KRX' AND b.symbol = ANY(:symbols)
-   AND b.time_utc >= :open AND b.time_utc <= :close
+   AND b.time >= :open AND b.time <= :close
    AND (
-       (b.session_segment = 'KRX_REGULAR' AND b.time_utc < :close)
-       OR (b.time_utc = :close AND (r.revised_at IS NOT NULL OR b.source = 'KIS'))
+       (b.session_segment = 'KRX_REGULAR' AND b.time < :close)
+       OR (b.time = :close AND (r.revised_at IS NOT NULL OR b.source = 'KIS'))
    )
    AND COALESCE(r.volume, b.volume) > 0
- ORDER BY b.symbol, b.time_utc
+ ORDER BY b.symbol, b.time
 """
 TRIGGERS = """
 SELECT symbol, 'disclosure' AS kind, first_received_at AS receipt,

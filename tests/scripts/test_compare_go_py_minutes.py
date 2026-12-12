@@ -66,11 +66,11 @@ def test_statements_are_run_inside_read_only_transaction_with_timeout():
     assert "async with conn.begin():" in source
 
 
-def test_only_the_two_research_tables_are_read():
+def test_only_the_two_public_evidence_views_are_read():
     tables = set()
     for sql in _sql_literals(_tree()):
-        tables.update(re.findall(r"FROM\s+(research\.[a-z_0-9]+)", sql, re.IGNORECASE))
-    assert tables == {"research.kr_candles_1m", "research.us_candles_1m"}
+        tables.update(re.findall(r"FROM\s+((?:public|research)\.[a-z_0-9]+)", sql, re.IGNORECASE))
+    assert tables == {"public.kr_candles_1m_evidence", "public.us_candles_1m_evidence"}
 
 
 def test_no_broker_order_ledger_or_write_path_is_imported():

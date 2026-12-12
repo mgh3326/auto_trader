@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hk 6345: READ-ONLY Go(JSONL) ↔ research 분봉 표 느슨한 전환 비교.
+"""hk 6345: READ-ONLY Go(JSONL) ↔ public 분봉 증거 뷰 느슨한 전환 비교.
 
     uv run python -m scripts.compare_go_py_minutes --market kr|us --date YYYY-MM-DD \\
         --go-jsonl PATH [--symbols 005930 000660]
@@ -9,7 +9,7 @@
 ``--date``, whose venue belongs to ``--market`` and (with ``--symbols``) whose symbol
 was requested are compared.
 
-The Python side is the research table's rows written by the session collector
+The Python side is the public evidence view's rows written by the session collector
 (``batch_id`` starting ``session-minutes-``). The same table also receives Go ingest
 rows (hk 6343) and promotion/backfill rows; those are excluded and counted, so Go's
 own rows can never stand in for Python coverage. The batch-id rule is a convention:
@@ -55,16 +55,16 @@ EXIT_INCONCLUSIVE = 4
 PY_COLLECTOR_BATCH_PREFIX = "session-minutes"
 
 _SELECT_KR = text(
-    "SELECT time_utc, session_date_kst AS session_date, symbol, venue, "
+    "SELECT time AS time_utc, session_date_kst AS session_date, symbol, venue, "
     "session_segment, source, open, high, low, close, volume, value, batch_id "
-    "FROM research.kr_candles_1m "
+    "FROM public.kr_candles_1m_evidence "
     "WHERE session_date_kst = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[])))"
 )
 _SELECT_US = text(
-    "SELECT time_utc, session_date, symbol, venue, session_segment, source, "
+    "SELECT time AS time_utc, session_date, symbol, exchange AS venue, session_segment, source, "
     "open, high, low, close, volume, value, batch_id "
-    "FROM research.us_candles_1m "
+    "FROM public.us_candles_1m_evidence "
     "WHERE session_date = :session_date "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[])))"
 )

@@ -93,27 +93,27 @@ QUERIES: dict[str, str] = {
     """,
     "batches": """
         SELECT symbol, venue, session_segment AS segment, count(*) AS rows,
-               min(time_utc) AS first_bar, max(time_utc) AS last_bar,
+               min(time) AS first_bar, max(time) AS last_bar,
                min(retrieved_at) AS first_receipt,
                max(retrieved_at) AS last_receipt,
                count(DISTINCT batch_id) AS batches,
                min(low) AS low, max(high) AS high
-        FROM research.kr_candles_1m
-        WHERE symbol IN :symbols AND time_utc >= :start_at
-          AND time_utc < :end_at
+        FROM public.kr_candles_1m_evidence
+        WHERE symbol IN :symbols AND time >= :start_at
+          AND time < :end_at
           AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
         GROUP BY symbol, venue, session_segment
-        ORDER BY symbol, venue, min(time_utc)
+        ORDER BY symbol, venue, min(time)
     """,
     "first_batch": """
         SELECT DISTINCT ON (symbol, venue) symbol, venue,
                right(batch_id, 25) AS batch, retrieved_at AS known_at,
-               time_utc AS first_bar
-        FROM research.kr_candles_1m
-        WHERE symbol IN :symbols AND time_utc >= :start_at
-          AND time_utc < :end_at
+               time AS first_bar
+        FROM public.kr_candles_1m_evidence
+        WHERE symbol IN :symbols AND time >= :start_at
+          AND time < :end_at
           AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
-        ORDER BY symbol, venue, retrieved_at, time_utc
+        ORDER BY symbol, venue, retrieved_at, time
     """,
     "runs": """
         SELECT r.cutoff_at, r.stored_at, r.venue, r.session,
@@ -146,8 +146,8 @@ QUERIES: dict[str, str] = {
     "collection_runs": """
         SELECT right(batch_id, 25) AS batch, min(retrieved_at) AS received_at,
                count(DISTINCT symbol) AS symbols
-        FROM research.kr_candles_1m
-        WHERE time_utc >= :bar_from AND time_utc < :end_at
+        FROM public.kr_candles_1m_evidence
+        WHERE time >= :bar_from AND time < :end_at
           AND retrieved_at >= :start_at AND retrieved_at < :end_at
           AND batch_id LIKE 'session-minutes-kr-%'
         GROUP BY batch_id
