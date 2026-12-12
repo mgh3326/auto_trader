@@ -214,7 +214,7 @@ async def test_cutover_copies_and_bridges_first_receipts_without_overwriting_leg
         WHERE symbol = 'ROLLBACK'
     """)
     assert (await conn.execute(query)).first() is None
-    rollback = Path("scripts/sql/hk8715_rollback_minutes.sql").read_text()
+    rollback = Path("tests/fixtures/hk8715_rollback_minutes.sql").read_text()
     # The fixture owns the transaction, so execute the script body on its raw
     # asyncpg connection with the outer BEGIN/COMMIT omitted.
     body = rollback.split("BEGIN;", 1)[1].rsplit("COMMIT;", 1)[0]

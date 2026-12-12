@@ -280,17 +280,19 @@ def test_operational_minute_cutover_preserves_keys_and_receipts(market, partitio
     assert "remove_retention_policy" not in sql
 
 
-def test_app_uses_only_public_equity_minute_tables():
+def test_app_and_scripts_use_only_public_equity_minute_tables():
     forbidden = re.compile(r"research\.(?:kr|us|\{market\})_candles_1m\b")
     assert [
         str(path.relative_to(ROOT))
-        for path in (ROOT / "app").rglob("*.py")
-        if forbidden.search(path.read_text(encoding="utf-8"))
+        for tree in ("app", "scripts")
+        for path in (ROOT / tree).rglob("*")
+        if path.is_file()
+        and forbidden.search(path.read_bytes().decode("utf-8", errors="ignore"))
     ] == []
 
 
 def test_rollback_reconciles_both_equity_receipt_views():
-    sql = (ROOT / "scripts/sql/hk8715_rollback_minutes.sql").read_text()
+    sql = (ROOT / "tests/fixtures/hk8715_rollback_minutes.sql").read_text()
     for market in ("kr", "us"):
         assert f"INSERT INTO research.{market}_candles_1m" in sql
         assert f"FROM public.{market}_candles_1m_evidence" in sql
@@ -304,3 +306,74 @@ def test_rollback_reconciles_both_equity_receipt_views():
     assert "Application rollback requires the minute guard owner" in sql
     assert "Research and public receipts disagree; application rollback blocked" in sql
     assert sql.endswith("COMMIT;\n")
+
+
+def test_retiring_minute_bridge_checks_activity_and_preserves_history(monkeypatch):
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    migration = directory.get_revision("20261214_hk8723_retire_bridge").module
+    upgrade = offline_sql(migration)
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "upgrade", migration.downgrade)
+        downgrade = offline_sql(migration)
+
+    assert upgrade.count("pg_catalog.pg_stat_user_tables") == 2
+    assert upgrade.count("pg_catalog.pg_inherits") == 2
+    assert upgrade.count("pg_catalog.pg_stat_clear_snapshot()") == 2
+    assert upgrade.index("INTO kr_before, us_before") < upgrade.index("pg_sleep(120)")
+    assert upgrade.index("pg_sleep(120)") < upgrade.index("IN ACCESS EXCLUSIVE MODE")
+    assert upgrade.index("IN ACCESS EXCLUSIVE MODE") < upgrade.index(
+        "INTO kr_after, us_after"
+    )
+    assert "IF kr_after > kr_before OR us_after > us_before THEN" in upgrade
+    assert "RAISE EXCEPTION 'Research minute INSERT counter increased" in upgrade
+    assert upgrade.count("WHERE retrieved_at > now() - INTERVAL '30 minutes'") == 2
+    assert "RAISE EXCEPTION 'Research minute receipt in the last 30 minutes'" in upgrade
+    assert "DROP TABLE" not in upgrade
+    assert "DROP MATERIALIZED VIEW" not in upgrade
+    assert "DROP TRIGGER guard_" not in upgrade
+    assert "The rollback owner can synchronize" not in upgrade
+
+    original = offline_sql(
+        directory.get_revision("20261211_hk8715_public_minutes").module
+    )
+
+    def normalized(sql):
+        return " ".join(sql.split()).replace(
+            "CREATE OR REPLACE FUNCTION", "CREATE FUNCTION"
+        )
+
+    for market in ("kr", "us"):
+        minute = f"{market}_candles_1m"
+        bridge = f"bridge_{minute}_to_public"
+        research = f"research.{minute}"
+        revoke = f"REVOKE INSERT ON TABLE {research} FROM at_marketdata_writer"
+        rename = f"ALTER TABLE {research} RENAME TO {minute}_retired_8723"
+        assert f"DROP TRIGGER {bridge} ON {research}" in upgrade
+        assert f"DROP FUNCTION research.{bridge}()" in upgrade
+        assert f"CREATE OR REPLACE FUNCTION public.guard_{minute}_update()" in upgrade
+        assert upgrade.index(
+            "RAISE EXCEPTION 'Research minute receipt"
+        ) < upgrade.index(revoke)
+        assert upgrade.index(revoke) < upgrade.index(rename)
+        assert f"ALTER TABLE {research}_retired_8723 RENAME TO {minute}" in downgrade
+        assert f"GRANT INSERT ON TABLE {research} TO at_marketdata_writer" in downgrade
+        for interval in ("5m", "15m", "30m", "1h"):
+            cagg = f"{market}_candles_{interval}"
+            assert f"research.{cagg} RENAME TO {cagg}_retired_8723" in upgrade
+            assert f"research.{cagg}_retired_8723 RENAME TO {cagg}" in downgrade
+
+        guard = f"CREATE FUNCTION public.guard_{minute}_update()"
+        restored_guard = normalized(downgrade).split(guard)[1].split("$guard$;")[0]
+        assert (
+            restored_guard == normalized(original).split(guard)[1].split("$guard$;")[0]
+        )
+        bridge_start = f"CREATE FUNCTION research.{bridge}()"
+        bridge_end = f"EXECUTE FUNCTION research.{bridge}();"
+        restored_bridge = (
+            normalized(downgrade).split(bridge_start)[1].split(bridge_end)[0]
+        )
+        assert (
+            restored_bridge
+            == normalized(original).split(bridge_start)[1].split(bridge_end)[0]
+        )
+        assert bridge_end in downgrade
