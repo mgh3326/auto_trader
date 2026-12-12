@@ -116,8 +116,13 @@ after confirming Fillwire hk 8719 is deployed and new receipts are arriving
 in the public tables. The migration samples the research tables' PostgreSQL
 insert counters, including TimescaleDB chunks, across 120 seconds and refuses
 if either total increases. It also refuses if either table has a receipt
-timestamp within the last 30 minutes. The counters and receipt times are
-signals of writer activity. They cannot prove every writer has switched.
+timestamp within the last 30 minutes. These checks are advisory: PostgreSQL
+can publish insert statistics after a writer commits, and a writer can
+supply an older receipt timestamp. An insert committed while the migration
+waits for the lock remains in the renamed table. Once the migration commits,
+revoking INSERT blocks subsequent writes to the retained tables through
+`at_marketdata_writer`. The design session's deployment and public-receipt
+checks are required before applying the migration.
 Factortrail reads move separately in hk 8720.
 
 Migration hk 8857 grants `at_marketdata_writer` column-only `UPDATE` on
