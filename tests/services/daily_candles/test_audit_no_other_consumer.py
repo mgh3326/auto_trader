@@ -50,6 +50,9 @@ ALLOWED = {
     # level_plan_* tables, and never sends an order; see the level-plan section
     # of docs/agent-contracts/market-data-and-screener-contracts.md.
     "app/services/level_plans/readers.py",
+    # hk 8773: confirmed coin signals read closed Upbit spot daily OHLCV
+    # through the instrument FK. Only the separate signal tables are written.
+    "app/services/kr_signals/coin.py",
     # hk 7457: candidate scoring joins through the instrument FK for
     # point-in-time turnover, closed candle factors and replayable research
     # returns. This path only reads candles and their revisions.
