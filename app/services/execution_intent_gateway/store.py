@@ -682,6 +682,12 @@ class SqlAlchemyGatewayStore:
                 .order_by(ExecutionChildRequest.id)
             )
             children = [_child_snapshot(row) for row in rows]
+            if intent.account == "alpaca_paper" and request.action == "cancel":
+                from app.services.execution_intent_gateway.alpaca_paper_forwarder import (
+                    paper_cancel_children,
+                )
+
+                children = await paper_cancel_children(session, intent, children)
             decision = await self._plan_decision(session, intent, request.action)
             if decision is None:
                 decision = decide(intent, children)

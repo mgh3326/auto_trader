@@ -230,7 +230,7 @@ def issued(_route_on):
 async def test_send_uses_the_shared_limit_adapter(
     _route_on, monkeypatch, now, plan_session, extended
 ):
-    fake = AlpacaFake(now=now)
+    fake = AlpacaFake(now=now, bid="149.00", ask="149.25")
     path = build_path(fake, monkeypatch)
     intent = replace(
         issued(_route_on),
@@ -264,7 +264,7 @@ async def test_lost_post_reply_is_reconciled_by_lookup_without_another_post(
             await super().submit_order(request)
             raise TimeoutError
 
-    fake = LostReply(now=REGULAR)
+    fake = LostReply(now=REGULAR, bid="149.00", ask="149.25")
     path = build_path(fake, monkeypatch)
     intent = replace(issued(_route_on), expires_at=REGULAR + timedelta(minutes=5))
     key = submit_key(intent.intent_id)
@@ -339,6 +339,8 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
                     return Response(
                         200, json={"timestamp": NOW_TOSS.isoformat(), "is_open": True}
                     )
+                case "GET", "/v2/positions/AAPL":
+                    return Response(404)
                 case "GET", "/v2/assets/AAPL":
                     return Response(
                         200,
@@ -395,7 +397,7 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
             assert intent.account == "alpaca_paper" and action == "submit"
             yield None
 
-    fake = AlpacaFake(now=NOW_TOSS)
+    fake = AlpacaFake(now=NOW_TOSS, bid="149.00", ask="149.25")
     transport = RecordedTransport()
     monkeypatch.setattr(settings, "mock_strategy_us_enabled", True)
     monkeypatch.setattr(settings, "alpaca_paper_automated_submit_enabled", True)
@@ -460,3 +462,234 @@ def test_loopback_child_and_fills_replay_a_received_broker_frame_without_resend(
     assert order["cumulative_qty"] == fill["qty"] == 7
     assert fill["price"] == "149.50"
     assert len(transport.submitted) == 1
+
+
+def _submit_child(intent):
+    return SubmitChild(
+        action="submit",
+        intent_id=intent.intent_id,
+        idempotency_key=submit_key(intent.intent_id),
+        quantity=intent.max_quantity,
+        limit_price_krw=intent.limit_price_krw,
+    )
+
+
+def _lost_child(intent, state=ChildState.UNCERTAIN):
+    req = _submit_child(intent)
+    return ChildSnapshot(
+        child_id=42,
+        idempotency_key=req.idempotency_key,
+        action="submit",
+        state=state,
+        target_idempotency_key=None,
+        quantity=req.quantity,
+        created_at=REGULAR,
+        limit_price_krw=req.limit_price_krw,
+        broker_order_id=None,
+        request_digest="test",
+        refusal_reason=None,
+        result=None,
+    )
+
+
+@pytest.mark.parametrize("failure", ["gate", "account_lock"])
+@pytest.mark.asyncio
+async def test_failure_before_claim_proves_no_post(_route_on, monkeypatch, failure):
+    from app.services.mock_strategy.us_broker import require_enabled
+
+    fake = AlpacaFake(now=REGULAR, bid="149.00", ask="149.25")
+    path = build_path(fake, monkeypatch)
+    intent = replace(issued(_route_on), expires_at=REGULAR + timedelta(minutes=5))
+    if failure == "gate":
+        monkeypatch.setattr(settings, "alpaca_paper_automated_submit_enabled", False)
+
+        @asynccontextmanager
+        async def disabled(*, read_only):
+            require_enabled()
+            yield None
+
+        path._adapter_factory = disabled
+    else:
+
+        @asynccontextmanager
+        async def busy(**key):
+            raise ValueError("paper strategy account already in use")
+            yield
+
+        path._recorder.account_lock = busy
+    result = await path.submit(intent, _submit_child(intent))
+    assert result.not_sent_reason == "lower_guard_refused"
+    assert not path._recorder.rows and not fake.submitted
+
+
+@pytest.mark.parametrize("failure", ["invalidation", "short"])
+@pytest.mark.asyncio
+async def test_e1_buy_refuses_invalidation_and_other_strategy_short(
+    _route_on, monkeypatch, failure
+):
+    fake = AlpacaFake(
+        now=REGULAR,
+        bid="140.50" if failure == "invalidation" else "149.00",
+        ask="141.00" if failure == "invalidation" else "149.25",
+    )
+    if failure == "short":
+        fake.positions["AAPL"] = Decimal("-7")
+    path = build_path(fake, monkeypatch)
+    intent = replace(issued(_route_on), expires_at=REGULAR + timedelta(minutes=5))
+    result = await path.submit(intent, _submit_child(intent))
+    assert result.not_sent_reason == "lower_guard_refused"
+    assert not path._recorder.rows and not fake.submitted
+
+
+@pytest.mark.parametrize("working", [True, False])
+@pytest.mark.asyncio
+async def test_recovered_alpaca_order_is_cancellable_or_terminal(
+    _route_on, monkeypatch, working
+):
+    from app.schemas.execution_intent import CancelChild
+    from app.services.execution_intent_gateway.decisions import decide
+    from app.services.execution_intent_gateway.level_plan_issuer import (
+        LevelPlanRefused,
+        _mock_prior_filled,
+    )
+    from app.services.execution_intent_gateway.level_plan_source import PriorIntent
+
+    class LostReply(AlpacaFake):
+        async def submit_order(self, request):
+            await super().submit_order(request)
+            raise TimeoutError
+
+    fake = LostReply(now=REGULAR, bid="149.00", ask="149.25")
+    fake.auto_fill = not working
+    path = build_path(fake, monkeypatch)
+    intent = replace(issued(_route_on), expires_at=REGULAR + timedelta(minutes=5))
+    assert not (await path.submit(intent, _submit_child(intent))).accepted
+    child = _lost_child(intent)
+    paper = AlpacaPaperEvidence(path, None)
+    await paper.read(intent, [child])
+    prior = PriorIntent(
+        intent=intent, children=(child,), batch_session_date=toss_row().session_date
+    )
+    cancels = []
+
+    async def cancel(req):
+        cancels.append(req)
+        return SimpleNamespace(status="accepted")
+
+    if not working:
+        assert (
+            await _mock_prior_filled(
+                paper, [prior], row=toss_row(), reduce=False, cancel=cancel
+            )
+            == 7
+        )
+        assert not cancels
+        return
+
+    with pytest.raises(LevelPlanRefused, match="prior_order_working"):
+        await _mock_prior_filled(
+            paper, [prior], row=toss_row(), reduce=False, cancel=cancel
+        )
+    (request,) = cancels
+    assert isinstance(request, CancelChild)
+
+    class PaperRowReader:
+        async def scalar(self, statement):
+            (row,) = path._recorder.rows.values()
+            return row
+
+    from app.services.execution_intent_gateway.alpaca_paper_forwarder import (
+        paper_cancel_children,
+    )
+
+    projected = await paper_cancel_children(PaperRowReader(), intent, [child])
+    decision = decide(
+        request,
+        intent=intent,
+        children=projected,
+        now=REGULAR,
+        kill_mode=None,
+        forwarder_accounts=frozenset({"alpaca_paper"}),
+    )
+    assert decision.target_broker_order_id == "ord-1"
+    assert (await path.cancel(intent, request, broker_order_id="ord-1")).accepted
+    assert not child.broker_order_id and child.state is ChildState.UNCERTAIN
+    assert len(fake.submitted) == len(fake.cancels) == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_claim_recovery_checks_again_under_dispatch_lock(
+    _route_on, monkeypatch
+):
+    from app.services.execution_intent_gateway import alpaca_paper_forwarder as paper
+    from app.services.execution_intent_gateway.store import SqlAlchemyGatewayStore
+
+    fake = AlpacaFake(now=REGULAR)
+    path = build_path(fake, monkeypatch)
+    intent = issued(_route_on)
+    child = _lost_child(intent, ChildState.SENDING)
+    events = []
+
+    @asynccontextmanager
+    async def fake_db():
+        events.append("transaction")
+        yield object()
+        events.append("unlock")
+
+    async def lock(*args):
+        events.append("lock")
+
+    async def finish(self, child_id, **outcome):
+        assert child_id == child.child_id
+        assert outcome["state"] is ChildState.NOT_SENT
+        events.append("fence")
+        return True
+
+    path._sessions = fake_db
+    monkeypatch.setattr(paper, "lock_plan_row", lock, raising=False)
+    monkeypatch.setattr(SqlAlchemyGatewayStore, "finish", finish)
+    evidence = await AlpacaPaperEvidence(path, None).read(intent, [child])
+    assert events == ["transaction", "lock", "fence", "unlock"]
+    assert build_reconciliation([child], evidence).reconciled
+    assert not fake.submitted
+
+
+@pytest.mark.asyncio
+async def test_delayed_sender_replays_fenced_child_without_post(_route_on, monkeypatch):
+    from app.services.execution_intent_gateway.gateway import IntentGateway
+    from tests.services.execution_intent_gateway.support import (
+        FakeKillSwitch,
+        MemoryGatewayStore,
+    )
+
+    fake = AlpacaFake(now=REGULAR, bid="149.00", ask="149.25")
+    path = build_path(fake, monkeypatch)
+    intent = replace(issued(_route_on), expires_at=REGULAR + timedelta(minutes=5))
+    request = _submit_child(intent)
+    store = MemoryGatewayStore()
+    store.intents[intent.intent_id] = intent
+
+    class Guard:
+        @asynccontextmanager
+        async def pre_send(self, intent, action):
+            child = store.child(request.idempotency_key)
+            await store.finish(
+                child.child_id,
+                state=ChildState.NOT_SENT,
+                broker_order_id=None,
+                result={"reason": "paper_claim_missing"},
+                now=REGULAR,
+                refusal_reason="lower_guard_refused",
+            )
+            yield None
+
+    gateway = IntentGateway(
+        store=store,
+        forwarders={"alpaca_paper": path},
+        kill_switch=FakeKillSwitch(),
+        plan_guard=Guard(),
+        clock=lambda: REGULAR,
+    )
+    outcome = await gateway.handle(request, confirm=True)
+    assert outcome.status == "refused" and outcome.replayed
+    assert not fake.submitted and not path._recorder.rows

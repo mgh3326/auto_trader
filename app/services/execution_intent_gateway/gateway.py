@@ -458,6 +458,18 @@ class IntentGateway:
                         outcome_not_recorded=True,
                     )
                 return _refused(refusal, child.child_id)
+            if intent.account == "alpaca_paper" and request.action == "submit":
+                current = await self._store.read_intent_journal(intent.intent_id)
+                if current is None:
+                    return _refused(Refusal.INTENT_NOT_FOUND)
+                reserved = next(
+                    (row for row in current.children if row.child_id == child.child_id),
+                    None,
+                )
+                if reserved is None:
+                    return _refused(Refusal.INTENT_NOT_FOUND)
+                if reserved.state is not ChildState.SENDING:
+                    return _replay(reserved)
             return await self._forward_and_record(request, intent, child, decision)
         finally:
             await hook.__aexit__(None, None, None)

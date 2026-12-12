@@ -449,6 +449,15 @@ class AlpacaPaperLimitAdapter:
                 for order in await self._opposite_open_orders(symbol, side)
             ):
                 return "opposite_open_order"
+            if plan_session is not None:
+                position = await self.service.get_position(symbol)
+                if position is not None and (
+                    position.symbol != symbol
+                    or position.side != "long"
+                    or not position.qty.is_finite()
+                    or position.qty < 0
+                ):
+                    return "opposite_account_position"
             if await self.free_balance(CASH_USD) < qty * price:
                 return "insufficient_buying_power"
         if plan_session is not None and side == "sell":

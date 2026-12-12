@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any
@@ -19,6 +20,7 @@ from app.services.alpaca_paper_ledger_service import (
 from app.services.execution_intent_gateway.decisions import (
     NEVER_SENT_STATES,
     ChildSnapshot,
+    ChildState,
     IntentSnapshot,
     Refusal,
 )
@@ -32,6 +34,7 @@ from app.services.execution_intent_gateway.level_plan_issuer import (
     LevelPlanRefused,
     submit_key,
 )
+from app.services.execution_intent_gateway.plan_binding import lock_plan_row
 from app.services.execution_intent_gateway.query import LedgerEvidence, LedgerOrder
 from app.services.level_plan_mock_executor.alpaca_adapter import (
     CASH_USD,
@@ -196,116 +199,161 @@ class AlpacaPaperPath:
         price = Decimal(request.limit_price_krw) / 100
         target = _resting_target(intent)
         tif = "gtc" if target and intent.plan_session == SESSION_REGULAR else "day"
-        async with self._adapter_factory(read_only=False) as adapter:
-            if not self._matches(adapter, intent):
-                return _unsent("account_mismatch")
-            async with self._recorder.account_lock(
-                venue=ALPACA_PAPER_ACCOUNT, account_ref=adapter.account_ref
-            ):
-                previous = await self._recorder.get(cid)
-                if previous is not None and previous.status != "planned":
-                    return await self._lookup(adapter, intent, previous)
-                if intent.side == "sell":
-                    _, available = await self.owned(
-                        adapter, intent.strategy, intent.symbol
-                    )
-                    if available < quantity:
-                        return _unsent("sellable_unproven")
-                if not target:
-                    stop = None
-                    if intent.level_plan_leg == "stop":
-                        if self._plan_source is None:
-                            return _unsent("plan_binding_invalid")
-                        row = await self._plan_source.plan(intent.level_plan_id)
-                        if (
-                            row is None
-                            or row.plan_version != intent.plan_version
-                            or row.stop_price is None
-                        ):
-                            return _unsent("plan_binding_invalid")
-                        stop = row.stop_price
-                    quote = await adapter.quote(intent.symbol)
-                    if intent.side == "buy" and (
-                        quote.best_ask is None or quote.best_ask > price
-                    ):
-                        return _unsent("trigger_not_fired")
-                    if intent.side == "sell" and (
-                        quote.best_bid is None
-                        or (stop is not None and quote.best_bid > stop)
-                        or (stop is None and quote.best_bid < price)
-                    ):
-                        return _unsent("trigger_not_fired")
-                problem = await adapter.send_preflight(
-                    intent.symbol,
-                    intent.side,
-                    quantity,
-                    price,
-                    cid,
-                    plan_session=intent.plan_session,
-                    resting_target=target,
-                )
-                if problem is not None:
-                    return _unsent(problem)
-                await self._recorder.record(
-                    OrderIntent(
-                        strategy_id=intent.strategy,
-                        venue=ALPACA_PAPER_ACCOUNT,
-                        account_ref=adapter.account_ref,
-                        episode_id=str(intent.intent_id),
-                        symbol=intent.symbol,
-                        side=intent.side,
-                        qty=quantity,
-                        notional=None,
-                        client_order_id=cid,
-                        exit_due_at=None,
-                        meta={
-                            "limit_price": str(price),
-                            "time_in_force": tif,
-                            "plan_version": intent.plan_version,
-                            "intent_account_ref": intent.plan_account_ref,
-                        },
-                    )
-                )
-                if self._sessions is not None:
-                    async with self._sessions() as session:
-                        await AlpacaPaperLedgerService(session).record_plan(
-                            client_order_id=cid,
-                            lifecycle_correlation_id=str(intent.intent_id),
-                            execution_symbol=intent.symbol,
-                            execution_venue=ALPACA_PAPER_ACCOUNT,
-                            execution_asset_class="equity_us",
-                            instrument_type=InstrumentType.equity_us,
-                            side=intent.side,
-                            time_in_force=tif,
-                            requested_qty=quantity,
-                            requested_price=price,
-                            provenance=ApprovalProvenance(strategy_key=intent.strategy),
+        past_claim = False
+        try:
+            async with self._adapter_factory(read_only=False) as adapter:
+                if not self._matches(adapter, intent):
+                    return _unsent("account_mismatch")
+                async with self._recorder.account_lock(
+                    venue=ALPACA_PAPER_ACCOUNT, account_ref=adapter.account_ref
+                ):
+                    previous = await self._recorder.get(cid)
+                    if previous is not None and previous.status != "planned":
+                        past_claim = True
+                        return await self._lookup(adapter, intent, previous)
+                    if intent.side == "sell":
+                        _, available = await self.owned(
+                            adapter, intent.strategy, intent.symbol
                         )
-                if not await self._recorder.claim(cid):
-                    return _unknown("order_claim_unavailable")
-                try:
-                    if self._clock() >= intent.expires_at:
-                        raise PreDispatchRefusal("authorization expired")
-                    evidence = await adapter.place_limit(
-                        symbol=intent.symbol,
-                        side=intent.side,
-                        qty=quantity,
-                        price=price,
-                        client_order_id=cid,
-                        confirm=True,
+                        if available < quantity:
+                            return _unsent("sellable_unproven")
+                    if not target:
+                        stop = None
+                        if intent.level_plan_leg == "stop":
+                            if self._plan_source is None:
+                                return _unsent("plan_binding_invalid")
+                            row = await self._plan_source.plan(intent.level_plan_id)
+                            if (
+                                row is None
+                                or row.plan_version != intent.plan_version
+                                or row.stop_price is None
+                            ):
+                                return _unsent("plan_binding_invalid")
+                            stop = row.stop_price
+                        quote = await adapter.quote(intent.symbol)
+                        if intent.side == "buy" and (
+                            quote.best_ask is None
+                            or intent.invalidation_price_krw is None
+                            or quote.best_ask * 100 <= intent.invalidation_price_krw
+                            or quote.best_ask > price
+                        ):
+                            return _unsent("trigger_not_fired")
+                        if intent.side == "sell" and (
+                            quote.best_bid is None
+                            or (stop is not None and quote.best_bid > stop)
+                            or (stop is None and quote.best_bid < price)
+                        ):
+                            return _unsent("trigger_not_fired")
+                    problem = await adapter.send_preflight(
+                        intent.symbol,
+                        intent.side,
+                        quantity,
+                        price,
+                        cid,
                         plan_session=intent.plan_session,
                         resting_target=target,
                     )
-                except PreDispatchRefusal:
-                    await self._recorder.update(
-                        cid, status="rejected", meta={"terminal": True}
+                    if problem is not None:
+                        return _unsent(problem)
+                    await self._recorder.record(
+                        OrderIntent(
+                            strategy_id=intent.strategy,
+                            venue=ALPACA_PAPER_ACCOUNT,
+                            account_ref=adapter.account_ref,
+                            episode_id=str(intent.intent_id),
+                            symbol=intent.symbol,
+                            side=intent.side,
+                            qty=quantity,
+                            notional=None,
+                            client_order_id=cid,
+                            exit_due_at=None,
+                            meta={
+                                "limit_price": str(price),
+                                "time_in_force": tif,
+                                "plan_version": intent.plan_version,
+                                "intent_account_ref": intent.plan_account_ref,
+                            },
+                        )
                     )
-                    return _unsent("pre_dispatch_refusal")
-                except Exception:
-                    await self._recorder.update(cid, status="uncertain")
-                    return _unknown("broker_outcome_unknown")
-                await self._save(cid, evidence, symbol=intent.symbol, side=intent.side)
-                return ForwardResult(True, evidence.broker_order_id, {})
+                    if self._sessions is not None:
+                        async with self._sessions() as session:
+                            await AlpacaPaperLedgerService(session).record_plan(
+                                client_order_id=cid,
+                                lifecycle_correlation_id=str(intent.intent_id),
+                                execution_symbol=intent.symbol,
+                                execution_venue=ALPACA_PAPER_ACCOUNT,
+                                execution_asset_class="equity_us",
+                                instrument_type=InstrumentType.equity_us,
+                                side=intent.side,
+                                time_in_force=tif,
+                                requested_qty=quantity,
+                                requested_price=price,
+                                provenance=ApprovalProvenance(
+                                    strategy_key=intent.strategy
+                                ),
+                            )
+                    past_claim = True
+                    if not await self._recorder.claim(cid):
+                        return _unknown("order_claim_unavailable")
+                    try:
+                        if self._clock() >= intent.expires_at:
+                            raise PreDispatchRefusal("authorization expired")
+                        evidence = await adapter.place_limit(
+                            symbol=intent.symbol,
+                            side=intent.side,
+                            qty=quantity,
+                            price=price,
+                            client_order_id=cid,
+                            confirm=True,
+                            plan_session=intent.plan_session,
+                            resting_target=target,
+                        )
+                    except PreDispatchRefusal:
+                        await self._recorder.update(
+                            cid, status="rejected", meta={"terminal": True}
+                        )
+                        return _unsent("pre_dispatch_refusal")
+                    except Exception:
+                        await self._recorder.update(cid, status="uncertain")
+                        return _unknown("broker_outcome_unknown")
+                    await self._save(
+                        cid, evidence, symbol=intent.symbol, side=intent.side
+                    )
+                    return ForwardResult(True, evidence.broker_order_id, {})
+        except Exception:
+            if past_claim:
+                raise
+            return _unsent("paper_pre_dispatch_failed")
+
+    async def recover_unclaimed(
+        self, intent: IntentSnapshot, child: ChildSnapshot
+    ) -> bool:
+        """Fence a delayed sender under the same plan lock held across dispatch."""
+        from app.services.execution_intent_gateway.store import SqlAlchemyGatewayStore
+
+        if (
+            self._sessions is None
+            or child.state is not ChildState.SENDING
+            or child.idempotency_key != submit_key(intent.intent_id)
+            or intent.plan_account_ref is None
+            or intent.plan_venue is None
+        ):
+            return False
+        async with self._sessions() as session:
+            await lock_plan_row(
+                session, intent.plan_account_ref, intent.symbol, intent.plan_venue
+            )
+            row = await self._recorder.get(broker_client_id(intent))
+            if row is not None and row.status != "planned":
+                return False
+            return await SqlAlchemyGatewayStore(self._sessions).finish(
+                child.child_id,
+                state=ChildState.NOT_SENT,
+                broker_order_id=None,
+                result={"reason": "paper_claim_missing"},
+                now=self._clock(),
+                refusal_reason=Refusal.LOWER_GUARD_REFUSED.value,
+            )
 
     async def _save(self, cid: str, evidence: Any, *, symbol: str, side: str) -> None:
         from app.services.level_plan_mock_executor.runner import _leg_status
@@ -456,6 +504,46 @@ class AlpacaPaperPath:
                 return _unknown("cancel_unconfirmed")
 
 
+def with_paper_order_id(child: ChildSnapshot, broker_id: str | None) -> ChildSnapshot:
+    """Project recovered identity for decisions without rewriting submit replay."""
+    if (
+        child.action == "submit"
+        and child.state in (ChildState.UNCERTAIN, ChildState.SENDING)
+        and child.broker_order_id is None
+        and broker_id
+    ):
+        return replace(child, broker_order_id=broker_id)
+    return child
+
+
+async def paper_cancel_children(
+    session: Any, intent: IntentSnapshot, children: list[ChildSnapshot]
+) -> list[ChildSnapshot]:
+    """Expose only an account- and intent-bound ID already proven by lookup."""
+    from sqlalchemy import select
+
+    from app.models.mock_strategy import MockStrategyOrder
+
+    row = await session.scalar(
+        select(MockStrategyOrder).where(
+            MockStrategyOrder.client_order_id == broker_client_id(intent),
+            MockStrategyOrder.venue == ALPACA_PAPER_ACCOUNT,
+            MockStrategyOrder.episode_id == str(intent.intent_id),
+            MockStrategyOrder.strategy_id == intent.strategy,
+            MockStrategyOrder.symbol == intent.symbol,
+            MockStrategyOrder.side == intent.side,
+        )
+    )
+    if row is None or intent_account_ref(row.account_ref) != intent.plan_account_ref:
+        return children
+    return [
+        with_paper_order_id(child, row.broker_order_id)
+        if child.idempotency_key == submit_key(intent.intent_id)
+        else child
+        for child in children
+    ]
+
+
 class AlpacaPaperEvidence:
     """Read the paper journal, refreshing only the immutable broker client ID."""
 
@@ -481,7 +569,15 @@ class AlpacaPaperEvidence:
         cid = broker_client_id(intent)
         row = await self.path._recorder.get(cid)
         if row is None or row.status == "planned":
-            return LedgerEvidence()
+            if not await self.path.recover_unclaimed(intent, root):
+                return LedgerEvidence()
+            return LedgerEvidence(
+                {
+                    root.idempotency_key: (
+                        LedgerOrder(None, "rejected", "cancelled", 0, True),
+                    )
+                }
+            )
         if not (row.meta.get("terminal") or row.meta.get("no_order_proven")):
             async with self.path._adapter_factory(read_only=True) as adapter:
                 if not self.path._matches(adapter, intent):

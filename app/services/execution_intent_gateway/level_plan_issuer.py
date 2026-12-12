@@ -2300,8 +2300,29 @@ async def _mock_prior_filled(
         reconciliation = build_reconciliation(children, reading)
         ours = other.intent.level_plan_id is not None
         blocker: str | None = None
+        terminal = terminal_roots(children, reading)
+        paper = other.intent.account == ALPACA_PAPER_ACCOUNT
         if reconciliation.reconciled and reconciliation.order is not None and ours:
+            if paper:
+                from app.services.execution_intent_gateway.alpaca_paper_forwarder import (
+                    with_paper_order_id,
+                )
+
+                order = reconciliation.order
+                rows = reading.orders_by_root.get(order.key, ())
+                if len(rows) == 1:
+                    children = tuple(
+                        with_paper_order_id(child, rows[0].order_no)
+                        if child.idempotency_key == order.key
+                        else child
+                        for child in children
+                    )
             blocker = cancel_blocker(children, reading, reconciliation.order)
+        unsettled = (
+            not terminal or not all(terminal.values())
+            if paper
+            else intent_unsettled(children, terminal)
+        )
         statuses.append(
             PriorStatus(
                 intent_id=other.intent.intent_id,
@@ -2319,7 +2340,7 @@ async def _mock_prior_filled(
                         else other.batch_session_date == row.session_date
                     )
                 ),
-                unsettled=intent_unsettled(children, terminal_roots(children, reading)),
+                unsettled=unsettled,
                 ours=ours,
                 cancel_blocker=blocker,
                 side=other.intent.side,
@@ -2631,9 +2652,13 @@ async def reserved_for_account(
                 )
             )
         return reserved_book(held)
-    for prior in await source.account_buy_intents(
-        since=now - RESERVATION_LOOKBACK, account=account
-    ):
+    since = now - RESERVATION_LOOKBACK
+    priors = (
+        await source.account_buy_intents(since=since)
+        if account == "kis_mock"
+        else await source.account_buy_intents(since=since, account=account)
+    )
+    for prior in priors:
         # The same children the other readers pass: a child proven never sent is
         # not an order and has nothing to read.
         sent = tuple(c for c in prior.children if c.state not in NEVER_SENT_STATES)
