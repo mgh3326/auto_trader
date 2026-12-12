@@ -1,7 +1,8 @@
 """hk 6067 — Binance Spot Demo read-only stream collector (manual CLI).
 
-Default off: requires ``BINANCE_SPOT_DEMO_STREAMS_ENABLED=true`` plus
-``--symbols`` (or ``BINANCE_SPOT_DEMO_STREAMS_SYMBOLS``). Subscribes to the
+Default off: requires ``BINANCE_SPOT_DEMO_STREAMS_ENABLED=true``. Uses
+``--symbols`` or ``BINANCE_SPOT_DEMO_STREAMS_SYMBOLS`` when supplied; otherwise
+it follows the latest Binance level plan and watchlist. Subscribes to the
 Spot Demo market streams and the user data stream and writes only Redis
 streams (``book:binance_spot_demo:<SYM>``, ``fills:binance_spot_demo``) and an
 optional JSONL recording. No orders, no ledger writes, no scheduler. There is
@@ -49,10 +50,8 @@ async def _run(args: argparse.Namespace) -> int:
     import redis.asyncio as aioredis
 
     from app.core.config import settings as app_settings
-    from app.services.level_plans.stream_symbols import (
-        BINANCE_FALLBACK_SYMBOLS,
-        read_binance_stream_symbols,
-    )
+
+    StreamSettings.require_enabled(os.environ)
 
     symbols_override = (
         args.symbols if args.symbols is not None else os.environ.get(SYMBOLS_ENV)
@@ -63,6 +62,11 @@ async def _run(args: argparse.Namespace) -> int:
     else:
 
         async def read_symbols() -> tuple[str, ...]:
+            from app.services.level_plans.stream_symbols import (
+                BINANCE_FALLBACK_SYMBOLS,
+                read_binance_stream_symbols,
+            )
+
             symbols = await read_binance_stream_symbols()
             return symbols or BINANCE_FALLBACK_SYMBOLS
 

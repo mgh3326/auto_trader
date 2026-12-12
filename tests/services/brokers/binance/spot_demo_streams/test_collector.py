@@ -2,7 +2,9 @@ import asyncio
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -168,6 +170,123 @@ def test_market_stream_refresh_reconnects_only_when_symbol_set_changes() -> None
         market_book_url(("BTCUSDT",)),
         market_book_url(("ETHUSDT",)),
     ]
+
+
+def test_market_frames_continue_while_symbol_source_is_slow(caplog) -> None:
+    source_started = asyncio.Event()
+
+    class FrameThenWaitWS(FakeWS):
+        async def recv(self) -> str:
+            if self.frames:
+                return self.frames.pop(0)
+            await asyncio.sleep(60)
+            return "{}"
+
+    async def connect(url: str, kind: str):
+        return FrameThenWaitWS([fx.DEPTH, fx.BOOK_TICKER])
+
+    async def slow_source() -> tuple[str, ...]:
+        source_started.set()
+        await asyncio.Event().wait()
+        return ("BTCUSDT",)
+
+    redis = FakeRedis()
+    collector = _collector(
+        _settings(),
+        redis,
+        connect,
+        symbols_source=slow_source,
+        symbol_refresh_seconds=0.001,
+        symbol_source_timeout_seconds=0.02,
+    )
+
+    async def go() -> None:
+        task = asyncio.create_task(collector._market_session())
+        try:
+            await asyncio.wait_for(source_started.wait(), timeout=0.1)
+            for _ in range(20):
+                if len(redis.calls) == 2:
+                    break
+                await asyncio.sleep(0.001)
+            assert len(redis.calls) == 2
+            await asyncio.sleep(0.03)
+            assert any(
+                "symbol refresh timed out" in record.getMessage()
+                for record in caplog.records
+            )
+            assert len(redis.calls) == 2
+        finally:
+            collector.stop.set()
+            await asyncio.wait_for(task, timeout=0.1)
+
+    asyncio.run(go())
+
+
+def test_symbol_refresh_deadline_survives_market_disconnect() -> None:
+    connected: list[str] = []
+    source_reads = 0
+
+    class DisconnectingWS(FakeWS):
+        async def recv(self) -> str:
+            raise ConnectionError("socket closed")
+
+    class WaitingWS(FakeWS):
+        async def recv(self) -> str:
+            await asyncio.sleep(60)
+            return "{}"
+
+    async def connect(url: str, kind: str):
+        connected.append(url)
+        return DisconnectingWS([]) if len(connected) == 1 else WaitingWS([])
+
+    async def source() -> tuple[str, ...]:
+        nonlocal source_reads
+        source_reads += 1
+        return ("ETHUSDT",)
+
+    collector = _collector(
+        _settings(),
+        FakeRedis(),
+        connect,
+        symbols_source=source,
+        symbol_refresh_seconds=300,
+    )
+
+    async def go() -> None:
+        original_deadline = collector._next_symbol_refresh_at
+        with pytest.raises(ConnectionError):
+            await collector._market_session()
+
+        assert collector._next_symbol_refresh_at == original_deadline
+        collector._next_symbol_refresh_at = asyncio.get_running_loop().time() - 1
+        await collector._market_session()
+
+        assert source_reads == 1
+        assert collector._s.symbols == ("ETHUSDT",)
+        assert collector._s.market_url == market_book_url(("ETHUSDT",))
+        assert connected == [
+            market_book_url(("BTCUSDT",)),
+            market_book_url(("BTCUSDT",)),
+        ]
+
+    asyncio.run(go())
+
+
+def test_disabled_cli_does_not_read_automatic_symbol_source(monkeypatch) -> None:
+    from app.services.level_plans import stream_symbols
+    from scripts.binance_spot_demo_streams import _run
+
+    source = AsyncMock(return_value=("BTCUSDT",))
+    monkeypatch.setattr(stream_symbols, "read_binance_stream_symbols", source)
+    monkeypatch.delenv(col.ENABLE_ENV, raising=False)
+    args = SimpleNamespace(
+        symbols=None, no_user_stream=True, record_dir=None, duration_s=None
+    )
+
+    with pytest.raises(SpotDemoStreamsDisabled):
+        asyncio.run(_run(args))
+
+    source.assert_not_awaited()
 
 
 def test_market_url_shape() -> None:

@@ -37,3 +37,12 @@ def test_bad_ticker_quote_volume_is_rejected():
             },
             limit=1,
         )
+
+
+def test_explicitly_spot_disabled_symbol_cannot_consume_a_top_n_slot():
+    ticker = json.loads((FIXTURES / "ticker_24hr.json").read_text())
+    exchange_info = json.loads((FIXTURES / "exchange_info.json").read_text())
+
+    candidates = select_usdt_spot_candidates(ticker, exchange_info, limit=1)
+
+    assert [row.symbol for row in candidates] == ["ADAUSDT"]

@@ -2,6 +2,7 @@
   {"symbol":"BTCUSDT","quoteVolume":"1000"},
   {"symbol":"ETHUSDT","quoteVolume":"5000"},
   {"symbol":"ADAUSDT","quoteVolume":"5000"},
+  {"symbol":"NOSPOTUSDT","quoteVolume":"90000"},
   {"symbol":"BTCUPUSDT","quoteVolume":"9000"},
   {"symbol":"USDCUSDT","quoteVolume":"10000"},
   {"symbol":"EURUSDT","quoteVolume":"8000"},

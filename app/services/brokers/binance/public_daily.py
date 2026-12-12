@@ -68,6 +68,7 @@ def select_usdt_spot_candidates(
         if (
             row.get("status") == "TRADING"
             and row.get("quoteAsset") == "USDT"
+            and row.get("isSpotTradingAllowed") is not False
             and base not in STABLE_BASES
             and not is_leveraged_token(base)
         ):
