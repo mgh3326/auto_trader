@@ -121,9 +121,12 @@ can publish insert statistics after a writer commits, and a writer can
 supply an older receipt timestamp. An insert committed while the migration
 waits for the lock remains in the renamed table. Once the migration commits,
 revoking INSERT blocks subsequent writes to the retained tables through
-`at_marketdata_writer`. The design session's deployment and public-receipt
-checks are required before applying the migration.
-Factortrail reads move separately in hk 8720.
+`at_marketdata_writer`. Before applying the migration, the design session
+also confirms the Factortrail hk 8720 reader is deployed and verifies that
+the deployed board can read both KR and US minutes through the public stores
+as `factortrail_board_login`. The hk 8865 grants enable those reads. Verify
+them through the deployed board because a reader using the old research
+names cannot trigger either writer-activity check.
 
 Migration hk 8857 grants `at_marketdata_writer` column-only `UPDATE` on
 `public.kr_candles_1m` (`session_date_kst`, `session_segment`, `source`,

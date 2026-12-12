@@ -1504,7 +1504,7 @@ CLI는 `scripts/prune_nonprice_history.py` 하나이며 정본 설명은 `docs/r
 - 저장 출처는 `source`, 거래일은 KR `session_date_kst` 및 US `session_date`, 세션은 `session_segment`, 수신 증거는 `retrieved_at`·`batch_id`에 기록한다. `value` NULL은 봉별 거래대금을 입증할 수 없음을 뜻한다. 2026-11-17 UTC 이전 봉의 OHLCV는 보존한다. 이후 무증거 봉은 최초 수신이 입증됐을 때 차트 값도 정정할 수 있다. 기존 차트 복구와 동기화 경로는 수신 증거가 없는 보충 행을 `backfill-legacy-minute-` 배치로 분류하고 충돌 시 건너뛴다.
 - 전환 마이그레이션은 연구 분봉의 90일 보관 범위 전체를 키별로 맞춘다. 기존 봉과 증거 행이 충돌하면 `receipt_ohlcv`에 입증된 값과 수신 근거를 짝지어 저장한다. `public.{kr,us}_candles_1m_evidence`가 이 값을 제공한다. 기존 무증거 키에는 최초 증거를 한 번 연결할 수 있다. DB 트리거는 봉 마감 이후 누락 키에 들어오는 구버전 캐시 삽입을 무증거 행으로 허용하고, 미마감 무배치 삽입과 일반 충돌 갱신을 건너뛴다.
 - hk 8723은 임시 브리지의 트리거와 함수를 제거하고 연구 원본 및 기존 연속 집계의 이름에 `_retired_8723`을 붙여 데이터를 보존한다. `at_marketdata_writer`의 연구 원본 INSERT 권한을 회수한다. 두 public 가드는 직접 쓰기의 최초 수신 증거를 보호하며, 연구 표를 참조하던 구 롤백 예외는 제거한다. 다운그레이드하면 기존 이름·권한·브리지·예외가 복원된다. hk 8715 앱 롤백 SQL은 운영 스크립트에서 은퇴했다.
-- 설계 세션은 Fillwire hk 8719 배포와 public 신규 수신을 확인한 뒤 KR 또는 US 분봉 수집 중 hk 8723을 적용한다. 연구 원본과 청크의 INSERT 누계가 120초 동안 증가하거나 최근 30분 내 수신 행이 있으면 적용을 거부한다. 누계와 수신 기록은 사전 확인용이다. PostgreSQL은 커밋 뒤에도 INSERT 누계 게시를 지연할 수 있고, 작성자는 오래된 수신 시각을 넣을 수 있다. 잠금 대기 중 커밋된 행은 이름을 바꾼 표에 보존된다. 적용이 커밋되면 INSERT 권한 회수로 `at_marketdata_writer`를 통한 추가 쓰기가 거부된다.
+- 설계 세션은 Fillwire hk 8719 배포와 public 신규 수신을 확인한다. Factortrail hk 8720 배포를 확인하고 배포된 보드가 `factortrail_board_login`으로 KR·US 양쪽 public 분봉을 조회하는지 검증한다. 이 확인을 마친 뒤 KR 또는 US 분봉 수집 중 hk 8723을 적용한다. 연구 원본과 청크의 INSERT 누계가 120초 동안 증가하거나 최근 30분 내 수신 행이 있으면 적용을 거부한다. 누계와 수신 기록은 사전 확인용이다. PostgreSQL은 커밋 뒤에도 INSERT 누계 게시를 지연할 수 있고, 작성자는 오래된 수신 시각을 넣을 수 있다. 잠금 대기 중 커밋된 행은 이름을 바꾼 표에 보존된다. 적용이 커밋되면 INSERT 권한 회수로 `at_marketdata_writer`를 통한 추가 쓰기가 거부된다.
 - 마이그레이션 hk 8857은 `at_marketdata_writer`에 KR `session_date_kst`·US `session_date`와 `session_segment`·`source`·`retrieved_at`·`batch_id`·`receipt_ohlcv` 열의 UPDATE만 열 단위로 부여한다(테이블 전체 UPDATE 없음, OHLCV·`value` 열 없음). hk 8719 직접 쓰기가 기존 캐시·레거시 키에 최초 수신 증거를 붙이는 `ON CONFLICT DO UPDATE`가 이 열들을 쓴다. hk 8723 이후에도 public 가드 트리거가 적용된다. `receipt_ohlcv` 상향은 가드를 거쳐 2026-11-17 UTC 이후 미증명 행(`batch_id` NULL 또는 `backfill`·`promote-`)의 OHLCV·`value`를 덮을 수 있다. 그룹이 없으면 `Market-data grants skipped` 경고 후 아무것도 부여하지 않는다.
 - public 5m·15m·30m·1h 집계 정의와 기존 90일 보관 및 refresh 정책을 유지한다. 운영 이관 시 [writer 계약의 집계 확인 절차](../contracts/market-data-writer.md#operational-equity-minute-cutover-hk-8715)를 실행한다. 보관 기간 밖의 임의 일자 조회는 분봉 커버리지 결손으로 표시한다. 과거 운영 봉의 연구 표 월별 복사 CLI는 은퇴했다.
 
@@ -3314,7 +3314,7 @@ only on `public`, `research`, and `review`, and table `SELECT` only on this
 explicit list:
 
 - `review.candidate_scoring_runs` (its JSONB payload contains the scored rows)
-- `research.kr_candles_1m`, `research.us_candles_1m`, `public.crypto_candles_1m` (주식 분봉의 Factortrail public 권한 전환은 hk 8720)
+- `research.kr_candles_1m`, `research.us_candles_1m`, `public.crypto_candles_1m` (연구 주식 분봉은 hk 7788의 초기 대상이다. hk 8720은 보드 조회를 public으로 전환하고, hk 8865는 public 조회 권한을 부여한다.)
 - `public.market_events`, `public.market_event_values`
 - `public.kr_symbol_universe`, `public.us_symbol_universe`,
   `public.upbit_symbol_universe`
