@@ -88,7 +88,7 @@ def client_order_id_for(
 async def _ledger_broker_id(session: AsyncSession, client_order_id: str) -> str | None:
     value = await session.scalar(
         text(
-            "SELECT broker_order_id FROM review.binance_demo_order_ledger"
+            "SELECT broker_order_id FROM public.binance_demo_order_ledger"
             " WHERE client_order_id = :cid"
         ),
         {"cid": client_order_id},

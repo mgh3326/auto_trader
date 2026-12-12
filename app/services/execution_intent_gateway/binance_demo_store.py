@@ -80,7 +80,7 @@ _PRIOR_UNSETTLED = text(
         SELECT 1
           FROM review.execution_child_requests c
           JOIN review.execution_intents i ON i.id = c.intent_id
-          LEFT JOIN review.binance_demo_order_ledger l
+          LEFT JOIN public.binance_demo_order_ledger l
             ON l.client_order_id = c.result ->> 'client_order_id'
          WHERE i.account = 'binance_spot_demo' AND i.symbol = :symbol
            AND i.id <> :intent_id AND c.action = 'submit'

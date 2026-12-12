@@ -198,3 +198,88 @@ async def test_prior_unsettled_follows_the_hk_8701_ledger_not_the_journal() -> N
     assert intent is not None
     # An uncertain child with no settled ledger row blocks the symbol.
     assert (await store.facts_before_send(intent)).prior_unsettled is True
+
+
+async def _ledger_row(
+    cid: str, *, side: str, filled: str | None, broker_id: str | None
+) -> None:
+    """One hk 8701 ledger row, written through the real ledger service."""
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
+    now = datetime.now(UTC)
+    async with AsyncSessionLocal() as session:
+        service = BinanceDemoLedgerService(session)
+        instrument = await service.resolve_or_create_instrument(
+            venue="binance",
+            product="spot",
+            venue_symbol="BTCUSDT",
+            base_asset="BTC",
+            quote_asset="USDT",
+        )
+        await service.record_planned(
+            instrument_id=instrument,
+            product="spot",
+            venue_host="demo-api.binance.com",
+            client_order_id=cid,
+            side=side,
+            order_type="LIMIT",
+            qty=Decimal("0.002"),
+            price=Decimal("50000"),
+            now=now,
+        )
+        await service.record_previewed(client_order_id=cid, now=now)
+        await service.record_validated(client_order_id=cid, now=now)
+        await service.record_submitted(
+            client_order_id=cid, broker_order_id=broker_id or "1", now=now
+        )
+        if filled is not None:
+            await service.record_filled(
+                client_order_id=cid,
+                now=now,
+                extra_metadata_merge={"filled_qty": filled},
+            )
+        await session.commit()
+
+
+async def test_the_ledger_joined_reads_run_against_the_real_tables() -> None:
+    from app.services.execution_intent_gateway.binance_demo_reads import (
+        SqlBinanceDemoReads,
+    )
+
+    reads = SqlBinanceDemoReads(AsyncSessionLocal)
+    intent_id = uuid4()
+    await _insert_intent(_values(intent_id))
+    child_id = await _insert_child(intent_id, "lps:" + "5" * 32)
+    cid = "bdm-" + "5" * 24
+    store = BinanceDemoStore(AsyncSessionLocal)
+    await store.finish(
+        child_id,
+        state=ChildState.ACCEPTED,
+        broker_order_id="1",
+        result={"client_order_id": cid},
+        now=datetime.now(UTC),
+    )
+    # An accepted child whose ledger row is not yet settled still blocks the symbol.
+    await _ledger_row(cid, side="BUY", filled=None, broker_id="1")
+    other = uuid4()
+    assert await reads.prior_unsettled("BTCUSDT", exclude=other) is True
+    assert await reads.proven_net_quantity("BTCUSDT") == Decimal(0)
+    # The fill is proven by the booked ledger row (filled), not by the journal.
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
+    async with AsyncSessionLocal() as session:
+        await BinanceDemoLedgerService(session).record_filled(
+            client_order_id=cid,
+            now=datetime.now(UTC),
+            extra_metadata_merge={"filled_qty": "0.002"},
+        )
+        await session.commit()
+    assert await reads.proven_net_quantity("BTCUSDT") == Decimal("0.002")
+    assert await reads.prior_unsettled("BTCUSDT", exclude=other) is False
+    assert await reads.executor_owns_plan("BTCUSDT", 4) is False
+    # A fully sent intent holds nothing; an intent with no child holds its whole room.
+    unsent = uuid4()
+    await _insert_intent(_values(unsent, level_plan_id=11))
+    reserved = await reads.reserved_notional_e8(now=datetime.now(UTC), exclude=other)
+    assert reserved == 100 * 10**8
+    assert await reads.reserved_notional_e8(now=datetime.now(UTC), exclude=unsent) == 0
