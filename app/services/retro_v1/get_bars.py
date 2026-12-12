@@ -288,6 +288,77 @@ def agg_bar_row(bar: aggregated_bars.AggBar, market: MarketInfo) -> Row:
     return row, hints
 
 
+async def closed_aggregated_bars(
+    session: AsyncSession,
+    unknowns: Unknowns,
+    market_info: MarketInfo,
+    tf: str,
+    normalized: str,
+    lo: datetime,
+    hi: datetime,
+    as_of: datetime,
+) -> tuple[list[aggregated_bars.AggBar] | None, bool]:
+    """Closed 15m/1h/4h buckets starting in ``[lo, hi)``: ``(bars, truncated)``.
+
+    Must run inside ``read_snapshot``. ``bars`` is ``None`` when the minute read
+    failed (the unknown is already noted). Shared by ``get_bars`` and the
+    ``pivot_levels`` reader (hk 8830), which must see the same bars.
+    """
+    size = timedelta(minutes=aggregated_bars.AGGREGATED_TIMEFRAMES[tf])
+    # A bucket starting before ``hi`` may run past it; read its minutes too.
+    load_hi = hi + size
+    cap = aggregated_bars.MINUTE_ROW_CAP
+
+    async def read() -> list[daily_bars.Bar]:
+        return await daily_bars.load_bars(
+            session, market_info, "1m", [normalized], lo=lo, hi=load_hi, cap=cap
+        )
+
+    minutes, ok = await guarded(session, unknowns, "data", read, [])
+    if not ok:
+        return None, False
+    truncated = len(minutes) >= cap
+    if truncated:
+        unknowns.note("data", "incomplete_evidence")
+    # Same coverage unknowns as the 1m path (hk 6244).
+    if not minutes and market_info.key == "crypto":
+        unknowns.note("data", "missing_data")
+    if daily_bars.has_minute_extras(market_info, "1m"):
+
+        async def earliest() -> datetime | None:
+            return await daily_bars.earliest_minute_time(
+                session, market_info, normalized
+            )
+
+        first, covered = await guarded(session, unknowns, "data", earliest, None)
+        if covered and (first is None or lo < first):
+            unknowns.note("data", "missing_data")
+    aggregation = aggregated_bars.aggregate_minutes(minutes, market_info.key, tf)
+    if aggregation.unaligned_minutes:
+        # No stored session start (US day market / unknown segment).
+        unknowns.note("data", "unsupported")
+    loaded_until = max(bar.time for bar in minutes) if truncated and minutes else None
+    closed = aggregated_bars.select_closed(
+        aggregation.bars, lo=lo, hi=hi, as_of=as_of, loaded_until=loaded_until
+    )
+    ranges: list[tuple[datetime, datetime]] | None = None
+    if market_info.key == "crypto" and any(
+        aggregated_bars.needs_coverage(bar) for bar in closed
+    ):
+
+        async def coverage() -> list[tuple[datetime, datetime]]:
+            return await aggregated_bars.load_upbit_coverage(
+                session, normalized, lo=lo, hi=load_hi, as_of=as_of
+            )
+
+        ranges_read, ranges_ok = await guarded(
+            session, unknowns, "coverage", coverage, []
+        )
+        ranges = ranges_read if ranges_ok else None
+    closed = aggregated_bars.apply_coverage(closed, market_info.key, ranges)
+    return closed, truncated
+
+
 async def _read_aggregated(
     session: AsyncSession,
     unknowns: Unknowns,
@@ -299,64 +370,15 @@ async def _read_aggregated(
     as_of: datetime,
 ) -> tuple[list[Row], int | None, datetime | None]:
     """15m/1h/4h from the stored 1m rows: ``(rows, total, data_as_of)``."""
-    size = timedelta(minutes=aggregated_bars.AGGREGATED_TIMEFRAMES[tf])
-    # A bucket starting before ``hi`` may run past it; read its minutes too.
-    load_hi = hi + size
-    cap = aggregated_bars.MINUTE_ROW_CAP
     rows: list[Row] = []
     total: int | None = None
     data_as_of: datetime | None = None
     async with read_snapshot(session):
-
-        async def read() -> list[daily_bars.Bar]:
-            return await daily_bars.load_bars(
-                session, market_info, "1m", [normalized], lo=lo, hi=load_hi, cap=cap
-            )
-
-        minutes, ok = await guarded(session, unknowns, "data", read, [])
-        if not ok:
+        closed, truncated = await closed_aggregated_bars(
+            session, unknowns, market_info, tf, normalized, lo, hi, as_of
+        )
+        if closed is None:
             return rows, total, data_as_of
-        truncated = len(minutes) >= cap
-        if truncated:
-            unknowns.note("data", "incomplete_evidence")
-        # Same coverage unknowns as the 1m path (hk 6244).
-        if not minutes and market_info.key == "crypto":
-            unknowns.note("data", "missing_data")
-        if daily_bars.has_minute_extras(market_info, "1m"):
-
-            async def earliest() -> datetime | None:
-                return await daily_bars.earliest_minute_time(
-                    session, market_info, normalized
-                )
-
-            first, covered = await guarded(session, unknowns, "data", earliest, None)
-            if covered and (first is None or lo < first):
-                unknowns.note("data", "missing_data")
-        aggregation = aggregated_bars.aggregate_minutes(minutes, market_info.key, tf)
-        if aggregation.unaligned_minutes:
-            # No stored session start (US day market / unknown segment).
-            unknowns.note("data", "unsupported")
-        loaded_until = (
-            max(bar.time for bar in minutes) if truncated and minutes else None
-        )
-        closed = aggregated_bars.select_closed(
-            aggregation.bars, lo=lo, hi=hi, as_of=as_of, loaded_until=loaded_until
-        )
-        ranges: list[tuple[datetime, datetime]] | None = None
-        if market_info.key == "crypto" and any(
-            aggregated_bars.needs_coverage(bar) for bar in closed
-        ):
-
-            async def coverage() -> list[tuple[datetime, datetime]]:
-                return await aggregated_bars.load_upbit_coverage(
-                    session, normalized, lo=lo, hi=load_hi, as_of=as_of
-                )
-
-            ranges_read, ranges_ok = await guarded(
-                session, unknowns, "coverage", coverage, []
-            )
-            ranges = ranges_read if ranges_ok else None
-        closed = aggregated_bars.apply_coverage(closed, market_info.key, ranges)
         rows = [agg_bar_row(bar, market_info) for bar in closed]
         if not truncated:
             total = len(rows)
