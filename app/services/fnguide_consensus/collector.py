@@ -10,6 +10,7 @@ rerun can still fill it.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
@@ -163,8 +164,8 @@ async def collect_pages(
     Each fetch has one wall-clock page deadline that covers request pacing and
     retries. The caller's sink persists parsed pages as they complete.
     """
-    if page_timeout <= 0:
-        raise ValueError("page_timeout must be > 0")
+    if not math.isfinite(page_timeout) or page_timeout <= 0:
+        raise ValueError("page_timeout must be finite and > 0")
     if not 1 <= max_in_flight <= MAX_CONCURRENCY:
         raise ValueError(f"max_in_flight must be between 1 and {MAX_CONCURRENCY}")
     work = iter((symbol, page) for symbol in symbols for page in pages)

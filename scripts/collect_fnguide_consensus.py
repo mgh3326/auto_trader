@@ -24,7 +24,7 @@ Output: one JSON object on stdout (per-page status, reason, counts; failures by
 closed kind and HTTP status only, no response bodies). Each page is committed as
 it completes, so a run cut short keeps what it already stored. Exit 0 = clean,
 3 = attention (isolated page failures; some pages parsed, the DAG logs and exits 0),
-1 = write error, or nothing parsed, 2 = usage.
+1 = write error, sustained transport outage, or nothing parsed, 2 = usage.
 """
 
 from __future__ import annotations
