@@ -36,7 +36,7 @@ from typing import Any, Final, Protocol
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from app.core.binance_demo_lifecycle import OwnedPosition, bound_root
+from app.core.binance_demo_lifecycle import OwnedPosition, bound_root, floor_exit_price
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     BINANCE_DEMO_VENUE,
@@ -488,22 +488,29 @@ def _build_reduce(
         row.stop_price,
         row.price_lower,
     )
-    plan_prices = (target, stop, protective_floor, row.price_upper)
-    if exit_price_ceiling is not None:
-        plan_prices += (exit_price_ceiling,)
-    if any(not _price_on_grid(price, filters) for price in plan_prices):
-        raise BinanceIssueRefused("plan_price_off_exchange_grid")
-    if not (protective_floor <= stop < target):
+    if not all(
+        price.is_finite() for price in (target, stop, protective_floor, row.price_upper)
+    ):
+        raise BinanceIssueRefused("price_zone_invalid")
+    if not (0 < protective_floor <= stop < target):
         raise BinanceIssueRefused("price_zone_invalid")
     if request.leg == "target":
         floor, high = target, target
     else:
         floor, high = protective_floor, stop
+    if not _price_on_grid(floor, filters):
+        raise BinanceIssueRefused("plan_price_off_exchange_grid")
     if not filters.max_price.is_finite() or filters.max_price < 0:
         raise BinanceIssueRefused("symbol_rules_unavailable")
-    for ceiling in (row.price_upper, exit_price_ceiling, filters.max_price or None):
-        if ceiling is not None:
-            high = min(high, ceiling)
+    high = min(high, row.price_upper, filters.max_price or high)
+    if exit_price_ceiling is not None and exit_price_ceiling <= high:
+        # A historical ceiling bounds the executable range. It is not a new order price.
+        legal_ceiling = floor_exit_price(
+            exit_price_ceiling, min_price=filters.min_price, tick_size=filters.tick_size
+        )
+        if legal_ceiling is None:
+            raise BinanceIssueRefused("price_zone_invalid")
+        high = legal_ceiling
     if high < floor:
         raise BinanceIssueRefused("price_zone_invalid")
     if request.quote is None:
@@ -525,6 +532,8 @@ def _build_reduce(
         raise BinanceIssueRefused("trigger_not_fired", {"reason": decision.reason})
     order_price = min(max(decision.order_price, floor), high)
     if not _price_on_grid(order_price, filters):
+        if order_price in (stop, row.price_upper):
+            raise BinanceIssueRefused("plan_price_off_exchange_grid")
         raise BinanceIssueRefused("price_zone_invalid")
     # The most this account can sell: never more than the plan, the free base asset,
     # or the fills it has proven from its own earlier orders.

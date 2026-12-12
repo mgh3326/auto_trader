@@ -403,40 +403,16 @@ async def test_manual_root_committed_before_writer_remains_closed_refusal() -> N
 
 
 @pytest.mark.parametrize(
-    ("override", "entry_ceiling", "leg", "bid"),
+    ("override", "leg", "bid"),
     [
-        (
-            {"sell_target_price": "45.46"},
-            "46",
-            "target",
-            "45.50",
-        ),
-        ({"stop_price": "40.01"}, "46", "stop", "40"),
-        ({"price_lower": "39.901"}, "46", "stop", "40"),
-        ({"price_upper": "45.51"}, "46", "target", "45.50"),
-        ({}, "45.501", "target", "45.50"),
+        ({"sell_target_price": "45.46"}, "target", "45.50"),
+        ({"price_lower": "39.901"}, "stop", "40"),
     ],
-    ids=[
-        "watchlist-minimum",
-        "stop",
-        "protective-floor",
-        "plan-ceiling",
-        "entry-ceiling",
-    ],
+    ids=["watchlist-minimum", "protective-floor"],
 )
 @pytest.mark.asyncio
-async def test_off_grid_plan_price_refuses_without_issuing(
-    override,
-    entry_ceiling,
-    leg,
-    bid,
-) -> None:
+async def test_off_grid_plan_price_refuses_without_issuing(override, leg, bid) -> None:
     from dataclasses import replace
-
-    class WithEntryCeiling(FakeReads):
-        async def e1_position(self, symbol, account_ref):
-            position = await super().e1_position(symbol, account_ref)
-            return replace(position, exit_price_ceiling=Decimal(entry_ceiling))
 
     prices = {
         "sell_target_price": Decimal("45.50"),
@@ -454,7 +430,7 @@ async def test_off_grid_plan_price_refuses_without_issuing(
             "stop_price": str(prices["stop_price"]),
         },
     )
-    reads = WithEntryCeiling(
+    reads = FakeReads(
         filters_value=replace(
             FILTERS, tick_size=Decimal("0.10"), min_price=Decimal("0.10")
         ),
@@ -467,6 +443,69 @@ async def test_off_grid_plan_price_refuses_without_issuing(
     )
     assert denied.code == "plan_price_off_exchange_grid"
     assert writer.stored == []
+
+
+@pytest.mark.parametrize(
+    ("leg", "bid", "historical_ceiling", "expected_price", "other_prices"),
+    [
+        ("target", "45.50", "45.501", "45.5", {}),
+        ("stop", "40", "45.501", "40", {}),
+        ("stop", "40", "39.951", "39.9", {"price_upper": "39.951"}),
+        ("target", "45.50", "45.501", "45.5", {"price_lower": "39.901"}),
+        ("stop", "40", "45.501", "40", {"sell_target_price": "45.51"}),
+    ],
+    ids=[
+        "target",
+        "stop",
+        "stop-bounded-by-ceiling",
+        "target-unused-stop-floor",
+        "stop-unused-target",
+    ],
+)
+@pytest.mark.asyncio
+async def test_off_grid_historical_ceiling_allows_legal_exit(
+    leg,
+    bid,
+    historical_ceiling,
+    expected_price,
+    other_prices,
+) -> None:
+    from dataclasses import replace
+
+    class WithEntryCeiling(FakeReads):
+        async def e1_position(self, symbol, account_ref):
+            position = await super().e1_position(symbol, account_ref)
+            return replace(position, exit_price_ceiling=Decimal(historical_ceiling))
+
+    prices = {
+        "sell_target_price": Decimal("45.50"),
+        "stop_price": Decimal("40"),
+        "price_lower": Decimal("39.9"),
+        "price_upper": Decimal("45.50"),
+        **{field: Decimal(value) for field, value in other_prices.items()},
+    }
+    row = reduce_plan_row(
+        quantity=Decimal("1"),
+        **prices,
+        trigger_params={
+            **reduce_plan_row().trigger_params,
+            "target_price": str(prices["sell_target_price"]),
+            "stop_price": "40",
+        },
+    )
+    reads = WithEntryCeiling(
+        filters_value=replace(
+            FILTERS, tick_size=Decimal("0.10"), min_price=Decimal("0.10")
+        ),
+        base=Holding(Decimal("1"), Decimal(0)),
+        proven=Decimal("1"),
+    )
+    issued, writer = await _issue(
+        row, _reduce_request(leg, "trigger", quote(bid)), reads=reads
+    )
+    assert issued.created and len(writer.stored) == 1
+    assert issued.order_price_usdt == expected_price
+    assert Decimal(issued.order_price_usdt) <= Decimal(historical_ceiling)
 
 
 @pytest.mark.asyncio
