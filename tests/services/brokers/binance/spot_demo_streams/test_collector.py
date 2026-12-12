@@ -267,7 +267,7 @@ def test_symbol_refresh_deadline_survives_market_disconnect() -> None:
 
 
 def test_disabled_cli_does_not_read_automatic_symbol_source(monkeypatch) -> None:
-    from app.services.level_plans import stream_symbols
+    from app.services.brokers.binance import stream_symbols
     from scripts.binance_spot_demo_streams import _run
 
     source = AsyncMock(return_value=("BTCUSDT",))

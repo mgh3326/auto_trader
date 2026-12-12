@@ -62,7 +62,7 @@ async def _run(args: argparse.Namespace) -> int:
     else:
 
         async def read_symbols() -> tuple[str, ...]:
-            from app.services.level_plans.stream_symbols import (
+            from app.services.brokers.binance.stream_symbols import (
                 BINANCE_FALLBACK_SYMBOLS,
                 read_binance_stream_symbols,
             )
