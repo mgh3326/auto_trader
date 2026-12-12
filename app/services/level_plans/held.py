@@ -50,6 +50,7 @@ from app.services.level_plans.rules import (
     _watch,
     atr,
     ceil_tick,
+    crypto_quantity,
     floor_tick,
     swing_highs,
     swing_lows,
@@ -57,7 +58,6 @@ from app.services.level_plans.rules import (
 from app.services.level_plans.vocabulary import (
     ATR_PERIOD,
     BINANCE_MIN_NOTIONAL_USDT,
-    CRYPTO_QTY_STEP,
     CRYPTO_STALE_AFTER_DAYS,
     DEFAULT_BUDGET,
     EQUITY_MARKETS,
@@ -196,6 +196,15 @@ def failed_plan(request: PlanRequest) -> HeldPlan:
     return _short_watch(request, "plan_computation_failed")
 
 
+def exchange_info_unavailable(request: PlanRequest, held: HeldContext) -> HeldPlan:
+    return _short_watch(
+        request,
+        "price_missing",
+        detail="binance_exchange_info_unavailable",
+        record={"quantity": _quantity_record(held)},
+    )
+
+
 def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
     """The row a held symbol gets. Never raises for market data; refusals are rows."""
     market = request.market
@@ -251,9 +260,15 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
     rationale.append(support_basis)
     if support <= 0:
         return _short_watch(request, "price_missing", record=base)
-    stop = floor_tick(market, support - atr_value / 2)
-    invalidation = floor_tick(market, support - atr_value)
-    if stop <= 0 or invalidation <= 0 or stop >= close:
+    stop = floor_tick(market, support - atr_value / 2, grid=request.spot_grid)
+    invalidation = floor_tick(market, support - atr_value, grid=request.spot_grid)
+    min_price = request.spot_grid.min_price if request.spot_grid else Decimal(0)
+    if (
+        stop <= 0
+        or invalidation <= 0
+        or stop >= close
+        or min(stop, invalidation) < min_price
+    ):
         return _short_watch(request, "price_missing", record=base)
     rationale += ["atr_stop", "support_invalidation"]
 
@@ -268,14 +283,21 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
         else:
             basis, basis_price = BASIS_ATR, close + TARGET_ATR_FALLBACK * atr_value
     rationale.append(basis)
-    target = ceil_tick(market, basis_price)
+    target = ceil_tick(market, basis_price, grid=request.spot_grid)
     if request.watchlist is not None and request.watchlist.min_sell_price is not None:
-        raised = ceil_tick(market, request.watchlist.min_sell_price)
+        raised = ceil_tick(
+            market, request.watchlist.min_sell_price, grid=request.spot_grid
+        )
         if raised > target:
             rationale.append("watchlist_min_sell_raised")
             target = raised
     if request.daily_plan is not None and request.daily_plan.min_sell_price is not None:
-        target = max(target, ceil_tick(market, request.daily_plan.min_sell_price))
+        target = max(
+            target,
+            ceil_tick(
+                market, request.daily_plan.min_sell_price, grid=request.spot_grid
+            ),
+        )
     expires_at = request.expires_at
     if request.daily_plan is not None and request.daily_plan.valid_until is not None:
         expires_at = min(expires_at, request.daily_plan.valid_until)
@@ -383,7 +405,7 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
                 **levels,
             )
     else:
-        quantity = available.quantize(CRYPTO_QTY_STEP, rounding=ROUND_FLOOR)
+        quantity = crypto_quantity(available, request.spot_grid)
         floor = (
             UPBIT_KRW_MIN_ORDER_KRW if market == "upbit" else BINANCE_MIN_NOTIONAL_USDT
         )
@@ -404,6 +426,7 @@ def plan_held(request: PlanRequest, held: HeldContext) -> HeldPlan:
             stop=stop,
             quantity=quantity,
             held_quantity=held.held_quantity,
+            spot_grid=request.spot_grid,
             mock_only=mock_only,
             cutoff_at=request.cutoff,
         )

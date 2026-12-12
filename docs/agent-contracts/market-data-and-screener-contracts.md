@@ -2223,8 +2223,14 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   오름차순으로 정렬한다. `inputs.<symbol>.candidate_sources`에 `operator_watchlist`,
   `demo_24h_quote_volume`, `configured`, `fallback_fixed_universe` 중 해당 출처를 기록한다. 공개 ticker 또는 exchangeInfo
   읽기가 실패하면 워치리스트와 고정 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT`로 대체하고 배치
-  warning `binance_universe_read_failed`를 기록한다. 이 Binance 계획은 항상 `mock_only`이고 공개
-  demo 데이터만 읽는다.
+  warning `binance_universe_read_failed`를 기록한다. Binance 계획은 항상 `mock_only`다.
+- **Binance Spot Demo 보유·격자 (hk 8826·8822)**: Spot Demo 원장 서비스에서 E1 의도·child·계좌·주문과 검증 체결로
+  확인한 열린 매수 루트를 읽는다. 수동 hk 8701 루트는 제외한다. 확인된 매수 기초자산 수량에서 정산된 매도만 차감한
+  잔량으로 hk 8024 감축·보류 규칙을 적용한다. 같은 배치에서 보유 심볼의 행이 매수 후보보다 우선하고 심볼마다 한 행을 쓴다.
+  원장 읽기 실패는 `binance_demo_positions_read_failed` 배치 경고로 기록하고 보유 0건으로 표기하지 않는다.
+  공개 demo `exchangeInfo`의 PRICE_FILTER에서 매수 지정가·상한·손절·무효화는 내림하고, 목표가(운영자 최소 매도가 포함)와
+  감축의 보호 하한은 올림한다. 수량은 LOT_SIZE step으로 내림한다. 격자를 확인할 수 없으면 `price_missing` 감시 행과
+  `binance_exchange_info_unavailable` 상세 사유를 기록한다.
 - **점수 회차에서 후보 받기 (hk 7906)**: `--from-scoring-run`(값 생략 시 `latest`)을 주면 후보를
   저장된 후보 점수 회차(`review.candidate_scoring_runs`)의 보드에서 가져온다. 순서는 ① 워치리스트
   종목(운영자 경계는 그대로 적용), ② 매수 보드의 **순위가 있는** 행을 순위 순으로 `--top-n`(기본 20)개까지,

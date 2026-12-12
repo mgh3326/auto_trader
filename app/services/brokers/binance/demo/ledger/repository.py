@@ -443,6 +443,40 @@ class BinanceDemoLedgerRepository:
             )
         )
 
+    async def open_e1_spot_positions(self) -> dict[str, Decimal]:
+        """Read proven base residuals for open E1 roots, including working exits."""
+        row = BinanceDemoOrderLedger
+        fingerprint = row.extra_metadata["credential_fingerprint"].astext
+        roots = await self._session.execute(
+            select(CryptoInstrument.venue_symbol, fingerprint, row.client_order_id)
+            .join(CryptoInstrument, CryptoInstrument.id == row.instrument_id)
+            .where(
+                row.parent_client_order_id.is_(None),
+                row.lifecycle_state == "filled",
+                row.side == "BUY",
+                row.product == "spot",
+                row.venue_host == "demo-api.binance.com",
+                row.extra_metadata["source"].astext == MCP_SPOT_TAG,
+                fingerprint != "",
+                CryptoInstrument.venue == "binance",
+                CryptoInstrument.product == "spot",
+                CryptoInstrument.quote_asset == "USDT",
+            )
+        )
+        residuals: dict[str, Decimal] = {}
+        for symbol, account_fingerprint, root_id in roots.all():
+            position = await self.e1_position(
+                symbol=symbol,
+                account_ref=f"binance_spot_demo:{account_fingerprint}",
+                root_id=root_id,
+            )
+            if position is None:
+                continue
+            residual = position.acquired - position.settled
+            if residual > 0:
+                residuals[symbol] = residual
+        return residuals
+
     async def e1_position(
         self,
         *,

@@ -938,6 +938,14 @@ class SellReservations:
     by_symbol: dict[str, Decimal] = field(default_factory=dict)
 
 
+async def binance_demo_positions(db: AsyncSession) -> dict[str, Decimal]:
+    """Read the Spot Demo service's E1 inventory without a broker account call."""
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+
+    async with db.begin_nested():
+        return await BinanceDemoLedgerService(db).open_e1_spot_positions()
+
+
 async def sell_reservations(
     db: AsyncSession,
     market: str,

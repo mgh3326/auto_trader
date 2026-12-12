@@ -30,6 +30,7 @@ from app.services.level_plans.rules import (
     Plan,
     PlanRequest,
     WatchlistBound,
+    _watch,
     build_plan,
     failed_plan,
 )
@@ -312,6 +313,29 @@ async def build_market(
             # either: the sell-board symbols are left out and the batch says why.
             candidates = [s for s in candidates if s not in held_inputs.sell_symbols]
             warnings.append("held_reduce_skipped")
+    if market == "binance":
+        try:
+            quantities = await readers.binance_demo_positions(db)
+        except Exception as exc:  # noqa: BLE001 - optional ledger read
+            logger.warning(
+                "level_plans Binance demo positions failed: %s", type(exc).__name__
+            )
+            warnings.append("binance_demo_positions_read_failed")
+            held_inputs = None
+        else:
+            held_inputs = HeldInputs(
+                scoring.HeldPositions(True, None, quantities),
+                readers.SellReservations(True, None),
+                theses,
+                frozenset(quantities),
+            )
+            candidates.extend(sorted(quantities.keys() - set(candidates)))
+            for symbol in quantities:
+                candidate_sources[symbol] = (
+                    *candidate_sources.get(symbol, ()),
+                    "binance_demo_e1_position",
+                )
+
     # A candidate whose symbol cannot be stored is skipped and counted, so one
     # malformed screener row never fails the whole market batch.
     symbols = [s for s in candidates if re.fullmatch(SYMBOL_PATTERN[market], s)]
@@ -553,12 +577,23 @@ async def _assemble(
     excluded = excluded or {}
     held_excluded = held_excluded or {}
 
+    grids = {}
     if market == "binance":
+        from app.services.brokers.binance.public_daily import fetch_spot_grids
+
         bars, cutoff_at, source_observed_at, binance_warnings = await _binance_inputs(
             symbols
         )
         observed_at = max(observed_at, source_observed_at)
         extra_warnings.extend(binance_warnings)
+        try:
+            grids = await fetch_spot_grids(symbols)
+        except Exception as exc:  # noqa: BLE001 - missing grids produce watch rows
+            logger.warning(
+                "level_plans Binance exchangeInfo failed: %s", type(exc).__name__
+            )
+        if any(symbol not in grids for symbol in symbols):
+            extra_warnings.append("binance_exchange_info_unavailable")
         halted: set[str] = set()
     else:
         bars = await readers.bars_for(db, market, symbols, cutoff=cutoff_at)
@@ -634,10 +669,23 @@ async def _assemble(
             nxt_eligible=symbol in nxt_eligible,
             scoring_excluded=None if accumulating else excluded.get(symbol),
             strategy_live=live,
+            spot_grid=grids.get(symbol),
         )
         held_record: dict | None = None
         try:
-            if held_for_reduce is not None:
+            if market == "binance" and request.spot_grid is None:
+                if held_for_reduce is None:
+                    plan = _watch(
+                        request,
+                        "price_missing",
+                        detail="binance_exchange_info_unavailable",
+                    )
+                else:
+                    held_plan = held_rules.exchange_info_unavailable(
+                        request, _held_context(held_for_reduce, symbol, session)
+                    )
+                    plan, held_record = held_plan.plan, held_plan.record
+            elif held_for_reduce is not None:
                 held_plan = held_rules.plan_held(
                     request, _held_context(held_for_reduce, symbol, session)
                 )
@@ -703,6 +751,11 @@ async def _assemble(
                 ),
             }
             if scoring_run is not None
+            else {}
+        ),
+        **(
+            {"held": _held_params(held, plans, symbols)}
+            if market == "binance" and held is not None
             else {}
         ),
         **({"account": "kis_mock", "mock_account": mock_record} if mock_record else {}),

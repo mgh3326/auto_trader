@@ -868,6 +868,7 @@ async def test_e1_root_settlement_records_only_proven_lot_or_notional_dust(
 
 @pytest.mark.parametrize("filled", [None, "0.002"], ids=["open", "filled"])
 async def test_manual_root_blocks_e1_and_contributes_no_proven_quantity(filled):
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
     from app.services.execution_intent_gateway.binance_demo_reads import (
         SqlBinanceDemoReads,
     )
@@ -880,6 +881,11 @@ async def test_manual_root_blocks_e1_and_contributes_no_proven_quantity(filled):
         reads = SqlBinanceDemoReads(AsyncSessionLocal)
         assert await reads.symbol_has_manual_root("BTCUSDT")
         assert await reads.proven_net_quantity("BTCUSDT", ACCOUNT_REF) == Decimal(0)
+        async with AsyncSessionLocal() as session:
+            assert (
+                "BTCUSDT"
+                not in await BinanceDemoLedgerService(session).open_e1_spot_positions()
+            )
     finally:
         await _insert_child(intent_id, key)
 
@@ -946,9 +952,12 @@ async def test_partial_buy_cancel_projects_verified_inventory(
         position = await ledger.e1_position(
             symbol="BTCUSDT", account_ref=account, root_id=cid
         )
+        residuals = await ledger.open_e1_spot_positions()
         if expected_state == "filled":
+            assert residuals["BTCUSDT"] == expected
             assert position is not None and position.available == expected
         else:
+            assert "BTCUSDT" not in residuals
             assert position is None
             assert Decimal(row.extra_metadata["unsellable_base_dust"]) == expected
 

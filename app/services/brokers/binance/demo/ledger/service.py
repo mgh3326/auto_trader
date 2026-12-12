@@ -701,6 +701,10 @@ class BinanceDemoLedgerService:
             extra_metadata_merge={"cancel_id_reverified_at": now.isoformat()},
         )
 
+    async def open_e1_spot_positions(self) -> dict[str, Decimal]:
+        """Read E1-proven open Spot Demo base quantities by symbol."""
+        return await self._repo.open_e1_spot_positions()
+
     async def e1_position(
         self,
         *,

@@ -9,7 +9,7 @@ consumer-specific type: callers convert the rows themselves.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -93,6 +93,55 @@ def select_usdt_spot_candidates(
     return tuple(
         BinanceSpotCandidate(symbol, volume) for symbol, volume in ranked[:limit]
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SpotGrid:
+    tick: Decimal
+    min_price: Decimal
+    step: Decimal
+    min_qty: Decimal
+
+
+async def fetch_spot_grids(symbols: Sequence[str]) -> dict[str, SpotGrid]:
+    """Read unsigned demo filters, omitting symbols without usable grids."""
+    if not symbols:
+        return {}
+    assert_demo_data_host("demo-api.binance.com")
+    async with build_demo_data_client() as client:
+        response = await client.get(EXCHANGE_INFO_URL)
+        response.raise_for_status()
+        rows = response.json()["symbols"]
+    if not isinstance(rows, list):
+        raise ValueError("bad_binance_exchange_info")
+    wanted = set(symbols)
+    grids: dict[str, SpotGrid] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("symbol"), str):
+            continue
+        if row["symbol"] not in wanted:
+            continue
+        try:
+            filters = {item["filterType"]: item for item in row["filters"]}
+            price = filters["PRICE_FILTER"]
+            lot = filters["LOT_SIZE"]
+            grid = SpotGrid(
+                Decimal(price["tickSize"]),
+                Decimal(price["minPrice"]),
+                Decimal(lot["stepSize"]),
+                Decimal(lot["minQty"]),
+            )
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            continue
+        if (
+            all(
+                value.is_finite() and value >= 0
+                for value in (grid.tick, grid.min_price, grid.step, grid.min_qty)
+            )
+            and grid.step > 0
+        ):
+            grids[row["symbol"]] = grid
+    return grids
 
 
 async def fetch_usdt_spot_candidates(
