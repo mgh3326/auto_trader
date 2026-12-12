@@ -15,7 +15,11 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from app.services.fnguide_consensus.client import FetchError, FnguideClient
+from app.services.fnguide_consensus.client import (
+    MAX_CONCURRENCY,
+    FetchError,
+    FnguideClient,
+)
 from app.services.fnguide_consensus.parser import (
     PAGES,
     PageRejected,
@@ -24,6 +28,8 @@ from app.services.fnguide_consensus.parser import (
 )
 
 PageSink = Callable[[ParsedPage], Awaitable[None]]
+MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
+DEFAULT_PAGE_TIMEOUT_SECONDS = 60.0
 
 
 class SinkAborted(RuntimeError):
@@ -53,6 +59,7 @@ class PageFailure:
 class CollectResult:
     summaries: list[dict[str, Any]] = field(default_factory=list)
     failures: list[PageFailure] = field(default_factory=list)
+    aborted: str | None = None
 
 
 def summarize_page(parsed: ParsedPage) -> dict[str, Any]:
@@ -85,10 +92,15 @@ def validate_pages(pages: Iterable[str]) -> tuple[str, ...]:
 
 
 async def _collect_one(
-    client: FnguideClient, symbol: str, page: str, observed_date: date
+    client: FnguideClient,
+    symbol: str,
+    page: str,
+    observed_date: date,
+    page_timeout: float,
 ) -> ParsedPage | PageFailure:
     try:
-        fetched = await client.fetch_page(page, symbol)
+        async with asyncio.timeout(page_timeout):
+            fetched = await client.fetch_page(page, symbol)
     except FetchError as error:
         return PageFailure(
             symbol=symbol,
@@ -96,6 +108,13 @@ async def _collect_one(
             kind=error.kind,
             http_status=error.status,
             error_class=type(error).__name__,
+        )
+    except TimeoutError:
+        return PageFailure(
+            symbol=symbol,
+            page=page,
+            kind="timeout",
+            error_class="TimeoutError",
         )
     except Exception as error:  # noqa: BLE001 - one bad page must not abort the run; kind only
         return PageFailure(
@@ -135,27 +154,70 @@ async def collect_pages(
     pages: tuple[str, ...],
     observed_date: date,
     on_parsed: PageSink | None = None,
+    *,
+    page_timeout: float = DEFAULT_PAGE_TIMEOUT_SECONDS,
+    max_in_flight: int = MAX_CONCURRENCY,
 ) -> CollectResult:
-    """Fetch and parse every (symbol, page); ``on_parsed`` persists each page as it completes."""
-    tasks = [
-        asyncio.ensure_future(_collect_one(client, symbol, page, observed_date))
-        for symbol in symbols
-        for page in pages
-    ]
+    """Fetch and parse pages, stopping on a sustained transport outage.
+
+    Each fetch has one wall-clock page deadline that covers request pacing and
+    retries. The caller's sink persists parsed pages as they complete.
+    """
+    if page_timeout <= 0:
+        raise ValueError("page_timeout must be > 0")
+    if not 1 <= max_in_flight <= MAX_CONCURRENCY:
+        raise ValueError(f"max_in_flight must be between 1 and {MAX_CONCURRENCY}")
+    work = iter((symbol, page) for symbol in symbols for page in pages)
+    tasks: dict[asyncio.Task[ParsedPage | PageFailure], int] = {}
+    task_order = 0
+
+    def start_next() -> bool:
+        nonlocal task_order
+        try:
+            symbol, page = next(work)
+        except StopIteration:
+            return False
+        task = asyncio.create_task(
+            _collect_one(client, symbol, page, observed_date, page_timeout)
+        )
+        tasks[task] = task_order
+        task_order += 1
+        return True
+
+    for _ in range(max_in_flight):
+        if not start_next():
+            break
     result = CollectResult()
+    consecutive_transport_failures = 0
     try:
-        for finished in asyncio.as_completed(tasks):
-            outcome = await finished
-            if isinstance(outcome, PageFailure):
-                result.failures.append(outcome)
-                continue
-            result.summaries.append(summarize_page(outcome))
-            if on_parsed is not None:
-                try:
-                    await on_parsed(outcome)
-                except SinkAborted as aborted:
-                    aborted.partial = result
-                    raise
+        while tasks:
+            finished, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in sorted(finished, key=tasks.__getitem__):
+                del tasks[task]
+                outcome = task.result()
+                if isinstance(outcome, PageFailure):
+                    result.failures.append(outcome)
+                    if outcome.kind == "transport":
+                        consecutive_transport_failures += 1
+                        if (
+                            consecutive_transport_failures
+                            >= MAX_CONSECUTIVE_TRANSPORT_FAILURES
+                        ):
+                            result.aborted = "consecutive_transport_failures"
+                    else:
+                        consecutive_transport_failures = 0
+                    continue
+                consecutive_transport_failures = 0
+                result.summaries.append(summarize_page(outcome))
+                if on_parsed is not None:
+                    try:
+                        await on_parsed(outcome)
+                    except SinkAborted as aborted:
+                        aborted.partial = result
+                        raise
+            if result.aborted is None:
+                while len(tasks) < max_in_flight and start_next():
+                    pass
     finally:
         for task in tasks:
             if not task.done():

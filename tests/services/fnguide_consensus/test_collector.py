@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 
 import pytest
@@ -23,18 +24,23 @@ class FakeClient:
 
     def __init__(self, behaviour: dict[tuple[str, str], object]) -> None:
         self._behaviour = behaviour
+        self.calls = 0
+        self._semaphore = asyncio.Semaphore(2)
 
     async def fetch_page(self, page: str, code: str) -> FetchResult:
-        outcome = self._behaviour.get((code, page))
-        if isinstance(outcome, BaseException):
-            raise outcome
-        if outcome is None:
-            outcome = load_fixture(FIXTURE[(code, page)])
-        return FetchResult(
-            url=f"https://wcomp.fnguide.com/{page}?cmp_cd={code}",
-            text=outcome,
-            fetched_at=datetime(2026, 11, 25, 7, 0, tzinfo=UTC),
-        )
+        async with self._semaphore:
+            self.calls += 1
+            await asyncio.sleep(0)
+            outcome = self._behaviour.get((code, page))
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if outcome is None:
+                outcome = load_fixture(FIXTURE[(code, page)])
+            return FetchResult(
+                url=f"https://wcomp.fnguide.com/{page}?cmp_cd={code}",
+                text=outcome,
+                fetched_at=datetime(2026, 11, 25, 7, 0, tzinfo=UTC),
+            )
 
 
 @pytest.mark.asyncio
@@ -75,6 +81,38 @@ async def test_fetch_error_kind_and_status_are_kept() -> None:
     assert result.summaries == []
     assert result.failures[0].kind == "http_4xx"
     assert result.failures[0].http_status == 404
+
+
+@pytest.mark.asyncio
+async def test_consecutive_transport_failures_abort_with_partial_result() -> None:
+    symbols = [f"{number:06d}" for number in range(1, 21)]
+    client = FakeClient(
+        {(symbol, "Consensus"): FetchError("transport") for symbol in symbols}
+    )
+
+    result = await collect_pages(
+        client, symbols, ("Consensus",), OBSERVED, max_in_flight=1
+    )
+
+    assert result.aborted == "consecutive_transport_failures"
+    assert len(result.failures) == 5
+    assert client.calls < len(symbols)
+
+
+@pytest.mark.asyncio
+async def test_page_timeout_becomes_a_closed_timeout_failure() -> None:
+    class HangingClient:
+        async def fetch_page(self, page: str, code: str) -> FetchResult:
+            await asyncio.Event().wait()
+
+    result = await collect_pages(
+        HangingClient(), ["724900"], ("Consensus",), OBSERVED, page_timeout=0.01
+    )
+
+    assert result.summaries == []
+    assert [(failure.kind, failure.error_class) for failure in result.failures] == [
+        ("timeout", "TimeoutError")
+    ]
 
 
 @pytest.mark.asyncio
