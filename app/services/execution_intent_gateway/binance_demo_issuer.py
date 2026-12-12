@@ -31,7 +31,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal
 from typing import Any, Final, Protocol
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
@@ -206,7 +206,9 @@ def intent_id_for(row: LevelPlanRow, issue_day: date, leg: str | None) -> UUID:
 def floor_to_grid(value: Decimal, *, step: Decimal, base: Decimal) -> Decimal:
     if step <= 0:
         return value
-    return base + ((value - base) / step).to_integral_value(rounding=ROUND_DOWN) * step
+    # ROUND_FLOOR, not ROUND_DOWN: a value below the grid origin must stay below it
+    # (and be refused by the caller), never be rounded up to the origin.
+    return base + ((value - base) / step).to_integral_value(rounding=ROUND_FLOOR) * step
 
 
 def ceil_to_grid(value: Decimal, *, step: Decimal, base: Decimal) -> Decimal:

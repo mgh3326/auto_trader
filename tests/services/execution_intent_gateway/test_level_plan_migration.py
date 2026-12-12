@@ -54,6 +54,11 @@ HK8063 = _load(REDUCE_MIGRATION, "hk8063_for_hk8004_test")
 HK8219 = _load(LIVE_KIS_MIGRATION, "hk8219_for_hk8004_test")
 HK8354 = _load(LIVE_TOSS_MIGRATION, "hk8354_for_hk8004_test")
 HK8500 = _load(LIVE_UPBIT_MIGRATION, "hk8500_for_hk8004_test")
+HK8793 = _load(
+    Path(__file__).resolve().parents[3]
+    / "alembic/versions/20261212_hk8793_binance_demo_intent.py",
+    "hk8793_for_hk8004_test",
+)
 
 
 def test_the_revision_follows_the_reduce_rows_head() -> None:
@@ -401,14 +406,14 @@ def test_each_intent_check_is_installed_once_with_its_final_definition() -> None
     # the other two retain the previous definitions.
     final = dict(applied)
     assert final["ck_execution_intents_schema_version"] == "schema_version IN (1, 2, 3)"
-    assert final["ck_execution_intents_v3_shape"] == HK8500.INTENT_V3_WITH_UPBIT_SQL
+    assert final["ck_execution_intents_v3_shape"] == HK8793.INTENT_V3_WITH_BINANCE_SQL
     assert (
         final["ck_execution_intents_plan_columns_v3_only"]
         == HK8063.INTENT_PLAN_COLUMNS_V3_ONLY_SQL
     )
     assert (
         final["ck_execution_intents_account_by_version"]
-        == HK8500.INTENT_ACCOUNT_BY_VERSION_SQL
+        == HK8793.INTENT_ACCOUNT_BY_VERSION_SQL
     )
 
 
