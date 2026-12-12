@@ -59,6 +59,7 @@
 - KR 프로그램 매매 수급 — Naver trendProgram 차익·비차익·전체 (hk 8035)
 - KOFIA FreeSIS 일별 통계 — 증시자금·신용공여·대차거래 (hk 8200)
 - KR 확정 신호 v1 — 52주 신고가·거래량 급증·상대강도 (hk 8600)
+- 시점 기준 시장 맥락 read-through — 저장 우선, 없으면 한 번 수집 (hk 8849)
 
 ## 기준 원문 계약
 
@@ -3338,6 +3339,27 @@ receipt time in `first_received_at` (the time the surface was read, stamped
 right after the fetch); rows written before this change stay NULL and are not
 backfilled. `first_captures` does not expose the receipt, so its output is
 unchanged.
+
+**hk 8847 — market context (funding/OI, investor flow, program trading, short/credit).**
+The additive migration `20261213_hk8847_ft_market_grants` adds table `SELECT` only
+(no write, sequence, schema or future-table grant) to the same role, applied only
+when both the group and `factortrail_board_login` exist (otherwise a warning and no
+grant); downgrade revokes exactly the same list. Its explicit list is:
+
+- `public.crypto_insight_snapshots` (crypto insight, ROB-227; gate-input providers hk 5889)
+- `public.kr_market_investor_net`, `public.kr_market_investor_net_revisions`,
+  `public.kr_market_investor_intraday` (KR market investor flow, hk 6786/8034)
+- `public.kr_program_trading_observations` (KR program trading, hk 8035)
+- `public.kr_short_selling_daily`, `public.kr_securities_lending_daily`,
+  `public.kr_credit_trades_daily` (KR short/credit daily, hk 7288)
+- `public.investor_flow_snapshots` (investor flow snapshots)
+- `public.kofia_market_funds_daily`, `public.kofia_credit_balance_daily`,
+  `public.kofia_securities_lending_daily` (KOFIA FreeSIS daily, hk 8200)
+
+Each name was checked against `app/models` and the alembic history before listing;
+all twelve exist in the default `public` schema, so none was dropped. The reader
+keeps no other SELECT: a later table needs its own additive migration with an
+explicit list.
 ### Toss investor flow and sector snapshots (hk 7826)
 
 `research.toss_investor_ranking_snapshots` and `research.toss_investor_ranking_rows`
@@ -3886,3 +3908,22 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - TradingView 캡처 본문에 `market: "coin"`과 프리셋 `high52`, `vol` 또는 `rs`를 지정한다. CryptoScreener의 Upbit KRW 첫 50개를 각각 52주 고가 기록일, 10일 상대 거래량 또는 3개월 수익률 내림차순으로 요청한다. 응답에서 Upbit KRW 페어가 확인된 행과 원본 순위를 저장한다. 이 실시간 근사 표본은 직전 종료 UTC 일봉을 비교 기준일로 삼으며 캡처 시각과 거래소 기준을 함께 기록한다. 기준일이 요청일과 다르면 세션 불일치로 기록한다.
 - `POST /trading/api/benchmarks/toss_screener/runs`에 `market: "coin"`과 같은 프리셋을 지정하면, 외부 호출 없이 `failure_reason: "unsupported"`를 기록한다. 기존 벤치마크 캡처 게이트를 적용한다.
 - `GET /trading/api/benchmarks/compare?market=coin&provider=…&preset=…&date=…`는 동일 기준일의 코인 캡처와 확정 신호를 읽는다. 응답의 `benchmark_comparable_observed`는 비교 대상 거래소에서 관측된 수다. 표본 밖 종목은 겹침과 차집합에서 제외하며 상위 10개 순위 겹침은 null이다.
+
+### 시점 기준 시장 맥락 read-through — 저장 우선, 없으면 한 번 수집 (hk 8849)
+
+`GET /trading/api/research-minutes/market-context?market=kr|crypto&symbol=…[&as_of=…]`는 `latest-context`의 형제 라우트다. 같은 research-minutes 기계 토큰 게이트(`RESEARCH_MINUTES_INGEST_ENABLED`·토큰·헤더)를 쓰며 세션 쿠키로는 인증되지 않는다. 코드는 `app/services/market_context/`(`engine`·`crypto`·`kr`·`service`), 라우터 `app/routers/research_market_context.py`, 응답 스키마 `app/schemas/research_market_context.py`다. 새 표·마이그레이션·스케줄러는 없다. Factortrail 변경은 범위 밖이다.
+
+- **입력**: `as_of`는 시간대가 있는 시각이며 생략하면 읽는 시각이다. 시간대가 없거나 읽는 시각보다 30초 넘게 미래이면 422다. 읽는 시각과 2분 이내면 live(`live=true`, 응답 `as_of`는 읽는 시각)이고 그보다 과거면 `live=false`다. `crypto` 심볼은 `BTC`·`BTCUSDT`·`KRW-BTC` 모두 USD-M 쌍 `BTCUSDT`로 정규화하고 그 밖의 모양은 `symbol_not_supported`다. `kr` 심볼은 숫자 6자리(숫자만이면 0을 채운다)이며 아니면 종목 기준 두 부분이 `symbol_not_supported`이고 시장 전체 두 부분은 그대로 돈다.
+- **부분(항상 여섯 개, 닫힌 키)**: `funding_rate`·`open_interest`(crypto), `symbol_investor_flow`·`market_investor_flow`·`program_trading`·`short_credit`(kr). 다른 시장의 부분은 빠지지 않고 `status="unsupported"`, `reason="market_not_supported"`, 빈 `items`로 온다.
+- **상태**: `ok`(저장된 값이 as_of에 알려져 있었고 신선함, 수집 호출 0), `fetched`(저장에 없어 한 번 수집·저장한 뒤 돌려줌, live만), `backfilled`(값은 있으나 첫 수신이 as_of보다 늦음), `not_available`(닫힌 사유), `unsupported`. 한 부분의 실패는 응답을 실패시키지 않으며 다른 부분은 그대로다. 사유 어휘(`engine.REASONS`): `read_failed`·`provider_error`·`rate_limited`·`deadline_exceeded`·`no_data_at_as_of`·`calendar_unavailable`·`symbol_not_supported`·`market_not_supported`. 제공자 원문 메시지는 싣지 않고 예외 클래스만 `error_class`에 둔다.
+- 🔴 **시점 정직성**: 값이 "as_of에 알려져 있었다"는 사건·관측 시각과 첫 수신 시각이 둘 다 as_of 이하라는 뜻이다. 이 요청이 수집해 저장한 값의 첫 수신은 지금이므로, as_of가 과거이면 그 값은 `backfilled=true`로만 돌려주고(항목마다 `backfilled`·`event_time`(제공자 사건 시각)·`known_at`) as_of에 알려진 것처럼 보이게 하지 않는다. 이미 저장돼 있지만 첫 수신이 as_of보다 늦은 값도 같다(그때는 수집하지 않는다). `backfilled`와 `ok` 항목은 한 응답에 섞이지 않는다. 다시 쓸 수 있는 행(`investor_flow_snapshots`)은 마지막 쓰기 시각(`updated_at`)에 알려진 것으로 센다 — 이후 덮어쓰기가 더 이른 as_of에 새어 들어가지 않게 하는 보수 규칙이다.
+- **신선도(저장 값이 충분한가)**: crypto는 가장 새로운 사건 시각이 as_of에서 funding 9시간·open interest 15분 이내여야 한다. KR 일 단위 값은 as_of 시점의 직전 정산 세션(오늘 정규장 종료 이후면 오늘, 아니면 직전 거래일)의 값이 있어야 하며 달력이 날짜를 분류하지 못하면 `calendar_unavailable`이다. 일 단위 값의 사건 시각은 그 세션의 정규장 종료(NXT 행은 20:00 KST)다. 시장 투자자 흐름은 KOSPI·KOSDAQ 둘 다 있어야 신선하다.
+- **수집(저장에 없을 때 한 번, 재시도 루프 없음)**:
+  - `funding_rate`: 기존 `fetch_binance_settlement_funding_prints`(`GET /fapi/v1/fundingRate`, limit 3)와 `crypto_insight_snapshots` 저장소. 과거 as_of는 선택 인자 `end_time`으로 그 시각까지의 정산 세 건을 받는다(기본 동작 불변).
+  - `open_interest`: 새 `fetch_binance_open_interest` — live는 `GET /fapi/v1/openInterest`, 과거 as_of는 `GET /futures/data/openInterestHist`(period 5m, limit 1, endTime=as_of; 제공자가 약 30일만 보관). 같은 `crypto_insight_snapshots` 표에 metric `open_interest`·provider `binance_usdm`·단위 `base_asset`으로 쓰며 `raw_payload.timing` 기록이 있어 저장소가 insert-only(첫 쓰기 우선)로 다룬다. 공식 문서의 응답 형태를 고정한 fixture로 검증했고 live 응답으로 확인하지 않았다 [unverified]. 호스트는 `fapi.binance.com` 고정, GET만, 키 없음, 리다이렉트 불가다.
+  - `symbol_investor_flow`: `build_investor_flow_snapshots`(Naver 종목 trend, 20일)와 `InvestorFlowSnapshotsRepository`. 🔴 단일 종목 수집이라 교차 종목 순위와 연속일 값은 계산할 수 없으므로 NULL로 두고, 이미 저장된 날짜의 행은 다시 쓰지 않으며 없는 날짜만 넣는다.
+  - `market_investor_flow`: `NaverMarketDailyClient.fetch_investors`(KOSPI·KOSDAQ)와 `insert_market_daily`. 저장된 값과 개정(`kr_market_investor_net_revisions`)은 as_of까지 첫 수신된 것 중 확정 우선·최신 값을 쓰고, 그 뒤 도착한 개정은 `backfilled` 후보로만 남는다.
+  - `program_trading`: `collect_bizdate`(KRX 일 단위만)와 `insert_observations`. 읽기는 모든 venue의 일 단위 행에서 as_of까지 첫 수신된 최신 개정을 쓴다.
+  - `short_credit`: 기존 `_refresh_short_credit`(Toss 수집기+writer, hk 8725와 같은 경로)와 새 `read_short_credit_as_of`(제공자 시각이 as_of 이하인 행을 첫 수신 시각과 함께 읽는다).
+- **호출 계수와 한도**: 각 부분은 `provider_calls`(수집기가 요청을 보내는 경계에서 센 시도 수)를 싣고 응답 최상위가 합계다. 제공자별(`usdm_public` 0.25초·`naver` 1초·`toss` 0.25초) 프로세스 공유 리미터가 요청 슬롯을 예약한다 — 슬롯이 요청 마감(20초) 안에 없으면 `rate_limited`로 수집하지 않고, 마감을 넘기면 `deadline_exceeded`다. 기다리기만 하고 재시도하지 않는다.
+- **테스트**: `tests/services/market_context/`(`test_engine.py` 인수 시나리오 — 저장 값 0호출·없을 때 한 번 수집 후 재호출 0·과거 as_of `backfilled`·제공자 실패 `not_available`+다른 부분 정상·리미터, `test_crypto.py` 기록한 응답 위의 funding/OI, `test_kr.py` 세션·시점 규칙과 쓰기 규칙, `test_service_route.py` 미지원 부분·`as_of` 검증·기계 토큰 게이트). DB 왕복과 실제 제공자 호출은 로컬에서 하지 않았다.
