@@ -20,6 +20,50 @@ from app.services.daily_candles.sync_service import (
 
 class TestSyncOneSymbol:
     @pytest.mark.asyncio
+    async def test_crypto_daily_horizon_is_upserted_through_repository(self):
+        repo = MagicMock()
+        repo.upsert_rows = AsyncMock(return_value=420)
+        repo.session = MagicMock()
+        repo.session.commit = AsyncMock()
+        repo.session.rollback = AsyncMock()
+        frame = pd.DataFrame(
+            {
+                "date": pd.date_range("2024-01-01", periods=420, freq="D"),
+                "open": [100.0] * 420,
+                "high": [101.0] * 420,
+                "low": [99.0] * 420,
+                "close": [100.5] * 420,
+                "volume": [1000] * 420,
+                "value": [100500] * 420,
+            }
+        )
+        upbit_fetcher = AsyncMock(return_value=frame)
+        svc = DailyCandleSyncService(
+            repository=repo,
+            kis_kr_fetcher=AsyncMock(),
+            kis_us_fetcher=AsyncMock(),
+            yahoo_us_fetcher=AsyncMock(return_value=[]),
+            upbit_crypto_fetcher=upbit_fetcher,
+        )
+
+        result = await svc.sync_one(
+            target=SyncTarget(
+                market=MarketKey.CRYPTO,
+                symbol="KRW-BTC",
+                partition="upbit_krw",
+            ),
+            horizon_bars=420,
+        )
+
+        upbit_fetcher.assert_awaited_once_with(market="KRW-BTC", days=420)
+        rows = repo.upsert_rows.await_args.kwargs["rows"]
+        assert len(rows) == 420
+        assert all(row.source == "upbit" for row in rows)
+        assert result.rows_upserted == 420
+        repo.session.commit.assert_awaited_once()
+        repo.session.rollback.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_kis_kr_path_upserts_with_source_kis(self):
         repo = MagicMock()
         repo.latest_time_utc = AsyncMock(return_value=None)
