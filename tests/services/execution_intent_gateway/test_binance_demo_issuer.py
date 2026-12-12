@@ -403,46 +403,131 @@ async def test_manual_root_committed_before_writer_remains_closed_refusal() -> N
 
 
 @pytest.mark.parametrize(
-    ("target_price", "tick", "limit"),
-    [("45.46", "0.10", "45.4"), ("52.001", "0.01", "52")],
+    ("override", "entry_ceiling", "leg", "bid"),
+    [
+        (
+            {"sell_target_price": "45.46"},
+            "46",
+            "target",
+            "45.50",
+        ),
+        ({"stop_price": "40.01"}, "46", "stop", "40"),
+        ({"price_lower": "39.901"}, "46", "stop", "40"),
+        ({"price_upper": "45.51"}, "46", "target", "45.50"),
+        ({}, "45.501", "target", "45.50"),
+    ],
+    ids=[
+        "watchlist-minimum",
+        "stop",
+        "protective-floor",
+        "plan-ceiling",
+        "entry-ceiling",
+    ],
 )
 @pytest.mark.asyncio
-async def test_non_aligned_target_and_entry_ceiling_share_price_grid(
-    target_price,
-    tick,
-    limit,
+async def test_off_grid_plan_price_refuses_without_issuing(
+    override,
+    entry_ceiling,
+    leg,
+    bid,
 ) -> None:
     from dataclasses import replace
 
     class WithEntryCeiling(FakeReads):
         async def e1_position(self, symbol, account_ref):
             position = await super().e1_position(symbol, account_ref)
-            return replace(position, exit_price_ceiling=Decimal(target_price))
+            return replace(position, exit_price_ceiling=Decimal(entry_ceiling))
 
+    prices = {
+        "sell_target_price": Decimal("45.50"),
+        "stop_price": Decimal("40"),
+        "price_lower": Decimal("39.9"),
+        "price_upper": Decimal("45.50"),
+        **{field: Decimal(value) for field, value in override.items()},
+    }
     row = reduce_plan_row(
         quantity=Decimal("1"),
-        sell_target_price=Decimal(target_price),
-        stop_price=Decimal("40"),
-        price_lower=Decimal("39.9"),
-        price_upper=Decimal(target_price),
+        **prices,
         trigger_params={
             **reduce_plan_row().trigger_params,
-            "target_price": target_price,
-            "stop_price": "40",
+            "target_price": str(prices["sell_target_price"]),
+            "stop_price": str(prices["stop_price"]),
         },
     )
     reads = WithEntryCeiling(
         filters_value=replace(
-            FILTERS, tick_size=Decimal(tick), min_price=Decimal(tick)
+            FILTERS, tick_size=Decimal("0.10"), min_price=Decimal("0.10")
         ),
         base=Holding(Decimal("1"), Decimal(0)),
         proven=Decimal("1"),
     )
+    writer = FakeWriter()
     denied = await _refused(
-        row, _reduce_request("target", "trigger", quote(limit)), reads=reads
+        row, _reduce_request(leg, "trigger", quote(bid)), reads=reads, writer=writer
     )
-    assert denied.code == "trigger_not_fired"
-    result, _ = await _issue(
-        row, _reduce_request("target", "trigger", quote(target_price)), reads=reads
+    assert denied.code == "plan_price_off_exchange_grid"
+    assert writer.stored == []
+
+
+@pytest.mark.asyncio
+async def test_stop_with_off_grid_plan_prices_refuses_before_limits_collapse() -> None:
+    from dataclasses import replace
+
+    row = reduce_plan_row(
+        quantity=Decimal("1000"),
+        sell_target_price=Decimal("0.0129"),
+        stop_price=Decimal("0.0121"),
+        price_lower=Decimal("0.011979"),
+        price_upper=Decimal("0.0129"),
+        trigger_params={
+            **reduce_plan_row().trigger_params,
+            "target_price": "0.0129",
+            "stop_price": "0.0121",
+        },
     )
-    assert result.order_price_usdt == result.limit_price_usdt == limit
+    reads = FakeReads(
+        filters_value=replace(
+            FILTERS, tick_size=Decimal("0.001"), min_price=Decimal("0.001")
+        ),
+        base=Holding(Decimal("1000"), Decimal(0)),
+        proven=Decimal("1000"),
+    )
+    denied = await _refused(
+        row, _reduce_request("stop", "trigger", quote("0.012")), reads=reads
+    )
+    assert denied.code == "plan_price_off_exchange_grid"
+
+
+@pytest.mark.asyncio
+async def test_aligned_floor_that_wire_cannot_represent_refuses_without_rounding() -> (
+    None
+):
+    from dataclasses import replace
+
+    price = Decimal("45.500000001")
+    row = reduce_plan_row(
+        quantity=Decimal("1"),
+        sell_target_price=price,
+        stop_price=Decimal("40"),
+        price_lower=Decimal("39.9"),
+        price_upper=price,
+        trigger_params={
+            **reduce_plan_row().trigger_params,
+            "target_price": str(price),
+            "stop_price": "40",
+        },
+    )
+    reads = FakeReads(
+        filters_value=replace(FILTERS, tick_size=Decimal("0.000000001")),
+        base=Holding(Decimal("1"), Decimal(0)),
+        proven=Decimal("1"),
+    )
+    writer = FakeWriter()
+    denied = await _refused(
+        row,
+        _reduce_request("target", "trigger", quote(str(price))),
+        reads=reads,
+        writer=writer,
+    )
+    assert denied.code == "price_zone_invalid"
+    assert writer.stored == []

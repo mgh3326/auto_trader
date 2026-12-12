@@ -31,12 +31,12 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal
+from decimal import ROUND_DOWN, ROUND_FLOOR, Decimal
 from typing import Any, Final, Protocol
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
-from app.core.binance_demo_lifecycle import OwnedPosition, bound_root, floor_exit_price
+from app.core.binance_demo_lifecycle import OwnedPosition, bound_root
 from app.schemas.execution_intent import (
     BINANCE_DEMO_ACCOUNT,
     BINANCE_DEMO_VENUE,
@@ -86,6 +86,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "account_busy",
         "symbol_rules_unavailable",
         "price_zone_invalid",
+        "plan_price_off_exchange_grid",
         "quantity_below_lot",
         "below_min_notional",
         "notional_cap_exceeded",
@@ -224,11 +225,16 @@ def floor_to_grid(value: Decimal, *, step: Decimal, base: Decimal) -> Decimal:
     return base + ((value - base) / step).to_integral_value(rounding=ROUND_FLOOR) * step
 
 
-def ceil_to_grid(value: Decimal, *, step: Decimal, base: Decimal) -> Decimal:
-    if step <= 0:
-        return value
+def _price_on_grid(price: Decimal, filters: SymbolFilters) -> bool:
+    base, tick = filters.min_price, filters.tick_size
     return (
-        base + ((value - base) / step).to_integral_value(rounding=ROUND_CEILING) * step
+        price.is_finite()
+        and base.is_finite()
+        and tick.is_finite()
+        and price > 0
+        and 0 <= base <= price
+        and tick >= 0
+        and (tick == 0 or (price - base) % tick == 0)
     )
 
 
@@ -373,8 +379,9 @@ async def issue_binance_intent(
         owned.available,
         exit_price_ceiling=owned.exit_price_ceiling,
     )
-    limit_e8, notional_e8, quantity, order_price, invalidation_e8 = built
+    price_floor, notional_e8, quantity, order_price, invalidation_e8 = built
     try:
+        limit_e8 = _e8(price_floor)
         order_price_usdt = e8_to_usdt(_e8(order_price))
     except ValueError as exc:
         raise BinanceIssueRefused("price_zone_invalid") from exc
@@ -466,7 +473,7 @@ def _build_reduce(
     proven: Decimal,
     *,
     exit_price_ceiling: Decimal | None = None,
-) -> tuple[int, int, Decimal, Decimal, None]:
+) -> tuple[Decimal, int, Decimal, Decimal, None]:
     if (
         row.sell_target_price is None
         or row.stop_price is None
@@ -476,25 +483,29 @@ def _build_reduce(
         or row.trigger_params is None
     ):
         raise BinanceIssueRefused("row_not_v2")
-    base = filters.min_price
-    tick = filters.tick_size
-    target = floor_exit_price(row.sell_target_price, min_price=base, tick_size=tick)
-    if target is None:
-        raise BinanceIssueRefused("price_zone_invalid")
-    stop = floor_to_grid(row.stop_price, step=tick, base=base)
-    protective_floor = ceil_to_grid(row.price_lower, step=tick, base=base)
-    if not (0 < protective_floor <= stop < target):
+    target, stop, protective_floor = (
+        row.sell_target_price,
+        row.stop_price,
+        row.price_lower,
+    )
+    plan_prices = (target, stop, protective_floor, row.price_upper)
+    if exit_price_ceiling is not None:
+        plan_prices += (exit_price_ceiling,)
+    if any(not _price_on_grid(price, filters) for price in plan_prices):
+        raise BinanceIssueRefused("plan_price_off_exchange_grid")
+    if not (protective_floor <= stop < target):
         raise BinanceIssueRefused("price_zone_invalid")
     if request.leg == "target":
         floor, high = target, target
     else:
         floor, high = protective_floor, stop
-    for ceiling in (exit_price_ceiling, filters.max_price or None):
+    if not filters.max_price.is_finite() or filters.max_price < 0:
+        raise BinanceIssueRefused("symbol_rules_unavailable")
+    for ceiling in (row.price_upper, exit_price_ceiling, filters.max_price or None):
         if ceiling is not None:
-            highest_tick = floor_exit_price(ceiling, min_price=base, tick_size=tick)
-            if highest_tick is None or highest_tick < floor:
-                raise BinanceIssueRefused("price_zone_invalid")
-            high = min(high, highest_tick)
+            high = min(high, ceiling)
+    if high < floor:
+        raise BinanceIssueRefused("price_zone_invalid")
     if request.quote is None:
         raise BinanceIssueRefused("trigger_required")
     decision = trigger_rules.evaluate(
@@ -513,6 +524,8 @@ def _build_reduce(
     ):
         raise BinanceIssueRefused("trigger_not_fired", {"reason": decision.reason})
     order_price = min(max(decision.order_price, floor), high)
+    if not _price_on_grid(order_price, filters):
+        raise BinanceIssueRefused("price_zone_invalid")
     # The most this account can sell: never more than the plan, the free base asset,
     # or the fills it has proven from its own earlier orders.
     raw = min(row.quantity, holding.free, proven)
@@ -530,4 +543,4 @@ def _build_reduce(
     if quantity * floor < filters.min_notional:
         raise BinanceIssueRefused("below_min_notional")
     notional = _notional_e8(quantity, high)
-    return _e8(floor), notional, quantity, order_price, None
+    return floor, notional, quantity, order_price, None
