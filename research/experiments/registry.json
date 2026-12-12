@@ -562,6 +562,29 @@
       "previous_manifest_sha256": [],
       "k": 0,
       "test_looks": []
+    },
+    {
+      "id": "HK-8846-fib-reaction",
+      "title": "Fibonacci retracement reaction vs control ratios (Binance spot 1h/4h)",
+      "tracker": "hk-8846",
+      "markets": [
+        "crypto"
+      ],
+      "status": "closed",
+      "registered_at": "2026-12-13",
+      "manifest": "research/experiments/manifests/hk-8846-fib-reaction.json",
+      "manifest_sha256": "1c851d1b0ce6e3c0203461eb1544290e6b7f6154c580c1cb95f9b45613aa0b0a",
+      "previous_manifest_sha256": [],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-13",
+          "manifest_sha256": "1c851d1b0ce6e3c0203461eb1544290e6b7f6154c580c1cb95f9b45613aa0b0a",
+          "report": "research/experiments/reports/hk-8846-fib-reaction.md",
+          "report_sha256": "9177a347a27bd3139e6ba74923e0716d7b64d7ffb131f537069e0f4dfd4ca6de"
+        }
+      ]
     }
   ]
 }
