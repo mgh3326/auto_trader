@@ -69,7 +69,7 @@ def fakes(monkeypatch):
         calls.append("plan")
         return _plan(backfilled=day != date(2026, 12, 8))
 
-    async def ensure_definitions(sess, defs):
+    async def ensure_definitions(sess, defs, *, market="kr"):
         calls.append("definitions")
 
     async def insert_run(sess, **kwargs):
@@ -139,7 +139,7 @@ def test_a_definition_drift_is_refused_and_rolled_back(
     session, calls = fakes
     from app.services.kr_signals.store import DefinitionDrift
 
-    async def drift(sess, defs):
+    async def drift(sess, defs, *, market="kr"):
         raise DefinitionDrift("high52 v1: stored hash differs")
 
     monkeypatch.setattr(kr_signals, "ensure_definitions", drift)
@@ -152,3 +152,54 @@ def test_a_definition_drift_is_refused_and_rolled_back(
 def test_commit_and_dry_run_cannot_be_combined() -> None:
     with pytest.raises(SystemExit):
         kr_signals.main(["--commit", "--dry-run"])
+
+
+def test_coin_commit_targets_coin_store(fakes, monkeypatch, capsys) -> None:
+    from dataclasses import replace
+
+    from app.services.kr_signals import coin
+
+    session, calls = fakes
+    plan = _plan(backfilled=True)
+    plan = replace(
+        plan,
+        definitions=coin.DEFINITIONS,
+        result=replace(
+            plan.result,
+            events=(rules.Event("KRW-BTC", "high52", "near", {"pct": "-0.01"}),),
+        ),
+    )
+
+    async def plan_coin(sess, day, *, today):
+        assert (sess, day) == (session, DAY)
+        calls.append("coin_plan")
+        return plan
+
+    async def ensure(sess, definitions, *, market):
+        assert market == "coin"
+        assert definitions == coin.DEFINITIONS
+        calls.append("coin_definitions")
+
+    async def write_run(sess, *, market, universe_basis, **kwargs):
+        assert market == "coin"
+        assert universe_basis == coin.UNIVERSE_BASIS
+        calls.append("coin_run")
+        return 7, COMPUTED
+
+    async def write_events(sess, *, market, events, **kwargs):
+        assert market == "coin"
+        assert [event.symbol for event in events] == ["KRW-BTC"]
+        calls.append("coin_events")
+        return 1
+
+    monkeypatch.setattr(coin, "plan_session", plan_coin)
+    monkeypatch.setattr(kr_signals, "ensure_definitions", ensure)
+    monkeypatch.setattr(kr_signals, "insert_run", write_run)
+    monkeypatch.setattr(kr_signals, "insert_events", write_events)
+    assert (
+        kr_signals.main(["--market", "coin", "--date", DAY.isoformat(), "--commit"])
+        == 0
+    )
+    assert session.commits == 1
+    assert calls == ["coin_plan", "coin_definitions", "coin_run", "coin_events"]
+    assert json.loads(capsys.readouterr().out)["status"] == "committed"
