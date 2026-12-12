@@ -374,6 +374,7 @@ class AuthMiddleware:
         if (
             route_path.startswith(self.RESEARCH_MINUTES_INGEST_PATH_PREFIX)
             or route_path.rstrip("/") == "/trading/api/market-snapshot/kr"
+            or route_path.rstrip("/") == "/trading/api/market-snapshot/upbit"
         ):
             if settings.RESEARCH_MINUTES_INGEST_ENABLED is not True:
                 return JSONResponse(
@@ -416,6 +417,7 @@ class AuthMiddleware:
         )
         is_kr_producer = scoring_path in (
             "/trading/api/kr-market-temperature",
+            "/trading/api/crypto-market-temperature",
             "/trading/api/technical-rating",
             "/trading/api/kr-screener/runs",
             "/trading/api/kr-screener/grades",

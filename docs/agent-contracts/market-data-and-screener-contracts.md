@@ -3788,6 +3788,12 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - 가격·가격 변화·거래대금·시가총액은 원화, 등락률은 퍼센트 포인트, 거래량은 주 또는 증권 수다. 2026-12-11 삼성전자(005930) 응답의 `accumulatedTradingValue`는 `2,620,787`이고 `accumulatedTradingValueRaw`는 `2620787000000`으로 표시값의 100만 배다. 거래대금·시가총액은 `accumulatedTradingValueRaw`와 `marketValueRaw`를 그대로 NUMERIC으로 저장한다. API 금액·비율은 십진 문자열이다.
 - breadth는 전일 대비 가격 변화 부호를 센다. 거래량 급증 배수는 종목별 공급자 거래일 직전 KRX 세션의 확정 `kr_candles_1d` 거래량으로 나눈다. 익일 수신된 KRX 공식 거래량 일치 또는 일봉 리비전의 명시적 거래량 확인 기록이 확정 증거다. 분모가 없거나 양수가 아니면 배수는 null이고 사유를 명시한다. 배수를 구한 종목을 앞에 정렬한다. 직전 거래량은 발행 시 고정하고 일봉에는 쓰지 않는다.
 
+## Upbit 코인 시장 온도 및 전시장 스냅샷 (hk 8772)
+
+- `crypto-market-temperature/v1`은 `public.crypto_candles_1d`의 `crypto_instruments` 연결을 통해 Upbit 현물 KRW 마켓의 종료 일봉만 사용한다. 정산 세션은 UTC 달력일이고 세션일이 오늘 UTC보다 앞서야 한다. 성분 산식과 동등 가중 합성값은 `kr-market-temperature/v1`과 같으며 stablecoin 제외는 `research.crypto_universe.universe.STABLE_BASES` 정적 목록이다. 각 성분의 `counts`에는 평가 수, 제외 사유별 수, 제외 stablecoin 수를 담는다.
+- `public.crypto_market_temperature`는 세션일·정의 버전별 추가 전용이다. CLI `python -m scripts.crypto_market_temperature [--date YYYY-MM-DD] [--commit]`은 기본 미리보기이며 `--commit`은 중복을 덮어쓰지 않는다. GET `/trading/api/crypto-market-temperature?from=YYYY-MM-DD&to=YYYY-MM-DD`와 POST 같은 경로(JSON `{"run":true,"date":"YYYY-MM-DD"}`)는 후보 점수 읽기 게이트와 토큰을 사용한다.
+- GET `/trading/api/market-snapshot/upbit`는 KR 전시장 snapshot과 같은 research minutes 게이트를 사용한다. 최신 발행 후 60초 안에는 저장본을 재사용하고 advisory lock 뒤 최신 발행을 재검사한다. 공개 `https://api.upbit.com/v1/market/all` 및 `/v1/ticker`만 redirect 없이 호출하며 전 KRW 종목의 정확한 `trade_price`, `signed_change_rate`, `acc_trade_price_24h`, `acc_trade_volume_24h`, 종목별 `trade_timestamp`, 수신 시각을 저장한다. 저장된 상위 순위는 gainers·losers·traded value이며 `view=rows`는 `sort=change_rate|traded_value`, `dir`, `limit=1–500`, `offset`으로 페이지 조회한다. 저장 헤더와 행은 UPDATE·DELETE·TRUNCATE를 거부하고 `at_app`에 조건부 SELECT·INSERT, factortrail reader login이 있을 때 `at_factortrail_reader`에 조건부 SELECT를 준다.
+
 ## KR 요청 실행 (hk 8727)
 
 - `POST /trading/api/kr-screener/runs`, `/trading/api/kr-screener/grades`,

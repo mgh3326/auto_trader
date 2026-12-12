@@ -1,0 +1,54 @@
+"""Read and on-demand build for Upbit KRW market temperature."""
+
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import get_db
+from app.services.crypto_market_temperature import (
+    build_snapshot,
+    insert_snapshot,
+    read_snapshots,
+)
+
+router = APIRouter(tags=["crypto-market-temperature"])
+
+
+class RunRequest(BaseModel):
+    run: bool
+    date: date | None = None
+
+
+@router.get("/trading/api/crypto-market-temperature")
+async def get_crypto_market_temperature(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    start: Annotated[date, Query(alias="from")],
+    end: Annotated[date, Query(alias="to")],
+) -> dict[str, Any]:
+    if start > end:
+        raise HTTPException(status_code=422, detail="invalid_date_range")
+    return {
+        "schema_version": "crypto-market-temperature/v1",
+        "sessions": await read_snapshots(db, start, end),
+    }
+
+
+@router.post("/trading/api/crypto-market-temperature")
+async def run_crypto_market_temperature(
+    request: RunRequest, db: Annotated[AsyncSession, Depends(get_db)]
+) -> dict[str, Any]:
+    if not request.run:
+        raise HTTPException(status_code=422, detail="run_required")
+    today = datetime.now(UTC).date()
+    day = request.date or today - timedelta(days=1)
+    if day >= today:
+        raise HTTPException(status_code=422, detail="not_settled_utc_day")
+    snapshot = await build_snapshot(db, day)
+    if snapshot is None:
+        raise HTTPException(status_code=409, detail="settled_inputs_unavailable")
+    inserted = await insert_snapshot(db, snapshot)
+    await db.commit()
+    return {"status": "committed" if inserted else "already_recorded", **snapshot}
