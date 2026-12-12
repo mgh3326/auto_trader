@@ -158,3 +158,62 @@ async def read_latest_short_credit(
             )
         )
     return out
+
+
+@dataclass(frozen=True)
+class StoredSeries:
+    """One stored short/lending/credit row with the times needed for a point-in-time read."""
+
+    series: str
+    trade_date: date
+    provider_updated_at: datetime
+    first_received_at: datetime
+    values: dict[str, str | None]
+    null_reasons: dict[str, str]
+
+
+async def read_short_credit_as_of(
+    session: AsyncSession, symbol: str, as_of: datetime, *, per_series: int = 3
+) -> list[StoredSeries]:
+    """Newest rows per series whose provider time is at or before ``as_of`` (hk 8849).
+
+    Rows are returned whatever their first receipt, so the caller can tell a value known at
+    ``as_of`` from one received later. Read-only; an unreadable series is never zero.
+    """
+    specs = (
+        (SERIES_SHORT_SELLING, KRShortSellingDaily, None),
+        (SERIES_SECURITIES_LENDING, KRSecuritiesLendingDaily, None),
+        (SERIES_CREDIT_MARGIN_LOAN, KRCreditTradesDaily, SERIES_MARGIN_LOAN),
+        (SERIES_CREDIT_STOCK_LOAN, KRCreditTradesDaily, SERIES_STOCK_LOAN),
+    )
+    out: list[StoredSeries] = []
+    for series, model, credit_series in specs:
+        stmt = select(model).where(
+            model.symbol == symbol, model.provider_updated_at <= as_of
+        )
+        if credit_series is not None:
+            stmt = stmt.where(model.series == credit_series)
+        rows = (
+            (
+                await session.execute(
+                    stmt.order_by(model.trade_date.desc()).limit(per_series)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in rows:
+            out.append(
+                StoredSeries(
+                    series=series,
+                    trade_date=row.trade_date,
+                    provider_updated_at=row.provider_updated_at,
+                    first_received_at=row.first_received_at,
+                    values={
+                        column: _text(getattr(row, column))
+                        for column in _VALUE_COLUMNS[series]
+                    },
+                    null_reasons=dict(getattr(row, "null_reasons", None) or {}),
+                )
+            )
+    return out
