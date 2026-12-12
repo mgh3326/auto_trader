@@ -130,7 +130,15 @@ def _query(request: Request, operation: str) -> dict[str, Any]:
     if operation == "us_mover_causes" and "session" in result:
         # ``session`` would clash with the reader's AsyncSession argument.
         result["session_name"] = result.pop("session")
-    if "tf" in result and result["tf"] not in {"1m", "5m", "60m", "1d"}:
+    if "tf" in result and result["tf"] not in {
+        "1m",
+        "5m",
+        "15m",
+        "60m",
+        "1h",
+        "4h",
+        "1d",
+    }:
         raise RetroReadError("validation_error")
     if "as_of" in result and not re.fullmatch(
         r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z",

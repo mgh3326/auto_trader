@@ -575,11 +575,16 @@ paths:
         required: true
         schema:
           type: string
+          description: 15m, 1h and 4h bars are aggregated from the stored 1m rows
+            of the same market (hk 8829); 5m and 60m are unsupported.
           enum:
           - 1m
           - 5m
           - 60m
           - 1d
+          - 15m
+          - 1h
+          - 4h
       - name: from
         in: query
         required: true
@@ -1995,12 +2000,14 @@ components:
           - US_DAY
           - UNKNOWN
         value:
-          description: Per-bar traded value of a kr/us 1m bar, exact decimal. Absent
+          description: Per-bar traded value of a kr/us 1m bar (or the sum over an aggregated
+            bar whose minutes all state one), exact decimal. Absent
             (never 0) when storage holds NULL; value_reason says why.
           type: string
           pattern: ^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$
         value_reason:
-          description: Present only when value is absent on a kr/us 1m bar.
+          description: Present only when value is absent on a kr/us 1m bar or on an
+            aggregated bar (value is summed only when every minute's value is known).
           $ref: '#/components/schemas/UnknownReason'
         first_received_at:
           description: First receipt time of a 1m bar. For kr/us it is the research
@@ -2021,6 +2028,27 @@ components:
           description: Exact KRW close from the revised KIS KRX 15:30 auction bar, if present.
           type: string
           pattern: ^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$
+        minutes_expected:
+          description: Aggregated 15m/1h/4h bars only (hk 8829). Minutes of the
+            bucket by calendar (crypto) or by its session segment window (kr/us); a
+            bucket ending at its segment end is shorter. Absent on 1m and 1d bars.
+          type: integer
+          minimum: 1
+        minutes_present:
+          description: Aggregated bars only. Distinct stored 1m rows with a full
+            OHLC that went into the bar. Never above minutes_expected.
+          type: integer
+          minimum: 1
+        coverage_reason:
+          description: Aggregated crypto bars with minutes_present below
+            minutes_expected only. no_trade_minutes means a stored collection range
+            spans the whole bucket (the exchange omits minutes without a trade);
+            collection_unproven means no such range was proven, so the missing
+            minutes may be a collection gap. Absent on kr/us bars.
+          type: string
+          enum:
+          - no_trade_minutes
+          - collection_unproven
     GapRow:
       type: object
       additionalProperties: false
