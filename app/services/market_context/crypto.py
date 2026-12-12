@@ -177,7 +177,7 @@ def funding_spec(
     return PartSpec(
         name="funding_rate",
         source="binance_usdm_funding_history",
-        provider="binance_usdm",
+        provider="usdm_public",
         fetch_cost=1,
         read=read,
         fetch=fetch,
@@ -204,7 +204,7 @@ def open_interest_spec(
     return PartSpec(
         name="open_interest",
         source="binance_usdm_open_interest",
-        provider="binance_usdm",
+        provider="usdm_public",
         fetch_cost=1,
         read=read,
         fetch=fetch,

@@ -85,6 +85,12 @@ ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
         # hk 6729 — execution-stage metrics use "binance" only as a closed venue
         # label value; the module has no HTTP/WS client or signed endpoint.
         "app/monitoring/execution_metrics.py",
+        # hk 8849 — the market-context read-through names Binance USD-M as the
+        # provider of its funding/open-interest parts. It defines no endpoint, key,
+        # signing or request shape: the public GET collectors stay in
+        # ``app/services/external/crypto_insights.py``; this module only hands an
+        # ``httpx`` client with a request counter to them and stores the result.
+        "app/services/market_context/crypto.py",
         # hk 7454 — the strategy registry stores "binance" as a market label.
         # It has no HTTP/WS client or signed endpoint.
         "app/services/strategy_registry.py",

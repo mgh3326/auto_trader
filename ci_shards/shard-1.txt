@@ -341,6 +341,10 @@ tests/services/level_plans/test_trigger_rules.py
 tests/services/level_plans/test_v2.py
 tests/services/level_plans/test_versioning.py
 tests/services/market_close_digest/test_service.py
+tests/services/market_context/test_crypto.py
+tests/services/market_context/test_engine.py
+tests/services/market_context/test_kr.py
+tests/services/market_context/test_service_route.py
 tests/services/market_events/test_backfill_db.py
 tests/services/market_events/test_dart_capital.py
 tests/services/market_events/test_dart_identity_db.py

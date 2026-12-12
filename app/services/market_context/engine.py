@@ -86,7 +86,7 @@ class ProviderLimiter:
 
 # Provider pacing in seconds between requests. The collectors keep their own pacing; this
 # is the cross-request budget shared by every concurrent caller of the same provider.
-_PROVIDER_INTERVALS = {"binance_usdm": 0.25, "naver": 1.0, "toss": 0.25}
+_PROVIDER_INTERVALS = {"usdm_public": 0.25, "naver": 1.0, "toss": 0.25}
 _LIMITERS: dict[str, ProviderLimiter] = {}
 
 
