@@ -89,7 +89,9 @@ def select_usdt_spot_candidates(
         volumes[symbol] = max(volume, volumes.get(symbol, Decimal(0)))
 
     ranked = sorted(volumes.items(), key=lambda item: (-item[1], item[0]))
-    return tuple(BinanceSpotCandidate(symbol, volume) for symbol, volume in ranked[:limit])
+    return tuple(
+        BinanceSpotCandidate(symbol, volume) for symbol, volume in ranked[:limit]
+    )
 
 
 async def fetch_usdt_spot_candidates(

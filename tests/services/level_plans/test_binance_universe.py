@@ -25,6 +25,15 @@ def test_bad_ticker_quote_volume_is_rejected():
     with pytest.raises(ValueError, match="bad_binance_quote_volume"):
         select_usdt_spot_candidates(
             [{"symbol": "BTCUSDT", "quoteVolume": "NaN"}],
-            {"symbols": [{"symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT"}]},
+            {
+                "symbols": [
+                    {
+                        "symbol": "BTCUSDT",
+                        "status": "TRADING",
+                        "baseAsset": "BTC",
+                        "quoteAsset": "USDT",
+                    }
+                ]
+            },
             limit=1,
         )

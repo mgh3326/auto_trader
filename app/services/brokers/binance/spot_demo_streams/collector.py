@@ -325,7 +325,8 @@ class SpotDemoStreamCollector:
                 while not self.stop.is_set():
                     remaining = max(
                         0.0,
-                        self._symbol_refresh_seconds - (time.monotonic() - last_refresh),
+                        self._symbol_refresh_seconds
+                        - (time.monotonic() - last_refresh),
                     )
                     try:
                         raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
@@ -340,9 +341,7 @@ class SpotDemoStreamCollector:
                                     len(set(supplied)),
                                 )
                                 continue
-                            symbols = tuple(
-                                sorted(parse_symbols(",".join(supplied)))
-                            )
+                            symbols = tuple(sorted(parse_symbols(",".join(supplied))))
                         except Exception as exc:  # noqa: BLE001 — retain active feed
                             logger.warning(
                                 "spot demo symbol refresh failed: %s",

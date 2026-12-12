@@ -465,9 +465,7 @@ async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
     assert [plan.symbol for plan in batch.plans] == list(producer.BINANCE_UNIVERSE)
     assert all(plan.mock_only for plan in batch.plans)
     assert "bar_source_errors" not in batch.warnings
-    assert batch.inputs["BTCUSDT"]["candidate_sources"] == [
-        "demo_24h_quote_volume"
-    ]
+    assert batch.inputs["BTCUSDT"]["candidate_sources"] == ["demo_24h_quote_volume"]
 
 
 async def test_binance_universe_failure_falls_back_and_records_provenance(
@@ -513,9 +511,7 @@ async def test_binance_universe_failure_falls_back_and_records_provenance(
 
     assert [plan.symbol for plan in batch.plans] == list(producer.BINANCE_UNIVERSE)
     assert "binance_universe_read_failed" in batch.warnings
-    assert batch.inputs["BTCUSDT"]["candidate_sources"] == [
-        "fallback_fixed_universe"
-    ]
+    assert batch.inputs["BTCUSDT"]["candidate_sources"] == ["fallback_fixed_universe"]
 
 
 async def test_binance_plans_use_the_read_start_as_their_cutoff(

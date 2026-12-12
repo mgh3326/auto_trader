@@ -22,8 +22,8 @@ from pathlib import Path
 
 from app.services.brokers.binance.demo.errors import BinanceDemoCredentialError
 from app.services.brokers.binance.spot_demo_streams.collector import (
-    JsonlRecorder,
     SYMBOLS_ENV,
+    JsonlRecorder,
     SpotDemoStreamCollector,
     SpotDemoStreamsDisabled,
     StreamSettings,
@@ -61,6 +61,7 @@ async def _run(args: argparse.Namespace) -> int:
     if symbols_override:
         initial_symbols = symbols_override
     else:
+
         async def read_symbols() -> tuple[str, ...]:
             symbols = await read_binance_stream_symbols()
             return symbols or BINANCE_FALLBACK_SYMBOLS
