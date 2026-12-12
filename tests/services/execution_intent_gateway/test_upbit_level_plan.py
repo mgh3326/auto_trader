@@ -152,7 +152,10 @@ def test_migration_uses_the_same_checks_and_preserves_prior_guard():
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
-    assert migration.INTENT_ACCOUNT_BY_VERSION_SQL == INTENT_ACCOUNT_BY_VERSION_SQL
+    assert INTENT_ACCOUNT_BY_VERSION_SQL == (
+        migration.INTENT_ACCOUNT_BY_VERSION_SQL
+        + " OR (schema_version = 3 AND account = 'alpaca_paper' AND venue = 'us')"
+    )
     assert migration.INTENT_V3_WITH_UPBIT_SQL == INTENT_V3_WITH_UPBIT_SQL
     assert (
         set(migration.UPBIT_NOT_SENT_REASONS)
