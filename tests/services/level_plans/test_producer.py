@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -414,6 +414,188 @@ async def test_unavailable_fx_keeps_the_plan_out_of_the_zone(
     assert batch.plans[0].reason_code == "fx_unavailable"
 
 
+@pytest.fixture(autouse=True)
+def _offline_binance(monkeypatch):
+    from app.services.brokers.binance import public_daily
+
+    async def grids(symbols):
+        return {
+            symbol: public_daily.SpotGrid(
+                Decimal("0.01"), Decimal(0), Decimal("0.001"), Decimal(0)
+            )
+            for symbol in symbols
+        }
+
+    monkeypatch.setattr(public_daily, "fetch_spot_grids", grids)
+    monkeypatch.setattr(readers, "binance_demo_positions", AsyncMock(return_value={}))
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "operator_min", "expected"),
+    [
+        (None, "11000.0004", None),
+        ("10800.0004", None, "10800"),
+        ("9700", None, "watch"),
+        ("10800", "10800.0004", "watch"),
+    ],
+)
+@pytest.mark.parametrize("tick", ["0.01", "0.001"])
+async def test_binance_e1_inventory_wins_over_buy_candidate(
+    monkeypatch, tick, ceiling, operator_min, expected
+):
+    from app.core.binance_demo_lifecycle import OwnedPosition
+    from app.services.brokers.binance import public_daily
+    from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
+    from app.services.brokers.binance.demo.ledger.repository import (
+        BinanceDemoLedgerRepository,
+    )
+
+    d = Decimal
+    roots = [
+        ("BTCUSDT", "0" * 16, "e1"),
+        ("ETHUSDT", "0" * 16, "manual"),
+    ]
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: roots))
+    proof = AsyncMock(
+        side_effect=[
+            OwnedPosition(
+                "e1",
+                d("0.01237"),
+                d("0.002"),
+                d("0.005"),
+                True,
+                exit_price_ceiling=d(ceiling) if ceiling else None,
+            ),
+            None,
+        ]
+    )
+    monkeypatch.setattr(BinanceDemoLedgerRepository, "e1_position", proof)
+    monkeypatch.setattr(
+        readers,
+        "binance_demo_positions",
+        lambda db: BinanceDemoLedgerService(db).open_e1_spot_positions(),
+    )
+    watchlist = {
+        "BTCUSDT": WatchlistBound(
+            "binance",
+            "BTCUSDT",
+            allowed_side="both",
+            budget_krw=d("100000"),
+            min_sell_price=d(operator_min) if operator_min else None,
+        )
+    }
+    _patch(monkeypatch, watchlist_bounds=AsyncMock(return_value=watchlist))
+    monkeypatch.setattr(producer, "_utcnow", lambda: NOW)
+    monkeypatch.setattr(
+        producer,
+        "_binance_inputs",
+        AsyncMock(
+            side_effect=lambda symbols: (
+                {symbol: _peak_bars(NOW) for symbol in symbols},
+                NOW,
+                NOW,
+                [],
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        public_daily,
+        "fetch_usdt_spot_candidates",
+        AsyncMock(return_value=[public_daily.BinanceSpotCandidate("ETHUSDT", d(1))]),
+    )
+    monkeypatch.setattr(
+        public_daily,
+        "fetch_spot_grids",
+        AsyncMock(
+            return_value={
+                symbol: public_daily.SpotGrid(d(tick), d(0), d(".001"), d(0))
+                for symbol, _, _ in roots
+            }
+        ),
+    )
+
+    batch = await producer.build_market(db, "binance", top_n=2, now=NOW)
+
+    reduce, buy = batch.plans
+    assert reduce.symbol == "BTCUSDT" and reduce.v2.side == "reduce"
+    if expected == "watch":
+        assert reduce.state == "watch"
+        assert reduce.reason_detail == "binance_exit_price_ceiling_conflict"
+        return
+    assert reduce.state == "active"
+    assert reduce.quantity == d("0.010")
+    assert batch.inputs["BTCUSDT"]["held"]["quantity"]["held"] == "0.01037"
+    assert reduce.sell_target_price == (
+        d(expected) if expected else d("11000") + d(tick)
+    )
+    for price in (reduce.stop_price, reduce.invalidation_price, reduce.v2.price_lower):
+        assert price % d(tick) == 0
+    assert reduce.v2.price_upper == reduce.sell_target_price
+    if ceiling is not None:
+        assert (
+            reduce.v2.price_lower
+            <= reduce.stop_price
+            < reduce.sell_target_price
+            <= d(ceiling)
+        )
+    assert buy.symbol == "ETHUSDT" and buy.state == "active"
+    assert buy.v2 is None
+    for price in (
+        buy.buy_limit_price,
+        buy.buy_max_price,
+        buy.sell_target_price,
+        buy.stop_price,
+        buy.invalidation_price,
+    ):
+        assert price % d(tick) == 0
+    assert buy.quantity % d(".001") == 0
+    assert proof.await_count == 2
+
+
+@pytest.mark.parametrize("held_read_failed", [False, True])
+async def test_binance_unread_exchange_info_yields_watch(monkeypatch, held_read_failed):
+    from app.core.binance_demo_lifecycle import OwnedPosition
+    from app.services.brokers.binance import public_daily
+
+    _patch(monkeypatch)
+    monkeypatch.setattr(
+        producer, "_binance_inputs", AsyncMock(return_value=({}, NOW, NOW, []))
+    )
+    monkeypatch.setattr(
+        public_daily, "fetch_usdt_spot_candidates", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        public_daily, "fetch_spot_grids", AsyncMock(side_effect=TimeoutError)
+    )
+    monkeypatch.setattr(
+        readers,
+        "binance_demo_positions",
+        AsyncMock(
+            side_effect=TimeoutError if held_read_failed else None,
+            return_value={
+                "BTCUSDT": OwnedPosition(
+                    "e1", Decimal(1), Decimal(0), Decimal(0), False
+                )
+            },
+        ),
+    )
+
+    batch = await producer.build_market(
+        None, "binance", top_n=1, now=NOW, configured_symbols=["BTCUSDT"]
+    )
+
+    (plan,) = batch.plans
+    assert plan.state == "watch" and plan.reason_code == "price_missing"
+    assert plan.reason_detail == "binance_exchange_info_unavailable"
+    assert "binance_exchange_info_unavailable" in batch.warnings
+    if held_read_failed:
+        assert "binance_demo_positions_read_failed" in batch.warnings
+        assert "held" not in batch.params and plan.v2 is None
+    else:
+        assert plan.v2.side == "reduce"
+
+
 async def test_binance_uses_public_bars_and_every_plan_is_mock_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -548,11 +730,17 @@ async def test_binance_plans_use_the_read_start_as_their_cutoff(
         "app.services.brokers.binance.public_daily.fetch_daily_klines",
         fetch_daily_klines,
     )
+    monkeypatch.setattr(
+        "app.services.brokers.binance.public_daily.fetch_usdt_spot_candidates",
+        AsyncMock(return_value=[]),
+    )
     # The read starts an hour before it finishes; the bar that closes inside
     # that hour must not enter the plan.
     monkeypatch.setattr(producer, "_utcnow", lambda: NOW - timedelta(hours=1))
 
-    batch = await producer.build_market(None, "binance", top_n=1, now=NOW)
+    batch = await producer.build_market(
+        None, "binance", top_n=1, now=NOW, configured_symbols=["BTCUSDT"]
+    )
 
     assert batch.cutoff_at == NOW - timedelta(hours=1)
     assert batch.observed_at == NOW

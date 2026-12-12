@@ -125,6 +125,35 @@ async def test_commit_stores_one_batch_per_market(
     assert set(report["stored_batches"]) == {"kr", "upbit"}
 
 
+async def test_commit_preserves_binance_batch_on_inventory_failure(monkeypatch):
+    current = {"binance": 41}
+
+    async def build_market(db, market, **kwargs):
+        batch = _batch(market)
+        if market == "binance":
+            return replace(batch, warnings=("binance_demo_positions_read_failed",))
+        return batch
+
+    async def insert_batch(db, batch):
+        current[batch.market] = 42
+        return 42
+
+    monkeypatch.setattr(producer, "build_market", build_market)
+    monkeypatch.setattr("app.services.level_plans.store.insert_batch", insert_batch)
+    args = build_level_plans.parse_args(["--markets", "binance,upbit", "--commit"])
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW, top_n=20
+    )
+    assert current == {"binance": 41, "upbit": 42}
+    assert code == 1
+    assert report["not_stored_batches"] == {
+        "binance": "binance_demo_positions_read_failed"
+    }
+    assert (
+        "binance_demo_positions_read_failed" in report["markets"]["binance"]["warnings"]
+    )
+
+
 async def test_a_market_failure_still_builds_the_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

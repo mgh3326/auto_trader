@@ -3,8 +3,8 @@
 Static only: parse every module of ``app/services/level_plans`` and the router,
 including imports written inside functions, and refuse a reference to a broker
 account/order surface, an order proposal path, the execution ledger, a sleeve or
-the order gateway. The one broker import allowed is the public Binance demo
-market-data reader, and ``store`` may only write the two level-plan tables.
+the order gateway. The Binance exceptions are public demo market data and the
+ledger service inventory reader in readers.py, and ``store`` may only write the two level-plan tables.
 """
 
 from __future__ import annotations
@@ -63,6 +63,11 @@ def _sources() -> list[Path]:
 @pytest.mark.parametrize("path", _sources(), ids=lambda item: item.name)
 def test_no_order_or_ledger_import(path: Path) -> None:
     for name in _imports(path):
+        if (
+            path == PACKAGE / "readers.py"
+            and name == "app.services.brokers.binance.demo.ledger"
+        ):
+            continue
         for denied in DENIED_PREFIXES:
             assert not name.startswith(denied), f"{path.name} imports {name}"
         if name.startswith("app.services.brokers") and name not in {

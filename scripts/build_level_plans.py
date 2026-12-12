@@ -272,7 +272,9 @@ async def run(
                     mock_account=mock_account,
                 )
             batches.append(batch)
-            if _failed_symbols(batch):
+            if batch.publication_block_reason is not None:
+                failures[market] = batch.publication_block_reason
+            elif _failed_symbols(batch):
                 failures[market] = "plan_computation_failed"
         except readers.CalendarUnavailable as exc:
             failures[market] = f"calendar_unavailable:{exc}"
@@ -303,6 +305,9 @@ async def run(
         stored: dict[str, int] = {}
         not_stored: dict[str, str] = {}
         for batch in batches:
+            if batch.publication_block_reason is not None:
+                not_stored[batch.market] = batch.publication_block_reason
+                continue
             if _failure_majority(batch):
                 not_stored[batch.market] = "plan_computation_failure_majority"
                 continue
