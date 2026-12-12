@@ -7,6 +7,7 @@ import yaml
 
 from scripts import backfill_daily_indicators as backfill
 from scripts import refresh_us_daily_indicators as refresh_us
+from app.services.daily_indicators import _row_chunks
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
 
@@ -15,6 +16,11 @@ def test_backfill_defaults_bound_pi_work_and_keep_preview_default():
     args = backfill.parse_args(["--market", "us", "--sessions", "2"])
     assert (args.batch_size, args.pause_seconds, args.max_rows) == (100, 1.0, 100)
     assert not args.commit
+
+
+def test_indicator_insert_rows_are_split_at_statement_cap():
+    rows = [{"symbol": str(index)} for index in range(7)]
+    assert [len(chunk) for chunk in _row_chunks(rows, 3)] == [3, 3, 1]
 
 
 @pytest.mark.asyncio

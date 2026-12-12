@@ -72,6 +72,11 @@ NUMERIC_FIELDS = (
 )
 
 
+def _row_chunks(rows: list[dict[str, Any]], size: int):
+    for start in range(0, len(rows), size):
+        yield rows[start : start + size]
+
+
 def project_indicators(bars: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Project an ascending, single-symbol candle window into insert values."""
     count = len(bars)
@@ -495,8 +500,8 @@ async def build_daily_indicators(
                 INSERT INTO public.daily_indicators ({columns}) VALUES ({placeholders})
                 ON CONFLICT ({KEY}) DO NOTHING
             """)
-        for start in range(0, len(pending), max_rows_per_statement):
-            await db.execute(statement, pending[start : start + max_rows_per_statement])
+        for chunk in _row_chunks(pending, max_rows_per_statement):
+            await db.execute(statement, chunk)
     return len(pending)
 
 
