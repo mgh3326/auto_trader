@@ -166,7 +166,11 @@ async def test_consensus_upside_is_used_only_up_to_the_cutoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def stub_view(fetched_at: str):
-        async def read(session: object, symbol: str) -> dict:
+        async def read(
+            session: object, symbol: str, *, through: date, cutoff: datetime
+        ) -> dict:
+            assert cutoff == NOW
+            assert through == readers.local_date("kr", NOW)
             return {
                 "status": "parsed",
                 "fetched_at": fetched_at,

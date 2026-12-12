@@ -767,17 +767,17 @@ async def _consensus_upside(
 ) -> Decimal | None:
     """Consensus target upside (%) at the cutoff, or ``None`` when unknown.
 
-    The consensus read model returns the latest stored snapshot; a snapshot
-    fetched after the cutoff cannot be used, so its ``fetched_at`` is checked
-    here. Direction is only the target-versus-close ratio — no news or event
-    direction is inferred.
+    Select the latest cutoff-eligible observation before applying provider
+    preference. Upside is the target-versus-close ratio.
     """
     if close is None or close <= 0:
         return None
     from app.services.fnguide_consensus.query import read_latest_consensus
 
     try:
-        view = await read_latest_consensus(db, symbol)
+        view = await read_latest_consensus(
+            db, symbol, through=local_date("kr", cutoff), cutoff=cutoff
+        )
     except Exception as exc:  # noqa: BLE001 - a missing input is not an error
         logger.warning(
             "level_plans consensus failed for %s: %s", symbol, type(exc).__name__
