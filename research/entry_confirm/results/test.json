@@ -1,0 +1,1265 @@
+{
+ "audit": {
+  "1h/BNBUSDT": {
+   "legs_built": {
+    "alternating_pivots": 4217,
+    "bars": 20424,
+    "extensions": 578,
+    "ignored_same_kind_pivots": 475,
+    "legs": 758,
+    "legs_no_atr": 1,
+    "legs_too_small": 4036,
+    "outside_bar_pivots_skipped": 71,
+    "pivot_highs": 2583,
+    "pivot_lows": 2688
+   },
+   "legs_in_window": 736,
+   "signals": {
+    "C/no_touch": 187,
+    "C/pre_touched": 619,
+    "C/touched": 1079,
+    "C/voided": 1795,
+    "F/no_touch": 249,
+    "F/pre_touched": 423,
+    "F/touched": 1059,
+    "F/voided": 1949
+   }
+  },
+  "1h/BTCUSDT": {
+   "legs_built": {
+    "alternating_pivots": 4368,
+    "bars": 20424,
+    "extensions": 650,
+    "ignored_same_kind_pivots": 450,
+    "legs": 745,
+    "legs_no_atr": 3,
+    "legs_too_small": 4270,
+    "outside_bar_pivots_skipped": 88,
+    "pivot_highs": 2738,
+    "pivot_lows": 2731
+   },
+   "legs_in_window": 719,
+   "signals": {
+    "C/no_touch": 224,
+    "C/pre_touched": 620,
+    "C/touched": 1028,
+    "C/voided": 1723,
+    "F/no_touch": 282,
+    "F/pre_touched": 414,
+    "F/touched": 1033,
+    "F/voided": 1866
+   }
+  },
+  "1h/DOGEUSDT": {
+   "legs_built": {
+    "alternating_pivots": 4327,
+    "bars": 20424,
+    "extensions": 649,
+    "ignored_same_kind_pivots": 453,
+    "legs": 734,
+    "legs_no_atr": 2,
+    "legs_too_small": 4240,
+    "outside_bar_pivots_skipped": 93,
+    "pivot_highs": 2686,
+    "pivot_lows": 2744
+   },
+   "legs_in_window": 715,
+   "signals": {
+    "C/cut": 7,
+    "C/no_touch": 206,
+    "C/pre_touched": 537,
+    "C/touched": 1036,
+    "C/voided": 1789,
+    "F/cut": 8,
+    "F/no_touch": 267,
+    "F/pre_touched": 355,
+    "F/touched": 1024,
+    "F/voided": 1921
+   }
+  },
+  "1h/ETHUSDT": {
+   "legs_built": {
+    "alternating_pivots": 4385,
+    "bars": 20424,
+    "extensions": 694,
+    "ignored_same_kind_pivots": 441,
+    "legs": 754,
+    "legs_no_atr": 2,
+    "legs_too_small": 4323,
+    "outside_bar_pivots_skipped": 118,
+    "pivot_highs": 2748,
+    "pivot_lows": 2773
+   },
+   "legs_in_window": 731,
+   "signals": {
+    "C/cut": 10,
+    "C/no_touch": 198,
+    "C/pre_touched": 581,
+    "C/touched": 1069,
+    "C/voided": 1797,
+    "F/cut": 10,
+    "F/no_touch": 257,
+    "F/pre_touched": 391,
+    "F/touched": 1062,
+    "F/voided": 1935
+   }
+  },
+  "1h/SOLUSDT": {
+   "legs_built": {
+    "alternating_pivots": 4307,
+    "bars": 20424,
+    "extensions": 592,
+    "ignored_same_kind_pivots": 444,
+    "legs": 713,
+    "legs_no_atr": 3,
+    "legs_too_small": 4183,
+    "outside_bar_pivots_skipped": 72,
+    "pivot_highs": 2664,
+    "pivot_lows": 2680
+   },
+   "legs_in_window": 692,
+   "signals": {
+    "C/cut": 8,
+    "C/no_touch": 162,
+    "C/pre_touched": 537,
+    "C/touched": 972,
+    "C/voided": 1781,
+    "F/cut": 9,
+    "F/no_touch": 214,
+    "F/pre_touched": 378,
+    "F/touched": 940,
+    "F/voided": 1919
+   }
+  },
+  "1h/XRPUSDT": {
+   "legs_built": {
+    "alternating_pivots": 4224,
+    "bars": 20424,
+    "extensions": 608,
+    "ignored_same_kind_pivots": 466,
+    "legs": 717,
+    "legs_no_atr": 1,
+    "legs_too_small": 4114,
+    "outside_bar_pivots_skipped": 103,
+    "pivot_highs": 2631,
+    "pivot_lows": 2668
+   },
+   "legs_in_window": 696,
+   "signals": {
+    "C/cut": 5,
+    "C/no_touch": 195,
+    "C/pre_touched": 670,
+    "C/touched": 955,
+    "C/voided": 1655,
+    "F/cut": 5,
+    "F/no_touch": 253,
+    "F/pre_touched": 469,
+    "F/touched": 966,
+    "F/voided": 1787
+   }
+  },
+  "4h/BNBUSDT": {
+   "legs_built": {
+    "alternating_pivots": 1090,
+    "bars": 5106,
+    "extensions": 142,
+    "ignored_same_kind_pivots": 101,
+    "legs": 191,
+    "legs_too_small": 1041,
+    "outside_bar_pivots_skipped": 27,
+    "pivot_highs": 660,
+    "pivot_lows": 674
+   },
+   "legs_in_window": 184,
+   "signals": {
+    "C/cut": 2,
+    "C/no_touch": 43,
+    "C/pre_touched": 210,
+    "C/touched": 259,
+    "C/voided": 406,
+    "F/cut": 3,
+    "F/no_touch": 57,
+    "F/pre_touched": 145,
+    "F/touched": 265,
+    "F/voided": 450
+   }
+  },
+  "4h/BTCUSDT": {
+   "legs_built": {
+    "alternating_pivots": 1052,
+    "bars": 5106,
+    "extensions": 152,
+    "ignored_same_kind_pivots": 141,
+    "legs": 215,
+    "legs_no_atr": 2,
+    "legs_too_small": 987,
+    "outside_bar_pivots_skipped": 39,
+    "pivot_highs": 677,
+    "pivot_lows": 669
+   },
+   "legs_in_window": 207,
+   "signals": {
+    "C/cut": 3,
+    "C/no_touch": 36,
+    "C/pre_touched": 148,
+    "C/touched": 291,
+    "C/voided": 557,
+    "F/cut": 3,
+    "F/no_touch": 45,
+    "F/pre_touched": 95,
+    "F/touched": 295,
+    "F/voided": 597
+   }
+  },
+  "4h/DOGEUSDT": {
+   "legs_built": {
+    "alternating_pivots": 1013,
+    "bars": 5106,
+    "extensions": 175,
+    "ignored_same_kind_pivots": 123,
+    "legs": 200,
+    "legs_no_atr": 3,
+    "legs_too_small": 985,
+    "outside_bar_pivots_skipped": 33,
+    "pivot_highs": 649,
+    "pivot_lows": 663
+   },
+   "legs_in_window": 193,
+   "signals": {
+    "C/cut": 3,
+    "C/no_touch": 73,
+    "C/pre_touched": 195,
+    "C/touched": 265,
+    "C/voided": 429,
+    "F/cut": 3,
+    "F/no_touch": 89,
+    "F/pre_touched": 136,
+    "F/touched": 262,
+    "F/voided": 475
+   }
+  },
+  "4h/ETHUSDT": {
+   "legs_built": {
+    "alternating_pivots": 1096,
+    "bars": 5106,
+    "extensions": 151,
+    "ignored_same_kind_pivots": 100,
+    "legs": 179,
+    "legs_too_small": 1068,
+    "outside_bar_pivots_skipped": 34,
+    "pivot_highs": 679,
+    "pivot_lows": 669
+   },
+   "legs_in_window": 170,
+   "signals": {
+    "C/cut": 3,
+    "C/no_touch": 42,
+    "C/pre_touched": 109,
+    "C/touched": 255,
+    "C/voided": 441,
+    "F/cut": 3,
+    "F/no_touch": 57,
+    "F/pre_touched": 69,
+    "F/touched": 253,
+    "F/voided": 468
+   }
+  },
+  "4h/SOLUSDT": {
+   "legs_built": {
+    "alternating_pivots": 1043,
+    "bars": 5106,
+    "extensions": 160,
+    "ignored_same_kind_pivots": 122,
+    "legs": 189,
+    "legs_no_atr": 2,
+    "legs_too_small": 1012,
+    "outside_bar_pivots_skipped": 25,
+    "pivot_highs": 671,
+    "pivot_lows": 655
+   },
+   "legs_in_window": 185,
+   "signals": {
+    "C/cut": 5,
+    "C/no_touch": 59,
+    "C/pre_touched": 130,
+    "C/touched": 257,
+    "C/voided": 474,
+    "F/cut": 5,
+    "F/no_touch": 76,
+    "F/pre_touched": 89,
+    "F/touched": 242,
+    "F/voided": 513
+   }
+  },
+  "4h/XRPUSDT": {
+   "legs_built": {
+    "alternating_pivots": 1027,
+    "bars": 5106,
+    "extensions": 188,
+    "ignored_same_kind_pivots": 116,
+    "legs": 199,
+    "legs_no_atr": 1,
+    "legs_too_small": 1015,
+    "outside_bar_pivots_skipped": 33,
+    "pivot_highs": 678,
+    "pivot_lows": 654
+   },
+   "legs_in_window": 191,
+   "signals": {
+    "C/no_touch": 71,
+    "C/pre_touched": 209,
+    "C/touched": 267,
+    "C/voided": 408,
+    "F/no_touch": 96,
+    "F/pre_touched": 146,
+    "F/touched": 275,
+    "F/voided": 438
+   }
+  }
+ },
+ "code_sha256": {
+  "config.py": "4a771f4e932b466e012d19b43c7acffa01ca6ec2a9cead11ea61383e5d324a37",
+  "entries.py": "1668dddfc027b4b05d3da0fa566979e8731df2056fe79081ab64a15db70e0af5",
+  "run.py": "fa931364012170a4838d96c314b09aa49295c5a0b09a1b8ad3da3ac25efa6514",
+  "stats.py": "b2b233096bcf5ed71fd767f0c9e76d5e708b86652992712c8d8200de21f432c2"
+ },
+ "constants": "SYMBOLS=BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT TIMEFRAMES=1h=60,4h=240 FIB=0.382,0.5,0.618,0.786,0.886 CONTROL=0.33,0.45,0.55,0.7,0.83 LEVEL_WINDOW_BARS=24 HOLD_AFTER_WINDOW_BARS=12 EXPIRY_BARS=36 T_STOP_ATR=1 K_STOP_PAD_ATR=0.1 K_ENTRY=next_bar_open TARGETS_R=1,2 FEE_PER_SIDE=0.001 LEVEL=exact_level_no_band EXPLORE=2021-01-01..2024-01-01 DESIGN_END=2022-07-01 TEST=2024-04-01..2026-07-01 WARMUP_DAYS=30 BOOTSTRAP_SEED=8853 BOOTSTRAP_DRAWS=2000 ALPHA=0.025 EQUIVALENCE_MARGIN_R=0.05 MIN_CLUSTERS=300",
+ "dependency_sha256": {
+  "binance_archive_reader": "845e5ce04ef0130b4b4fc767e6cbfc84aeddf41231c0e6a34e34d122c2f94ae8",
+  "fib_reaction_bars": "8f0e13fd675a0f562a0728e13d65c968c13a8d8509e7d7b7522155ef96d138dc",
+  "fib_reaction_config": "220eaab25ce47effb99d712b9ed5867fbf1ed6ea94cbe3559df335d4066c6032",
+  "fib_reaction_events": "65978f783362befcc1d56f375ccffc495bc04d95dc29075544f50c029fba44ae",
+  "fib_reaction_legs": "51aac845345df3222a27178d53bc42ff0c3286bd59e60eb8228a46ae68289bc7"
+ },
+ "manifest_sha256": "943dfa3e16b551c6af884647ffb838ee42cb7c03dd34c367172d5b2b34f25bb0",
+ "test": {
+  "1h": {
+   "bootstrap": {
+    "ci": {
+     "C.K.1.avg_R": [
+      -0.5161163079098958,
+      -0.4248189318412746
+     ],
+     "C.K.1.expectancy": [
+      -0.09890883932704855,
+      -0.07859972750487458
+     ],
+     "C.K.1.mae": [
+      0.7042287966113676,
+      0.7341672824050923
+     ],
+     "C.K.1.win_rate": [
+      0.4482058690684946,
+      0.4915030278460486
+     ],
+     "C.K.2.avg_R": [
+      -0.4692581473932313,
+      -0.3484317140866187
+     ],
+     "C.K.2.expectancy": [
+      -0.08969586344077449,
+      -0.06470362200774078
+     ],
+     "C.K.2.mae": [
+      0.7876790742807487,
+      0.8143096559349158
+     ],
+     "C.K.2.win_rate": [
+      0.30485814515359627,
+      0.3425910923248525
+     ],
+     "C.K.fill_rate": [
+      0.1797095745338702,
+      0.1969203857884274
+     ],
+     "C.K.risk_atr": [
+      0.7099892923094153,
+      0.7635576164084849
+     ],
+     "C.K_minus_Tc.1": [
+      -0.007846977892400827,
+      0.016833446988269496
+     ],
+     "C.K_minus_Tc.2": [
+      0.00033073550562964294,
+      0.029610652935528343
+     ],
+     "C.K_minus_Tc.fill_rate": [
+      -0.1644136150936365,
+      -0.14676323886248707
+     ],
+     "C.K_minus_To.1": [
+      -0.1031328357443183,
+      -0.07815246315224436
+     ],
+     "C.K_minus_To.2": [
+      -0.024254381269935982,
+      0.0038284239608960013
+     ],
+     "C.Tc.1.avg_R": [
+      -0.30541803476835927,
+      -0.2354339452850267
+     ],
+     "C.Tc.1.expectancy": [
+      -0.1065453089297105,
+      -0.07962120960356192
+     ],
+     "C.Tc.1.mae": [
+      0.6989605923778763,
+      0.7206405104727197
+     ],
+     "C.Tc.1.win_rate": [
+      0.456495654178405,
+      0.4896647222437481
+     ],
+     "C.Tc.2.avg_R": [
+      -0.312722369302598,
+      -0.22069758540634354
+     ],
+     "C.Tc.2.expectancy": [
+      -0.10956443111800993,
+      -0.07459868728612434
+     ],
+     "C.Tc.2.mae": [
+      0.7976280696266329,
+      0.8174564732596687
+     ],
+     "C.Tc.2.win_rate": [
+      0.2836208502888968,
+      0.3142533631303627
+     ],
+     "C.Tc.fill_rate": [
+      0.3294747985370987,
+      0.35786162504762936
+     ],
+     "C.Tc.risk_atr": [
+      0.9999999999999997,
+      1.0000000000000002
+     ],
+     "C.To.1.avg_R": [
+      -0.02394354370459653,
+      0.036373287467046087
+     ],
+     "C.To.1.expectancy": [
+      -0.008229678880343984,
+      0.012311045999974875
+     ],
+     "C.To.1.mae": [
+      0.5923491747954934,
+      0.6147620209328625
+     ],
+     "C.To.1.win_rate": [
+      0.5971628532215977,
+      0.6274047427256981
+     ],
+     "C.To.2.avg_R": [
+      -0.24149823134639473,
+      -0.14940482371554223
+     ],
+     "C.To.2.expectancy": [
+      -0.08471494559573668,
+      -0.050261129818546496
+     ],
+     "C.To.2.mae": [
+      0.7801245380219305,
+      0.8000466082383931
+     ],
+     "C.To.2.win_rate": [
+      0.30815817530334255,
+      0.33844676879422825
+     ],
+     "C.To.fill_rate": [
+      0.3294747985370987,
+      0.35786162504762936
+     ],
+     "C.To.risk_atr": [
+      0.9999999999999997,
+      1.0000000000000002
+     ],
+     "C.n": [
+      17698.9875,
+      18006.025
+     ],
+     "F.K.1.avg_R": [
+      -0.5163688175632093,
+      -0.42432050657495896
+     ],
+     "F.K.1.expectancy": [
+      -0.0930388270835167,
+      -0.073906054408455
+     ],
+     "F.K.1.mae": [
+      0.7043144295274832,
+      0.7347397777763692
+     ],
+     "F.K.1.win_rate": [
+      0.43931254195206704,
+      0.4831958594626054
+     ],
+     "F.K.2.avg_R": [
+      -0.47487003095719393,
+      -0.35587953234746433
+     ],
+     "F.K.2.expectancy": [
+      -0.08559330893692552,
+      -0.061661103916556416
+     ],
+     "F.K.2.mae": [
+      0.7919114121822085,
+      0.8184814369592025
+     ],
+     "F.K.2.win_rate": [
+      0.29808744119416974,
+      0.3369456045511574
+     ],
+     "F.K.fill_rate": [
+      0.16806009512034997,
+      0.18511309495717373
+     ],
+     "F.K.risk_atr": [
+      0.7367555352330071,
+      0.7924289738793171
+     ],
+     "F.K_minus_Tc.1": [
+      -0.009185269083124658,
+      0.014759644813906628
+     ],
+     "F.K_minus_Tc.2": [
+      -0.003405527611043986,
+      0.02685545002445271
+     ],
+     "F.K_minus_Tc.fill_rate": [
+      -0.1521624476042653,
+      -0.135632480243754
+     ],
+     "F.K_minus_To.1": [
+      -0.1027190776849251,
+      -0.07838881264113132
+     ],
+     "F.K_minus_To.2": [
+      -0.03243884341315432,
+      -0.003080690257563636
+     ],
+     "F.Tc.1.avg_R": [
+      -0.3016355542194096,
+      -0.2348058286365084
+     ],
+     "F.Tc.1.expectancy": [
+      -0.09870170498464596,
+      -0.07357726746385303
+     ],
+     "F.Tc.1.mae": [
+      0.6954057103463812,
+      0.7169827127126392
+     ],
+     "F.Tc.1.win_rate": [
+      0.45816188257390256,
+      0.4916253848838573
+     ],
+     "F.Tc.2.avg_R": [
+      -0.31271743803857327,
+      -0.21641078973139233
+     ],
+     "F.Tc.2.expectancy": [
+      -0.10211606054024698,
+      -0.06770922686537573
+     ],
+     "F.Tc.2.mae": [
+      0.7950444318972056,
+      0.8153189275716201
+     ],
+     "F.Tc.2.win_rate": [
+      0.28276160119288285,
+      0.31445186714778617
+     ],
+     "F.Tc.fill_rate": [
+      0.30656312271567693,
+      0.33429836957874826
+     ],
+     "F.Tc.risk_atr": [
+      0.9999999999999997,
+      1.0000000000000004
+     ],
+     "F.To.1.avg_R": [
+      -0.007253176136953549,
+      0.05344909136234626
+     ],
+     "F.To.1.expectancy": [
+      -0.0023506289772159358,
+      0.016995131469999807
+     ],
+     "F.To.1.mae": [
+      0.5859152932433547,
+      0.6083238720475884
+     ],
+     "F.To.1.win_rate": [
+      0.6059948807538909,
+      0.6365430566363818
+     ],
+     "F.To.2.avg_R": [
+      -0.22113953232942718,
+      -0.1270787171789965
+     ],
+     "F.To.2.expectancy": [
+      -0.07164756717926357,
+      -0.040149459631408244
+     ],
+     "F.To.2.mae": [
+      0.7745172555822242,
+      0.7941240792670663
+     ],
+     "F.To.2.win_rate": [
+      0.3134672965116279,
+      0.34507884873888417
+     ],
+     "F.To.fill_rate": [
+      0.30656312271567693,
+      0.33429836957874826
+     ],
+     "F.To.risk_atr": [
+      0.9999999999999997,
+      1.0000000000000004
+     ],
+     "F.n": [
+      18848.9875,
+      19119.0125
+     ]
+    },
+    "n_legs_with_signals": 4252,
+    "point": {
+     "C.K.1.avg_R": -0.47115111313485647,
+     "C.K.1.expectancy": -0.0887086937004231,
+     "C.K.1.mae": 0.7202846394257395,
+     "C.K.1.win_rate": 0.4686105325795894,
+     "C.K.2.avg_R": -0.41194738182263085,
+     "C.K.2.expectancy": -0.07756176966589336,
+     "C.K.2.mae": 0.8016790588837542,
+     "C.K.2.win_rate": 0.3228205891103838,
+     "C.K.fill_rate": 0.18828076858439302,
+     "C.K.risk_atr": 0.735814399854282,
+     "C.K_minus_Tc.1": 0.0043119940552611875,
+     "C.K_minus_Tc.2": 0.014417864322231203,
+     "C.K_minus_Tc.fill_rate": -0.15562153380762983,
+     "C.K_minus_To.1": -0.0907569463076744,
+     "C.K_minus_To.2": -0.010336862537649892,
+     "C.Tc.1.avg_R": -0.27048579526416683,
+     "C.Tc.1.expectancy": -0.09302068775568428,
+     "C.Tc.1.mae": 0.7099786108277011,
+     "C.Tc.1.win_rate": 0.4732041049030787,
+     "C.Tc.2.avg_R": -0.26745861643948715,
+     "C.Tc.2.expectancy": -0.09197963398812456,
+     "C.Tc.2.mae": 0.8077020424354656,
+     "C.Tc.2.win_rate": 0.29825704512135526,
+     "C.Tc.fill_rate": 0.34390230239202285,
+     "C.Tc.risk_atr": 1.0000000000000002,
+     "C.To.1.avg_R": 0.0059559142029716565,
+     "C.To.1.expectancy": 0.0020482526072513026,
+     "C.To.1.mae": 0.6035842040028666,
+     "C.To.1.win_rate": 0.6119889232774067,
+     "C.To.2.avg_R": -0.19547675796485975,
+     "C.To.2.expectancy": -0.06722490712824346,
+     "C.To.2.mae": 0.7902448682616142,
+     "C.To.2.win_rate": 0.322690992018244,
+     "C.To.fill_rate": 0.34390230239202285,
+     "C.To.risk_atr": 1.0000000000000002,
+     "C.n": 17851.0,
+     "F.K.1.avg_R": -0.4710832744750449,
+     "F.K.1.expectancy": -0.08333233080583684,
+     "F.K.1.mae": 0.7202480391881667,
+     "F.K.1.win_rate": 0.46098868374032165,
+     "F.K.2.avg_R": -0.4152205924160405,
+     "F.K.2.expectancy": -0.07345049514476447,
+     "F.K.2.mae": 0.806352625773737,
+     "F.K.2.win_rate": 0.3165574746873139,
+     "F.K.fill_rate": 0.17689511668334826,
+     "F.K.risk_atr": 0.7633310530367864,
+     "F.K_minus_Tc.1": 0.0025331209784259486,
+     "F.K_minus_Tc.2": 0.011471063538872487,
+     "F.K_minus_Tc.fill_rate": -0.14360217036295633,
+     "F.K_minus_To.1": -0.09076271803427031,
+     "F.K_minus_To.2": -0.017833562438289638,
+     "F.Tc.1.avg_R": -0.26791319382325124,
+     "F.Tc.1.expectancy": -0.08586545178426279,
+     "F.Tc.1.mae": 0.706292973290523,
+     "F.Tc.1.win_rate": 0.47485207100591714,
+     "F.Tc.2.avg_R": -0.2649681046172716,
+     "F.Tc.2.expectancy": -0.08492155868363696,
+     "F.Tc.2.mae": 0.8054806662654819,
+     "F.Tc.2.win_rate": 0.2984878369493754,
+     "F.Tc.fill_rate": 0.3204972870463046,
+     "F.Tc.risk_atr": 1.0000000000000002,
+     "F.To.1.avg_R": 0.02318393174841426,
+     "F.To.1.expectancy": 0.007430387228433459,
+     "F.To.1.mae": 0.5971415010838693,
+     "F.To.1.win_rate": 0.621137409598948,
+     "F.To.2.avg_R": -0.17353324023126426,
+     "F.To.2.expectancy": -0.05561693270647484,
+     "F.To.2.mae": 0.7844419671698376,
+     "F.To.2.win_rate": 0.32922419460881,
+     "F.To.fill_rate": 0.3204972870463046,
+     "F.To.risk_atr": 1.0000000000000002,
+     "F.n": 18983.0
+    }
+   },
+   "exit_mix": {
+    "C.K.1": {
+     "stop": 1742,
+     "target": 1575,
+     "time": 44
+    },
+    "C.K.2": {
+     "stop": 2176,
+     "target": 1085,
+     "time": 100
+    },
+    "C.Tc.1": {
+     "stop": 3180,
+     "target": 2905,
+     "time": 54
+    },
+    "C.Tc.2": {
+     "stop": 4035,
+     "target": 1831,
+     "time": 273
+    },
+    "C.To.1": {
+     "stop": 2334,
+     "target": 3757,
+     "time": 48
+    },
+    "C.To.2": {
+     "stop": 3890,
+     "target": 1981,
+     "time": 268
+    },
+    "F.K.1": {
+     "stop": 1758,
+     "target": 1548,
+     "time": 52
+    },
+    "F.K.2": {
+     "stop": 2188,
+     "target": 1063,
+     "time": 107
+    },
+    "F.Tc.1": {
+     "stop": 3138,
+     "target": 2889,
+     "time": 57
+    },
+    "F.Tc.2": {
+     "stop": 3986,
+     "target": 1816,
+     "time": 282
+    },
+    "F.To.1": {
+     "stop": 2256,
+     "target": 3779,
+     "time": 49
+    },
+    "F.To.2": {
+     "stop": 3802,
+     "target": 2003,
+     "time": 279
+    }
+   },
+   "legs_with_signals": {
+    "C": 4231,
+    "F": 4252
+   },
+   "same_verdict_for_fib_and_control": true,
+   "signal_status": {
+    "C": {
+     "k/close_through": 2778,
+     "k/filled": 3361,
+     "k/no_touch": 1172,
+     "k/voided": 10540,
+     "signals": 17851,
+     "status/no_touch": 1172,
+     "status/touched": 6139,
+     "status/voided": 10540
+    },
+    "F": {
+     "k/close_through": 2726,
+     "k/filled": 3358,
+     "k/no_touch": 1522,
+     "k/voided": 11377,
+     "signals": 18983,
+     "status/no_touch": 1522,
+     "status/touched": 6084,
+     "status/voided": 11377
+    }
+   },
+   "verdict": {
+    "C": "INCONCLUSIVE",
+    "F": "INCONCLUSIVE"
+   }
+  },
+  "4h": {
+   "bootstrap": {
+    "ci": {
+     "C.K.1.avg_R": [
+      -0.3421760470003735,
+      -0.18847189099542697
+     ],
+     "C.K.1.expectancy": [
+      -0.06558052377920334,
+      -0.03428994510538208
+     ],
+     "C.K.1.mae": [
+      0.6816165597812659,
+      0.7366172161425246
+     ],
+     "C.K.1.win_rate": [
+      0.4303775743707094,
+      0.5059838367968769
+     ],
+     "C.K.2.avg_R": [
+      -0.3273893543837195,
+      -0.10904413920603799
+     ],
+     "C.K.2.expectancy": [
+      -0.06266303567802685,
+      -0.01959455728241128
+     ],
+     "C.K.2.mae": [
+      0.7807124550969367,
+      0.8306360872922235
+     ],
+     "C.K.2.win_rate": [
+      0.28426845040821275,
+      0.3582272280595153
+     ],
+     "C.K.fill_rate": [
+      0.16933970264888917,
+      0.20227535686956494
+     ],
+     "C.K.risk_atr": [
+      0.6316868754532214,
+      0.7075188473502032
+     ],
+     "C.K_minus_Tc.1": [
+      -0.036146303771575475,
+      0.008786417122959316
+     ],
+     "C.K_minus_Tc.2": [
+      -0.03205682904505158,
+      0.025610618399707175
+     ],
+     "C.K_minus_Tc.fill_rate": [
+      -0.1750334006286516,
+      -0.14257979968071074
+     ],
+     "C.K_minus_To.1": [
+      -0.14110917828830186,
+      -0.09508562312255428
+     ],
+     "C.K_minus_To.2": [
+      -0.052564508926752254,
+      0.0039581164612133065
+     ],
+     "C.Tc.1.avg_R": [
+      -0.16682846025768652,
+      -0.03859175326030342
+     ],
+     "C.Tc.1.expectancy": [
+      -0.05909399962316338,
+      -0.012869455420729203
+     ],
+     "C.Tc.1.mae": [
+      0.6767402420110168,
+      0.7188998236052406
+     ],
+     "C.Tc.1.win_rate": [
+      0.46602153371935584,
+      0.5297643049155146
+     ],
+     "C.Tc.2.avg_R": [
+      -0.19893321946087744,
+      -0.01564618012480545
+     ],
+     "C.Tc.2.expectancy": [
+      -0.06898617201420487,
+      -0.005233210905484954
+     ],
+     "C.Tc.2.mae": [
+      0.7901042119752155,
+      0.827880263850285
+     ],
+     "C.Tc.2.win_rate": [
+      0.28454865839700366,
+      0.3441821795853231
+     ],
+     "C.Tc.fill_rate": [
+      0.3183116734500029,
+      0.37227504723838173
+     ],
+     "C.Tc.risk_atr": [
+      0.9999999999999996,
+      1.0000000000000002
+     ],
+     "C.To.1.avg_R": [
+      0.14095100191410637,
+      0.2584282612417413
+     ],
+     "C.To.1.expectancy": [
+      0.0482711597950534,
+      0.08849705603242641
+     ],
+     "C.To.1.mae": [
+      0.5536692399898075,
+      0.5981717239113575
+     ],
+     "C.To.1.win_rate": [
+      0.619214210099554,
+      0.6781817147039363
+     ],
+     "C.To.2.avg_R": [
+      -0.13837266209518248,
+      0.04227946481616509
+     ],
+     "C.To.2.expectancy": [
+      -0.04834640410165661,
+      0.01410025308683301
+     ],
+     "C.To.2.mae": [
+      0.7753565018102058,
+      0.8136256575178711
+     ],
+     "C.To.2.win_rate": [
+      0.3041895737264055,
+      0.3642934062960111
+     ],
+     "C.To.fill_rate": [
+      0.3183116734500029,
+      0.37227504723838173
+     ],
+     "C.To.risk_atr": [
+      0.9999999999999996,
+      1.0000000000000002
+     ],
+     "C.n": [
+      4554.9875,
+      4713.0
+     ],
+     "F.K.1.avg_R": [
+      -0.3270443096659912,
+      -0.1600011950892396
+     ],
+     "F.K.1.expectancy": [
+      -0.05719372561935377,
+      -0.02724162620237851
+     ],
+     "F.K.1.mae": [
+      0.6807420013772334,
+      0.7382268917766337
+     ],
+     "F.K.1.win_rate": [
+      0.43506918486834906,
+      0.5178428539675484
+     ],
+     "F.K.2.avg_R": [
+      -0.3100707685663132,
+      -0.08979446930268169
+     ],
+     "F.K.2.expectancy": [
+      -0.05422809893968695,
+      -0.014958523487166557
+     ],
+     "F.K.2.mae": [
+      0.7825516596628919,
+      0.8318379096314539
+     ],
+     "F.K.2.win_rate": [
+      0.2857142857142857,
+      0.3595573963202931
+     ],
+     "F.K.fill_rate": [
+      0.15707081986030294,
+      0.1893933363240901
+     ],
+     "F.K.risk_atr": [
+      0.6463027095545069,
+      0.7407409233015274
+     ],
+     "F.K_minus_Tc.1": [
+      -0.018057446611214334,
+      0.02641983528272406
+     ],
+     "F.K_minus_Tc.2": [
+      -0.02932592359394319,
+      0.02541236603656014
+     ],
+     "F.K_minus_Tc.fill_rate": [
+      -0.1649007602047035,
+      -0.13279209833592462
+     ],
+     "F.K_minus_To.1": [
+      -0.11935474022671035,
+      -0.07251272444245194
+     ],
+     "F.K_minus_To.2": [
+      -0.06006528889943418,
+      -0.005885279766238743
+     ],
+     "F.Tc.1.avg_R": [
+      -0.20948659465355526,
+      -0.07525579925181576
+     ],
+     "F.Tc.1.expectancy": [
+      -0.06913850902776221,
+      -0.023376990819617867
+     ],
+     "F.Tc.1.mae": [
+      0.687539567553395,
+      0.7313665330826254
+     ],
+     "F.Tc.1.win_rate": [
+      0.4441607500563487,
+      0.510417911488209
+     ],
+     "F.Tc.2.avg_R": [
+      -0.193708965416447,
+      -0.007406506336771636
+     ],
+     "F.Tc.2.expectancy": [
+      -0.06428672905389671,
+      -0.0022814041335687918
+     ],
+     "F.Tc.2.mae": [
+      0.7866192495644286,
+      0.8245573432411473
+     ],
+     "F.Tc.2.win_rate": [
+      0.28398568551287584,
+      0.34720123217905546
+     ],
+     "F.Tc.fill_rate": [
+      0.2960399422164991,
+      0.3489552093340502
+     ],
+     "F.Tc.risk_atr": [
+      0.9999999999999997,
+      1.0000000000000002
+     ],
+     "F.To.1.avg_R": [
+      0.10701341265327913,
+      0.22521331912829395
+     ],
+     "F.To.1.expectancy": [
+      0.03453114131167725,
+      0.07257950592689813
+     ],
+     "F.To.1.mae": [
+      0.5635444321882831,
+      0.6080567151031724
+     ],
+     "F.To.1.win_rate": [
+      0.6024875375679113,
+      0.6615616183476971
+     ],
+     "F.To.2.avg_R": [
+      -0.09734763088284636,
+      0.08818072148943049
+     ],
+     "F.To.2.expectancy": [
+      -0.03242677094683523,
+      0.027517282886466023
+     ],
+     "F.To.2.mae": [
+      0.7631938189953674,
+      0.8012157494894606
+     ],
+     "F.To.2.win_rate": [
+      0.31597899986814193,
+      0.3797439640115184
+     ],
+     "F.To.fill_rate": [
+      0.2960399422164991,
+      0.3489552093340502
+     ],
+     "F.To.risk_atr": [
+      0.9999999999999997,
+      1.0000000000000002
+     ],
+     "F.n": [
+      4884.0,
+      5018.025
+     ]
+    },
+    "n_legs_with_signals": 1123,
+    "point": {
+     "C.K.1.avg_R": -0.2666667069867506,
+     "C.K.1.expectancy": -0.04955752961700675,
+     "C.K.1.mae": 0.7101344144396838,
+     "C.K.1.win_rate": 0.46806039488966317,
+     "C.K.2.avg_R": -0.21910675043577957,
+     "C.K.2.expectancy": -0.040718953620808594,
+     "C.K.2.mae": 0.805949026928026,
+     "C.K.2.win_rate": 0.3205574912891986,
+     "C.K.fill_rate": 0.18584070796460178,
+     "C.K.risk_atr": 0.6691314422619423,
+     "C.K_minus_Tc.1": -0.01407295558496422,
+     "C.K_minus_Tc.2": -0.004259186168411361,
+     "C.K_minus_Tc.fill_rate": -0.15821282106626375,
+     "C.K_minus_To.1": -0.11809238144293961,
+     "C.K_minus_To.2": -0.024633331530226447,
+     "C.Tc.1.avg_R": -0.10313678261634443,
+     "C.Tc.1.expectancy": -0.035484574032042526,
+     "C.Tc.1.mae": 0.6977233947402441,
+     "C.Tc.1.win_rate": 0.4974905897114178,
+     "C.Tc.2.avg_R": -0.10597120615241931,
+     "C.Tc.2.expectancy": -0.036459767452397235,
+     "C.Tc.2.mae": 0.8084245917552182,
+     "C.Tc.2.win_rate": 0.31430363864491845,
+     "C.Tc.fill_rate": 0.34405352903086556,
+     "C.Tc.risk_atr": 1.0,
+     "C.To.1.avg_R": 0.1991982236571813,
+     "C.To.1.expectancy": 0.06853485182593287,
+     "C.To.1.mae": 0.5763712515990801,
+     "C.To.1.win_rate": 0.6486825595984943,
+     "C.To.2.avg_R": -0.04675325416917634,
+     "C.To.2.expectancy": -0.016085622090582147,
+     "C.To.2.mae": 0.7938991257826349,
+     "C.To.2.win_rate": 0.3343789209535759,
+     "C.To.fill_rate": 0.34405352903086556,
+     "C.To.risk_atr": 1.0,
+     "C.n": 4633.0,
+     "F.K.1.avg_R": -0.24182266104469272,
+     "F.K.1.expectancy": -0.04184171623567568,
+     "F.K.1.mae": 0.70954154922817,
+     "F.K.1.win_rate": 0.47724620770128356,
+     "F.K.2.avg_R": -0.20136975779194594,
+     "F.K.2.expectancy": -0.03484229404960583,
+     "F.K.2.mae": 0.8085837350523709,
+     "F.K.2.win_rate": 0.3220536756126021,
+     "F.K.fill_rate": 0.1730264486169998,
+     "F.K.risk_atr": 0.6923510071595369,
+     "F.K_minus_Tc.1": 0.0030500829489026196,
+     "F.K_minus_Tc.2": -0.001832443179012511,
+     "F.K_minus_Tc.fill_rate": -0.14839491217443973,
+     "F.K_minus_To.1": -0.09586330287786902,
+     "F.K_minus_To.2": -0.03272584111965455,
+     "F.Tc.1.avg_R": -0.13966650839272382,
+     "F.Tc.1.expectancy": -0.0448917991845783,
+     "F.Tc.1.mae": 0.7084072268010139,
+     "F.Tc.1.win_rate": 0.478643216080402,
+     "F.Tc.2.avg_R": -0.10269961768972909,
+     "F.Tc.2.expectancy": -0.03300985087059332,
+     "F.Tc.2.mae": 0.8053185630476457,
+     "F.Tc.2.win_rate": 0.31532663316582915,
+     "F.Tc.fill_rate": 0.3214213607914395,
+     "F.Tc.risk_atr": 1.0,
+     "F.To.1.avg_R": 0.16807092879320581,
+     "F.To.1.expectancy": 0.05402158664219335,
+     "F.To.1.mae": 0.585174953628668,
+     "F.To.1.win_rate": 0.632537688442211,
+     "F.To.2.avg_R": -0.00658466794098536,
+     "F.To.2.expectancy": -0.0021164529299512805,
+     "F.To.2.mae": 0.7820403199215368,
+     "F.To.2.win_rate": 0.3473618090452261,
+     "F.To.fill_rate": 0.3214213607914395,
+     "F.To.risk_atr": 1.0,
+     "F.n": 4953.0
+    }
+   },
+   "exit_mix": {
+    "C.K.1": {
+     "stop": 454,
+     "target": 403,
+     "time": 4
+    },
+    "C.K.2": {
+     "stop": 568,
+     "target": 276,
+     "time": 17
+    },
+    "C.Tc.1": {
+     "stop": 791,
+     "target": 793,
+     "time": 10
+    },
+    "C.Tc.2": {
+     "stop": 1033,
+     "target": 501,
+     "time": 60
+    },
+    "C.To.1": {
+     "stop": 550,
+     "target": 1034,
+     "time": 10
+    },
+    "C.To.2": {
+     "stop": 1002,
+     "target": 533,
+     "time": 59
+    },
+    "F.K.1": {
+     "stop": 441,
+     "target": 409,
+     "time": 7
+    },
+    "F.K.2": {
+     "stop": 557,
+     "target": 276,
+     "time": 24
+    },
+    "F.Tc.1": {
+     "stop": 817,
+     "target": 762,
+     "time": 13
+    },
+    "F.Tc.2": {
+     "stop": 1028,
+     "target": 502,
+     "time": 62
+    },
+    "F.To.1": {
+     "stop": 572,
+     "target": 1007,
+     "time": 13
+    },
+    "F.To.2": {
+     "stop": 977,
+     "target": 553,
+     "time": 62
+    }
+   },
+   "legs_with_signals": {
+    "C": 1122,
+    "F": 1123
+   },
+   "same_verdict_for_fib_and_control": true,
+   "signal_status": {
+    "C": {
+     "k/close_through": 733,
+     "k/filled": 861,
+     "k/no_touch": 324,
+     "k/voided": 2715,
+     "signals": 4633,
+     "status/no_touch": 324,
+     "status/touched": 1594,
+     "status/voided": 2715
+    },
+    "F": {
+     "k/close_through": 735,
+     "k/filled": 857,
+     "k/no_touch": 420,
+     "k/voided": 2941,
+     "signals": 4953,
+     "status/no_touch": 420,
+     "status/touched": 1592,
+     "status/voided": 2941
+    }
+   },
+   "verdict": {
+    "C": "INCONCLUSIVE",
+    "F": "INCONCLUSIVE"
+   }
+  }
+ },
+ "window": [
+  "2024-04-01",
+  "2026-07-01"
+ ]
+}
