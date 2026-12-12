@@ -83,6 +83,38 @@ def test_nothing_parsed_is_a_failure(capsys, mock_transport) -> None:
     assert report["totals"]["parsed_pages"] == 0
 
 
+def test_sustained_transport_failure_reports_abort_and_exits_one(
+    capsys, monkeypatch
+) -> None:
+    requests = 0
+
+    def fail_transport(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        raise httpx.ConnectError("connection reset", request=request)
+
+    def factory(**kwargs):
+        return FnguideClient(
+            transport=httpx.MockTransport(fail_transport),
+            min_interval=0.0,
+            concurrency=kwargs.get("concurrency", 2),
+            retries=0,
+            timeout=kwargs.get("timeout", 5.0),
+        )
+
+    monkeypatch.setattr(cli, "FnguideClient", factory)
+    symbols = ",".join(f"{number:06d}" for number in range(1, 21))
+    code, report = _run(
+        capsys,
+        ["--symbols", symbols, "--pages", "Consensus", "--page-timeout", "1"],
+    )
+
+    assert code == 1
+    assert report["aborted"] == "consecutive_network_failures"
+    assert 5 <= report["totals"]["failed_pages"] <= 6
+    assert requests <= 6
+
+
 def test_bad_symbol_is_a_usage_error(capsys) -> None:
     assert cli.main(["--symbols", "12345"]) == 2
 
