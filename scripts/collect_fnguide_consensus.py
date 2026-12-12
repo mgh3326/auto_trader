@@ -24,7 +24,7 @@ Output: one JSON object on stdout (per-page status, reason, counts; failures by
 closed kind and HTTP status only, no response bodies). Each page is committed as
 it completes, so a run cut short keeps what it already stored. Exit 0 = clean,
 3 = attention (isolated page failures; some pages parsed, the DAG logs and exits 0),
-1 = write error, or nothing parsed, 2 = usage.
+1 = write error, sustained transport outage, or nothing parsed, 2 = usage.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from typing import Any
 from app.core.timezone import today_kst
 from app.services.fnguide_consensus.client import MAX_CONCURRENCY, FnguideClient
 from app.services.fnguide_consensus.collector import (
+    DEFAULT_PAGE_TIMEOUT_SECONDS,
     CollectResult,
     PageSink,
     SinkAborted,
@@ -82,6 +83,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--retries", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=20.0)
+    parser.add_argument(
+        "--page-timeout",
+        type=float,
+        default=DEFAULT_PAGE_TIMEOUT_SECONDS,
+        help="wall-clock seconds allowed for each page, including retries",
+    )
     return parser
 
 
@@ -236,8 +243,15 @@ async def _run(args: argparse.Namespace) -> int:
                 timeout=args.timeout,
             ) as client:
                 collected = await collect_pages(
-                    client, symbols, pages, observed, on_parsed=sink
+                    client,
+                    symbols,
+                    pages,
+                    observed,
+                    on_parsed=sink,
+                    page_timeout=args.page_timeout,
+                    max_in_flight=args.concurrency,
                 )
+                aborted_reason = collected.aborted
         except SinkAborted as aborted:
             aborted_reason = aborted.reason
             if aborted.partial is not None:
