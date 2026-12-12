@@ -3827,3 +3827,13 @@ DB 출력 매핑을, `read_verified`는 인벤토리에 근거가 있는 보드�
 - 스크리너 비교는 저장된 동일 프리셋·세션의 최신 AT 실행을 읽는다. 내부 실행이 없거나 `not_computable`이면 겹침을 null로 표기하며, 해당 실행이 기록한 결측 지표를 함께 반환한다.
 - Quantus 스크리너 POST는 `preset` 또는 `filters`를 받는다. 결과 요청 직전에 공개 `meta.json`을 받아 `close_dates.KR`을 세션으로 기록한다(`session_basis=quantus_meta_close_date`). 기대일과 다르면 `session_mismatch`인 행 없는 실행을 저장하고 비교는 409를 반환한다. 첫 페이지의 원본 순서·전체 건수·잠금·결과 상한을 보존한다.
 - TradingView 스크리너 POST는 기존 `tvscreener` 어댑터로 매핑 가능한 AT 프리셋을 받는다. 수신 시점이 KRX 정규장 마감 이후이고 해당 KST 날짜가 거래일인 경우에만 그 날짜를 세션으로 지정한다(`session_basis=fetched_after_close`). 장중과 비거래일에는 세션을 null로 저장하고 비교에서 제외한다. 어댑터에서 전체 건수를 제공하지 않으므로 부분 결과로 기록한다. 실패 응답은 자동 재시도하지 않는다.
+
+### Upbit KRW 확정 신호와 코인 벤치마크 (hk 8773)
+
+- `python -m scripts.kr_signals --market coin [--date YYYY-MM-DD] [--commit]`으로 세션 하나를 계산한다. 세션 날짜는 UTC 일봉의 시작일, 기본값은 직전 종료 UTC 일자다. 입력은 `crypto_instruments`의 Upbit 현물 KRW와 `crypto_candles_1d`의 UTC 자정 일봉이다. 상장·상장폐지 타임스탬프를 세션 종료 시각과 대조하며, 기준 테이블의 현재 거래정지 상태와 기존 `stable_list`를 적용한다. 현재 UTC 일자는 거부하고 `is_closed` 일봉만 확정에 쓴다. 세션 커버리지는 KR 확정 신호와 같은 하한을 쓴다.
+- `high52`, `vol`, `rs`는 KR v1 평가 함수를 공유한다. 창의 단위는 연속 UTC 일자이며 주말도 포함한다. 거래량은 코인 수량 단위다. `high52`와 `rs`는 종료 일봉 200개 미만이면 `insufficient_history`로 기록한다. RS의 3·6·9·12개월 앵커와 적격 유니버스 내 백분위도 적용한다. 결측·미확정 등은 기존 사유로 기록한다.
+- 기본 실행은 dry-run이다. `--commit`은 `research.coin_signal_definitions`, `research.coin_signal_runs`, `research.coin_signal_events`에 한 트랜잭션으로 추가한다. 정의 버전과 파라미터 해시를 검증하고 같은 세션·버전·종목·단계의 최초 캡처를 보존한다. `GET /trading/api/kr-signals?market=coin&date=…`은 기존 읽기 게이트에서 확정 코인 신호만 반환한다. 코인 응답의 스키마는 `coin-signals/v1`이고 `basis=provisional`은 422다.
+- Quantus 신호 캡처 본문에 `market: "coin"`을 지정하면 `close_dates.COIN`과 `breadth.COIN`을 저장한다. COIN hot 보드 행의 원본 코드와 거래소를 보존한다. 비교는 Upbit KRW에서 관측된 비스테이블코인 종목만 대상으로 한다.
+- TradingView 캡처 본문에 `market: "coin"`과 프리셋 `high52`, `vol` 또는 `rs`를 지정한다. CryptoScreener의 Upbit KRW 첫 50개를 각각 52주 고가 기록일, 10일 상대 거래량 또는 3개월 수익률 내림차순으로 요청한다. 응답에서 Upbit KRW 페어가 확인된 행과 원본 순위를 저장한다. 이 실시간 근사 표본은 직전 종료 UTC 일봉을 비교 기준일로 삼으며 캡처 시각과 거래소 기준을 함께 기록한다. 기준일이 요청일과 다르면 세션 불일치로 기록한다.
+- `POST /trading/api/benchmarks/toss_screener/runs`에 `market: "coin"`과 같은 프리셋을 지정하면, 외부 호출 없이 `failure_reason: "unsupported"`를 기록한다. 기존 벤치마크 캡처 게이트를 적용한다.
+- `GET /trading/api/benchmarks/compare?market=coin&provider=…&preset=…&date=…`는 동일 기준일의 코인 캡처와 확정 신호를 읽는다. 응답의 `benchmark_comparable_observed`는 비교 대상 거래소에서 관측된 수다. 표본 밖 종목은 겹침과 차집합에서 제외하며 상위 10개 순위 겹침은 null이다.

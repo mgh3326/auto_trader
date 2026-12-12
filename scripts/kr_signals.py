@@ -1,6 +1,6 @@
 """Manual KR confirmed daily signals (hk 8600).
 
-    python -m scripts.kr_signals [--date YYYY-MM-DD] [--commit]
+    python -m scripts.kr_signals [--market {kr,coin}] [--date YYYY-MM-DD] [--commit]
     python -m scripts.kr_signals --provisional [--as-of ISO8601_WITH_OFFSET] [--commit]
 
 Computes the three v1 signals (52-week-high proximity, volume surge, relative
@@ -24,13 +24,11 @@ import asyncio
 import json
 import sys
 from collections import Counter
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from app.core.timezone import KST, today_kst
-from app.services.kr_signals.definitions import (
-    DEFINITIONS_V1,
-    definition_versions,
-)
+from app.services.kr_signals import coin
+from app.services.kr_signals.definitions import DEFINITIONS_V1
 from app.services.kr_signals.intraday import COLLECTION_GRACE, plan_intraday
 from app.services.kr_signals.pipeline import (
     UNIVERSE_BASIS,
@@ -39,6 +37,7 @@ from app.services.kr_signals.pipeline import (
 )
 from app.services.kr_signals.store import (
     DefinitionDrift,
+    SignalMarket,
     ensure_definitions,
     insert_events,
     insert_provisional,
@@ -55,18 +54,31 @@ def _refusal(reason: str, day: date | None) -> int:
     return 2
 
 
-async def _run(day: date | None, *, commit: bool) -> int:
+async def _run(day: date | None, *, commit: bool, market: SignalMarket = "kr") -> int:
     from app.core.db import AsyncSessionLocal
 
-    run_day = today_kst()
-    target = day or previous_trading_session("kr", run_day)
+    if market == "coin":
+        run_day = datetime.now(UTC).date()
+        target = day or run_day - timedelta(days=1)
+        universe_basis = coin.UNIVERSE_BASIS
+    else:
+        run_day = today_kst()
+        target = day or previous_trading_session("kr", run_day)
+        universe_basis = UNIVERSE_BASIS
     if target is None:
         return _refusal("calendar_unknown", None)
     async with AsyncSessionLocal() as session:
         try:
-            plan = await plan_session(session, target, run_day=run_day)
+            plan = (
+                await coin.plan_session(session, target, today=run_day)
+                if market == "coin"
+                else await plan_session(session, target, run_day=run_day)
+            )
         except SignalsRefused as exc:
             return _refusal(exc.code, target)
+        versions = {
+            name: definition.version for name, definition in plan.definitions.items()
+        }
         planned = Counter(
             f"{event.signal}.{event.stage}" for event in plan.result.events
         )
@@ -74,8 +86,8 @@ async def _run(day: date | None, *, commit: bool) -> int:
             "status": "dry_run",
             "session_date": target.isoformat(),
             "backfilled": plan.backfilled,
-            "definition_versions": definition_versions(),
-            "universe_basis": UNIVERSE_BASIS,
+            "definition_versions": versions,
+            "universe_basis": universe_basis,
             "input_basis_at": _iso(plan.result.input_basis_at),
             "last_good_receipt_at": _iso(plan.result.last_good_receipt_at),
             "counts": plan.counts,
@@ -83,18 +95,19 @@ async def _run(day: date | None, *, commit: bool) -> int:
         }
         if commit:
             try:
-                await ensure_definitions(session, DEFINITIONS_V1)
+                await ensure_definitions(session, plan.definitions, market=market)
             except DefinitionDrift as exc:
                 await session.rollback()
                 return _refusal(f"definition_drift: {exc}", target)
             run_id, computed_at = await insert_run(
                 session,
                 session_date=target,
+                market=market,
                 input_basis_at=plan.result.input_basis_at,
                 last_good_receipt_at=plan.result.last_good_receipt_at,
-                definition_versions=definition_versions(),
+                definition_versions=versions,
                 backfilled=plan.backfilled,
-                universe_basis=UNIVERSE_BASIS,
+                universe_basis=universe_basis,
                 counts=plan.counts,
                 undeterminable=plan.result.undeterminable,
             )
@@ -102,8 +115,9 @@ async def _run(day: date | None, *, commit: bool) -> int:
                 session,
                 run_id=run_id,
                 session_date=target,
+                market=market,
                 first_captured_at=computed_at,
-                definition_versions=definition_versions(),
+                definition_versions=versions,
                 events=plan.result.events,
             )
             await session.commit()
@@ -162,6 +176,7 @@ def _iso(value: object) -> str | None:
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--market", choices=("kr", "coin"), default="kr")
     parser.add_argument("--date", type=date.fromisoformat, default=None)
     parser.add_argument("--provisional", action="store_true")
     parser.add_argument("--as-of", type=datetime.fromisoformat)
@@ -169,6 +184,8 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     group.add_argument("--commit", action="store_true")
     group.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.provisional and args.market == "coin":
+        parser.error("--provisional requires --market kr")
     if args.provisional and args.date is not None:
         parser.error("--provisional uses --as-of instead of --date")
     if args.as_of is not None and not args.provisional:
@@ -186,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         if cutoff > now:
             return _refusal("future_cutoff", cutoff.date())
         return asyncio.run(_run_provisional(cutoff, commit=args.commit))
-    return asyncio.run(_run(args.date, commit=bool(args.commit)))
+    return asyncio.run(_run(args.date, commit=bool(args.commit), market=args.market))
 
 
 if __name__ == "__main__":

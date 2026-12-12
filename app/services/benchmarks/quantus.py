@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
@@ -13,6 +14,7 @@ import httpx
 
 from app.core.symbol import KR_SHORT_CODE, to_db_symbol
 from app.services.benchmarks.store import BenchmarkRow, BenchmarkRun
+from app.services.kr_signals.store import SignalMarket
 
 _DATA = "https://www.quantus.kr/signal/data"
 _SIGNALS = frozenset({"high52", "vol", "rs"})
@@ -54,44 +56,62 @@ def _values(signal: str, value: Any) -> dict[str, Any]:
     }
 
 
-def parse_board(body: object, signal: str) -> tuple[BenchmarkRow, ...]:
+def parse_board(
+    body: object, signal: str, *, market: SignalMarket = "kr"
+) -> tuple[BenchmarkRow, ...]:
     if signal not in _SIGNALS or not isinstance(body, list) or not body:
         raise InvalidSnapshot
-    rows: dict[str, BenchmarkRow] = {}
+    rows: dict[tuple[str, str], BenchmarkRow] = {}
+    kr_symbols: set[str] = set()
+    country = "COIN" if market == "coin" else "KR"
     for row in body:
         if not isinstance(row, dict) or not isinstance(row.get("country"), str):
             raise InvalidSnapshot
-        if row["country"] != "KR":
+        if row["country"] != country:
             continue
         venue = row["market"]
         if not isinstance(venue, str):
             raise InvalidSnapshot
-        if venue not in _MARKETS:
-            continue
-        raw_code = row["code"]
-        if (
-            not isinstance(raw_code, str)
-            or len(raw_code) != 7
-            or not raw_code.startswith("A")
-        ):
+        if market == "coin":
+            raw_code = row["code"]
+            pattern = r"KRW-[A-Z0-9]+" if venue == "Upbit" else r"[A-Z0-9]+"
+            if not isinstance(raw_code, str) or not re.fullmatch(pattern, raw_code):
+                raise InvalidSnapshot
+            symbol = raw_code
+        else:
+            if venue not in _MARKETS:
+                continue
+            raw_code = row["code"]
+            if (
+                not isinstance(raw_code, str)
+                or len(raw_code) != 7
+                or not raw_code.startswith("A")
+            ):
+                raise InvalidSnapshot
+            symbol = to_db_symbol(raw_code[1:])
+            if not KR_SHORT_CODE.fullmatch(symbol) or symbol in kr_symbols:
+                raise InvalidSnapshot
+            kr_symbols.add(symbol)
+        key = (venue, symbol)
+        if key in rows:
             raise InvalidSnapshot
-        symbol = to_db_symbol(raw_code[1:])
-        if not KR_SHORT_CODE.fullmatch(symbol) or symbol in rows:
-            raise InvalidSnapshot
-        rows[symbol] = BenchmarkRow(
+        rows[key] = BenchmarkRow(
             venue, symbol, raw_code, None, _values(signal, row[signal])
         )
-    if not rows:
+    if not rows and market == "kr":
         raise InvalidSnapshot
     return tuple(rows.values())
 
 
 async def fetch_signals(
-    client: httpx.AsyncClient, signal: str, day: date
+    client: httpx.AsyncClient, signal: str, day: date, *, market: SignalMarket = "kr"
 ) -> BenchmarkRun:
     """Capture the versioned hot board with the KR close date and publication timestamps."""
     evidence: dict[str, Any] = {}
     parameters = {"board": "hot", "country": "KR", "markets": sorted(_MARKETS)}
+    country = "COIN" if market == "coin" else "KR"
+    if market == "coin":
+        parameters = {"board": "hot", "country": country, "market": market}
     failure = None
     rows = ()
     close_date = None
@@ -101,15 +121,25 @@ async def fetch_signals(
         meta = json.loads(meta_response.content, parse_float=Decimal)
         if meta["schema"] != 6 or meta["signal_spec_version"] != 1:
             raise InvalidSnapshot
-        close_date = date.fromisoformat(meta["close_dates"]["KR"])
+        close_date = date.fromisoformat(meta["close_dates"][country])
         generated = datetime.strptime(meta["generated_at"], "%Y-%m-%d %H:%M")
         version = generated.strftime("%Y%m%d%H%M")
         evidence.update(
-            kr_close_date=close_date.isoformat(),
+            {f"{market}_close_date": close_date.isoformat()},
             generated_at=generated.isoformat(timespec="minutes"),
             signal_spec_version=1,
             board_version=version,
         )
+        if market == "coin":
+            breadth = meta["breadth"]["COIN"]
+            if type(breadth["n"]) is not int or breadth["n"] < 0:
+                raise InvalidSnapshot
+            evidence["breadth"] = {
+                "n": breadth["n"],
+                "above200": _decimal(breadth["above200"], "%"),
+                "adv": _decimal(breadth["adv"], "%"),
+                "t": _decimal(breadth.get("t"), "%"),
+            }
         if close_date != day:
             failure = "session_mismatch"
         else:
@@ -137,7 +167,9 @@ async def fetch_signals(
                 failure = "publication_mismatch"
             else:
                 rows = parse_board(
-                    json.loads(board_response.content, parse_float=Decimal), signal
+                    json.loads(board_response.content, parse_float=Decimal),
+                    signal,
+                    market=market,
                 )
     except httpx.HTTPStatusError as exc:
         failure = (
