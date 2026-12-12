@@ -24,14 +24,14 @@ LOOKBACK = timedelta(days=7)
 _LIVE_ROWS = "batch_id NOT LIKE '%backfill%' AND batch_id NOT LIKE 'promote-%'"
 
 
-def _research(table: str, venues: str) -> str:
+def _equity(table: str, venues: str, venue_column: str = "venue") -> str:
     return f"""
-    SELECT time_utc AS bar_start, close, retrieved_at AS first_received_at,
-           venue, source
-      FROM {table}
-     WHERE symbol = :symbol AND venue IN ({venues})
-       AND time_utc >= :since AND {_LIVE_ROWS}
-     ORDER BY time_utc DESC, venue
+    SELECT time AS bar_start, close, retrieved_at AS first_received_at,
+           {venue_column} AS venue, source
+      FROM {table}_evidence
+     WHERE symbol = :symbol AND {venue_column} IN ({venues})
+       AND time >= :since AND {_LIVE_ROWS}
+     ORDER BY time DESC, {venue_column}
      LIMIT 1
     """
 
@@ -52,15 +52,15 @@ _UPBIT = """
 #: Level-plan market -> (table label, statement). The demo-only crypto market is
 #: priced from a demo host and has no stored minute table here.
 _QUERIES: dict[str, tuple[str, str]] = {
-    "kr": ("research.kr_candles_1m", _research("research.kr_candles_1m", "'KRX'")),
-    "kr_nxt": ("research.kr_candles_1m", _research("research.kr_candles_1m", "'NTX'")),
+    "kr": ("public.kr_candles_1m", _equity("public.kr_candles_1m", "'KRX'")),
+    "kr_nxt": ("public.kr_candles_1m", _equity("public.kr_candles_1m", "'NTX'")),
     "us": (
-        "research.us_candles_1m",
-        _research("research.us_candles_1m", "'NASD', 'NYSE', 'AMEX'"),
+        "public.us_candles_1m",
+        _equity("public.us_candles_1m", "'NASD', 'NYSE', 'AMEX'", "exchange"),
     ),
     "us_day": (
-        "research.us_candles_1m",
-        _research("research.us_candles_1m", "'TOSS_INTEGRATED', 'KIS_DAY'"),
+        "public.us_candles_1m",
+        _equity("public.us_candles_1m", "'TOSS_INTEGRATED', 'KIS_DAY'", "exchange"),
     ),
     "upbit": ("public.crypto_candles_1m", _UPBIT),
 }

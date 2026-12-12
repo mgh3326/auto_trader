@@ -78,8 +78,8 @@ async def test_replay_through_the_route_inserts_zero_and_keeps_first_receipt(
         rows = (
             await conn.execute(
                 text(
-                    "SELECT time_utc, venue, session_segment, source, retrieved_at, "
-                    "batch_id FROM research.us_candles_1m ORDER BY time_utc"
+                    "SELECT time AS time_utc, exchange AS venue, session_segment, source, retrieved_at, "
+                    "batch_id FROM public.us_candles_1m ORDER BY time"
                 )
             )
         ).all()

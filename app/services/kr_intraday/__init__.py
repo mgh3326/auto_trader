@@ -82,7 +82,8 @@ async def read_kr_intraday_candles(
         raise ValueError(f"Unsupported KR intraday period: {period}")
 
     capped_count = max(int(count), 1)
-    resolved_now = _ensure_kst_aware(now_kst or datetime.datetime.now(_KST))
+    requested_at = datetime.datetime.now(_KST)
+    resolved_now = _ensure_kst_aware(now_kst or requested_at)
     universe = await _resolve_universe_row(symbol)
     if isinstance(universe, _UniverseError):
         return _empty_intraday_frame()
@@ -140,7 +141,12 @@ async def read_kr_intraday_candles(
         all_api_minute_rows.extend(fallback_api_minute_rows)
     _schedule_background_minute_storage(
         symbol=universe.symbol,
-        minute_rows=all_api_minute_rows,
+        minute_rows=[
+            row
+            for row in all_api_minute_rows
+            if _ensure_kst_aware(row.minute_time) + datetime.timedelta(seconds=70)
+            <= min(resolved_now, requested_at)
+        ],
     )
 
     if out.empty:
@@ -164,7 +170,8 @@ async def read_kr_hourly_candles_1h(
     Implements graceful degradation: returns partial or empty data instead of raising.
     """
     capped_count = max(int(count), 1)
-    resolved_now = _ensure_kst_aware(now_kst or datetime.datetime.now(_KST))
+    requested_at = datetime.datetime.now(_KST)
+    resolved_now = _ensure_kst_aware(now_kst or requested_at)
 
     universe = await _resolve_universe_row(symbol)
     if isinstance(universe, _UniverseError):
@@ -249,7 +256,12 @@ async def read_kr_hourly_candles_1h(
         all_api_minute_rows.extend(fallback_api_minute_rows)
     _schedule_background_minute_storage(
         symbol=universe.symbol,
-        minute_rows=all_api_minute_rows,
+        minute_rows=[
+            row
+            for row in all_api_minute_rows
+            if _ensure_kst_aware(row.minute_time) + datetime.timedelta(seconds=70)
+            <= min(resolved_now, requested_at)
+        ],
     )
 
     if out.empty:

@@ -17,8 +17,8 @@ stated; US rows have no ET trading-day column except the minute table):
   ``deferred_no_action`` forecasts (``trade_forecasts.created_at``) in the window.
 * ``proposal`` / ``order`` / ``fill`` — the existing chain readers
   (``chain.load_chain`` + the proposal/order/fill row builders), same window.
-* minute bars — KR ``research.kr_candles_1m.time_utc`` in the KST window; US
-  ``research.us_candles_1m.session_date`` equal to the requested date (the ET
+* minute bars — KR ``public.kr_candles_1m.time`` in the KST window; US
+  ``public.us_candles_1m.session_date`` equal to the requested date (the ET
   trading day that table stores). Only row counts and first/last bar times.
 
 The observation log writer lives in ``app.services.invest_momentum_events``, whose
@@ -126,20 +126,20 @@ _MINUTE_CAP: Final = MAX_SOURCE_ROWS * 4
 
 _KR_MINUTES: Final = """
     SELECT symbol, venue, count(*) AS bar_count,
-           min(time_utc) AS first_bar_at, max(time_utc) AS last_bar_at
-    FROM research.kr_candles_1m
-    WHERE symbol IN :symbols AND time_utc >= :lo AND time_utc < :hi
+           min(time) AS first_bar_at, max(time) AS last_bar_at
+    FROM public.kr_candles_1m
+    WHERE symbol IN :symbols AND time >= :lo AND time < :hi
     GROUP BY symbol, venue
     ORDER BY symbol, venue
     LIMIT :cap
 """
 _US_MINUTES: Final = """
-    SELECT symbol, venue, count(*) AS bar_count,
-           min(time_utc) AS first_bar_at, max(time_utc) AS last_bar_at
-    FROM research.us_candles_1m
+    SELECT symbol, exchange AS venue, count(*) AS bar_count,
+           min(time) AS first_bar_at, max(time) AS last_bar_at
+    FROM public.us_candles_1m
     WHERE symbol IN :symbols AND session_date = :day
-    GROUP BY symbol, venue
-    ORDER BY symbol, venue
+    GROUP BY symbol, exchange
+    ORDER BY symbol, exchange
     LIMIT :cap
 """
 

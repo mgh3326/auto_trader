@@ -117,14 +117,14 @@ def test_cli_uses_read_only_transaction_by_default(monkeypatch, capsys, commit):
     statements = [str(call.args[0]) for call in session.execute.await_args_list]
     assert len(statements) == 2
     if commit:
-        assert "FROM research.kr_candles_1m" in statements[0]
+        assert "FROM public.kr_candles_1m" in statements[0]
         assert (
             "ON CONFLICT (symbol, venue, bucket_start, policy_version) DO NOTHING"
             in statements[1]
         )
     else:
         assert statements[0] == "SET TRANSACTION READ ONLY"
-        assert "FROM research.kr_candles_1m" in statements[1]
+        assert "FROM public.kr_candles_1m" in statements[1]
     report = json.loads(capsys.readouterr().out)
     assert report["dry_run"] is not commit
     assert report["inserted"] == int(commit)
@@ -159,11 +159,20 @@ def test_cli_without_symbols_reads_the_stored_minute_universe(monkeypatch, capsy
 
     statements = [str(call.args[0]) for call in session.execute.await_args_list]
     assert statements[0] == "SET TRANSACTION READ ONLY"
-    assert "SELECT DISTINCT symbol FROM research.kr_candles_1m" in statements[1]
+    assert "SELECT DISTINCT symbol FROM public.kr_candles_1m" in statements[1]
     assert "session_date_kst = :day" in statements[1]
-    assert "FROM research.kr_candles_1m" in statements[2]
+    assert "FROM public.kr_candles_1m" in statements[2]
     # The expanding :symbols bind received the stored universe, sorted.
     params = session.execute.await_args_list[2].args[1]
     assert params["symbols"] == ["000660", "005930"]
     report = json.loads(capsys.readouterr().out)
     assert report["dry_run"] is True
+
+
+def test_rsi_sql_requires_first_receipt_batch():
+    from app.services.research_candles.rsi_5m import _READ_MINUTES
+
+    sql = str(_READ_MINUTES)
+    assert "FROM public.kr_candles_1m_evidence" in sql
+    assert "batch_id NOT ILIKE '%backfill%'" in sql
+    assert "batch_id NOT ILIKE 'promote-%'" in sql

@@ -51,7 +51,7 @@ _CRYPTO_DAILY: Final = """
 # receipt time, so those are selected too. One row per (time, symbol, venue):
 # KRX and NTX bars are never merged.
 _KR_MINUTE: Final = """
-    SELECT b.time_utc AS time, b.symbol, b.venue,
+    SELECT b.time AS time, b.symbol, b.venue,
            COALESCE(r.open, b.open) AS open, COALESCE(r.high, b.high) AS high,
            COALESCE(r.low, b.low) AS low, COALESCE(r.close, b.close) AS close,
            COALESCE(r.volume, b.volume) AS volume,
@@ -59,20 +59,20 @@ _KR_MINUTE: Final = """
            b.session_segment,
            CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END AS value,
            b.retrieved_at, b.batch_id, r.revised_at,
-           CASE WHEN (b.time_utc AT TIME ZONE 'Asia/Seoul')::time = TIME '15:30'
+           CASE WHEN (b.time AT TIME ZONE 'Asia/Seoul')::time = TIME '15:30'
                 THEN r.close END AS krx_official_close
-    FROM research.kr_candles_1m AS b
-    LEFT JOIN research.kr_auction_minute_revisions AS r USING (time_utc, symbol, venue)
-    WHERE b.symbol IN :symbols AND b.time_utc >= :lo AND b.time_utc < :hi
-    ORDER BY b.symbol, b.time_utc, b.venue
+    FROM public.kr_candles_1m_evidence AS b
+    LEFT JOIN research.kr_auction_minute_revisions AS r ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
+    WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
+    ORDER BY b.symbol, b.time, b.venue
     LIMIT :cap
 """
 _US_MINUTE: Final = """
-    SELECT time_utc AS time, symbol, venue AS venue, open, high, low, close,
+    SELECT time AS time, symbol, exchange AS venue, open, high, low, close,
            volume, source, session_segment, value, retrieved_at, batch_id
-    FROM research.us_candles_1m
-    WHERE symbol IN :symbols AND time_utc >= :lo AND time_utc < :hi
-    ORDER BY symbol, time_utc, venue
+    FROM public.us_candles_1m_evidence
+    WHERE symbol IN :symbols AND time >= :lo AND time < :hi
+    ORDER BY symbol, time, exchange
     LIMIT :cap
 """
 _CRYPTO_MINUTE: Final = """
@@ -100,12 +100,10 @@ SUPPORTED_TIMEFRAMES: Final = ("1m", "1d")
 #: Earliest stored bar of a symbol in the research minute table (any venue).
 _EARLIEST_MINUTE: Final = {
     "kr": (
-        "SELECT MIN(time_utc) AS earliest FROM research.kr_candles_1m "
-        "WHERE symbol = :symbol"
+        "SELECT MIN(time) AS earliest FROM public.kr_candles_1m_evidence WHERE symbol = :symbol"
     ),
     "us": (
-        "SELECT MIN(time_utc) AS earliest FROM research.us_candles_1m "
-        "WHERE symbol = :symbol"
+        "SELECT MIN(time) AS earliest FROM public.us_candles_1m_evidence WHERE symbol = :symbol"
     ),
 }
 

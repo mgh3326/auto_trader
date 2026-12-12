@@ -29,10 +29,11 @@ GRACE = timedelta(seconds=180)
 MINUTE = timedelta(minutes=1)
 
 _READ_MINUTES = text("""
-    SELECT symbol, venue, time_utc, close, retrieved_at
-    FROM research.kr_candles_1m
+    SELECT symbol, venue, time, close, retrieved_at
+    FROM public.kr_candles_1m_evidence
     WHERE session_date_kst = :day AND symbol IN :symbols
       AND venue IN ('KRX', 'NTX')
+      AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%'
       AND retrieved_at <= :as_of
 """).bindparams(
     bindparam("symbols", expanding=True, type_=Text),

@@ -433,6 +433,10 @@
   },
   "public.kr_candles_1m": {
     "columns": {
+      "batch_id": {
+        "nullable": true,
+        "type": "text"
+      },
       "close": {
         "nullable": false,
         "type": "numeric"
@@ -449,6 +453,26 @@
         "nullable": false,
         "type": "numeric"
       },
+      "receipt_ohlcv": {
+        "nullable": true,
+        "type": "jsonb"
+      },
+      "retrieved_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "session_date_kst": {
+        "nullable": true,
+        "type": "date"
+      },
+      "session_segment": {
+        "nullable": true,
+        "type": "text"
+      },
+      "source": {
+        "nullable": true,
+        "type": "text"
+      },
       "symbol": {
         "nullable": false,
         "type": "text"
@@ -458,7 +482,7 @@
         "type": "timestamp with time zone"
       },
       "value": {
-        "nullable": false,
+        "nullable": true,
         "type": "numeric"
       },
       "venue": {
@@ -851,6 +875,10 @@
   },
   "public.us_candles_1m": {
     "columns": {
+      "batch_id": {
+        "nullable": true,
+        "type": "text"
+      },
       "close": {
         "nullable": false,
         "type": "numeric"
@@ -871,6 +899,26 @@
         "nullable": false,
         "type": "numeric"
       },
+      "receipt_ohlcv": {
+        "nullable": true,
+        "type": "jsonb"
+      },
+      "retrieved_at": {
+        "nullable": true,
+        "type": "timestamp with time zone"
+      },
+      "session_date": {
+        "nullable": true,
+        "type": "date"
+      },
+      "session_segment": {
+        "nullable": true,
+        "type": "text"
+      },
+      "source": {
+        "nullable": true,
+        "type": "text"
+      },
       "symbol": {
         "nullable": false,
         "type": "text"
@@ -880,7 +928,7 @@
         "type": "timestamp with time zone"
       },
       "value": {
-        "nullable": false,
+        "nullable": true,
         "type": "numeric"
       },
       "volume": {

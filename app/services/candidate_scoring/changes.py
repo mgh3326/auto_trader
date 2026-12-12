@@ -21,7 +21,7 @@ class Source:
 
 
 def _minutes(market: Market) -> Source:
-    table = f"research.{market}_candles_1m"
+    table = f"public.{market}_candles_1m"
     return Source(
         table,
         f"""

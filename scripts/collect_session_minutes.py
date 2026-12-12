@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""hk 6145: manual collector — closed KIS 1-minute bars -> research minute tables.
+"""hk 6145: manual collector — closed KIS 1-minute bars -> public minute tables.
 
     uv run python -m scripts.collect_session_minutes --market kr|us \\
         [--symbols 005930,000660] [--dry-run]
 
 KR reads KIS market J (venue KRX) and NX (venue NTX, nxt_eligible symbols only)
-into ``research.kr_candles_1m``; US reads the overseas minute chart into
-``research.us_candles_1m``. Only closed bars are written, insert-only
-(``ON CONFLICT DO NOTHING``), so ``retrieved_at`` is the first receipt. Nothing
-is written to ``public.*_candles_1m``. Not scheduled by this repository.
+into ``public.kr_candles_1m``; US reads the overseas minute chart into
+``public.us_candles_1m``. Only closed bars are written. A collision can enrich an unproven
+receipt, and replay preserves evidenced receipts. Not scheduled by this repository.
 
 Targets (default), in tier order (hk 6299): (1) fixed — KIS + manual holdings and
 the fixed list (``SESSION_MINUTES_FIXED_SYMBOLS_{KR,US}``, default benchmarks 069500,

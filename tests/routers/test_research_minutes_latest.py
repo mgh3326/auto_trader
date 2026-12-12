@@ -93,6 +93,18 @@ async def test_stored_complete(http_read):
     assert db.commits == 0 and not redis.records
 
 
+async def test_cache_batch_has_no_first_receipt(http_read):
+    read, db, _, _, _ = http_read
+    for offset in range(3):
+        db.seed(offset)
+    db.rows[OPEN, "005930", "KRX"]["batch_id"] = "backfill-legacy-minute-test"
+    response = await read()
+    assert response.status_code == 200
+    bars = response.json()["minute_read"]["bars"]
+    assert bars[0]["first_received_at"] is None
+    assert bars[1]["first_received_at"] == "2026-12-02T10:00:00Z"
+
+
 async def test_current_minute_is_pending_without_request_or_provider_call(
     http_read, monkeypatch
 ):
@@ -189,7 +201,9 @@ async def test_one_page_fills_only_closed_same_session_bars(http_read):
     assert request_id and list(redis.records) == [
         "research:minute-request:v1:kr:005930:KRX:KRX_REGULAR"
     ]
-    inserted = [row for row in db.rows.values() if "batch_id" in row]
+    inserted = [
+        row for row in db.rows.values() if row["batch_id"].startswith("ondemand-")
+    ]
     assert len(inserted) == 2
     assert all(
         row["batch_id"].startswith(f"ondemand-{request_id}-") for row in inserted

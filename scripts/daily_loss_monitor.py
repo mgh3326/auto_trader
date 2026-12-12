@@ -47,20 +47,24 @@ _BAR_SQL = {
     # KRX closing-auction corrections (hk 6757) overlay the stored bar.
     "equity_kr": (
         "SELECT DISTINCT ON (b.symbol) b.symbol, "
-        "COALESCE(r.close, b.close) AS close, b.time_utc "
-        "FROM research.kr_candles_1m b "
+        "COALESCE(r.close, b.close) AS close, b.time AS time_utc "
+        "FROM public.kr_candles_1m_evidence b "
         "LEFT JOIN research.kr_auction_minute_revisions r "
-        "ON r.time_utc = b.time_utc AND r.symbol = b.symbol AND r.venue = b.venue "
+        "ON r.time_utc = b.time AND r.symbol = b.symbol AND r.venue = b.venue AND r.revised_at <= :observed_at "
         "WHERE b.symbol = ANY(:symbols) AND b.venue IN ('KRX', 'NTX') "
         "AND COALESCE(r.volume, b.volume) > 0 "
-        "AND b.time_utc + interval '1 minute' <= :until AND b.time_utc >= :since "
-        "ORDER BY b.symbol, b.time_utc DESC, b.venue"
+        "AND b.retrieved_at <= :observed_at "
+        "AND b.batch_id NOT ILIKE '%backfill%' AND b.batch_id NOT ILIKE 'promote-%' "
+        "AND b.time + interval '1 minute' <= :until AND b.time >= :since "
+        "ORDER BY b.symbol, b.time DESC, b.venue"
     ),
     "equity_us": (
-        "SELECT DISTINCT ON (symbol) symbol, close, time_utc FROM research.us_candles_1m "
+        "SELECT DISTINCT ON (symbol) symbol, close, time AS time_utc FROM public.us_candles_1m_evidence "
         "WHERE symbol = ANY(:symbols) AND volume > 0 "
-        "AND time_utc + interval '1 minute' <= :until AND time_utc >= :since "
-        "ORDER BY symbol, time_utc DESC, venue"
+        "AND retrieved_at <= :observed_at "
+        "AND batch_id NOT ILIKE '%backfill%' AND batch_id NOT ILIKE 'promote-%' "
+        "AND time + interval '1 minute' <= :until AND time >= :since "
+        "ORDER BY symbol, time DESC, exchange"
     ),
     "crypto": (
         "SELECT DISTINCT ON (i.venue_symbol) i.venue_symbol AS symbol, c.close, "
@@ -75,7 +79,11 @@ _BAR_SQL = {
 
 
 async def bars_until(
-    session: AsyncSession, scope: AccountScope, symbols: Sequence[str], until: datetime
+    session: AsyncSession,
+    scope: AccountScope,
+    symbols: Sequence[str],
+    until: datetime,
+    observed_at: datetime,
 ) -> dict[str, Mark | None]:
     if not symbols:
         return {}
@@ -85,6 +93,7 @@ async def bars_until(
             {
                 "symbols": list(symbols),
                 "until": until,
+                "observed_at": observed_at,
                 "since": until - QUOTE_MAX_AGE - timedelta(minutes=1),
             },
         )

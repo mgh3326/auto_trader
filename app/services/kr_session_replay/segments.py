@@ -97,6 +97,7 @@ def summarize(bars: Sequence[MinuteBar], *, minutes_in_window: int) -> dict[str,
     latencies = [
         (bar.retrieved_at - (bar.start + timedelta(minutes=1))).total_seconds()
         for bar in bars
+        if bar.retrieved_at is not None
     ]
     return {
         "rows": len(bars),
@@ -113,7 +114,7 @@ def summarize(bars: Sequence[MinuteBar], *, minutes_in_window: int) -> dict[str,
         "close": dec(last.close),
         "close_bar_start": iso_kst(last.start),
         "volume": dec(sum((bar.volume for bar in bars), Decimal(0))),
-        "max_receipt_latency_s": max(latencies),
+        "max_receipt_latency_s": max(latencies, default=None),
         "backfilled_rows": sum(
             1 for bar in bars if bar.batch_id and "backfill" in bar.batch_id.lower()
         ),

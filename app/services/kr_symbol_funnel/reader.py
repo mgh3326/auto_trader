@@ -25,17 +25,17 @@ QUERIES: dict[str, str] = {
     """,
     "minutes": """
         SELECT symbol, venue, session_segment AS segment, count(*) AS n,
-               min(time_utc) AS first_bar, min(retrieved_at) AS first_receipt
-        FROM research.kr_candles_1m
-        WHERE symbol IN :symbols AND time_utc >= :start_at AND time_utc < :end_at
+               min(time) AS first_bar, min(retrieved_at) AS first_receipt
+        FROM public.kr_candles_1m
+        WHERE symbol IN :symbols AND time >= :start_at AND time < :end_at
           AND (batch_id IS NULL
                OR (batch_id NOT LIKE '%backfill%' AND batch_id NOT LIKE 'promote-%'))
         GROUP BY symbol, venue, session_segment
     """,
     "collector": """
         SELECT venue, session_segment AS segment, count(DISTINCT symbol) AS symbols
-        FROM research.kr_candles_1m
-        WHERE time_utc >= :start_at AND time_utc < :end_at
+        FROM public.kr_candles_1m
+        WHERE time >= :start_at AND time < :end_at
           AND (batch_id IS NULL
                OR (batch_id NOT LIKE '%backfill%' AND batch_id NOT LIKE 'promote-%'))
         GROUP BY venue, session_segment

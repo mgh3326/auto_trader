@@ -29,8 +29,8 @@ async def test_receipts_and_revisions_trigger_only_tracked_symbols(conn):  # noq
     recent = since + timedelta(minutes=1)
     await conn.execute(
         text("""
-        INSERT INTO research.kr_candles_1m (
-            time_utc, session_date_kst, symbol, venue, session_segment, source,
+        INSERT INTO public.kr_candles_1m (
+            time, session_date_kst, symbol, venue, session_segment, source,
             open, high, low, close, volume, value, retrieved_at, batch_id
         ) VALUES
             (:old, '2026-11-27', 'HK7911BAR', 'KRX', 'KRX_REGULAR', 'KIS', 1,1,1,1,1,1,
@@ -78,7 +78,7 @@ async def test_receipts_and_revisions_trigger_only_tracked_symbols(conn):  # noq
         assert await detect_changes(db, "kr", base, cutoff) == {
             "kind": "change",
             "base_run_id": base["run_id"],
-            "sources": ["public.market_event_revisions", "research.kr_candles_1m"],
+            "sources": ["public.kr_candles_1m", "public.market_event_revisions"],
             "symbols": 2,
         }
 
