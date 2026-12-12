@@ -2209,7 +2209,15 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
 - **생산**: 수동 `uv run python -m scripts.build_level_plans [--markets …] [--top-n N] [--symbols …]
   [--from-scoring-run latest|RUN_ID] [--commit]`(기본 드라이런, 종료 0 정상·1 일부 시장 실패·2 거부).
   후보는 워치리스트 종목 먼저, 그다음 스크리너 거래대금 상위(KR 은 활성 보통주, `kr_nxt` 는 NXT 적격),
-  Upbit 은 최근 3일 거래대금, Binance 는 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT` 다.
+  Upbit 은 최근 3일 거래대금이다. Binance 는 현재 `binance` 워치리스트와 Binance Spot Demo
+  `/api/v3/ticker/24hr`의 quote volume 상위 `--top-n` USDT 현물 pair 합집합이며,
+  `/api/v3/exchangeInfo`에서 `status=TRADING`인 pair만 쓴다. `research.crypto_universe.universe`의
+  안정 자산·법정화폐 base 제외와 레버리지 토큰 제외를 적용하고 거래대금 내림차순, 동률은 심볼
+  오름차순으로 정렬한다. `inputs.<symbol>.candidate_sources`에 `operator_watchlist`,
+  `demo_24h_quote_volume`, `configured`, `fallback_fixed_universe` 중 해당 출처를 기록한다. 공개 ticker 또는 exchangeInfo
+  읽기가 실패하면 워치리스트와 고정 `BTCUSDT`·`ETHUSDT`·`SOLUSDT`·`XRPUSDT`로 대체하고 배치
+  warning `binance_universe_read_failed`를 기록한다. 이 Binance 계획은 항상 `mock_only`이고 공개
+  demo 데이터만 읽는다.
 - **점수 회차에서 후보 받기 (hk 7906)**: `--from-scoring-run`(값 생략 시 `latest`)을 주면 후보를
   저장된 후보 점수 회차(`review.candidate_scoring_runs`)의 보드에서 가져온다. 순서는 ① 워치리스트
   종목(운영자 경계는 그대로 적용), ② 매수 보드의 **순위가 있는** 행을 순위 순으로 `--top-n`(기본 20)개까지,

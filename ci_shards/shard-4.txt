@@ -306,6 +306,7 @@ tests/services/level_plan_mock_executor/test_entry_ab.py
 tests/services/level_plan_mock_executor/test_gates_and_boundary.py
 tests/services/level_plan_mock_executor/test_kis_runner.py
 tests/services/level_plan_mock_executor/test_runner.py
+tests/services/level_plans/test_binance_universe.py
 tests/services/mandate/test_batches_db.py
 tests/services/mandate/test_cli_db.py
 tests/services/mandate/test_fence_db.py
