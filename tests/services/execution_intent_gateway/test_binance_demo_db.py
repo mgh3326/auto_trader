@@ -41,6 +41,16 @@ async def _cleanup() -> Any:
                     "TRUNCATE review.execution_child_requests, review.execution_intents"
                 )
             )
+            # The hk 8701 rows of the E1 children (``bdm-`` + the child key digest):
+            # an open root of the instrument would block the next test's root.
+            await session.execute(
+                text(
+                    "DELETE FROM binance_demo_order_ledger "
+                    "WHERE client_order_id LIKE 'bdm-%' "
+                    "AND metadata ->> 'credential_fingerprint' = :fp"
+                ),
+                {"fp": FINGERPRINT},
+            )
             await session.commit()
 
 
@@ -302,6 +312,7 @@ async def test_the_proven_pool_is_account_bound_and_shared_by_every_leg() -> Non
         "level_plan_leg": "target",
         "level_plan_delivery": "trigger",
         "limit_price_krw": 52_000 * 10**8,
+        "max_notional_krw": 110 * 10**8,  # >= quantity x limit (0.002 x 52,000)
         "invalidation_price_krw": None,
         "position_at_authorization_decimal": Decimal("0.002"),
         "min_position_after_decimal": Decimal("0"),

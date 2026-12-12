@@ -74,7 +74,7 @@ _EXECUTOR_OWNS_PLAN = text(
         SELECT 1 FROM review.mock_strategy_orders
          WHERE venue = 'binance_spot_demo' AND symbol = :symbol
            AND meta ->> 'executor' = 'level_plan_mock'
-           AND meta ->> 'plan_version' = CAST(:version AS text)
+           AND meta ->> 'plan_version' = :version
     )
     """
 )
@@ -219,7 +219,7 @@ async def load_facts(
     owns = bool(
         await session.scalar(
             _EXECUTOR_OWNS_PLAN,
-            {"symbol": intent.symbol, "version": intent.plan_version},
+            {"symbol": intent.symbol, "version": str(intent.plan_version)},
         )
     )
     unsettled = bool(

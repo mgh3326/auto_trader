@@ -43,6 +43,25 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 8793 — the E1 gateway's ``binance_spot_demo`` account. These files
+        # name Binance as an account/venue label and hold decisions, ids, store
+        # reads and the closed child shapes. None defines an HTTP/WS client,
+        # signing, credential or endpoint: the one send goes through hk 8701's
+        # ``SpotDemoOrderService`` inside ``app/services/brokers/binance/``.
+        "app/models/execution_intent.py",
+        "app/routers/execution_intent_gateway.py",
+        "app/schemas/execution_intent.py",
+        "app/services/execution_intent_gateway/binance_demo_decisions.py",
+        "app/services/execution_intent_gateway/binance_demo_forwarder.py",
+        "app/services/execution_intent_gateway/binance_demo_gateway.py",
+        "app/services/execution_intent_gateway/binance_demo_ids.py",
+        "app/services/execution_intent_gateway/binance_demo_issuer.py",
+        "app/services/execution_intent_gateway/binance_demo_reads.py",
+        "app/services/execution_intent_gateway/binance_demo_resolver.py",
+        "app/services/execution_intent_gateway/binance_demo_store.py",
+        "app/services/execution_intent_gateway/gateway.py",
+        "app/services/execution_intent_gateway/level_plan_issue_http.py",
+        "app/services/execution_intent_gateway/store.py",
         # hk 7906 — the plan candidate module names "binance" only as the
         # scoring-market label it skips (USD-M scoring vs the spot plan). It
         # has no HTTP/WS client or signed endpoint; the level-plan package's
