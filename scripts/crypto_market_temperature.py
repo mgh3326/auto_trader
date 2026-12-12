@@ -22,11 +22,7 @@ async def record(day: date | None, *, commit: bool) -> int:
     async with AsyncSessionLocal() as db:
         snapshot = await build_snapshot(db, target)
         if snapshot is None:
-            print(
-                json.dumps(
-                    {"status": "refused", "reason": "settled_inputs_unavailable"}
-                )
-            )
+            print(json.dumps({"status": "refused", "reason": "collection_incomplete"}))
             return 2
         status = "dry_run"
         if commit:

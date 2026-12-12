@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -16,6 +17,9 @@ from app.core.db import AsyncSessionLocal
 
 BASE = "https://api.upbit.com/v1"
 REUSE = timedelta(seconds=60)
+REFRESH_TIMEOUT_SECONDS = 60
+_CROSS_PROCESS_LOCK_TIMEOUT = "5s"
+_local_lock = asyncio.Lock()
 
 
 def _decimal(value: object, field: str) -> Decimal:
@@ -117,7 +121,7 @@ async def _latest(db):
     return result.mappings().one_or_none()
 
 
-async def get_snapshot(
+async def _get_snapshot(
     *,
     stored_only: bool = False,
     view: str = "rankings",
@@ -133,6 +137,9 @@ async def get_snapshot(
         if header is None or (
             datetime.now(UTC) - header["published_at"] >= REUSE and not stored_only
         ):
+            await db.execute(
+                text(f"SET LOCAL lock_timeout = '{_CROSS_PROCESS_LOCK_TIMEOUT}'")
+            )
             await db.execute(
                 text(
                     "SELECT pg_advisory_xact_lock(hashtextextended('upbit_market_snapshot', 0))"
@@ -233,7 +240,32 @@ async def get_snapshot(
         }
 
 
+async def get_snapshot(
+    *,
+    stored_only: bool = False,
+    view: str = "rankings",
+    limit: int = 20,
+    offset: int = 0,
+    sort: str = "change_rate",
+    direction: str = "desc",
+) -> dict[str, Any] | None:
+    arguments = {
+        "stored_only": stored_only,
+        "view": view,
+        "limit": limit,
+        "offset": offset,
+        "sort": sort,
+        "direction": direction,
+    }
+    if stored_only:
+        return await _get_snapshot(**arguments)
+    async with asyncio.timeout(REFRESH_TIMEOUT_SECONDS):
+        async with _local_lock:
+            return await _get_snapshot(**arguments)
+
+
 def _api_row(row: dict[str, Any]) -> dict[str, Any]:
+    row = dict(row)
     for key in (
         "trade_price",
         "signed_change_rate",

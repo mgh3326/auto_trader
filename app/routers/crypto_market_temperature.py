@@ -12,6 +12,7 @@ from app.core.db import get_db
 from app.services.crypto_market_temperature import (
     build_snapshot,
     insert_snapshot,
+    read_snapshot,
     read_snapshots,
 )
 
@@ -49,7 +50,16 @@ async def run_crypto_market_temperature(
         raise HTTPException(status_code=422, detail="not_settled_utc_day")
     snapshot = await build_snapshot(db, day)
     if snapshot is None:
-        raise HTTPException(status_code=409, detail="settled_inputs_unavailable")
+        raise HTTPException(status_code=409, detail="collection_incomplete")
     inserted = await insert_snapshot(db, snapshot)
     await db.commit()
-    return {"status": "committed" if inserted else "already_recorded", **snapshot}
+    if inserted:
+        return {"status": "committed", **snapshot}
+    stored = await read_snapshot(db, day)
+    if stored is None:
+        return {
+            "status": "already_recorded",
+            "session_date": day.isoformat(),
+            "definition_version": snapshot["definition_version"],
+        }
+    return {"status": "already_recorded", "snapshot": stored}

@@ -1,18 +1,13 @@
 """Add append-only Upbit KRW market temperature and ticker snapshots (hk 8772)."""
 
+# expand-contract: contract-step 8772
+
 from alembic import op
 
 revision = "20261212_hk8772_coin_temp"
 down_revision = "20261211_hk8730_fin_data"
 branch_labels = None
 depends_on = None
-
-
-def _append_only(name: str) -> None:
-    op.execute(f"""
-        CREATE TRIGGER reject_mutation BEFORE UPDATE OR DELETE OR TRUNCATE ON public.{name}
-        FOR EACH STATEMENT EXECUTE FUNCTION public.kr_market_snapshot_reject_mutation()
-    """)
 
 
 def upgrade() -> None:
@@ -26,6 +21,7 @@ def upgrade() -> None:
             near_high double precision CHECK (near_high BETWEEN 0 AND 100),
             overheat_minus_oversold double precision CHECK (overheat_minus_oversold BETWEEN -100 AND 100),
             counts jsonb NOT NULL CHECK (jsonb_typeof(counts) = 'object'),
+            collection_coverage jsonb NOT NULL CHECK (jsonb_typeof(collection_coverage) = 'object'),
             composite double precision CHECK (composite BETWEEN -10 AND 110),
             composite_basis text NOT NULL,
             computed_at timestamptz NOT NULL,
@@ -65,7 +61,11 @@ def upgrade() -> None:
                 USING ERRCODE = 'restrict_violation';
         END; $$
     """)
-    for table in ("crypto_market_temperature", "upbit_market_snapshots", "upbit_market_snapshot_rows"):
+    for table in (
+        "crypto_market_temperature",
+        "upbit_market_snapshots",
+        "upbit_market_snapshot_rows",
+    ):
         op.execute(f"""CREATE TRIGGER reject_mutation BEFORE UPDATE OR DELETE OR TRUNCATE
             ON public.{table} FOR EACH STATEMENT
             EXECUTE FUNCTION public.coin_temperature_reject_mutation()""")
@@ -88,12 +88,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("LOCK TABLE public.crypto_market_temperature, public.upbit_market_snapshots, public.upbit_market_snapshot_rows IN ACCESS EXCLUSIVE MODE")
+    op.execute(
+        "LOCK TABLE public.crypto_market_temperature, public.upbit_market_snapshots, public.upbit_market_snapshot_rows IN ACCESS EXCLUSIVE MODE"
+    )
     op.execute("""DO $$ BEGIN
         IF EXISTS (SELECT FROM public.crypto_market_temperature)
           OR EXISTS (SELECT FROM public.upbit_market_snapshots)
         THEN RAISE EXCEPTION 'coin market records exist'; END IF;
       END; $$""")
-    for table in ("upbit_market_snapshot_rows", "upbit_market_snapshots", "crypto_market_temperature"):
+    for table in (
+        "upbit_market_snapshot_rows",
+        "upbit_market_snapshots",
+        "crypto_market_temperature",
+    ):
         op.execute(f"DROP TABLE public.{table}")
     op.execute("DROP FUNCTION public.coin_temperature_reject_mutation()")

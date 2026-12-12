@@ -77,6 +77,34 @@ async def test_temperature_post_on_demand_writes_one_snapshot(app, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_duplicate_temperature_post_returns_persisted_winner(app, monkeypatch):
+    application, db = app
+    day = datetime.now(UTC).date() - timedelta(days=1)
+    recomputed = {"session_date": day, "composite": 7, "computed_at": "new"}
+    stored = {"session_date": day, "composite": 11, "computed_at": "old"}
+    monkeypatch.setattr(
+        crypto_market_temperature, "build_snapshot", AsyncMock(return_value=recomputed)
+    )
+    monkeypatch.setattr(
+        crypto_market_temperature, "insert_snapshot", AsyncMock(return_value=False)
+    )
+    read = AsyncMock(return_value=stored)
+    monkeypatch.setattr(crypto_market_temperature, "read_snapshot", read)
+    async with AsyncClient(
+        transport=ASGITransport(app=application), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            TEMPERATURE_PATH, json={"run": True}, headers=SCORING_HEADERS
+        )
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "already_recorded",
+        "snapshot": {**stored, "session_date": day.isoformat()},
+    }
+    read.assert_awaited_once_with(db, day)
+
+
+@pytest.mark.asyncio
 async def test_snapshot_read_uses_research_minutes_gate(app, monkeypatch):
     application, _ = app
     get_snapshot = AsyncMock(return_value={"rankings": {"gainers": []}})
