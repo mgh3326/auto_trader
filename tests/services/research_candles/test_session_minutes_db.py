@@ -99,6 +99,27 @@ async def test_rerun_inserts_zero_and_keeps_first_retrieved_at(
         await session.close()
 
 
+async def test_bridge_retirement_is_noop_without_research_minute_tables(conn):  # noqa: F811
+    from tests.services.retro_v1.test_session_observation_db import _upgrade
+
+    # The shared fixture removes both tables and recreates only the old KR table.
+    await conn.execute(text("DROP TABLE research.kr_candles_1m"))
+    catalog = text("""
+        SELECT to_regclass('research.kr_candles_1m') AS kr,
+               to_regclass('research.us_candles_1m') AS us,
+               to_regclass('research.kr_candles_1m_retired_8723') AS retired_kr,
+               to_regclass('research.us_candles_1m_retired_8723') AS retired_us,
+               pg_get_functiondef(to_regprocedure('public.guard_kr_candles_1m_update()')) AS kr_guard,
+               pg_get_functiondef(to_regprocedure('public.guard_us_candles_1m_update()')) AS us_guard
+    """)
+    before = (await conn.execute(catalog)).one()
+    assert (before.kr, before.us) == (None, None)
+
+    await conn.run_sync(_upgrade, "20261214_hk8723_retire_bridge.py")
+
+    assert (await conn.execute(catalog)).one() == before
+
+
 @pytest.mark.parametrize(
     "unknown_vs_known", [False, True], ids=["matching-values", "unknown-vs-known"]
 )

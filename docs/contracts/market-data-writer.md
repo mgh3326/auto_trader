@@ -111,22 +111,29 @@ their data. It revokes INSERT on the research minute tables from
 closed-minute cache inserts and first-receipt enrichment. The guard's
 research-dependent rollback exception is removed.
 
-The design session applies hk 8723 during active KR or US minute collection,
-after confirming Fillwire hk 8719 is deployed and new receipts are arriving
-in the public tables. The migration samples the research tables' PostgreSQL
-insert counters, including TimescaleDB chunks, across 120 seconds and refuses
-if either total increases. It also refuses if either table has a receipt
-timestamp within the last 30 minutes. These checks are advisory: PostgreSQL
-can publish insert statistics after a writer commits, and a writer can
-supply an older receipt timestamp. An insert committed while the migration
-waits for the lock remains in the renamed table. Once the migration commits,
-revoking INSERT blocks subsequent writes to the retained tables through
-`at_marketdata_writer`. Before applying the migration, the design session
-also confirms the Factortrail hk 8720 reader is deployed and verifies that
-the deployed board can read both KR and US minutes through the public stores
-as `factortrail_board_login`. The hk 8865 grants enable those reads. Verify
-them through the deployed board because a reader using the old research
-names cannot trigger either writer-activity check.
+For this retirement, the design session first applies
+`alembic upgrade 20261214_hk8865_ft_minute_grants` to install the public
+writer and reader grants (hk 8857 and hk 8865). It confirms Fillwire hk 8719
+is deployed and new public receipts are arriving. It then confirms the
+Factortrail hk 8720 reader is deployed and verifies that the deployed board
+can read both KR and US minutes through the public stores as
+`factortrail_board_login`. The board check must run against the deployed
+reader because a reader using the old research names can pass a grant check.
+
+After both checks, the design session runs
+`alembic upgrade 20261214_hk8723_retire_bridge` during active KR or US minute
+collection. Use these explicit revision targets for this rollout so the two
+checks happen between the grants and retirement. The general
+[migration step in the pi deploy runbook](../runbooks/pi-shiftgate-deploy.md)
+targets head.
+
+The migration locks each existing research minute table before checking its
+receipt timestamps. It refuses if either table has a receipt newer than
+30 minutes. Writers can supply older receipt timestamps, so the deployment
+and public-read/write checks remain required. Rows committed while the
+migration waits for the lock remain in the renamed table. When the migration
+commits, revoking INSERT blocks subsequent writes through
+`at_marketdata_writer`.
 
 Migration hk 8857 grants `at_marketdata_writer` column-only `UPDATE` on
 `public.kr_candles_1m` (`session_date_kst`, `session_segment`, `source`,

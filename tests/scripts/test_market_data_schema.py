@@ -316,16 +316,10 @@ def test_retiring_minute_bridge_checks_activity_and_preserves_history(monkeypatc
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
 
-    assert upgrade.count("pg_catalog.pg_stat_user_tables") == 2
-    assert upgrade.count("pg_catalog.pg_inherits") == 2
-    assert upgrade.count("pg_catalog.pg_stat_clear_snapshot()") == 2
-    assert upgrade.index("INTO kr_before, us_before") < upgrade.index("pg_sleep(120)")
-    assert upgrade.index("pg_sleep(120)") < upgrade.index("IN ACCESS EXCLUSIVE MODE")
-    assert upgrade.index("IN ACCESS EXCLUSIVE MODE") < upgrade.index(
-        "INTO kr_after, us_after"
-    )
-    assert "IF kr_after > kr_before OR us_after > us_before THEN" in upgrade
-    assert "RAISE EXCEPTION 'Research minute INSERT counter increased" in upgrade
+    assert "pg_sleep" not in upgrade
+    assert "n_tup_ins" not in upgrade
+    assert "pg_stat_user_tables" not in upgrade
+    assert "pg_stat_clear_snapshot" not in upgrade
     assert upgrade.count("WHERE retrieved_at > now() - INTERVAL '30 minutes'") == 2
     assert "RAISE EXCEPTION 'Research minute receipt in the last 30 minutes:" in upgrade
     assert "DROP TABLE" not in upgrade
@@ -351,9 +345,9 @@ def test_retiring_minute_bridge_checks_activity_and_preserves_history(monkeypatc
         assert f"DROP TRIGGER {bridge} ON {research}" in upgrade
         assert f"DROP FUNCTION research.{bridge}()" in upgrade
         assert f"CREATE OR REPLACE FUNCTION public.guard_{minute}_update()" in upgrade
-        assert upgrade.index(
-            "RAISE EXCEPTION 'Research minute receipt"
-        ) < upgrade.index(revoke)
+        refusal = f"RAISE EXCEPTION 'Research minute receipt in the last 30 minutes: {market}'"
+        assert upgrade.index(f"LOCK TABLE {research}") < upgrade.index(refusal)
+        assert upgrade.index(refusal) < upgrade.index(revoke)
         assert upgrade.index(revoke) < upgrade.index(rename)
         assert f"ALTER TABLE {research}_retired_8723 RENAME TO {minute}" in downgrade
         assert f"GRANT INSERT ON TABLE {research} TO at_marketdata_writer" in downgrade
@@ -387,14 +381,14 @@ def test_bridge_retirement_guards_missing_tables_and_lock_waits(monkeypatch):
         patch.setattr(migration, "upgrade", migration.downgrade)
         downgrade = offline_sql(migration)
 
-    assert "IF kr_table IS NULL AND us_table IS NULL THEN" in upgrade
-    assert upgrade.index(
-        "IF kr_table IS NULL AND us_table IS NULL THEN"
-    ) < upgrade.index("pg_sleep(120)")
     assert "SET LOCAL lock_timeout = '5s'" in upgrade
     for market in ("kr", "us"):
         table = f"research.{market}_candles_1m"
-        assert f"{market}_table regclass := to_regclass('{table}')" in upgrade
-        assert f"IF {market}_table IS NOT NULL THEN" in upgrade
-        assert f"IF to_regclass('{table}') IS NOT NULL THEN" in upgrade
-        assert f"IF to_regclass('{table}_retired_8723') IS NOT NULL THEN" in downgrade
+        assert (
+            f"IF to_regclass('{table}') IS NOT NULL THEN\n"
+            f"                    LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"
+        ) in upgrade
+        assert (
+            f"IF to_regclass('{table}_retired_8723') IS NOT NULL THEN\n"
+            f"                    ALTER TABLE {table}_retired_8723 RENAME TO {market}_candles_1m;"
+        ) in downgrade

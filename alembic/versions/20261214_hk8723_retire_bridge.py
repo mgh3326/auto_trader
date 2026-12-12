@@ -13,84 +13,6 @@ MARKETS = (("kr", "venue", "session_date_kst"), ("us", "exchange", "session_date
 BUCKETS = ("5m", "15m", "30m", "1h")
 RETIRED_SUFFIX = "_retired_8723"
 
-# Count child inserts as well as parent inserts. TimescaleDB routes writes
-# into chunks, whose statistics can advance while the hypertable's stay flat.
-_INSERT_COUNTS = """
-    WITH RECURSIVE relations(market, oid) AS (
-        SELECT market, oid FROM (VALUES
-            ('kr', kr_table::oid),
-            ('us', us_table::oid)
-        ) AS parents(market, oid) WHERE oid IS NOT NULL
-        UNION
-        SELECT rel.market, child.inhrelid
-        FROM relations rel JOIN pg_catalog.pg_inherits child ON child.inhparent = rel.oid
-    )
-    SELECT coalesce(sum(stats.n_tup_ins) FILTER (WHERE rel.market = 'kr'), 0),
-           coalesce(sum(stats.n_tup_ins) FILTER (WHERE rel.market = 'us'), 0)
-    INTO {kr}, {us}
-    FROM relations rel
-    LEFT JOIN pg_catalog.pg_stat_user_tables stats ON stats.relid = rel.oid;
-"""
-
-
-def _observe_and_lock() -> None:
-    before = _INSERT_COUNTS.format(kr="kr_before", us="us_before")
-    after = _INSERT_COUNTS.format(kr="kr_after", us="us_after")
-    locks = "\n".join(
-        f"""
-            IF {market}_table IS NOT NULL THEN
-                LOCK TABLE research.{market}_candles_1m IN ACCESS EXCLUSIVE MODE;
-            END IF;
-        """
-        for market, _, _ in MARKETS
-    )
-    receipts = "\n".join(
-        f"""
-            IF {market}_table IS NOT NULL THEN
-                IF EXISTS (SELECT 1 FROM research.{market}_candles_1m
-                           WHERE retrieved_at > now() - INTERVAL '30 minutes') THEN
-                    RAISE EXCEPTION 'Research minute receipt in the last 30 minutes: {market}';
-                END IF;
-            END IF;
-        """
-        for market, _, _ in MARKETS
-    )
-    op.execute(f"""
-        DO $observe$
-        DECLARE
-            kr_table regclass := to_regclass('research.kr_candles_1m');
-            us_table regclass := to_regclass('research.us_candles_1m');
-            kr_before numeric;
-            us_before numeric;
-            kr_after numeric;
-            us_after numeric;
-        BEGIN
-            -- Some migration-chain fixtures start from ORM metadata.
-            IF kr_table IS NULL AND us_table IS NULL THEN
-                RETURN;
-            END IF;
-            IF current_setting('track_counts') <> 'on' THEN
-                RAISE EXCEPTION 'Cannot observe research minute INSERT counters with track_counts off';
-            END IF;
-
-            PERFORM pg_catalog.pg_stat_clear_snapshot();
-            {before}
-            PERFORM pg_catalog.pg_sleep(120);
-            {locks}
-            PERFORM pg_catalog.pg_stat_clear_snapshot();
-            {after}
-            IF kr_after > kr_before OR us_after > us_before THEN
-                RAISE EXCEPTION 'Research minute INSERT counter increased during observation';
-            END IF;
-
-            {receipts}
-        EXCEPTION WHEN lock_not_available THEN
-            RAISE EXCEPTION 'Timed out locking research minute tables for hk 8723'
-                USING ERRCODE = '55P03';
-        END
-        $observe$;
-    """)
-
 
 def _rename_caggs_sql(market: str, *, restore: bool) -> str:
     statements = []
@@ -248,7 +170,6 @@ def _bridge_sql(market: str, venue: str, day: str) -> str:
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
-    _observe_and_lock()
     for market, venue, day in MARKETS:
         name = f"{market}_candles_1m"
         research = f"research.{name}"
@@ -257,6 +178,13 @@ def upgrade() -> None:
             DO $retire$
             BEGIN
                 IF to_regclass('{research}') IS NOT NULL THEN
+                    LOCK TABLE {research} IN ACCESS EXCLUSIVE MODE;
+                    IF EXISTS (
+                        SELECT 1 FROM {research}
+                        WHERE retrieved_at > now() - INTERVAL '30 minutes'
+                    ) THEN
+                        RAISE EXCEPTION 'Research minute receipt in the last 30 minutes: {market}';
+                    END IF;
                     {_writer_acl_sql(research, restore=False)}
                     IF to_regclass('public.{name}') IS NOT NULL THEN
                         {_guard_sql(market, venue, day, restore=False)}
