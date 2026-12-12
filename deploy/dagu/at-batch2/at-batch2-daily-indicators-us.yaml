@@ -1,0 +1,17 @@
+# Fillwire 일봉 동기화(평일 22:30 UTC) 이후 실행하는 복사본. 저장소는 등록하지 않는다.
+description: "refresh US daily indicators after fillwire daily candles"
+schedule: "CRON_TZ=UTC 0 23 * * 1-5"
+max_active_runs: 1
+hist_retention_days: 60
+worker_selector:
+  host: pi
+steps:
+  - name: refresh
+    script: |
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.refresh_us_daily_indicators
+    timeout_sec: 1800
+handler_on:
+  success:
+    command: 'logger -t at-dagu-batch "dag=at-batch2-daily-indicators-us status=success"'
+  failure:
+    command: 'logger -t at-dagu-batch "dag=at-batch2-daily-indicators-us status=failure"'
