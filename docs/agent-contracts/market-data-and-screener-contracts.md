@@ -3321,6 +3321,15 @@ explicit list:
 - `public.crypto_instruments` columns `id`, `venue`, and `venue_symbol`, so a
   crypto minute's `instrument_id` can resolve to the board's symbol and venue
 
+**hk 8865 — 공개 주식 분봉.** 추가형 마이그레이션은 `public.kr_candles_1m`,
+`public.us_candles_1m`, `public.kr_candles_1m_evidence`,
+`public.us_candles_1m_evidence`와 두 원본을 기반으로 하는 기존 연속 집계
+`public.kr_candles_5m`, `public.kr_candles_15m`, `public.kr_candles_30m`,
+`public.kr_candles_1h`, `public.us_candles_5m`, `public.us_candles_15m`,
+`public.us_candles_30m`, `public.us_candles_1h`에만 `SELECT`를 부여한다.
+`at_factortrail_reader`와 `factortrail_board_login`이 모두 있을 때만 적용하고,
+하나라도 없으면 경고 후 건너뛴다. 다운그레이드는 같은 목록의 권한만 회수한다.
+
 The group role is `NOLOGIN NOINHERIT`. If it is absent and the migration runner
 cannot create roles, or the dedicated login is absent, the migration warns and
 skips the grants so the Alembic upgrade can continue. Before migration, a database administrator must
