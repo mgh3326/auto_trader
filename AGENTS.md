@@ -194,7 +194,8 @@ staleness 비교가 영원히 거짓이라 복구 스캔에서 보이지 않는�
    러너에 한정한다. 구현과 병합은 계정 준비 전에 가능하며, 실행은 USD-M 계정 및 키 권한·
    readiness 통과와 기본 off `BINANCE_USDM_LIVE_PILOT_ENABLED`(정확히 `"true"`) 및
    실행별 `--confirm`을 요구한다. 주문은 `fapi.binance.com`에만 보내며
-   `api.binance.com`은 키 권한 조회만 허용한다.
+   `api.binance.com`은 키 권한 조회와 hk 8924 체결 수집기의 서명 GET
+   `/api/v3/account`·`/api/v3/myTrades`만 허용한다.
    P4 잠금 상수는 진입 목표 120 USDT(체결 확인 중단선 126 USDT)·UTC일 순손실 중단 100 USDT·잠금 최대 포지션 4(기본 실행 포지션 한도 2)이고 one-way·isolated·1x·LIMIT IOC·종료일은 그대로다(운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`, 이전 60/63/50 USDT·기본 1포지션에서 상향).
    hk 8926 P7은 운영자 결정 `decision/2026-12-14/at-binance-spot-manual-pilot`에 따른 Binance 현물 수동 주문과 fillwire 라인 청산만 허용하며 기본 off `BINANCE_SPOT_LIVE_PILOT_ENABLED`와 주문별 확인, 고정 상한·킬·추가 전용 저널을 요구한다.
    hk 7372의 명시 운영자 결정(2026-11-29, `decision/2026-11-29/at-live-pilots-approved`)은 Upbit P1 실행 품질 파일럿만 허용한다. `UPBIT_EXECUTION_PILOT_ENABLED`가 정확히 `true`이고 호출별 `--confirm`이 있어야 한다. KRW-BTC·KRW-ETH, 주문당 200,000 KRW, KST 하루 40건·실현손실 100,000 KRW, 총 노출 2,000,000 KRW, 종료일 2026-12-31 KST를 고정한다(운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`, 이전 50,000/40건/50,000/1,000,000 KRW에서 상향). 기존 실주문 가드에 계좌 지문, 킬 스위치, 추가 전용 선점 기록을 더한다. 송신 결과가 불명확하면 예약을 유지하고 재송신하지 않는다. 손실매도는 운영자 카드 경로로 남긴다.
