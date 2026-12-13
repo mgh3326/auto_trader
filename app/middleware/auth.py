@@ -342,6 +342,23 @@ class AuthMiddleware:
         route_path = get_route_path(scope)
         # These routes use machine auth even when a deployment's root path
         # overlaps a public or deprecated web prefix.
+        if route_path.rstrip("/") == "/trading/api/binance-live-fills/ingest":
+            if settings.BINANCE_LIVE_FILLS_INGEST_ENABLED != "true":
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected = settings.BINANCE_LIVE_FILLS_INGEST_TOKEN
+            if not expected:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Binance fills ingest token not configured"},
+                )
+            supplied = request.headers.get("X-Binance-Fills-Ingest-Token", "")
+            if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid Binance fills ingest token"},
+                )
+            return None
+
         if route_path.startswith(self.ORDER_APPROVAL_BOARD_PATH_PREFIX):
             return self._refuse_order_approval_board(request)
         if route_path.startswith(self.ORDER_REQUESTS_PATH_PREFIX):
