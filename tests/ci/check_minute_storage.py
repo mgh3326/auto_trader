@@ -293,7 +293,7 @@ async def exercise_writers(engine):
         )
         try:
             await raw.driver_connection.execute(
-                Path("scripts/sql/hk8715_rollback_minutes.sql").read_text()
+                Path("tests/fixtures/hk8715_rollback_minutes.sql").read_text()
             )
             assert (
                 await raw.driver_connection.fetchval(

@@ -158,47 +158,10 @@ When first receipts arrive for unproven rows dated November 17, 2026 UTC or
 later, the fence copies the proven prices into the chart base to repair any
 legacy forming bar. Earlier chart values remain intact.
 
-Before stopping services for application rollback, open the authorized
-migration connection in psql with `ON_ERROR_STOP=1`. Check who owns both
-minute guards and which role the session is using.
-
-```sql
-SELECT p.oid::regprocedure AS guard,
-       pg_catalog.pg_get_userbyid(p.proowner) AS guard_owner,
-       session_user AS login_role,
-       current_user AS effective_role
-FROM pg_catalog.pg_proc AS p
-WHERE p.oid IN (
-    'public.guard_kr_candles_1m_update()'::regprocedure,
-    'public.guard_us_candles_1m_update()'::regprocedure
-);
-```
-
-Both guards must have the same owner. If the cutover used the pre-Stage 4
-migration login, connect as that login and use its own role. If the cutover
-used the split Stage 4 migration runner and the guards are owned by
-`at_migration_owner`, connect as the authorized migration runner and run
-`SET ROLE at_migration_owner`. Repeat the check and require `effective_role`
-to match both owners before stopping services. If the owners differ or the
-authorized connection cannot use their role, leave services running and have
-the operator resolve the ownership or access issue.
-
-Stop both app images and the minute writers, then run
-`\i scripts/sql/hk8715_rollback_minutes.sql` in that same psql session from
-the repository root. The transaction checks ownership again under lock. With
-hk 8937 compression, the owner updates can decompress historical batches. The rollback transaction
-sets the TimescaleDB DML decompression limit to unlimited for its own duration.
-Allow time and free disk for the batches touched while services are stopped.
-The earliest genuine receipt wins when OHLCV agrees and any two known trade
-values agree. Research
-wins a timestamp tie. The transaction copies the winning receipt to both
-stores, including its original trade value when unknown. The guard owner can
-reconcile public evidence to a matching research receipt while preserving the
-chart values. A public first receipt replaces a synthetic research row
-regardless of price or timestamp. Distinct OHLCV or conflicting known trade
-values between genuine receipts abort the transaction before copying. Keep the public-reading image until that
-conflict is reconciled. Resume the old image and Fillwire after a successful
-commit. Keep the expanded schema and bridge installed. Schema downgrade refuses once receipt-bearing data exists.
+Downgrading hk 8723 restores the research names, the writer's INSERT grants,
+the original bridge definitions and the old guard exception. The former
+hk 8715 application rollback SQL is retired from operational scripts. Its
+historical SQL remains a test fixture for the hk 8715 rollback behavior.
 
 All eight public continuous aggregates keep their definitions and refresh policies.
 After the backfill commits, refresh the copied windows before serving
