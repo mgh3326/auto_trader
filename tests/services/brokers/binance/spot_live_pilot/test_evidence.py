@@ -1,0 +1,117 @@
+"""Only mutually consistent, complete exchange responses prove a fill."""
+
+from copy import deepcopy
+from dataclasses import replace
+from decimal import Decimal as D
+
+import pytest
+
+from app.services.brokers.binance.spot_live_pilot.evidence import (
+    EvidenceError,
+    ExpectedOrder,
+    validate_order_and_trades,
+)
+
+EXPECTED = ExpectedOrder("p7-test", "BTCUSDT", "BUY", "GTC", D("100"), D("1"))
+ORDER = {
+    "symbol": "BTCUSDT",
+    "orderId": 123,
+    "clientOrderId": "p7-test",
+    "price": "100.00000000",
+    "origQty": "1.00000000",
+    "executedQty": "0.50000000",
+    "cummulativeQuoteQty": "49.95000000",
+    "status": "PARTIALLY_FILLED",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "time": 1798761599000,
+    "updateTime": 1798761600000,
+}
+TRADES = [
+    {
+        "symbol": "BTCUSDT",
+        "id": 1,
+        "orderId": 123,
+        "price": "99.90000000",
+        "qty": "0.50000000",
+        "quoteQty": "49.95000000",
+        "commission": "0.00050000",
+        "commissionAsset": "BTC",
+        "time": 1798761600000,
+        "isBuyer": True,
+    }
+]
+
+
+def _validate(order=ORDER, trades=TRADES, *, complete=True, expected=EXPECTED):
+    return validate_order_and_trades(expected, order, trades, trades_complete=complete)
+
+
+def test_partial_fill_preserves_the_exchange_commission():
+    result = _validate()
+    assert result.executed_quantity == D("0.5")
+    assert result.fills[0]["commission"] == "0.00050000"
+    assert result.fills[0]["commission_asset"] == "BTC"
+    assert result.terminal is False
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("clientOrderId", "foreign"),
+        ("symbol", "ETHUSDT"),
+        ("side", "SELL"),
+        ("type", "MARKET"),
+        ("timeInForce", "IOC"),
+        ("price", "99"),
+        ("origQty", "2"),
+    ],
+)
+def test_order_identity_must_match_claim(field, value):
+    with pytest.raises(EvidenceError, match="order_identity_mismatch"):
+        _validate(order={**ORDER, field: value})
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"orderId": 999}, "trade_identity_conflict"),
+        ({"symbol": "ETHUSDT"}, "trade_identity_conflict"),
+        ({"isBuyer": False}, "trade_identity_conflict"),
+        ({"time": 1798761600001}, "trade_identity_conflict"),
+        ({"qty": "0.4"}, "trade_totals_mismatch"),
+        ({"quoteQty": "49"}, "trade_totals_mismatch"),
+        ({"commission": None}, "evidence_decimal_invalid"),
+        ({"commissionAsset": None}, "commission_asset_unknown"),
+    ],
+)
+def test_trade_mismatch_never_becomes_a_fill(changes, reason):
+    trade = {**TRADES[0], **changes}
+    with pytest.raises(EvidenceError, match=reason):
+        _validate(trades=[trade])
+
+
+def test_duplicate_or_truncated_trade_page_is_not_evidence():
+    with pytest.raises(EvidenceError, match="trade_identity_conflict"):
+        _validate(trades=TRADES + deepcopy(TRADES))
+    with pytest.raises(EvidenceError, match="evidence_incomplete"):
+        _validate(complete=False)
+
+
+def test_cancel_id_requires_the_same_known_exchange_order():
+    cancelled = {**ORDER, "clientOrderId": "p7c-test", "status": "CANCELED"}
+    with pytest.raises(EvidenceError, match="order_identity_mismatch"):
+        _validate(order=cancelled)
+    expected = replace(EXPECTED, known_order_id=123, cancel_client_ids=("p7c-test",))
+    assert _validate(order=cancelled, expected=expected).terminal is True
+    with pytest.raises(EvidenceError, match="order_identity_mismatch"):
+        _validate(order={**cancelled, "orderId": 124}, expected=expected)
+
+
+def test_zero_fill_requires_an_explicit_zero_order_and_empty_trades():
+    empty = {**ORDER, "executedQty": "0", "cummulativeQuoteQty": "0", "status": "NEW"}
+    result = _validate(order=empty, trades=[])
+    assert result.executed_quantity == 0 and result.fills == ()
+    with pytest.raises(EvidenceError, match="trade_totals_mismatch"):
+        _validate(trades=[])
