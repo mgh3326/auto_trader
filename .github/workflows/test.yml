@@ -113,6 +113,35 @@ jobs:
         git fetch --no-tags --depth=1 origin "${base_sha}"
         python3 scripts/ci/migration_expand_contract_lint.py --base-ref FETCH_HEAD --head-ref HEAD --task-id "${task_id}"
 
+    - name: TimescaleDB minute storage round trip
+      if: github.event_name == 'pull_request'
+      env:
+        DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/minute_storage
+        SECRET_KEY: CiTest_StrongKey_20260216_Aa1Bb2Cc3Dd4Ee5Ff6Gg7Hh8Ii9
+        KIS_APP_KEY: DUMMY_KIS_APP_KEY
+        KIS_APP_SECRET: DUMMY_KIS_APP_SECRET
+        OPENDART_API_KEY: DUMMY_OPENDART_API_KEY
+        UPBIT_ACCESS_KEY: DUMMY_UPBIT_ACCESS_KEY
+        UPBIT_SECRET_KEY: DUMMY_UPBIT_SECRET_KEY
+      run: |
+        set -euo pipefail
+        if git diff --quiet FETCH_HEAD HEAD -- alembic/ scripts/ci/check_minute_storage.py .github/workflows/test.yml; then
+          exit 0
+        fi
+        container=$(docker run -d -p 127.0.0.1:5432:5432 \
+          -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=minute_storage \
+          timescale/timescaledb:2.26.3-pg17)
+        trap 'docker rm -f "$container" >/dev/null' EXIT
+        for attempt in {1..30}; do
+          if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d minute_storage; then
+            uv run --frozen python -m scripts.ci.check_minute_storage
+            exit 0
+          fi
+          sleep 1
+        done
+        docker logs "$container"
+        exit 1
+
     - name: Run ty
       run: uv run ty check app/ --error-on-warning
 
