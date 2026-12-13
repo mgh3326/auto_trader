@@ -219,9 +219,9 @@ async def exercise_writers(engine):
     await compress(engine, stamp)
     async with AsyncSession(engine) as session, session.begin():
         repo = MinuteCandlesRepository(session=session)
-        assert await repo.upsert_rows(rows=[replace(crypto, close=9, low=9)]) == 0
         corrected = replace(crypto, close=9, low=9, source="binance_sdk_ws")
         assert await repo.upsert_rows(rows=[corrected]) == 1
+        assert await repo.upsert_rows(rows=[replace(corrected, close=8, low=8)]) == 0
         close = await session.scalar(
             text("""
             SELECT close FROM public.crypto_candles_1m
@@ -248,10 +248,11 @@ async def exercise_writers(engine):
             await conn.execute(text("SET LOCAL ROLE at_marketdata_writer"))
             assert (await conn.execute(direct, receipt)).rowcount == 1
             assert (await conn.execute(direct, receipt)).rowcount == 0
+        await compress(engine, stamp)
         async with engine.begin() as conn:
             # Cover bridge enrichment of an existing cache key, a new key, and
             # an earlier genuine receipt for the rollback owner's UPDATE.
-            for minute, price in ((stamp, 10), (late, 30), (bridged, 40)):
+            for minute, price in ((late, 30), (bridged, 40), (stamp, 10)):
                 await conn.execute(
                     text(f"""
                     INSERT INTO research.{market}_candles_1m
@@ -289,6 +290,9 @@ async def exercise_writers(engine):
         await raw.driver_connection.execute(
             Path("scripts/sql/hk8715_rollback_minutes.sql").read_text()
         )
+    await compress(engine, stamp)
+    async with engine.connect() as conn:
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
         for market, *_ in EQUITIES:
             batch = await conn.scalar(
                 text(f"""
@@ -321,7 +325,6 @@ async def exercise_writers(engine):
                     )
                 ).one()
                 assert row == (10, 40, 3), (table, row)
-    await compress(engine, stamp)
     print(
         "Verified compressed late writes, guarded and owner updates, evidence, and all eight refreshes",
         flush=True,
