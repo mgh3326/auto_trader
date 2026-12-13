@@ -84,8 +84,8 @@ class FakeSession:
 
     async def execute(self, statement, params):
         assert "review.binance_usdm_pilot_events" in str(statement)
-        assert params == {"fingerprint": FINGERPRINT, "symbol": "BTCUSDT"}
-        return self.journal
+        assert params["fingerprint"] == FINGERPRINT
+        return self.journal if params["symbol"] == "BTCUSDT" else []
 
     async def scalar(self, statement, params):
         key = tuple(
@@ -249,3 +249,81 @@ async def test_attribution_pending_leaves_no_row_for_later_retry(client, db):
     db.journal = [("p4-claim", {"order_id": 456})]
     retry = await post(client, FILL)
     assert retry.json() == {"results": [{"status": "inserted", "reason": None}]}
+
+
+async def _fail_commit():
+    raise SQLAlchemyError("synthetic commit failure")
+
+
+async def test_failed_commit_event_omits_ingest_credential(client, db, monkeypatch):
+    from sentry_sdk.consts import DEFAULT_OPTIONS
+    from sentry_sdk.utils import event_from_exception
+
+    from app.monitoring.sentry import _before_send
+
+    opaque = "M5YA7Psq_K6wP.Jr2z"
+    monkeypatch.setattr(settings, "BINANCE_LIVE_FILLS_INGEST_TOKEN", opaque)
+
+    monkeypatch.setattr(db, "commit", _fail_commit)
+    with pytest.raises(SQLAlchemyError, match="synthetic commit failure") as error:
+        await post(client, FILL, token=opaque)
+
+    # The in-process HTTP client shares a Python stack with the server.
+    traceback = error.value.__traceback__
+    while (
+        traceback
+        and traceback.tb_frame.f_globals.get("__name__") != "httpx._transports.asgi"
+    ):
+        traceback = traceback.tb_next
+    assert traceback is not None and traceback.tb_next is not None
+    event, hint = event_from_exception(
+        (type(error.value), error.value, traceback.tb_next),
+        client_options={**DEFAULT_OPTIONS, "include_local_variables": True},
+    )
+    sanitized = _before_send(event, hint)
+    assert sanitized is not None
+    assert opaque not in repr(sanitized)
+
+
+async def test_ingest_test_file_has_exactly_one_ci_shard():
+    from pathlib import Path
+
+    from scripts.ci.file_shard_plan import (
+        load_all_shard_manifests,
+        validate_exact_cover,
+    )
+
+    test_path = "tests/routers/test_binance_live_fills_ingest.py"
+    manifest_dir = Path(__file__).resolve().parents[2] / "ci_shards"
+    shards = load_all_shard_manifests(manifest_dir, 4)
+    expected = {path for paths in shards.values() for path in paths} | {test_path}
+    validate_exact_cover(shard_files=shards, authoritative_files=expected)
+
+
+async def test_noncanonical_symbol_is_rejected_and_canonical_symbol_is_attributed(
+    client, db
+):
+    invalid = await post(client, dict(FILL, symbol="btcusdt"))
+    assert invalid.json() == {
+        "results": [{"status": "rejected", "reason": "invalid_fill"}]
+    }
+    assert db.rows == {}
+    valid = await post(client, FILL)
+    assert valid.json() == {"results": [{"status": "inserted", "reason": None}]}
+    assert db.rows[(FINGERPRINT, "usdm", "BTCUSDT", 123)]["origin"] == "p4"
+
+
+@pytest.mark.parametrize(
+    ("field", "amount"), [("price", "0"), ("price", "-1"), ("qty", "0"), ("qty", "-1")]
+)
+async def test_nonpositive_execution_values_leave_key_available(
+    client, db, field, amount
+):
+    invalid = await post(client, dict(FILL, **{field: amount}))
+    assert invalid.json() == {
+        "results": [{"status": "rejected", "reason": "invalid_fill"}]
+    }
+    assert db.rows == {}
+    valid = await post(client, FILL)
+    assert valid.json() == {"results": [{"status": "inserted", "reason": None}]}
+    assert db.rows[(FINGERPRINT, "usdm", "BTCUSDT", 123)]["realized_pnl"] < 0

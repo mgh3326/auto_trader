@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette._utils import get_route_path
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.auth.web_router import get_current_user_from_session
@@ -351,7 +352,14 @@ class AuthMiddleware:
                     status_code=403,
                     content={"detail": "Binance fills ingest token not configured"},
                 )
-            supplied = request.headers.get("X-Binance-Fills-Ingest-Token", "")
+            raw_headers = scope["headers"]
+            header = b"x-binance-fills-ingest-token"
+            supplied = Headers(raw=raw_headers).get(header.decode(), "")
+            # Consume the credential at this boundary so downstream exception
+            # frames and Sentry's request context cannot retain it in the scope.
+            raw_headers[:] = [
+                (key, value) for key, value in raw_headers if key.lower() != header
+            ]
             if not hmac.compare_digest(supplied.encode(), expected.encode()):
                 return JSONResponse(
                     status_code=401,

@@ -10,7 +10,6 @@ from pydantic import (
     Field,
     StringConstraints,
     TypeAdapter,
-    ValidationError,
     model_validator,
 )
 from sqlalchemy.exc import SQLAlchemyError
@@ -74,16 +73,23 @@ class IngestFill(BaseModel):
         return self
 
     def to_fill(self) -> Fill:
+        symbol = token(self.symbol)
+        if symbol != symbol.upper():
+            raise ValueError("invalid symbol case")
+        price = exact(self.price)
+        qty = exact(self.qty)
+        if price <= 0 or qty <= 0:
+            raise ValueError("nonpositive execution price or quantity")
         return Fill(
             account_fingerprint=self.account_fingerprint,
             product=self.product,
-            symbol=token(self.symbol),
+            symbol=symbol,
             trade_id=self.trade_id,
             order_id=self.order_id,
             client_order_id=self.client_order_id,
             side=self.side,
-            price=exact(self.price),
-            qty=exact(self.qty),
+            price=price,
+            qty=qty,
             quote_qty=exact(self.quote_qty),
             commission=exact(self.commission),
             commission_asset=token(self.commission_asset),
@@ -118,7 +124,7 @@ class IngestResponse(BaseModel):
 async def _ingest_fill(db: AsyncSession, raw_fill: object) -> ItemResult:
     try:
         fill = IngestFill.model_validate(raw_fill).to_fill()
-    except (ValidationError, ReadinessError):
+    except ValueError:
         return ItemResult(status="rejected", reason="invalid_fill")
 
     if fill.account_fingerprint != settings.BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT:

@@ -2399,6 +2399,7 @@ P4 주문 ID로 확인되지 않은 체결이 있는 종목은 저장 전에 실
 
 요청의 `source_run_id`는 전송 식별자이며 `fills`는 1~200개다. 가격·수량·수수료·손익은
 정확한 decimal 문자열이고 `trade_time`과 `received_at`은 RFC3339다.
+종목은 Binance의 대문자 표기를 사용하고 체결가와 체결 수량은 0보다 커야 한다.
 현물과 USD-M 모두 `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`와 일치해야 한다.
 REST 수집기와 같은 귀속 함수 및 INSERT를 사용한다. 항목별 savepoint로 처리하며 응답의
 `results`는 요청 순서대로 `status`(`inserted`, `unchanged`, `rejected`)와
