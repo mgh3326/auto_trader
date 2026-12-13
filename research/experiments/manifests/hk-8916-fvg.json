@@ -1,0 +1,141 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-8916-fvg",
+  "version": 1,
+  "title": "FVG 사다리 거래와 같은 폭·손절 거리의 일반 구간 비교",
+  "question": "Binance 현물 1h·4h에서 fvg-v1 사다리 거래의 후보당 순R이 같은 폭과 손절 거리의 일반 구간보다 높은가?",
+  "status": "sealed",
+  "markets": [
+    "crypto"
+  ],
+  "hashes": {
+    "evaluation_contract": "research/fvg/PREREG.md",
+    "dataset_manifest": "research/fib_reaction/data_manifest.json",
+    "policy": "연구 전용. 거래 정책 파일을 사용하지 않는다.",
+    "cost_table": "편도 0.1%",
+    "file:research/fvg/PREREG.md": "5e9a11875de2c54c28331639e5faa26273a7b00f34a376c72943a5497c5d13e2",
+    "file:research/fvg/__main__.py": "7980b342dbebfa8b3fbae82232db568bab3fa97d5ad4a29b6b77c4f9bd1c053e",
+    "file:research/fvg/detect.py": "539a53ffd02971c386937dca9510e7d42f42362746ef10ed348d5a28aa09d9a4",
+    "file:research/fvg/study.py": "fdd448a542edca028bed30c6db86f6c15244c3f278c927e3a9209f39ad21d8c6",
+    "file:research/order_block/config.py": "02a5da1931fdc772abbf05f7ba7ec02499f494e67277bfa15f4b6d8dab818bd1",
+    "file:research/order_block/data.py": "110bbe65624003f9d420b3d0b69afe2d52c285a166cf6229758c115010708f8d",
+    "file:research/order_block/detect.py": "39277c2752d76670b632de805d8b6f43d1a791591b9916fa993a7edeb950fbae",
+    "file:research/order_block/sim.py": "c538c03e6de19ed0578a2bf284edd7006d9d0788615cf82e1e19348ea199b567",
+    "file:research/order_block/stats.py": "7ea13aa879b432a1db51c68a9a17f0c0e3aa267d9c2ff51bcbc04ecea11c588c",
+    "file:research/order_block/run.py": "02ffd245b511ab771146510cd33b02e7b36641ce7c1960b6dc49295fd17ecfe1",
+    "file:research/fib_reaction/config.py": "220eaab25ce47effb99d712b9ed5867fbf1ed6ea94cbe3559df335d4066c6032",
+    "file:research/fib_reaction/bars.py": "8f0e13fd675a0f562a0728e13d65c968c13a8d8509e7d7b7522155ef96d138dc",
+    "file:research/fib_reaction/legs.py": "51aac845345df3222a27178d53bc42ff0c3286bd59e60eb8228a46ae68289bc7",
+    "file:research/fib_reaction/run.py": "9d76d832f5bdaa4495920928a1cb143efe32c63c6d940e8f745ace3818348836",
+    "file:research/binance_archive/reader.py": "845e5ce04ef0130b4b4fc767e6cbfc84aeddf41231c0e6a34e34d122c2f94ae8",
+    "file:research/fib_reaction/data_manifest.json": "654d29b6b0b45caa889c09bf14558e7d6ba35da78dcaed0db7b28fd691789ad0"
+  },
+  "features": [
+    {
+      "name": "fvg-v1 상자·손절·대조 위치·오더블록 중첩",
+      "available_at": "b3 마감 시각",
+      "source": "고정 Binance 공개 1m 아카이브에서 만든 1h·4h 마감봉"
+    },
+    {
+      "name": "첫 체결 시 T1",
+      "available_at": "첫 체결에 속한 1h 또는 4h 봉이 시작할 때까지 마감된 봉",
+      "source": "b3부터 첫 체결 봉 직전까지 방향 기준 최고가"
+    }
+  ],
+  "labels": [
+    {
+      "definition": "후보 하나의 순R: (총손익 − 0.1%×(체결 금액+청산 금액)) / (계획 평균가 − 손절), 계획 평균가=0.25·위+0.25·중간+0.5·아래. 미체결은 0. 청산 = 손절·T1 절반+T2/평균가 손절·만기 종가. 최악의 총 길이 = 4h 기준 48봉 = 8일.",
+      "horizon_sessions": 8,
+      "name": "net_R_per_candidate"
+    },
+    {
+      "definition": "재방문(어느 사다리 체결), 처음 손절, T1 도달 여부. 보조.",
+      "horizon_sessions": 8,
+      "name": "retest_stop_t1"
+    }
+  ],
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "splits": {
+    "folds": [
+      {
+        "train": [
+          "2021-01-01",
+          "2022-06-30"
+        ],
+        "validate": [
+          "2022-07-01",
+          "2023-12-31"
+        ]
+      }
+    ],
+    "gap_sessions": 91,
+    "purge_sessions": 8,
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "scheme": "적합 모델 없이 고정 규칙을 측정한다. 탐색을 2022-07-01 경계로 설계와 반복으로 요약하고 시험까지 91일을 비운다. 두 시간대와 모든 종목이 같은 날짜 경계를 사용한다.",
+    "test": {
+      "exposure_audit": "hk 8846·8853·8862는 같은 시험 가격 이력을 각 1회 다른 질문으로 열람했다. 스윙 피벗과 아카이브도 공유한다. FVG 거래 결과는 사전등록 시점까지 어느 창에서도 계산하지 않았다.",
+      "kind": "sealed_period",
+      "period": [
+        "2024-04-01",
+        "2026-06-30"
+      ],
+      "seal_rule": "test 명령은 등록 해시·고정 파일·아카이브 pin을 검증한 후 호스트에 배타적 claim을 만들고 시험 창을 1회 처리한다. 결과와 보고서 해시를 레지스트리에 k=1로 기록한다."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "E",
+      "description": "fvg-v1 상자 전체에서 사전등록한 만기·데이터·T1 제외 기준을 적용한다."
+    },
+    {
+      "id": "C",
+      "description": "동일 폭과 손절 거리를 유지하고 최근 확정 스윙에 손절가를 둔다. 해당 가격 범위가 이미 FVG이면 제외한다."
+    },
+    {
+      "id": "EO",
+      "description": "확정 시점 ob-v1 상자와 겹치는 E. 기술 통계용."
+    },
+    {
+      "id": "W",
+      "description": "상자 폭 비율이 왕복 수수료의 3배인 0.6% 이상인 E. 기술 통계용."
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "수수료 0.1%/편도(체결가 기준, 모든 체결·청산). 슬리피지·스프레드·대기열 모델 없음(낙관적 체결).",
+    "fill_models": [
+      "지정가 매수는 분봉 저가가 수준에 닿으면 min(수준, 그 분 시가)에 체결. 봉 안 순서는 1분봉으로 푼다.",
+      "한 분봉 안의 모르는 순서는 거래에 불리하게: 첫 체결 분의 목표 불인정, 손절·목표 동시 도달은 손절, 목표 분에 새 손절(평균가)도 닿으면 평균가 청산, 첫 체결과 손절 같은 분은 체결 뒤 손절. 각 개수를 보고한다."
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 1,
+    "search": "없음. 탐색 후보 개수만 먼저 계산했다."
+  },
+  "seeds": [
+    8862
+  ],
+  "metrics": {
+    "primary": "봉(1h, 4h)마다 독립. D = 순R(E) − 순R(C), 후보당 평균(미체결 0R), 군집 = UTC 주, 군집 부트스트랩 2000회(시드 8862) 97.5% 양쪽 구간. E_BETTER = E·C 후보 각 300개 이상이고 D 하한 > 0. CONTROL_BETTER = D 상한 < 0. NO_DIFFERENCE = D 구간이 (−0.05R, +0.05R) 안. 그 밖은 INCONCLUSIVE, 후보 300개 미만은 INSUFFICIENT_SAMPLE.",
+    "secondary": [
+      "EO와 W의 후보당 순R",
+      "E와 C의 접촉·종가 이탈·손절·반전 재접촉 분포",
+      "레그 군집 강건성"
+    ],
+    "family": [
+      "1h와 4h 각각 E−C의 평균 순R. 본페로니 두 비교."
+    ],
+    "alpha": "0.025",
+    "delta_min": "0.05"
+  },
+  "stopping_rules": [
+    "시험 창은 한 번만 연다. 규칙·임계값·창은 열람 뒤 바꾸지 않는다.",
+    "한 봉의 시험 E 또는 C 후보가 300개 미만이면 그 봉은 INSUFFICIENT_SAMPLE 로 끝내고 시험 값을 판정에 쓰지 않는다.",
+    "판정이 E_BETTER 여도 거래 규칙이 아니다. 판정이 어떻든 이 결과를 주문·모의 주문 근거로 쓰지 않는다."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}

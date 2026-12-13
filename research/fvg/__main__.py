@@ -31,7 +31,10 @@ PINNED = [
 
 
 def pins() -> dict[str, str]:
-    return {path.relative_to(REPO).as_posix(): file_sha256(path) for path in PINNED}
+    return {
+        f"file:{path.relative_to(REPO).as_posix()}": file_sha256(path)
+        for path in PINNED
+    }
 
 
 def registered() -> str:
@@ -43,7 +46,8 @@ def registered() -> str:
         manifest["status"] != "sealed"
         or manifest["hypothesis_id"] != HYPOTHESIS
         or entry["manifest_sha256"] != sha
-        or manifest["hashes"]["files"] != pins()
+        or {k: v for k, v in manifest["hashes"].items() if k.startswith("file:")}
+        != pins()
     ):
         raise RuntimeError("the manifest, registered hash or frozen files differ")
     return sha
