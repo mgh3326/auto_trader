@@ -929,6 +929,9 @@ class Settings(BaseSettings):
     # reconcile trigger. Same machine-token shape as the research-reports /
     # Hermes branches: unset token (or unset header name) is fail-closed 403,
     # a wrong token is 401. Never log or echo the value.
+    BINANCE_LIVE_FILLS_INGEST_ENABLED: str = ""
+    BINANCE_LIVE_FILLS_INGEST_TOKEN: str = ""
+    BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT: str = ""
     EXECUTION_LEDGER_INGEST_TOKEN: str = ""
     EXECUTION_LEDGER_INGEST_TOKEN_HEADER: str = "X-Execution-Ledger-Ingest-Token"
     # Reconnect-trigger dedupe window (process-local, monotonic). A second
