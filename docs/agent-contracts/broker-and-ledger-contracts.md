@@ -2360,3 +2360,32 @@ when it is unset or empty do the P4 journal's distinct fingerprints
 decide: exactly one is used, two or more are unknown (`p4_account_ambiguous`).
 An empty P4 journal is zero realized either way. Unknown still latches the
 shared kill; thresholds and exits are unchanged.
+
+## Binance 실계좌 체결 수집 (hk 8924)
+
+운영자 결정 `decision/2026-12-14/at-binance-live-fill-reads`에 따라
+`python -m scripts.collect_binance_live_fills`가 계좌 지문을 확인하고 체결 증거를 수집한다.
+`BINANCE_LIVE_FILLS_ENABLED`가 정확히 `true`여야 한다. 기본 실행은 DB 세션을 열지 않고
+종목별 건수를 출력한다. `--commit`은 완전한 종목별 결과를 단일 writer로 저장한다.
+`--product` 기본값은 `all`, `--since` 기본값은 실행 24시간 전이다. 시각에는 UTC 오프셋을 명시한다.
+반환 코드는 성공 0, 읽기 또는 저장이 실패한 종목이나 탐색 단계가 있으면 1, 실행 거부는 2다.
+Dagu 사본은 15분 간격이며 미등록이다.
+
+서명 GET은 현물 계좌와 체결, USD-M 잔액·포지션·손익 내역·체결 경로를 사용한다.
+현물은 현재 잔액의 기초 자산을 USDT 및 보유 중인 지원 호가 자산과 조합한다.
+USDT 잔액은 보유 중인 EUR·MXN·TRY 마켓의 기초 자산으로도 사용한다.
+자동 후보에서 Binance가 잘못된 심볼 코드(-1121)를 반환하면 건너뛰고, 명시 종목의 같은 응답은 실패로 보고한다.
+잔액이나 이 조합으로 발견할 수 없는 종목은 `--symbols`로 지정한다.
+USD-M은 명시 종목, 포지션과 손익 내역의 종목, P4 네 종목을 사용한다.
+현물과 최근 USD-M 체결은 시간 범위로 첫 페이지를 읽고 필요하면 `fromId`로 이어 읽는다.
+이때 페이지 한도는 각 시간 범위에 적용한다.
+과거 USD-M 체결과 손익 내역은 날짜 범위로 조회하며, 가득 찬 응답은 범위를 나눠 다시 읽는다.
+USD-M 체결의 조회 범위는 Binance가 제공하는 최근 3개월이다. 페이지 한도 또는 1ms 범위의 포화로
+완전한 조회를 증명할 수 없으면 해당 결과를 실패 처리한다.
+
+`review.binance_live_fills`는 계좌 지문·상품·종목·체결 ID로 중복을 제거하고 첫 관측을 보존한다.
+거래소 숫자 문자열은 정확한 decimal로 저장한다. USD-M 체결의 주문 ID는 같은 계좌·종목의
+P4 종결 증거를 통해 claim key로 연결한다. 저널을 읽지 못했거나 미해결 claim이 있을 때
+P4 주문 ID로 확인되지 않은 체결이 있는 종목은 저장 전에 실패 처리한다. 문제가 해소되면 해당 체결 시각을
+포함하는 `--since`로 재수집할 수 있다.
+`live_fills.reader.list_fills`는 상품·종목·거래소 체결 시각 하한·출처로 조회한다.
