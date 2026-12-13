@@ -97,6 +97,10 @@ tests/research/orb_rvol/test_extract_guard.py
 tests/research/orb_rvol/test_metrics.py
 tests/research/orb_rvol/test_outcomes.py
 tests/research/orb_rvol/test_selection.py
+tests/research/order_block/test_detect.py
+tests/research/order_block/test_registration.py
+tests/research/order_block/test_sim.py
+tests/research/order_block/test_stats.py
 tests/research/rob1391_us_resubmit_shadow/test_mutants.py
 tests/research/rob1391_us_resubmit_shadow/test_stats_report.py
 tests/research/selection_sweep/test_sweep.py
