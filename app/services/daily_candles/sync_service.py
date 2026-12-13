@@ -292,8 +292,6 @@ class DailyCandleSyncService:
         - kr: union of active rows from kr_symbol_universe + KIS KR holdings + manual KR holdings.
         - us: union of active rows from us_symbol_universe + KIS US holdings + manual US holdings.
         - crypto: union of active upbit_symbol_universe rows and held Upbit KRW markets.
-
-        For the holdings-union pattern, see app/services/us_candles_sync_service.py:471-481.
         """
         targets = await self._resolve_universe(market=market)
         if market == "us":

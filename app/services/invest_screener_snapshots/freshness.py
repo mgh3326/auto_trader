@@ -160,8 +160,7 @@ def expected_us_baseline_date(now: dt.datetime | None = None) -> dt.date:
     are treated identically — 17:20 ET is post-close on any session date, so
     no half-day-specific branch is needed.
 
-    Uses :mod:`exchange_calendars` (XNYS) for holiday and half-day awareness,
-    matching the project convention established in ``us_candles_sync_service``.
+    Uses :mod:`exchange_calendars` (XNYS) for holiday and half-day awareness.
     Naive ``now`` is treated as UTC and converted to ET.
     """
     import exchange_calendars as xcals

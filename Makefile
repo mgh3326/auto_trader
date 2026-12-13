@@ -1,4 +1,4 @@
-.PHONY: help install install-dev test test-unit test-integration test-live-prompt-contract test-services-split test-cov test-fast test-watch lint format typecheck security clean dev taskiq-worker taskiq-scheduler docker-build docker-run docker-test dev-config dev-up dev-seed dev-verify dev-down sync-kr-symbol-universe sync-upbit-symbol-universe sync-us-symbol-universe sync-kr-candles-backfill sync-kr-candles-incremental frontend-install frontend-dev frontend-build frontend-typecheck
+.PHONY: help install install-dev test test-unit test-integration test-live-prompt-contract test-services-split test-cov test-fast test-watch lint format typecheck security clean dev taskiq-worker taskiq-scheduler docker-build docker-run docker-test dev-config dev-up dev-seed dev-verify dev-down sync-kr-symbol-universe sync-upbit-symbol-universe sync-us-symbol-universe frontend-install frontend-dev frontend-build frontend-typecheck
 
 DEV_ENV_FILE ?= .env.dev
 -include $(DEV_ENV_FILE)
@@ -114,12 +114,6 @@ sync-us-symbol-universe: ## Sync US symbol universe for US symbol/exchange resol
 
 sync-toss-warnings: ## Sync Toss warnings for KR market
 	uv run python scripts/sync_toss_warnings.py
-
-sync-kr-candles-backfill: ## Backfill KR candles for recent sessions
-	uv run python scripts/sync_kr_candles.py --mode backfill --sessions 10
-
-sync-kr-candles-incremental: ## Incremental KR candles sync (venue-gated)
-	uv run python scripts/sync_kr_candles.py --mode incremental
 
 docker-build: ## Build Docker image
 	vcs_ref="$$(git rev-parse HEAD)"; \

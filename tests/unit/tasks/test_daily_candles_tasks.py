@@ -2,8 +2,8 @@
 
 Schedule access: task.labels['schedule'] is the correct attribute for this project's
 TaskIQ version (AsyncTaskiqDecoratedTask). Verified via:
-  uv run python -c "from app.tasks import us_candles_tasks; t = ...; print(t.labels)"
-  => {'schedule': [{'cron': '*/10 * * * *', 'cron_offset': 'Asia/Seoul'}]}
+  uv run python -c "from app.tasks import daily_candles_tasks; t = ...; print(t.labels)"
+  => {'schedule': [{'cron': '...', 'cron_offset': 'Asia/Seoul'}]}
 """
 
 
