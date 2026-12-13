@@ -1,0 +1,191 @@
+"""Projection uses only proven pilot fills and conservative reservations."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal as D
+
+import pytest
+
+from app.services.brokers.binance.spot_live_pilot.projection import (
+    ProjectionError,
+    project,
+)
+
+NOW = datetime(2027, 1, 2, 0, 0, 1, tzinfo=UTC)
+WHEN = 1798848000000  # 2027-01-02 00:00:00 UTC
+
+
+def claim(event_id, key, *, side="BUY", symbol="BTCUSDT", price="100", quantity="1"):
+    return {
+        "id": event_id,
+        "event_key": key,
+        "kind": "claim",
+        "recorded_at": NOW - timedelta(seconds=2),
+        "symbol": symbol,
+        "side": side,
+        "limit_price": D(price),
+        "quantity": D(quantity),
+        "details": {},
+    }
+
+
+def dispatch(event_id, key):
+    return {"id": event_id, "event_key": key, "kind": "dispatch", "details": {}}
+
+
+def fill(
+    event_id,
+    key,
+    *,
+    side="BUY",
+    symbol="BTCUSDT",
+    qty="1",
+    quote="100",
+    fee="0",
+    asset="USDT",
+    trade="1",
+    when=WHEN,
+):
+    return {
+        "id": event_id,
+        "event_key": key,
+        "kind": "fill",
+        "symbol": symbol,
+        "trade_id": trade,
+        "details": {
+            "trade_id": trade,
+            "order_id": 10,
+            "side": side,
+            "quantity": qty,
+            "price": "100",
+            "quote_quantity": quote,
+            "commission": fee,
+            "commission_asset": asset,
+            "time_ms": when,
+        },
+    }
+
+
+def observation(
+    event_id, key, *, symbol="BTCUSDT", qty="1", quote="100", status="FILLED"
+):
+    return {
+        "id": event_id,
+        "event_key": key,
+        "kind": "observation",
+        "symbol": symbol,
+        "details": {
+            "status": status,
+            "executed_quantity": qty,
+            "quote_quantity": quote,
+            "order_id": 10,
+        },
+    }
+
+
+def test_proven_buy_subtracts_base_commission():
+    events = [
+        claim(1, "b"),
+        dispatch(2, "b"),
+        fill(3, "b", fee="0.001", asset="BTC"),
+        observation(4, "b"),
+    ]
+    result = project(events, now=NOW)
+    assert result.held_base["BTCUSDT"] == D("0.999")
+    assert result.held_cost_usdt == D("100")
+    assert result.realized_pnl_today_usdt == 0
+
+
+def test_sell_realizes_fifo_cost_with_commissions():
+    events = [
+        claim(1, "b"),
+        dispatch(2, "b"),
+        fill(3, "b", fee="1"),
+        observation(4, "b"),
+        claim(5, "s", side="SELL", price="90"),
+        dispatch(6, "s"),
+        fill(7, "s", side="SELL", quote="90", fee="1", trade="2", when=WHEN + 1000),
+        observation(8, "s", quote="90"),
+    ]
+    result = project(events, now=NOW)
+    assert result.held_base["BTCUSDT"] == 0
+    assert result.held_cost_usdt == 0
+    assert result.realized_pnl_today_usdt == D("-12")
+
+
+def test_open_sell_reserves_only_unfilled_pilot_quantity_and_loss_is_unknown():
+    events = [
+        claim(1, "b"),
+        dispatch(2, "b"),
+        fill(3, "b"),
+        observation(4, "b"),
+        claim(5, "s", side="SELL", price="100"),
+        dispatch(6, "s"),
+        observation(7, "s", qty="0", quote="0", status="NEW"),
+    ]
+    result = project(events, now=NOW)
+    assert result.held_base["BTCUSDT"] == D("1")
+    assert result.open_sell_base["BTCUSDT"] == D("1")
+    assert result.realized_pnl_today_usdt is None
+
+
+def test_unresolved_claim_blocks_its_symbol_and_keeps_reservation():
+    result = project([claim(1, "b"), dispatch(2, "b")], now=NOW)
+    assert result.uncertain_symbols == {"BTCUSDT"}
+    assert result.open_buy_cost_usdt == D("100")
+    assert result.held_cost_usdt is None
+
+
+def test_third_asset_fee_is_not_given_a_fabricated_value():
+    events = [
+        claim(1, "b"),
+        dispatch(2, "b"),
+        fill(3, "b", fee="0.01", asset="BNB"),
+        observation(4, "b"),
+    ]
+    result = project(events, now=NOW)
+    assert result.held_base["BTCUSDT"] == D("1")
+    assert result.held_cost_usdt is None
+    assert result.realized_pnl_today_usdt is None
+
+
+def test_same_millisecond_cross_asset_fee_reduces_pilot_bnb():
+    events = [
+        claim(1, "bnb", symbol="BNBUSDT"),
+        dispatch(2, "bnb"),
+        fill(3, "bnb", symbol="BNBUSDT", asset="USDT"),
+        observation(4, "bnb", symbol="BNBUSDT"),
+        claim(5, "btc"),
+        dispatch(6, "btc"),
+        fill(7, "btc", fee="0.1", asset="BNB", trade="2"),
+        observation(8, "btc"),
+    ]
+    result = project(events, now=NOW)
+    assert result.held_base["BNBUSDT"] == D("0.9")
+    assert result.held_cost_usdt is None
+
+
+def test_missing_or_conflicting_fill_evidence_is_not_zero():
+    events = [claim(1, "b"), dispatch(2, "b"), observation(3, "b")]
+    with pytest.raises(ProjectionError, match="observation_fill_mismatch"):
+        project(events, now=NOW)
+
+
+def test_observation_without_dispatch_cannot_authorize_a_position():
+    with pytest.raises(ProjectionError, match="observation_without_dispatch"):
+        project(
+            [claim(1, "b"), observation(2, "b", qty="0", quote="0", status="NEW")],
+            now=NOW,
+        )
+
+
+def test_preexisting_account_holdings_do_not_create_pilot_inventory():
+    with pytest.raises(ProjectionError, match="pilot_inventory_conflict"):
+        project(
+            [
+                claim(1, "s", side="SELL"),
+                dispatch(2, "s"),
+                fill(3, "s", side="SELL"),
+                observation(4, "s"),
+            ],
+            now=NOW,
+        )

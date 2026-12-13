@@ -45,13 +45,23 @@ class OrderEvidence:
 
 
 def _decimal(value: object, *, positive: bool = False) -> Decimal:
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+    if (
+        not isinstance(value, str)
+        or len(value) > 80
+        or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value)
+    ):
         raise EvidenceError("evidence_decimal_invalid")
     try:
         result = Decimal(value)
     except InvalidOperation:
         raise EvidenceError("evidence_decimal_invalid") from None
-    if not result.is_finite() or result < 0 or (positive and result == 0):
+    if (
+        not result.is_finite()
+        or result.as_tuple().exponent < -18
+        or (result and result.adjusted() > 19)
+        or result < 0
+        or (positive and result == 0)
+    ):
         raise EvidenceError("evidence_decimal_invalid")
     return result
 
@@ -149,6 +159,10 @@ def validate_order_and_trades(
             seen.add(trade_id)
             qty = _decimal(row.get("qty"), positive=True)
             price = _decimal(row.get("price"), positive=True)
+            if (expected.side == "BUY" and price > expected.price) or (
+                expected.side == "SELL" and price < expected.price
+            ):
+                raise EvidenceError("trade_price_outside_limit")
             quote_qty = _decimal(row.get("quoteQty"), positive=True)
             commission = _decimal(row.get("commission"))
             asset = row.get("commissionAsset")

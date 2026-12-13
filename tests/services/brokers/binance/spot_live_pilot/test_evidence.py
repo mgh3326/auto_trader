@@ -80,6 +80,7 @@ def test_order_identity_must_match_claim(field, value):
         ({"symbol": "ETHUSDT"}, "trade_identity_conflict"),
         ({"isBuyer": False}, "trade_identity_conflict"),
         ({"time": 1798761600001}, "trade_identity_conflict"),
+        ({"price": "100.01"}, "trade_price_outside_limit"),
         ({"qty": "0.4"}, "trade_totals_mismatch"),
         ({"quoteQty": "49"}, "trade_totals_mismatch"),
         ({"commission": None}, "evidence_decimal_invalid"),
