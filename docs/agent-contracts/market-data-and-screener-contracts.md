@@ -3362,6 +3362,15 @@ right after the fetch); rows written before this change stay NULL and are not
 backfilled. `first_captures` does not expose the receipt, so its output is
 unchanged.
 
+**hk 8910 — 보드 차트 봉.** 추가형 마이그레이션
+`20261213_hk8910_ft_chart_grants`는 차트 봉 조회에 필요한
+`public.crypto_candles_1d`(Upbit 일봉),
+`public.upbit_minute_collection_coverage`(무체결 분을 판별하는 수집 범위 증거),
+`research.kr_auction_minute_revisions`(KRX 종가 단일가 정정)에만 같은 역할의
+테이블 `SELECT`를 부여한다. `at_factortrail_reader` 그룹과
+`factortrail_board_login`이 모두 있을 때만 적용하고, 하나라도 없으면 경고 후
+건너뛴다. 다운그레이드는 같은 세 표의 권한만 회수한다.
+
 **hk 8847 — market context (funding/OI, investor flow, program trading, short/credit).**
 The additive migration `20261213_hk8847_ft_market_grants` adds table `SELECT` only
 (no write, sequence, schema or future-table grant) to the same role, applied only
