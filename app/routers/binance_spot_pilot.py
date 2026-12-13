@@ -14,8 +14,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import settings
 from app.services.brokers.binance.spot_live_pilot import constants
+from app.services.brokers.binance.spot_live_pilot.admission import Admission
 from app.services.brokers.binance.spot_live_pilot.client import ClientError, SpotClient
-from app.services.brokers.binance.spot_live_pilot.journal import Journal, open_journal
+from app.services.brokers.binance.spot_live_pilot.filters import FilterError
+from app.services.brokers.binance.spot_live_pilot.guards import Refused
+from app.services.brokers.binance.spot_live_pilot.journal import (
+    Journal,
+    OrderClaim,
+    open_journal,
+)
 from app.services.brokers.binance.spot_live_pilot.operations import (
     Confirmation,
     OperationRefused,
@@ -43,6 +50,7 @@ class OrderBody(BaseModel):
     qty: str = Field(pattern=_DECIMAL, max_length=60)
     rationale: str | None = Field(default=None, max_length=4000)
     line_ref: str | None = Field(default=None, max_length=200)
+    line_price: str | None = Field(default=None, pattern=_DECIMAL, max_length=60)
 
 
 class CancelBody(BaseModel):
@@ -142,6 +150,9 @@ def _orders(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 "qty": str(claim["quantity"]),
                 "rationale": claim["rationale"],
                 "line_ref": claim["line_ref"],
+                "line_price": str(claim["line_price"])
+                if claim.get("line_price") is not None
+                else None,
                 "status": status,
                 "fills": [
                     dict(row["details"])
@@ -159,9 +170,13 @@ async def order(
 ) -> dict[str, Any]:
     _no_store(response)
     origin = _origin(request)
-    _confirmation(request, body.request_id)
+    confirmation = _confirmation(request, body.request_id)
     if body.symbol not in constants.LOCKED_LIMITS.symbols:
         raise HTTPException(status_code=409, detail={"reason": "symbol_not_allowed"})
+    if body.symbol == "BNBUSDT":
+        raise HTTPException(
+            status_code=409, detail={"reason": "bnb_fee_bound_unproven"}
+        )
     if Decimal(body.limit_price) <= 0 or Decimal(body.qty) <= 0:
         raise HTTPException(status_code=409, detail={"reason": "order_terms_invalid"})
     if origin == "board":
@@ -169,21 +184,51 @@ async def order(
             body.rationale is None
             or len(body.rationale.strip()) < 10
             or body.line_ref is not None
+            or body.line_price is not None
         ):
             raise HTTPException(
                 status_code=409, detail={"reason": "rationale_required"}
             )
-        # Binance REST bookTicker provides no exchange timestamp. Until its
-        # freshness contract is resolved, a board order cannot be admitted.
+    elif body.side != "SELL":
+        raise HTTPException(status_code=409, detail={"reason": "fillwire_sell_only"})
+    elif (
+        body.line_ref is None
+        or not body.line_ref.strip()
+        or body.line_price is None
+        or body.rationale is None
+        or not body.rationale.strip()
+    ):
         raise HTTPException(
-            status_code=409, detail={"reason": "book_freshness_unproven"}
+            status_code=409, detail={"reason": "line_authority_required"}
         )
-    if body.side != "SELL" or body.line_ref is None or not body.line_ref.strip():
-        raise HTTPException(status_code=409, detail={"reason": "line_ref_required"})
-    # line_ref has no authoritative price/rationale resolver in this brief.
-    raise HTTPException(
-        status_code=409, detail={"reason": "line_authority_unavailable"}
+    claim = OrderClaim(
+        request_id=body.request_id,
+        symbol=body.symbol,
+        side=body.side,
+        origin=origin,
+        time_in_force="GTC" if origin == "board" else "IOC",
+        price=Decimal(body.limit_price),
+        quantity=Decimal(body.qty),
+        rationale=body.rationale,
+        line_ref=body.line_ref,
+        line_price=Decimal(body.line_price) if body.line_price is not None else None,
+        details={},
     )
+    try:
+        async with _runtime() as (journal, client):
+            return await Admission(journal, client).place(claim, confirmation)
+    except (
+        ClientError,
+        FilterError,
+        Refused,
+        ProjectionError,
+        OperationRefused,
+    ) as exc:
+        raise HTTPException(status_code=409, detail={"reason": str(exc)}) from None
+    except Exception:  # noqa: BLE001 - never expose DB or provider exceptions
+        raise HTTPException(
+            status_code=503, detail={"reason": "pilot_unavailable"}
+        ) from None
 
 
 @router.post("/orders/{client_order_id}/cancel")

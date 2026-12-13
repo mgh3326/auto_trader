@@ -54,7 +54,7 @@ async def request(method, path, *, headers=None, body=None):
         return await c.request(method, PREFIX + path, headers=headers, json=body)
 
 
-async def test_confirmation_and_unproven_inputs_refuse_before_runtime(
+async def test_confirmation_and_incomplete_line_refuse_before_runtime(
     configured, monkeypatch
 ):
     def forbidden():
@@ -65,16 +65,6 @@ async def test_confirmation_and_unproven_inputs_refuse_before_runtime(
     assert (
         bad.status_code == 409 and bad.json()["detail"]["reason"] == "order_gate_closed"
     )
-    board = await request(
-        "POST",
-        "/orders",
-        headers={**BOARD, "X-Binance-Spot-Pilot-Confirm": "ticket-1"},
-        body=BODY,
-    )
-    assert (
-        board.status_code == 409
-        and board.json()["detail"]["reason"] == "book_freshness_unproven"
-    )
     fillwire = await request(
         "POST",
         "/orders",
@@ -83,8 +73,76 @@ async def test_confirmation_and_unproven_inputs_refuse_before_runtime(
     )
     assert (
         fillwire.status_code == 409
-        and fillwire.json()["detail"]["reason"] == "line_authority_unavailable"
+        and fillwire.json()["detail"]["reason"] == "line_authority_required"
     )
+
+
+async def test_authenticated_origin_and_fillwire_line_reach_admission(
+    configured, monkeypatch
+):
+    captured = []
+
+    @asynccontextmanager
+    async def runtime():
+        yield object(), object()
+
+    class FakeAdmission:
+        def __init__(self, journal, client):
+            pass
+
+        async def place(self, claim, confirmation):
+            captured.append((claim, confirmation))
+            return {"client_order_id": claim.key, "status": "accepted"}
+
+    monkeypatch.setattr(api, "_runtime", runtime)
+    monkeypatch.setattr(api, "Admission", FakeAdmission)
+    board = await request(
+        "POST",
+        "/orders",
+        headers={**BOARD, "X-Binance-Spot-Pilot-Confirm": "ticket-1"},
+        body=BODY,
+    )
+    fillwire = await request(
+        "POST",
+        "/orders",
+        headers={**MACHINE, "X-Binance-Spot-Pilot-Confirm": "ticket-1"},
+        body={
+            **BODY,
+            "side": "SELL",
+            "line_ref": "line-1",
+            "line_price": "100",
+            "rationale": "exit line",
+        },
+    )
+    assert board.status_code == fillwire.status_code == 200
+    assert captured[0][0].origin == "board" and captured[0][0].time_in_force == "GTC"
+    claim = captured[1][0]
+    assert (claim.origin, claim.side, claim.time_in_force) == (
+        "fillwire",
+        "SELL",
+        "IOC",
+    )
+    assert (claim.line_ref, claim.line_price, claim.rationale) == (
+        "line-1",
+        Decimal("100"),
+        "exit line",
+    )
+
+
+async def test_disabled_bnb_refuses_both_sides_before_runtime(configured, monkeypatch):
+    def forbidden():
+        raise AssertionError("opened journal")
+
+    monkeypatch.setattr(api, "_runtime", forbidden)
+    for side in ("BUY", "SELL"):
+        result = await request(
+            "POST",
+            "/orders",
+            headers={**BOARD, "X-Binance-Spot-Pilot-Confirm": "ticket-1"},
+            body={**BODY, "symbol": "BNBUSDT", "side": side},
+        )
+        assert result.status_code == 409
+        assert result.json()["detail"]["reason"] == "bnb_fee_bound_unproven"
 
 
 async def test_board_rationale_and_body_origin_cannot_be_forged(configured):
