@@ -13,21 +13,24 @@ from app.services.brokers.binance.live_fills.attribution import (
     attribute,
     load_pilot_orders,
 )
-from app.services.brokers.binance.live_fills.client import Feed, FillClient, records
+from app.services.brokers.binance.live_fills.client import (
+    BadSymbol,
+    Feed,
+    FillClient,
+    records,
+)
 from app.services.brokers.binance.live_fills.collector import (
     collect_symbol,
     income_symbols,
     known_symbols,
     spot_symbols,
     token,
+    usdm_retention_start,
 )
 from app.services.brokers.binance.live_fills.types import Product
 from app.services.brokers.binance.live_fills.writer import insert_fills
 from app.services.brokers.binance.usdm_live_pilot.config import PilotSettings
-from app.services.brokers.binance.usdm_live_pilot.readiness import (
-    ReadinessClient,
-    ReadinessError,
-)
+from app.services.brokers.binance.usdm_live_pilot.signing import ReadinessError
 
 INVALID_RESPONSE = (ValueError, KeyError, OverflowError)
 
@@ -67,12 +70,16 @@ async def collect(
                     pilot = None
                     if product == "usdm":
                         pilot = await load_pilot_orders(sessions, account, symbol)
-                        if pilot is None:
-                            print(f"{product} {symbol} P4 저널 조회 실패, 출처 unknown")
                     attributed = [attribute(fill, pilot) for fill in fills]
                     async with sessions.begin() as session:
                         await insert_fills(session, attributed)
-            except (*INVALID_RESPONSE, SQLAlchemyError) as exc:
+            except (*INVALID_RESPONSE, SQLAlchemyError, OSError) as exc:
+                if (
+                    isinstance(exc, BadSymbol)
+                    and product == "spot"
+                    and symbol not in explicit
+                ):
+                    continue
                 reason = (
                     str(exc) if isinstance(exc, ReadinessError) else type(exc).__name__
                 )
@@ -99,7 +106,7 @@ async def run(
     if commit and not url.startswith("postgresql+asyncpg://"):
         raise ReadinessError("postgresql_database_url_required")
 
-    client = FillClient(ReadinessClient(key, secret))
+    client = FillClient(key, secret)
     try:
         await client.verify_account(settings.fingerprint)
         if not commit:
@@ -148,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         ):
             raise ReadinessError("invalid_since")
         symbols = {token(symbol.upper()) for symbol in args.symbols}
+        if args.product != "spot" and since < usdm_retention_start(now):
+            raise ReadinessError("usdm_trade_history_outside_retention")
         settings = PilotSettings()
         products: tuple[Product, ...] = (
             ("spot", "usdm") if args.product == "all" else (args.product,)

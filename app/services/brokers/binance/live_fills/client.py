@@ -4,11 +4,14 @@ import hashlib
 import hmac
 from enum import Enum
 
-from app.services.brokers.binance.usdm_live_pilot.readiness import (
+import httpx
+
+from app.services.brokers.binance.usdm_live_pilot.signing import (
     FUTURES_HOST,
     PERMISSION_HOST,
-    ReadinessClient,
     ReadinessError,
+    intended_request,
+    request_url,
 )
 
 
@@ -21,17 +24,49 @@ class Feed(Enum):
     USD_BALANCE = (FUTURES_HOST, "/fapi/v3/balance")
 
 
+class BadSymbol(ReadinessError):
+    """Binance rejected the requested market identifier."""
+
+
 class FillClient:
-    def __init__(self, signer: ReadinessClient) -> None:
-        self._signer = signer
+    def __init__(
+        self,
+        key: str,
+        secret: str,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._key = key
+        self._secret = secret.encode()
+        self._http = httpx.AsyncClient(
+            transport=transport, follow_redirects=False, trust_env=False, timeout=10
+        )
 
     async def get(self, feed: Feed, **fields: str) -> object:
         if type(feed) is not Feed:
             raise ReadinessError("unexpected_fill_endpoint")
         host, path = feed.value
-        return await self._signer.request(
-            path, host=host, fields=fields, signed=True, confirm=False
+        request = self._http.build_request(
+            "GET",
+            request_url(host, path, fields, self._secret, signed=True),
+            headers={"X-MBX-APIKEY": self._key},
         )
+        if not intended_request(request, "GET", host, path):
+            raise ReadinessError("unexpected_fill_request")
+        try:
+            response = await self._http.send(request, follow_redirects=False)
+            body = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise ReadinessError("account_read_failed") from None
+        if (
+            response.status_code == 400
+            and isinstance(body, dict)
+            and body.get("code") == -1121
+        ):
+            raise BadSymbol("bad_symbol")
+        if not response.is_success or (isinstance(body, dict) and "code" in body):
+            raise ReadinessError("account_read_failed")
+        return body
 
     async def verify_account(self, expected: str) -> None:
         balances = await self.get(Feed.USD_BALANCE)
@@ -51,7 +86,7 @@ class FillClient:
             raise ReadinessError("account_fingerprint_mismatch")
 
     async def aclose(self) -> None:
-        await self._signer.aclose()
+        await self._http.aclose()
 
 
 def records(body: object) -> list[dict]:

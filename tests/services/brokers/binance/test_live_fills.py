@@ -13,10 +13,7 @@ from app.services.brokers.binance.live_fills import collector
 from app.services.brokers.binance.live_fills.attribution import PilotOrders, attribute
 from app.services.brokers.binance.live_fills.client import Feed, FillClient
 from app.services.brokers.binance.live_fills.collector import collect_symbol, parse_fill
-from app.services.brokers.binance.usdm_live_pilot.readiness import (
-    ReadinessClient,
-    ReadinessError,
-)
+from app.services.brokers.binance.usdm_live_pilot.readiness import ReadinessError
 from scripts import collect_binance_live_fills as cli
 
 TIME = datetime(2026, 12, 14, tzinfo=UTC)
@@ -60,20 +57,25 @@ def futures_trade() -> dict:
 def test_signed_get_surface():
     source = Path("app/services/brokers/binance/live_fills/client.py").read_text()
     syntax = ast.parse(source)
+    for path in [
+        *Path("app/services/brokers/binance/live_fills").glob("*.py"),
+        Path("scripts/collect_binance_live_fills.py"),
+    ]:
+        imports = [
+            node
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+        ]
+        assert all("ReadinessClient" not in ast.unparse(node) for node in imports)
     calls = [
         node
         for node in ast.walk(syntax)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "request"
+        and node.func.attr in {"request", "build_request"}
     ]
     assert len(calls) == 1
-    assert {kw.arg: ast.unparse(kw.value) for kw in calls[0].keywords} == {
-        "host": "host",
-        "fields": "fields",
-        "signed": "True",
-        "confirm": "False",
-    }
+    assert ast.literal_eval(calls[0].args[0]) == "GET"
     assert {feed.value for feed in Feed} == {
         ("api.binance.com", "/api/v3/account"),
         ("api.binance.com", "/api/v3/myTrades"),
@@ -91,11 +93,7 @@ def test_signed_get_surface():
         return httpx.Response(200, json=[])
 
     async def verify():
-        api = FillClient(
-            ReadinessClient(
-                "fixture", "fixture", transport=httpx.MockTransport(respond)
-            )
-        )
+        api = FillClient("fixture", "fixture", transport=httpx.MockTransport(respond))
         try:
             for feed in Feed:
                 await api.get(feed)
@@ -117,7 +115,12 @@ def test_pagination_and_exact_amounts(monkeypatch, product):
     )
     rows = asyncio.run(collect_symbol(api, ACCOUNT, product, "BTCUSDT", START, END))
     assert [row.trade_id for row in rows] == [3, 5, 7]
-    assert [call.kwargs["fromId"] for call in api.get.await_args_list] == ["0", "6"]
+    first, second = api.get.await_args_list
+    assert first.kwargs["startTime"] == str(collector.milliseconds(START))
+    assert first.kwargs["endTime"] == str(collector.milliseconds(END))
+    assert "fromId" not in first.kwargs
+    assert second.kwargs["fromId"] == "6"
+    assert "startTime" not in second.kwargs
     assert str(rows[0].price) == "7819.010000000000000001"
     assert str(rows[0].quote_qty) == "15.638020000000000000002"
     assert rows[0].trade_time == TIME
@@ -129,12 +132,13 @@ def test_pagination_and_exact_amounts(monkeypatch, product):
 
 def test_attribution():
     fill = parse_fill(futures_trade(), ACCOUNT, "usdm", "BTCUSDT", TIME)
-    p4 = attribute(fill, PilotOrders({700: "p4-fixture"}, False))
+    p4 = attribute(fill, PilotOrders({700: "p4-fixture"}, None))
     assert (p4.origin, p4.client_order_id) == ("p4", "p4-fixture")
-    assert attribute(fill, PilotOrders({}, False)).origin == "manual"
-    assert attribute(fill, None).origin == "unknown"
+    assert attribute(fill, PilotOrders({}, None)).origin == "manual"
+    with pytest.raises(ReadinessError, match="p4_journal_unavailable"):
+        attribute(fill, None)
     with pytest.raises(ReadinessError, match="p4_claim_unresolved"):
-        attribute(fill, PilotOrders({}, True))
+        attribute(fill, PilotOrders({}, TIME))
 
 
 def test_failed_symbol_stages_nothing(monkeypatch, capsys):
@@ -150,9 +154,9 @@ def test_failed_symbol_stages_nothing(monkeypatch, capsys):
                 ]
             }
         if fields["symbol"] == "BTCUSDT":
-            return [spot_trade(int(fields["fromId"]))]
+            return [spot_trade(int(fields.get("fromId", "0")))]
         assert fields["symbol"] == "ETHUSDT"
-        return [spot_trade(8, "ETHUSDT")] if fields["fromId"] == "0" else []
+        return [spot_trade(8, "ETHUSDT")] if "startTime" in fields else []
 
     session = object()
 
@@ -177,7 +181,7 @@ def test_failed_symbol_stages_nothing(monkeypatch, capsys):
 def test_gate_precedes_settings_network_and_db(monkeypatch):
     monkeypatch.setenv("BINANCE_LIVE_FILLS_ENABLED", "TRUE")
     blocked = Mock(side_effect=AssertionError("must remain unused"))
-    for name in ("PilotSettings", "ReadinessClient", "create_async_engine"):
+    for name in ("PilotSettings", "FillClient", "create_async_engine"):
         monkeypatch.setattr(cli, name, blocked)
     assert cli.main(["--commit"]) == 2
     blocked.assert_not_called()
@@ -203,18 +207,183 @@ def test_dry_run_opens_no_db(monkeypatch, capsys):
         if request.url.path == "/api/v3/account":
             return httpx.Response(200, json={"balances": []})
         assert request.url.path == "/api/v3/myTrades"
-        trade = spot_trade()
-        trade["time"] = collector.milliseconds(datetime.now(UTC) - timedelta(seconds=1))
+        assert request.url.params["symbol"] == "币安人生USDT"
+        trade = spot_trade(symbol="币安人生USDT")
+        trade["time"] = collector.milliseconds(now - timedelta(seconds=2))
+        assert request.url.params["signature"]
         return httpx.Response(200, json=[trade])
 
     monkeypatch.setattr(
         cli,
-        "ReadinessClient",
-        lambda key, secret: ReadinessClient(
+        "FillClient",
+        lambda key, secret: FillClient(
             key,
             secret,
             transport=httpx.MockTransport(respond),
         ),
     )
-    assert cli.main(["--product", "spot", "--symbols", "BTCUSDT"]) == 0
-    assert "spot BTCUSDT 체결 1건" in capsys.readouterr().out
+    now = datetime.now(UTC)
+    since = (now - timedelta(minutes=1)).isoformat()
+    assert (
+        cli.main(["--product", "spot", "--symbols", "币安人生USDT", "--since", since])
+        == 0
+    )
+    assert "spot 币安人生USDT 체결 1건" in capsys.readouterr().out
+
+
+def test_existing_and_invalid_spot_candidates(monkeypatch, capsys):
+    def respond(request):
+        if request.url.path == "/api/v3/account":
+            return httpx.Response(
+                200,
+                json={
+                    "balances": [
+                        {"asset": asset, "free": "1", "locked": "0"}
+                        for asset in ("USDT", "BTC", "币安人生")
+                    ]
+                },
+            )
+        symbol = request.url.params["symbol"]
+        assert symbol != "USDTBTC"
+        if symbol == "币安人生BTC":
+            return httpx.Response(400, json={"code": -1121, "msg": "Invalid symbol."})
+        return httpx.Response(200, json=[])
+
+    async def collect(explicit):
+        api = FillClient("fixture", "fixture", transport=httpx.MockTransport(respond))
+        try:
+            return await cli.collect(
+                api, ACCOUNT, ("spot",), explicit, START, END, None
+            )
+        finally:
+            await api.aclose()
+
+    assert asyncio.run(collect(set())) == 0
+    output = capsys.readouterr().out
+    assert "spot BTCUSDT 체결 0건" in output
+    assert "spot 币安人生USDT 체결 0건" in output
+    assert asyncio.run(collect({"币安人生BTC"})) == 1
+    assert "币安人生BTC 수집 실패 (bad_symbol)" in capsys.readouterr().out
+
+
+def test_income_uses_time_ranges_and_splits_full_page(monkeypatch):
+    monkeypatch.setattr(collector, "PAGE_SIZE", 2)
+    old, new = collector.milliseconds(START), collector.milliseconds(END)
+    rows = [
+        {"symbol": "BTCUSDT", "time": old, "incomeType": "COMMISSION", "tranId": 1},
+        {
+            "symbol": "币安人生USDT",
+            "time": new,
+            "incomeType": "REALIZED_PNL",
+            "tranId": 2,
+        },
+    ]
+
+    async def get(feed, **params):
+        assert feed is Feed.USD_INCOME
+        assert "page" not in params
+        return [
+            row
+            for row in rows
+            if int(params["startTime"]) <= row["time"] <= int(params["endTime"])
+        ]
+
+    client = Mock(get=AsyncMock(side_effect=get))
+    assert asyncio.run(collector.income_symbols(client, START, END)) == {
+        "BTCUSDT",
+        "币安人生USDT",
+    }
+    assert client.get.await_count == 3
+
+
+def test_usdm_older_backfill_splits_full_date_windows(monkeypatch):
+    monkeypatch.setattr(collector, "PAGE_SIZE", 2)
+    older = TIME - timedelta(days=14)
+    times = (older, older + timedelta(days=3), TIME)
+    rows = [
+        {**futures_trade(), "id": index, "time": collector.milliseconds(ts)}
+        for index, ts in enumerate(times)
+    ]
+
+    async def get(feed, **params):
+        assert feed is Feed.USD_TRADES
+        assert "fromId" not in params
+        start, end = int(params["startTime"]), int(params["endTime"])
+        assert end - start < 7 * 86_400_000
+        return [row for row in rows if start <= row["time"] <= end]
+
+    client = Mock(get=AsyncMock(side_effect=get))
+    fills = asyncio.run(collect_symbol(client, ACCOUNT, "usdm", "BTCUSDT", older, END))
+    assert [fill.trade_time for fill in fills] == list(times)
+    with pytest.raises(ReadinessError, match="outside_retention"):
+        asyncio.run(
+            collect_symbol(
+                client, ACCOUNT, "usdm", "BTCUSDT", TIME - timedelta(days=100), END
+            )
+        )
+
+
+def test_old_manual_trade_predates_unresolved_claim():
+    fill = parse_fill(futures_trade(), ACCOUNT, "usdm", "BTCUSDT", TIME)
+    when = TIME + timedelta(seconds=1)
+    assert attribute(fill, PilotOrders({}, when)).origin == "manual"
+
+
+def test_unavailable_journal_retries_before_writing(monkeypatch, capsys):
+    fill = parse_fill(futures_trade(), ACCOUNT, "usdm", "BTCUSDT", TIME)
+    client = Mock(get=AsyncMock(return_value=[]))
+    monkeypatch.setattr(cli, "known_symbols", lambda *_: {"BTCUSDT"})
+    monkeypatch.setattr(cli, "collect_symbol", AsyncMock(return_value=[fill]))
+    journal = AsyncMock(side_effect=[None, PilotOrders({700: "p4-fixture"}, None)])
+    monkeypatch.setattr(cli, "load_pilot_orders", journal)
+    writer = AsyncMock()
+    monkeypatch.setattr(cli, "insert_fills", writer)
+
+    class Sessions:
+        @asynccontextmanager
+        async def begin(self):
+            yield object()
+
+    def run():
+        return asyncio.run(
+            cli.collect(client, ACCOUNT, ("usdm",), set(), START, END, Sessions())
+        )
+
+    assert run() == 1
+    assert "p4_journal_unavailable" in capsys.readouterr().out
+    writer.assert_not_awaited()
+    assert run() == 0
+    assert writer.await_args.args[1][0].origin == "p4"
+
+
+def test_spot_discovery_excludes_reversed_usdt_market():
+    balances = {
+        "balances": [
+            {"asset": asset, "free": "1", "locked": "0"} for asset in ("BTC", "USDT")
+        ]
+    }
+    assert collector.spot_symbols(balances) == {"BTCUSDT"}
+
+
+def test_discovery_accepts_unicode_identifiers():
+    balances = {"balances": [{"asset": "币安人生", "free": "1", "locked": "0"}]}
+    assert collector.spot_symbols(balances) == {"币安人生USDT"}
+
+
+def test_income_rejects_saturated_millisecond(monkeypatch):
+    monkeypatch.setattr(collector, "PAGE_SIZE", 2)
+    client = Mock(
+        get=AsyncMock(
+            return_value=[
+                {
+                    "symbol": "BTCUSDT",
+                    "time": collector.milliseconds(TIME),
+                    "tranId": 1,
+                },
+                {"symbol": "", "time": collector.milliseconds(TIME), "tranId": 2},
+            ]
+        )
+    )
+    with pytest.raises(ReadinessError, match="income_page_cap"):
+        asyncio.run(collector.income_symbols(client, TIME, TIME))
+    assert client.get.await_count == 1

@@ -3,24 +3,35 @@
 import hashlib
 import json
 import re
+import unicodedata
+from calendar import monthrange
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from app.services.brokers.binance.usdm_live_pilot.readiness import (
-    UNIVERSE,
-    ReadinessError,
-)
+from app.services.brokers.binance.usdm_live_pilot.config import UNIVERSE
+from app.services.brokers.binance.usdm_live_pilot.signing import ReadinessError
 
-from .client import Feed, FillClient, records
+from .client import BadSymbol, Feed, FillClient, records
 from .types import Fill, Product
 
 PAGE_SIZE = 1000
 PAGE_CAP = 100
+_DAY_MS = 86_400_000
+_SPOT_QUOTES = frozenset({"USDT", "USDC", "FDUSD", "BTC", "ETH", "BNB", "EUR", "TRY"})
+
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def token(value: object) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Z0-9]{1,40}", value):
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= 40
+        or any(
+            not char.isalnum() and unicodedata.category(char)[0] != "M"
+            for char in value
+        )
+    ):
         raise ReadinessError("invalid_binance_identifier")
     return value
 
@@ -50,34 +61,71 @@ def spot_symbols(body: object) -> set[str]:
         if exact(row["free"]) != 0 or exact(row["locked"]) != 0
     }
     return {
-        base + quote for base in assets for quote in assets | {"USDT"} if base != quote
+        base + quote
+        for base in assets - {"USDT"}
+        for quote in (assets & _SPOT_QUOTES) | {"USDT"}
+        if base != quote
     }
+
+
+def usdm_retention_start(now: datetime) -> datetime:
+    year, month = divmod(now.year * 12 + now.month - 4, 12)
+    month += 1
+    return now.replace(
+        year=year, month=month, day=min(now.day, monthrange(year, month)[1])
+    )
+
+
+def windows(since: datetime, until: datetime, days: int) -> Iterator[tuple[int, int]]:
+    start, end = milliseconds(since), milliseconds(until)
+    while start <= end:
+        stop = min(start + days * _DAY_MS - 1, end)
+        yield start, stop
+        start = stop + 1
+
+
+async def complete_windows(
+    ranges: Iterator[tuple[int, int]],
+    fetch: Callable[..., Awaitable[list[dict]]],
+    failure: str,
+) -> AsyncIterator[dict]:
+    """Bisect full pages until every interval is proven complete."""
+    calls = 0
+    for bounds in ranges:
+        pending = [bounds]
+        while pending:
+            start, stop = pending.pop()
+            calls += 1
+            if calls > PAGE_CAP:
+                raise ReadinessError(failure)
+            rows = await fetch(startTime=str(start), endTime=str(stop))
+            if any(not start <= number(row["time"]) <= stop for row in rows):
+                raise ReadinessError("response_outside_window")
+            if len(rows) < PAGE_SIZE:
+                for row in rows:
+                    yield row
+                continue
+            if start == stop:
+                raise ReadinessError(failure)
+            middle = (start + stop) // 2
+            pending.extend(((middle + 1, stop), (start, middle)))
 
 
 async def income_symbols(
     client: FillClient, since: datetime, until: datetime
 ) -> set[str]:
-    symbols: set[str] = set()
-    start, end = milliseconds(since), milliseconds(until)
-    while start <= end:
-        stop = min(start + 7 * 86_400_000 - 1, end)
-        for page in range(1, PAGE_CAP + 1):
-            rows = records(
-                await client.get(
-                    Feed.USD_INCOME,
-                    startTime=str(start),
-                    endTime=str(stop),
-                    page=str(page),
-                    limit=str(PAGE_SIZE),
-                )
-            )
-            symbols.update(token(row["symbol"]) for row in rows if row["symbol"] != "")
-            if len(rows) < PAGE_SIZE:
-                break
-        else:
-            raise ReadinessError("income_page_cap")
-        start = stop + 1
-    return symbols
+    async def fetch(**fields: str) -> list[dict]:
+        return records(
+            await client.get(Feed.USD_INCOME, limit=str(PAGE_SIZE), **fields)
+        )
+
+    return {
+        token(row["symbol"])
+        async for row in complete_windows(
+            windows(since, until, 7), fetch, "income_page_cap"
+        )
+        if row["symbol"] != ""
+    }
 
 
 def known_symbols(product: Product, explicit: set[str]) -> set[str]:
@@ -133,24 +181,68 @@ async def collect_symbol(
     until: datetime,
 ) -> list[Fill]:
     feed = Feed.SPOT_TRADES if product == "spot" else Feed.USD_TRADES
-    cursor = 0
-    fills: list[Fill] = []
-    for _ in range(PAGE_CAP):
-        rows = records(
-            await client.get(
-                feed, symbol=symbol, fromId=str(cursor), limit=str(PAGE_SIZE)
-            )
-        )
-        seen: set[int] = set()
-        received = datetime.now(UTC)
-        for row in rows:
-            fill = parse_fill(row, account, product, symbol, received)
-            if fill.trade_id < cursor or fill.trade_id in seen:
+    accepted = False
+
+    async def fetch(**fields: str) -> list[dict]:
+        nonlocal accepted
+        try:
+            body = await client.get(feed, symbol=symbol, limit=str(PAGE_SIZE), **fields)
+        except BadSymbol:
+            if accepted:
+                raise ReadinessError("trade_symbol_changed") from None
+            raise
+        accepted = True
+        rows = records(body)
+        if len(rows) > PAGE_SIZE:
+            raise ReadinessError("trade_page_invalid")
+        return rows
+
+    if product == "usdm" and since < usdm_retention_start(until):
+        raise ReadinessError("usdm_trade_history_outside_retention")
+    if product == "usdm" and since < until - timedelta(days=6):
+        rows = complete_windows(windows(since, until, 7), fetch, "trade_page_cap")
+    else:
+        bounds = windows(since, until, 1 if product == "spot" else 7)
+        rows = cursor_pages(bounds, fetch)
+
+    found: dict[int, Fill] = {}
+    async for row in rows:
+        fill = parse_fill(row, account, product, symbol, datetime.now(UTC))
+        if fill.trade_id in found:
+            raise ReadinessError("trade_cursor_invalid")
+        if since <= fill.trade_time <= until:
+            found[fill.trade_id] = fill
+    return list(found.values())
+
+
+async def cursor_pages(
+    ranges: Iterator[tuple[int, int]],
+    fetch: Callable[..., Awaitable[list[dict]]],
+) -> AsyncIterator[dict]:
+    """Anchor at the requested time before using the trade ID cursor."""
+    calls = 0
+    for start, stop in ranges:
+        calls += 1
+        if calls > PAGE_CAP:
+            raise ReadinessError("trade_page_cap")
+        rows = await fetch(startTime=str(start), endTime=str(stop))
+        while rows:
+            times = [number(row["time"]) for row in rows]
+            ids = [number(row["id"]) for row in rows]
+            if times != sorted(times) or ids != sorted(set(ids)):
                 raise ReadinessError("trade_cursor_invalid")
-            seen.add(fill.trade_id)
-            if since <= fill.trade_time <= until:
-                fills.append(fill)
-        if len(rows) < PAGE_SIZE:
-            return fills
-        cursor = max(seen) + 1
-    raise ReadinessError("trade_page_cap")
+            if times[0] < start:
+                raise ReadinessError("response_outside_window")
+            for row, time in zip(rows, times, strict=True):
+                if time > stop:
+                    break
+                yield row
+            if times[-1] > stop or len(rows) < PAGE_SIZE:
+                break
+            calls += 1
+            if calls > PAGE_CAP:
+                raise ReadinessError("trade_page_cap")
+            cursor = ids[-1] + 1
+            rows = await fetch(fromId=str(cursor))
+            if rows and number(rows[0]["id"]) < cursor:
+                raise ReadinessError("trade_cursor_invalid")
