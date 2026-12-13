@@ -21,6 +21,22 @@
 
 ### Telegram 승인 콜백 durable inbox (W5)
 
+11. **Telegram 승인 콜백 durable inbox (W5)**: 게이트 3종
+    (`ORDER_PROPOSALS_TELEGRAM_CALLBACK_DURABLE_ENABLED` / `..._WORKER_ENABLED` /
+    `..._RECOVERY_SCHEDULE_ENABLED`) 전부 default false 유지. 콜백 코어의 게이트
+    (published-binding preflight, 단일소비 nonce, commit lease, target lock,
+    approval hash) 우회·이동 금지. **코어 진입 후의 generic `internal_error` 를
+    재시도로 바꾸지 마라** — 브로커 미전송 증거가 아니라서 재주문이 된다
+    (`docs/runbooks/telegram-callback-durable-inbox.md` §5). terminal 스크럽 DB
+    CHECK 완화 금지. W5 TaskIQ envelope/result boundary는 job의 canonical UUID
+    하나 또는 빈 recovery envelope만 허용하며, incoming retry/private labels와
+    label metadata를 폐기하고 SmartRetry 권한을 주지 않는다. raw args/kwargs/
+    labels/results/exception strings를 확장하거나 로그·Sentry·결과에 남기지 마라.
+    `callback_query.from`은 exact built-in dict, `from.id`는 required exact
+    bounded int, present `update_id`는 매번 exact bounded int여야 하며 coercion은
+    금지한다. terminal 11-field scrub과 마지막 `update_identity_digest`를
+    완화하지 마라.
+
 `POST /trading/api/telegram/callback` 은 지금까지 승인 워크플로 전체(재검증 →
 브로커 제출 → Telegram 메시지 수정)를 **요청 스레드 안에서 인라인 실행**했다.
 Sentry 프로덕션 7일 실측: n=44, avg 3.365s / p50 2.738s / p95 12.707s / max
@@ -148,6 +164,16 @@ scanned/claimed error slot 하나를 소비한 뒤 sweep을 계속한다.
 활성화는 post-deploy 리스크다. 한계는 런북 §7.
 
 ### 매수 게이트 A/B shadow (ROB-1301)
+
+> 하드룰에서 은퇴 (retired from hard rules 2026-12-14). 기존 계약을 아래에 보존한다.
+
+12. **매수 게이트 A/B shadow (ROB-1301)**: variant B는 순수 기록이다.
+    라이브 게이트 문언·주문·워치·제안 승격 금지. 채점 전 중간값으로 정책
+    변경 금지. 스케줄러/자동화 트리거로 연결하지 마라. Q6 epoch의
+    `collection_armed_at`/고정 28일 경계/policy projection hash는 변경 금지이며,
+    `first_valid_record_at`으로 시작점을 옮기지 마라. 0건도
+    `INSUFFICIENT_SAMPLE / NO_FIRING`으로 종료하고 readiness는 창 종료와 전 사건
+    성숙의 AND다. caller wiring은 epoch marker serving 뒤 별도 PR에서만 한다.
 
 KR/US 매수 스크리닝의 **variant B(moderate+ 지지)** 는 계좌 불사용 shadow
 실험이다. Variant A(strong 지지 필수)가 라이브 게이트이며 문언·집행은 불변.
@@ -525,7 +551,7 @@ hk 8463(2026-12-05 운영자 요청 "미국장 애프터 장 등에서 실전투
 
 `dispatch_proposal` 의 자동승인 분기가 승인창을 평가해 막히면(`DEFER_SESSION_CLOSED`·`NO_EXECUTABLE_WINDOW`·`CALENDAR_UNKNOWN`·`INVALID_VALID_UNTIL`·`EXPIRED`), 수동 경로(`send_proposal_for_approval`)와 **같은 헬퍼** `_record_approval_window_block` 으로 `approval_dispatch_state='failed'` + `approval_dispatch_failure_code='<CODE>/<detail>'` 를 원장에 먼저 기록한다. 새 `attempt_id` 하나를 start/finish 가 공유하는 같은 fence 이고, `EXPIRED` 일 때만 이어서 `expire_mutable_rungs_if_needed` 를 부른 뒤 커밋한다. 전에는 이 분기가 아무것도 기록하지 않아 장외에 만든 제안이 NULL·코드 없음으로 `valid_until` 까지 남았다. retro `block_reason`(hk 5610)은 이 기록을 그대로 읽는다.
 
-🔴 이 분기는 기록만 더한다: nonce·카드·브로커 호출·재검증·자동 제출을 추가하지 않고, advisory lock·커밋 순서와 허용 창의 동작은 바뀌지 않는다. 같은 기록을 읽는 재확인·자동 제출 레버(hk 6063)는 별도 티켓이며 이 변경에 없다. 이 PR 은 주문 경로(T3)이므로 배포는 운영자 승인 사항이다. 테스트: `tests/services/order_proposals/test_dispatch_auto_window_record.py`(DB 없음, 다섯 코드·트랩), `test_dispatch.py::test_auto_dispatch_*`(CI DB).
+🔴 이 분기는 기록만 더한다: nonce·카드·브로커 호출·재검증·자동 제출을 추가하지 않고, advisory lock·커밋 순서와 허용 창의 동작은 바뀌지 않는다. 같은 기록을 읽는 재확인·자동 제출 레버(hk 6063)는 별도 티켓이며 이 변경에 없다. 배포는 설계 세션이 R6의 운영 권한과 배포 검증에 따라 수행한다. 테스트: `tests/services/order_proposals/test_dispatch_auto_window_record.py`(DB 없음, 다섯 코드·트랩), `test_dispatch.py::test_auto_dispatch_*`(CI DB).
 
 ### 전략 슬리브 — 실계좌 안의 전략별 예산·손실 한도 (ROB-1470)
 
@@ -672,7 +698,7 @@ without blocking a commit; `blocking_data_gaps` records the required missing bar
 - `scripts/watchlist.py add|remove|list|history <market> [symbol]` 에서 add/remove는
   `--actor operator:<name>` 과 `--reason` 이 필요하다. 기본 미리보기이며 `--commit` 에서만
   기록을 추가한다. CLI의 PostgreSQL URL은 기본 `DATABASE_URL` 에서 읽고,
-  `--database-url-env` 로 변수 이름을 고를 수 있다. 커밋에는 운영자 전용 DB 쓰기 권한이 필요하다.
+  `--database-url-env` 로 변수 이름을 고를 수 있다. 커밋에는 해당 DB 쓰기 권한이 필요하며 설계 세션이 R6에 따라 실행한다.
   actor는 감사용 식별자이고 DB 권한이 쓰기 경계다. `at_app` 은 워치리스트 읽기만 허용한다.
 - 기본 종목 예산은 1,500,000 KRW다. 종목 예산은 0보다 커야 하며 상한은 없다. 시장 총예산
   상한은 없다(hk 8499, decision/2026-12-05/at-upbit-accumulate-by-strategy 항목 1). add는 기존 종목

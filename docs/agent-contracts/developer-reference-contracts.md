@@ -154,9 +154,10 @@ Matched or unknown ranges hold for an exact hk decision. Since 2026-11-26 the
 auto_trader design session records that decision and approves the promote itself
 (`decision/2026-11-26/at-deploy-approval-by-design-session`; migrations
 `decision/2026-11-29/at-deploy-grant-and-7185`; `decision/2026-11-29/at-deploy-without-asking`).
-Dedicated
-mock/paper and telemetry-only paths remain automatic. Environment and secret
-changes are never automatic. This policy does not relax the exact-SHA CI gate,
+Dedicated mock/paper and telemetry-only paths remain automatic.
+
+AGENTS.md R6에 따라 설계 세션이 배포·마이그레이션·비밀값이 아닌 env 설정을 맡는다.
+비밀값 직접 취급은 운영자 권한이다. 환경 설정과 비밀값 변경은 자동으로 적용되지 않는다. This policy does not relax the exact-SHA CI gate,
 register schedules, enable trading switches or authorize an order.
 
 ## pi 자동 배포 (hk 6037)
@@ -165,7 +166,7 @@ pi(shiftgate)의 AT 앱은 `main` 커밋이 스스로 배포된다. 흐름: main
 `ghcr.io/mgh3326/auto_trader:sha-<7>` 빌드 → `promote` 잡(`promote-deploy.yml`, `scripts/ci/promote_deploy.py`)이 `deploy` 태그를
 같은 digest 로 옮김(재빌드 없음) → pi 의 systemd 타이머가 `deploy/shiftgate/pi/follow.sh` 를 실행 → 기존
 `deploy/shiftgate/pi/deploy.sh sha-<7>`. 설치 전 DB 백업은 없다(hk 6466) — 백업은 Dagu 일일 잡 `at-pg-backup`(매일 04:30 KST)이 돌린다. 🔴 pi 로 들어오는 경로(ssh·터널·배포 키)는 없다. 🔴 `shiftgate follow` 는 여전히 쓰지 않는다
-(게이트를 우회한다). 타이머 파일은 레포에 있으나 **설치·enable 은 운영자(설계 세션)만 한다** — 레포 코드가 스스로 타이머를 설치하지 않는다.
+(게이트를 우회한다). 타이머 파일은 레포에 있으나 **설치·enable 은 설계 세션이 한다** — 레포 코드가 스스로 타이머를 설치하지 않는다.
 
 - **승격 판정(promote)**: 후보 SHA 가 main 의 조상이고 전체 스위트 6개 job 이 초록(`deploy_ci_gate.py --main-ancestor --expect-sha`)이며
   이미지 OCI revision 이 그 SHA 일 때만, 그리고 배포 중 커밋(`deploy` 태그의 SHA)과 후보 사이가 mergewake 롤아웃의 `deploy_approval` 규칙에서
@@ -225,7 +226,25 @@ uv run alembic history
 - `DEPLOYMENT.md` - 배포 가이드
 - `DOCKER_USAGE.md` - Docker 사용법
 
+### #789 프로덕션 마이그레이션 역할
+
+18. **#789 DB 역할 전환 후 migration**: Stage 4 승인 뒤 분리된 프로덕션
+    migration runner는 `SET ROLE at_migration_owner`로 DDL을 실행한다.
+    새 객체를 앱이 사용하기 전 해당 migration에 객체별 `at_app` GRANT를 넣는다.
+    개발·CI DB에 역할이 없을 수 있으므로 조건부 GRANT를 사용한다. Stage 4 전에는
+    기존 migration 입력을 유지한다.
+
+**#789 DB 역할 전환 후 프로덕션 마이그레이션 계약:** Stage 4가 승인되어
+마이그레이션 DSN이 분리된 배포에서는 전용 runner가
+`AT_MIGRATION_SET_ROLE=at_migration_owner`로 시작해야 한다. 새 객체의 소유자는
+`at_migration_owner`이며, 기본 권한은 새 테이블·시퀀스·함수의 앱 권한을 주지 않는다.
+앱이 새 객체를 사용하기 전에 해당 migration에 객체별 `at_app` GRANT를 검토해 넣어라.
+개발·CI DB에 `at_app`이 없을 수 있으므로 role 존재 여부를 확인한 조건부 GRANT를
+사용한다. Stage 4 승인 전에는 기존 migration 입력과 실행 경로를 유지한다.
+
 ## 유지 규약
+
+
 
 새 기능·안전 경계·계약을 추가하거나 변경할 때에는 관련 분야 계약을 같은 PR에서 갱신하고, 필요하면 루트 `AGENTS.md`의 최소 하드룰과 명시적 필독 목록도 함께 갱신한다.
 
