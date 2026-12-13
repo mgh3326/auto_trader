@@ -416,6 +416,8 @@ class AuthMiddleware:
                 )
             return None
 
+        if route_path.startswith(self.BINANCE_SPOT_PILOT_PATH_PREFIX):
+            return self._refuse_binance_spot_pilot(request)
         if route_path.startswith(self.ORDER_APPROVAL_BOARD_PATH_PREFIX):
             return self._refuse_order_approval_board(request)
         if route_path.startswith(self.ORDER_REQUESTS_PATH_PREFIX):

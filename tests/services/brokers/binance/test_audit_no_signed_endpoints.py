@@ -420,12 +420,8 @@ def _has_broker_reference_beyond_imports(
 
 
 def _p7_boundary_is_only_routing(path: str, source: str) -> bool:
-    """The P7 API, auth and registration delegate all broker I/O to its client."""
-    if path not in {
-        "app/main.py",
-        "app/middleware/auth.py",
-        "app/routers/binance_spot_pilot.py",
-    }:
+    """The P7 router delegates all exchange I/O to its isolated client."""
+    if path != "app/routers/binance_spot_pilot.py":
         return False
     for line in source.splitlines():
         lower = line.lower()
