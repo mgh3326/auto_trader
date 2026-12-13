@@ -329,6 +329,7 @@ class StoredScoringDB:
             "window_start": day,
             "covered_until": None,
             "state": "active",
+            "side": "buy",
             "cutoff_at": day,
             "reason_code": None,
             "unreconciled_close": False,
@@ -359,7 +360,11 @@ class StoredScoringDB:
                     start=start,
                     received_at=start + timedelta(minutes=1),
                     low=Decimal(low),
-                    high=Decimal(high),
+                    high=Decimal(
+                        110
+                        if minute == 2 and getattr(self, "target_first", False)
+                        else high
+                    ),
                     close=Decimal(100),
                 )
             )
@@ -1458,6 +1463,34 @@ async def test_plan_outcome_read_matches_contract(scoring_http, monkeypatch):
     example = yaml.safe_load((CONTRACT / "examples/plan_outcomes.yaml").read_text())
     validate(OUTCOMES, 200, example)
     assert body == example
+
+
+@pytest.mark.asyncio
+async def test_target_before_touch_matches_contract(scoring_http):
+    client, db = scoring_http
+    _filled_candidate(db)
+    db.mock_legs = []
+    db.target_first = True
+    response = await client.get(
+        f"/mount{OUTCOMES}?market=kr&from=2026-12-01&to=2026-12-01"
+        "&evaluated_at=2026-12-01T04:00:00Z",
+        headers=TOKEN,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    validate(OUTCOMES, 200, body)
+    example = yaml.safe_load(
+        (CONTRACT / "examples/target_before_touch.yaml").read_text()
+    )
+    candidate = body["candidates"][0]
+    assert {
+        "row": body["rows"][0],
+        "target_first_comparison": body["target_first_comparison"],
+        "candidate_verdict": {
+            key: candidate[key] for key in ("outcome", "reason", "final")
+        },
+    } == example
+    assert body["aggregate"][0]["touch_rate"] is None
 
 
 @pytest.mark.asyncio

@@ -194,6 +194,33 @@ async def test_a_filled_symbol_passes_every_stage(stored) -> None:
 
 
 @pytest.mark.asyncio
+async def test_funnel_describes_the_existing_path_after_a_target_first(
+    stored, monkeypatch
+):
+    baseline = await _trace()
+
+    async def target_first(*args):
+        return [
+            SimpleNamespace(
+                plan_id=11,
+                outcome="target_before_touch",
+                reason=None,
+                touched_at=None,
+                if_not_cancelled=SimpleNamespace(
+                    outcome="stopped",
+                    reason=None,
+                    touched_at=OPEN_PRE + timedelta(minutes=10),
+                ),
+            )
+        ], {1}
+
+    monkeypatch.setattr(
+        "app.services.level_plans.outcomes.evaluate_plan_ids", target_first
+    )
+    assert await _trace() == baseline
+
+
+@pytest.mark.asyncio
 async def test_not_targeted_at_collection_when_no_origin_lists_it(stored) -> None:
     rows = await _trace()
     verdict = _by(rows, B, VERDICT)

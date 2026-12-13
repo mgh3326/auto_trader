@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from app.services.candidate_outcomes.models import (
@@ -119,7 +120,7 @@ class PlanFact:
 class Touch:
     """Whether stored minutes reached the plan's trigger. Never a fill."""
 
-    status: str  # touched | not_touched | undetermined
+    status: Literal["touched", "not_touched", "undetermined", "target_before_touch"]
     touched_at: datetime | None = None
     reason: OutcomeReason | None = None
 
@@ -150,6 +151,8 @@ def _coverage_reason(reason: str | None) -> OutcomeReason:
 
 def touch_from_row(row: OutcomeRow) -> Touch:
     """The buy-zone touch of a plan-outcome row (hk 7963 / 7974 rules)."""
+    if row.outcome == "target_before_touch":
+        return Touch("target_before_touch", reason="target_reached_before_entry")
     if row.touched_at is not None:
         return Touch("touched", row.touched_at)
     if row.outcome == "excluded_unreconciled_close":
@@ -412,6 +415,14 @@ def classify(
     if touch.status == "not_touched":
         reason = "window_expired" if expired else "window_open"
         return Verdict("condition_not_met", expired, reason, plan.evidence(), **common)
+    if touch.status == "target_before_touch":
+        return Verdict(
+            "condition_not_met",
+            True,
+            "target_reached_before_entry",
+            plan.evidence(),
+            **common,
+        )
     return Verdict(None, False, touch.reason, plan.evidence(), **common)
 
 

@@ -2513,6 +2513,16 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
   수익률이 비어 있다. MFE와 MAE는 진입 이후 청산 사건 봉까지의 고가·저가를 매수 지정가 대비
   부호 있는 백분율로 표시한다. 유리한 방향은 0 이상, 불리한 방향은 0 이하이며,
   진입 이후 봉이 없으면 두 값 모두 비어 있다. 숫자는 10진 문자열이다.
+- **진입 전 목표 도달 (hk 8914)**: 매수 플랜에서 첫 진입 터치 전에 고가가 목표가 이상이고 저가가
+  매수 지정가보다 높은 적격 봉이 연속성 증명 구간에 있으면 `target_before_touch`로 판정하고 첫 봉의
+  시작을 `target_first_at`에 남긴다. 목표와 첫 터치를 함께 충족한 봉은 진입으로 처리한다.
+  `if_not_cancelled`는 같은 분봉 순회에서 기존 진입·청산 규칙으로 계산한 판정, 사유, 터치·청산 시각,
+  총수익률 및 왕복 10/25bp 순수익률이다. 목표 도달 이후에 수집이 끊기면 취소 가정은 확정이고
+  미취소 가정은 기존 연속성 규칙을 적용한다. 이 플랜은 별도 판정 건수에 들어가며 터치율과 실패율
+  분모에서 제외한다. `target_first_comparison`은 해당 건이 있는 시장·보드별 전체 코호트의 건수,
+  뒤늦게 터치한 건수와 그 판정 분포, 알려진 순수익률의 평균·중앙값(왕복 10/25bp), 취소 가정 순수익률
+  `"0"`을 반환한다. 보드가 없는 행은 null 보드로 모은다. CLI는 `--compare-target-first`로 비교 블록을
+  포함한다.
 - 시장·보드·순위 구간(1–5, 6–10, 11–20, 21+)별로 판정 건수를 반환한다.
   보드나 순위가 없는 플랜도 개별 행에는 남는다. 터치율 분모는 적격 봉이 있는 평가 대상,
   목표 우선율 분모는 터치한 플랜이다. 평균은 값이 있는 행만 사용한다. 잠정(`pending`과
@@ -2552,7 +2562,7 @@ E1 발급기(hk 8004)는 `account_type=mock`·`kis_mock`·KRX 행만 받지만 �
 |---|---|---|
 | `no_plan` | 이 행으로 만든 플랜이 없거나 watch 플랜 | `no_plan_batch`·`scoring_row_unranked`·`not_selected_for_plan`·`plan_built_from_other_row`·`plan_watch` |
 | `held` | 감축 보드의 보류 행(`long_horizon_hold`) | `hold_decision` |
-| `condition_not_met` | active 플랜, 주문 없음, 수집 연속성이 증명된 구간에서 트리거 미도달(매수 = 지정가, 감축 = 목표 고가·손절 저가; hk 7963/7974 규칙) | `window_open`·`window_expired` |
+| `condition_not_met` | active 플랜, 주문 없음, 수집 연속성이 증명된 구간에서 트리거 미도달(매수 = 지정가, 감축 = 목표 고가·손절 저가; hk 7963/7974 규칙) 또는 매수 진입 전 목표 도달(`final=true`) | `window_open`·`window_expired`·`target_reached_before_entry` |
 | `unfilled` | 송신했으나 체결 증거 없음, 또는 가격은 닿았으나 주문 없음(`touch_label`="touch, not a fill") | `order_working`·`order_closed_unfilled`·`send_unresolved`·`touched_without_order` |
 | `order_refused` | 송신 전 거부 또는 접수 거절 | `refused_before_send`·`rejected_by_venue` |
 | `partially_filled` | 증명된 체결 < 그 경로의 주문 수량(경로의 가장 큰 주문) | `order_working`·`order_closed` |

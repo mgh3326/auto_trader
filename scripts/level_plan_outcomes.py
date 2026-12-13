@@ -31,7 +31,8 @@ async def _run(args: argparse.Namespace) -> None:
             limit=MAX_COHORT_PLANS,
             all_candidates=True,
         )
-    print(report.model_dump_json(indent=2))
+    exclude = None if args.compare_target_first else {"target_first_comparison"}
+    print(report.model_dump_json(indent=2, exclude=exclude))
 
 
 def main() -> None:
@@ -40,6 +41,11 @@ def main() -> None:
     parser.add_argument("--from", dest="start_date", type=date.fromisoformat)
     parser.add_argument("--to", dest="end_date", type=date.fromisoformat)
     parser.add_argument("--run-id", type=UUID)
+    parser.add_argument(
+        "--compare-target-first",
+        action="store_true",
+        help="include the market/board comparison for targets reached before entry",
+    )
     parser.add_argument(
         "--batch-id",
         type=int,
