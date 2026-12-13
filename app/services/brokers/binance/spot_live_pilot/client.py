@@ -243,17 +243,19 @@ class SpotClient:
             for name in (
                 "enableWithdrawals",
                 "enableMargin",
-                "enableFutures",
                 "enablePortfolioMarginTrading",
+                "enableInternalTransfer",
             )
+        ):
+            raise ClientError("key_permissions_refused")
+        if any(
+            type(permissions.get(name)) is not bool
+            for name in ("enableFutures", "permitsUniversalTransfer")
         ):
             raise ClientError("key_permissions_refused")
         if permissions.get("enableSpotAndMarginTrading") is not True:
             raise ClientError("spot_permission_unavailable")
-        await self._account_after_permissions()
-        # Binance documents one combined Spot & Margin Trading permission.
-        # Until the operator resolves I9, this does not prove an allowed key.
-        raise ClientError("margin_permission_unproven")
+        return await self._account_after_permissions()
 
     async def _account_after_permissions(self) -> Account:
         account = await self._request("GET", "/api/v3/account", {})

@@ -16,8 +16,10 @@ FINGERPRINT = hashlib.sha256(b"123").hexdigest()
 PERMISSIONS = {
     "enableWithdrawals": False,
     "enableMargin": False,
-    "enableFutures": False,
+    "enableFutures": True,
     "enablePortfolioMarginTrading": False,
+    "enableInternalTransfer": False,
+    "permitsUniversalTransfer": True,
     "enableSpotAndMarginTrading": True,
 }
 ACCOUNT = {"uid": 123, "accountType": "SPOT", "canTrade": True, "balances": []}
@@ -94,7 +96,7 @@ async def test_order_gate_precedes_any_order_wire(monkeypatch, setting, confirm)
         await c.aclose()
 
 
-async def test_ready_account_is_still_closed_until_combined_permission_decision():
+async def test_shared_futures_and_universal_transfer_permissions_are_accepted():
     requests = []
 
     def handler(request):
@@ -106,8 +108,8 @@ async def test_ready_account_is_still_closed_until_combined_permission_decision(
 
     c = make_client(handler)
     try:
-        with pytest.raises(client.ClientError, match="margin_permission_unproven"):
-            await c.readiness()
+        result = await c.readiness()
+        assert result.fingerprint == FINGERPRINT
         assert requests == ["/sapi/v1/account/apiRestrictions", "/api/v3/account"]
     finally:
         await c.aclose()
@@ -118,8 +120,8 @@ async def test_ready_account_is_still_closed_until_combined_permission_decision(
     [
         "enableWithdrawals",
         "enableMargin",
-        "enableFutures",
         "enablePortfolioMarginTrading",
+        "enableInternalTransfer",
     ],
 )
 async def test_unsafe_key_permission_is_refused(flag):
@@ -128,6 +130,17 @@ async def test_unsafe_key_permission_is_refused(flag):
     )
     try:
         with pytest.raises(client.ClientError, match="key_permissions_refused"):
+            await c.readiness()
+    finally:
+        await c.aclose()
+
+
+@pytest.mark.parametrize("field", list(PERMISSIONS))
+async def test_missing_key_permission_field_is_refused(field):
+    permissions = {key: value for key, value in PERMISSIONS.items() if key != field}
+    c = make_client(lambda _request: httpx.Response(200, json=permissions))
+    try:
+        with pytest.raises(client.ClientError):
             await c.readiness()
     finally:
         await c.aclose()
