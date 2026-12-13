@@ -2360,3 +2360,38 @@ when it is unset or empty do the P4 journal's distinct fingerprints
 decide: exactly one is used, two or more are unknown (`p4_account_ambiguous`).
 An empty P4 journal is zero realized either way. Unknown still latches the
 shared kill; thresholds and exits are unchanged.
+
+### Binance spot manual pilot P7 (hk 8926)
+
+운영자 결정 `decision/2026-12-14/at-binance-spot-manual-pilot`에 따른 현물 전용 파일럿이다.
+기본 off `BINANCE_SPOT_LIVE_PILOT_ENABLED`는 정확히 `"true"`여야 하며 주문·취소마다
+`X-Binance-Spot-Pilot-Confirm`이 해당 `request_id`와 정확히 같아야 한다. 보드는 기존
+`_refuse_board_operator`를 통과하고, fillwire는 별도 `BINANCE_SPOT_PILOT_FILLWIRE_TOKEN`을
+`X-Binance-Spot-Pilot-Fillwire-Token`으로 보낸다. 자격증명으로 origin을 정하며 본문으로 정하지 않는다.
+보드 주문에는 앞뒤 공백을 뺀 10자 이상의 rationale이 필요하고 fillwire 청산은 armed `line_ref`와 그 라인의
+저장 rationale에 결속된다. 겹치는 토큰·중복 자격증명 헤더는 거부한다.
+
+- **잠금**: BTCUSDT·ETHUSDT·SOLUSDT·XRPUSDT·BNBUSDT·DOGEUSDT, LIMIT만. 보드는 GTC,
+  fillwire 매도 청산은 IOC다. 주문당 200 USDT, KST 일 20건, 파일럿 보유원가와 열린 매수 합계
+  600 USDT, KST 일 실현손실 50 USDT 이상 또는 손실 미상이면 새 매수를 멈춘다. 새 매수는
+  2027-03-31 23:59 KST까지이고 보유 청산은 그 뒤에도 가능하다. 환경·CLI·본문은 상수를 올리지 못한다.
+- **가격·수량**: 매수 지정가는 최우선 매도호가 × 1.005 이하, 매도 지정가는 최우선 매수호가 × 0.995 이상.
+  fillwire 가격은 `max(best_bid × 0.998, line_price × 0.99)`다. 호가는 5초 이내여야 하고 교차·누락은
+  거부한다. 거래소 가격·수량 격자에 맞지 않는 값은 임의로 반올림하지 않는다. 매도 가능 수량은 이 파일럿의
+  브로커가 증명한 순체결에서 열린 매도 예약을 뺀 수량과 계좌 free 잔량 이하이며 기존 보유분을 팔지 않는다.
+  평단 이하라는 이유만의 손실매도 가드는 적용하지 않는다.
+- **원장과 복구**: `review.binance_spot_pilot_events`는 추가 전용이다. claim 커밋 뒤 dispatch 마커를
+  커밋한 승자만 claim key를 `clientOrderId`로 한 번 송신한다. 신규 주문의 모호한 전송은 재송신하지 않으며 해당
+  `origClientOrderId`의 GET으로만 해소하고 그 심볼의 새 주문을 막는다. 체결은 주문 GET과 해당 주문의
+  완전한 `myTrades` 수량·금액 대조가 일치할 때만 수수료 원문과 함께 기록한다. 파일럿이 소유한 열린 주문만
+  별도 cancel claim으로 한 번 DELETE하며 kill 중에도 취소할 수 있다. BUY는 공유 pilot global kill도 따른다.
+  UPDATE·DELETE·TRUNCATE는 모든 역할에서 거부되고, 비어 있지 않은 저널의 downgrade는 거부된다.
+- **표면**: `/trading/api/binance-spot-pilot/orders` POST/GET, `/orders/{client_order_id}/cancel` POST,
+  `/status` GET. `python -m scripts.binance_spot_live_pilot {readiness,status,kill,reconcile}`은 수동 도구이며
+  reconcile은 GET만 한다. 스케줄러 연결은 없다. 전용 키 설정은 `BINANCE_SPOT_LIVE_PILOT_API_KEY`,
+  `BINANCE_SPOT_LIVE_PILOT_API_SECRET`, `BINANCE_SPOT_LIVE_PILOT_ACCOUNT_FINGERPRINT`이다.
+- **호스트·경로**: `https://api.binance.com`의 `POST`·`DELETE`·`GET /api/v3/order`와 `GET`
+  `/api/v3/openOrders`, `/api/v3/account`, `/api/v3/myTrades`, `/api/v3/ticker/bookTicker`,
+  `/api/v3/exchangeInfo`, `/sapi/v1/account/apiRestrictions`만 허용한다. 키의 출금·마진·선물 권한과
+  계좌 지문을 확인하지 못하면 거부한다. 모호한 키 권한, 라인 가격·저장 근거, 거래소 호가 시각을
+  증명할 수 없는 동안 해당 경로는 닫힌 채로 둔다.
