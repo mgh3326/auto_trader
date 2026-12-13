@@ -57,13 +57,13 @@ def resolve(
 
 
 def overlaps_order_block(series: BarSeries, flags: np.ndarray, box: Box) -> bool:
-    """Positive overlap with a same-direction OB confirmed within its 48-bar life."""
+    """Positive overlap with an OB confirmed within its 48-bar life."""
 
     start = max(0, box.formed_i - C.EXPIRY_BARS)
     missing = np.flatnonzero(~series.ok[start : box.formed_i])
     if missing.size:
         start += int(missing[-1]) + 1
-    for i in np.flatnonzero(flags[start : box.formed_i] == box.sign) + start:
+    for i in np.flatnonzero(flags[start : box.formed_i] != 0) + start:
         top = max(box.sign * series.o[i], box.sign * series.c[i])
         bottom = min(box.sign * series.o[i], box.sign * series.c[i])
         if max(bottom, box.bottom) < min(top, box.top):

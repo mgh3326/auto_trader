@@ -62,41 +62,51 @@ def detect(
 ) -> Iterator[tuple[Box, Box | None, str | None]]:
     """Yield each box and its control or a control exclusion, in each segment."""
 
+    views = {sign: directional(series, sign) for sign in (1, -1)}
     for start, end in segments(series, sessions):
-        for sign in (1, -1):
-            high, low, _ = directional(series, sign)
+        if end - start < 3:
+            continue
+        gaps = []
+        swings_by_sign = {}
+        for sign, (high, low, _) in views.items():
             _, lows = pivot_flags(high[start:end], low[start:end], PIVOT_K)
-            swings = np.flatnonzero(lows) + start
-            gaps = (
-                np.flatnonzero(high[start : end - 2] < low[start + 2 : end]) + start
-                if end - start >= 3
-                else ()
+            swings_by_sign[sign] = np.flatnonzero(lows) + start
+            gaps.extend(
+                (int(i) + start, sign)
+                for i in np.flatnonzero(high[start : end - 2] < low[start + 2 : end])
             )
-            known_spans = set()
-            for b1 in gaps:
-                b1 = int(b1)
-                b3 = b1 + 2
-                swing_pos = int(np.searchsorted(swings, b3 - PIVOT_K, side="left")) - 1
-                swing = int(swings[swing_pos]) if swing_pos >= 0 else None
-                anchor = swing if swing is not None and b1 - swing <= 48 else b1
-                box = Box(
-                    sign,
-                    b3,
-                    series.end(b3),
-                    float(low[b3]),
-                    float(high[b1]),
-                    float(low[anchor : b3 + 1].min()),
-                    anchor,
-                    end,
-                )
-                known_spans.add((Decimal(str(box.bottom)), Decimal(str(box.top))))
-                control = translate(box, low, swing)
-                if control is None:
-                    yield box, None, "control_no_swing"
-                elif control[1] in known_spans:
-                    yield box, None, "control_is_fvg"
-                else:
-                    yield box, control[0], None
+        known_spans = set()
+        for b1, sign in sorted(gaps):
+            high, low, _ = views[sign]
+            swings = swings_by_sign[sign]
+            b3 = b1 + 2
+            swing_pos = int(np.searchsorted(swings, b3 - PIVOT_K, side="left")) - 1
+            swing = int(swings[swing_pos]) if swing_pos >= 0 else None
+            anchor = swing if swing is not None and b1 - swing <= 48 else b1
+            box = Box(
+                sign,
+                b3,
+                series.end(b3),
+                float(low[b3]),
+                float(high[b1]),
+                float(low[anchor : b3 + 1].min()),
+                anchor,
+                end,
+            )
+            known_spans.add(
+                real_span(box, Decimal(str(box.bottom)), Decimal(str(box.top)))
+            )
+            control = translate(box, low, swing)
+            if control is None:
+                yield box, None, "control_no_swing"
+            elif control[1] in known_spans:
+                yield box, None, "control_is_fvg"
+            else:
+                yield box, control[0], None
+
+
+def real_span(box: Box, bottom: Decimal, top: Decimal) -> tuple[Decimal, Decimal]:
+    return (bottom, top) if box.sign > 0 else (-top, -bottom)
 
 
 def translate(
@@ -110,7 +120,7 @@ def translate(
     top = Decimal(str(box.top)) + shift
     return (
         replace(box, top=float(top), bottom=float(bottom), stop=stop, anchor_i=swing),
-        (bottom, top),
+        real_span(box, bottom, top),
     )
 
 
