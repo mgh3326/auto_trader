@@ -212,7 +212,11 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
             raise ProjectionError("claim_terms_invalid")
         outcome = _details(outcomes[key]) if key in outcomes else {}
         if outcome.get("status") == "not_sent":
-            if key in dispatches or key in observations or fills[key]:
+            if (
+                key in observations
+                or fills[key]
+                or (key in dispatches and outcome.get("proof") != "client_pre_wire")
+            ):
                 raise ProjectionError("not_sent_conflict")
             continue
 

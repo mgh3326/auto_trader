@@ -10,6 +10,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+from app.services.brokers.binance.spot_live_pilot import client as client_module
 from app.services.brokers.binance.spot_live_pilot.admission import Admission
 from app.services.brokers.binance.spot_live_pilot.client import SpotClient
 from app.services.brokers.binance.spot_live_pilot.filters import FilterError
@@ -553,5 +554,39 @@ async def test_gate_is_checked_before_journal_access(pilot, monkeypatch):
                 order(), Confirmation("ticket-1", "ticket-1")
             )
         assert journal.reads == 0 and not exchange.requests
+    finally:
+        await client.aclose()
+
+
+async def test_day_change_after_dispatch_is_proven_not_sent_and_replayed(
+    pilot, monkeypatch
+):
+    journal, exchange, client = pilot
+    next_day = client_module._kst_today() + timedelta(days=1)
+    monkeypatch.setattr(client_module, "_kst_today", lambda: next_day)
+    try:
+        service = Admission(journal, client)
+        first = await service.place(order(), Confirmation("ticket-1", "ticket-1"))
+        second = await service.place(order(), Confirmation("ticket-1", "ticket-1"))
+        assert (
+            first
+            == second
+            == {
+                "client_order_id": order().key,
+                "status": "not_sent",
+                "reason": "pre_wire_refused",
+            }
+        )
+        assert not exchange.post_bodies
+        assert any(row["kind"] == "dispatch" for row in journal.rows)
+        assert any(
+            row["kind"] == "outcome"
+            and row["details"].get("proof") == "client_pre_wire"
+            for row in journal.rows
+        )
+        from app.services.brokers.binance.spot_live_pilot.projection import project
+
+        snapshot = project(journal.rows, now=datetime.now(UTC))
+        assert not snapshot.uncertain_symbols and snapshot.open_buy_cost_usdt == 0
     finally:
         await client.aclose()

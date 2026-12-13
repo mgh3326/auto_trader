@@ -10,7 +10,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from . import constants
-from .client import ClientError, SendPermit, SpotClient, _kst_today
+from .client import ClientError, PreWireRefused, SendPermit, SpotClient, _kst_today
 from .evidence import EvidenceError, _decimal
 from .filters import FilterError, validate_filters
 from .guards import Book, Order, Position, Refused, _number, check_order
@@ -249,6 +249,22 @@ class Admission:
                 response = await self.client.submit(
                     claim, confirm=confirmation.confirm, before_send=before_send
                 )
+        except PreWireRefused:
+            # The client returned before invoking its HTTP transport. A crash
+            # before this commit remains uncertain, but this durable proof
+            # closes a known local refusal without inventing broker evidence.
+            details = {
+                "status": "not_sent",
+                "reason": "pre_wire_refused",
+                "proof": "client_pre_wire",
+            }
+            if not await self.journal.outcome(claim.key, details):
+                raise OperationRefused("order_outcome_conflict")
+            return {
+                "client_order_id": claim.key,
+                "status": "not_sent",
+                "reason": "pre_wire_refused",
+            }
         except (ClientError, OperationRefused):
             if await self.journal.not_sent(claim.key, reason=refused):
                 return {

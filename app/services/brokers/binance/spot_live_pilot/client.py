@@ -49,6 +49,10 @@ class ClientError(ValueError):
     """Safe refusal/uncertainty code without provider or credential text."""
 
 
+class PreWireRefused(ClientError):
+    """The client proved locally that the HTTP send has not started."""
+
+
 @dataclass(frozen=True, slots=True)
 class Account:
     fingerprint: str
@@ -217,13 +221,18 @@ class SpotClient:
                 )
             )
 
+        def refuse_before_wire(reason: str) -> None:
+            if method == "POST" and type(permit) is SendPermit:
+                raise PreWireRefused(reason)
+            raise ClientError(reason)
+
         if not valid_request():
-            raise ClientError("unexpected_request")
+            refuse_before_wire("unexpected_request")
         if is_order and (
             os.environ.get("BINANCE_SPOT_LIVE_PILOT_ENABLED") != "true"
             or not _confirmed(request_id, confirm)
         ):
-            raise ClientError("order_gate_closed")
+            refuse_before_wire("order_gate_closed")
         if method == "POST" and (
             type(permit) is not SendPermit
             or not 0
@@ -231,7 +240,7 @@ class SpotClient:
             <= constants.LOCKED_LIMITS.quote_max_age_seconds
             or permit.kst_day != _kst_today()
         ):
-            raise ClientError("dispatch_fence_refused")
+            refuse_before_wire("dispatch_fence_refused")
         failed = False
         body: object = None
         try:
