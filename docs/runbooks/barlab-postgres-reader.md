@@ -128,7 +128,8 @@ UPDATE public.symbol_sectors SET name_kr = name_kr WHERE false;
 DELETE FROM review.candidate_scoring_runs WHERE false;
 ```
 
-Check membership and privileges:
+Check membership. It must return only `at_barlab_reader` with
+`admin_option=false`, `inherit_option=true` and `set_option=false`:
 
 ```sql
 SELECT parent.rolname AS granted_role, m.admin_option, m.inherit_option, m.set_option
@@ -136,8 +137,16 @@ FROM pg_catalog.pg_auth_members m
 JOIN pg_catalog.pg_roles parent ON parent.oid = m.roleid
 JOIN pg_catalog.pg_roles member ON member.oid = m.member
 WHERE member.rolname = session_user;
+```
 
-WITH approved(table_name) AS (
+The queries below leave out the PostgreSQL and TimescaleDB system schemas,
+because `PUBLIC` holds grants there (for example `UPDATE` on `pg_settings`).
+The first compares what the login can read with the approved list. It must
+return no rows. The one accepted exception is a relation that `PUBLIC` can
+already read (for example an extension view); record it before going on:
+
+```sql
+WITH approved(name) AS (
     VALUES
         ('public.kr_candles_1d'),
         ('public.us_candles_1d'),
@@ -178,32 +187,34 @@ WITH approved(table_name) AS (
         ('research.toss_investor_ranking_rows'),
         ('research.toss_sector_ranking_snapshots'),
         ('research.toss_sector_ranking_rows')
+),
+readable AS (
+    SELECT n.nspname || '.' || c.relname AS name
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND n.nspname !~ '^(pg_|information_schema$|_?timescaledb_)'
+      AND (has_table_privilege(session_user, c.oid, 'SELECT')
+           OR has_any_column_privilege(session_user, c.oid, 'SELECT'))
 )
-SELECT table_name
-FROM approved
-WHERE NOT has_table_privilege(session_user, table_name, 'SELECT')
-   OR has_table_privilege(session_user, table_name, 'INSERT')
-   OR has_table_privilege(session_user, table_name, 'UPDATE')
-   OR has_table_privilege(session_user, table_name, 'DELETE')
-   OR has_table_privilege(session_user, table_name, 'TRUNCATE')
-   OR has_table_privilege(session_user, table_name, 'REFERENCES')
-   OR has_table_privilege(session_user, table_name, 'TRIGGER');
+SELECT COALESCE(a.name, r.name) AS relation,
+       CASE WHEN r.name IS NULL THEN 'approved but not readable'
+            ELSE 'readable but not approved' END AS problem
+FROM approved a
+FULL JOIN readable r ON r.name = a.name
+WHERE a.name IS NULL OR r.name IS NULL
+ORDER BY 1;
 ```
 
-The membership query must return only `at_barlab_reader` with
-`admin_option=false`, `inherit_option=true` and `set_option=false`. The second
-query lists approved tables whose privileges are wrong and must return no rows.
-
-The next queries cover everything else. PostgreSQL and TimescaleDB system
-schemas are left out because `PUBLIC` holds grants there (for example `UPDATE`
-on `pg_settings`). Each query must return no rows:
+The next three find write, sequence and schema-create privileges. Each must
+return no rows:
 
 ```sql
 SELECT n.nspname AS schema_name, c.relname AS relation_name
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-  AND n.nspname IN ('public', 'research', 'review', 'paper')
+  AND n.nspname !~ '^(pg_|information_schema$|_?timescaledb_)'
   AND (
       has_table_privilege(session_user, c.oid, 'INSERT')
       OR has_any_column_privilege(session_user, c.oid, 'INSERT')
@@ -212,34 +223,23 @@ WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
       OR has_table_privilege(session_user, c.oid, 'DELETE')
       OR has_table_privilege(session_user, c.oid, 'TRUNCATE')
       OR has_table_privilege(session_user, c.oid, 'REFERENCES')
+      OR has_any_column_privilege(session_user, c.oid, 'REFERENCES')
       OR has_table_privilege(session_user, c.oid, 'TRIGGER')
   );
 
-SELECT n.nspname AS schema_name, c.relname AS relation_name
+SELECT n.nspname AS schema_name, c.relname AS sequence_name
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-JOIN pg_catalog.pg_roles r ON r.rolname = 'at_barlab_reader'
-CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl
-WHERE acl.grantee = r.oid AND c.relkind = 'S';
+WHERE c.relkind = 'S'
+  AND n.nspname !~ '^(pg_|information_schema$|_?timescaledb_)'
+  AND (has_sequence_privilege(session_user, c.oid, 'SELECT')
+       OR has_sequence_privilege(session_user, c.oid, 'USAGE')
+       OR has_sequence_privilege(session_user, c.oid, 'UPDATE'));
 
 SELECT n.nspname AS schema_with_create
 FROM pg_catalog.pg_namespace n
-WHERE has_schema_privilege(session_user, n.oid, 'CREATE');
-```
-
-Finally list what the login can read outside the approved tables. Compare the
-result with the list above; only relations that `PUBLIC` can already read (for
-example an extension view) may appear:
-
-```sql
-SELECT n.nspname || '.' || c.relname AS readable_relation
-FROM pg_catalog.pg_class c
-JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-  AND n.nspname IN ('public', 'research', 'review', 'paper')
-  AND (has_table_privilege(session_user, c.oid, 'SELECT')
-       OR has_any_column_privilege(session_user, c.oid, 'SELECT'))
-ORDER BY 1;
+WHERE n.nspname !~ '^pg_temp'
+  AND has_schema_privilege(session_user, n.oid, 'CREATE');
 ```
 
 If any membership or privilege is unexpected, do not give barlab the password;
