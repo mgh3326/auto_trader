@@ -84,6 +84,11 @@ COPY --chown=appuser:appuser research/upbit_intraday/__init__.py research/upbit_
 # the v2 pre-registration (its hash is checked at run time), and the registry entry.
 COPY --chown=appuser:appuser research/kr_disclosure_hold/__init__.py research/kr_disclosure_hold/spec.py research/kr_disclosure_hold/events.py research/kr_disclosure_hold/market.py research/kr_disclosure_hold/arms.py research/kr_disclosure_hold/data.py research/kr_disclosure_hold/run.py research/kr_disclosure_hold/v2_spec.py research/kr_disclosure_hold/v2_engine.py research/kr_disclosure_hold/v2_data.py research/kr_disclosure_hold/v2_run.py research/kr_disclosure_hold/PREREG_V2.md ./research/kr_disclosure_hold/
 # Shared registry shipped once; each image-only research tool adds its own manifest below.
+# hk 8932: ship the zone detectors and their dependencies without research data.
+COPY --chown=appuser:appuser research/order_block/__init__.py research/order_block/config.py research/order_block/detect.py research/order_block/sim.py ./research/order_block/
+COPY --chown=appuser:appuser research/fvg/__init__.py research/fvg/detect.py ./research/fvg/
+COPY --chown=appuser:appuser research/fib_reaction/__init__.py research/fib_reaction/bars.py research/fib_reaction/config.py research/fib_reaction/legs.py ./research/fib_reaction/
+COPY --chown=appuser:appuser research/binance_archive/__init__.py research/binance_archive/archive.py research/binance_archive/reader.py ./research/binance_archive/
 COPY --chown=appuser:appuser research/experiments/registry.json ./research/experiments/
 COPY --chown=appuser:appuser research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json ./research/experiments/manifests/
 # hk 7316: pure notice-hold engine and read-only preflight/registered-look CLI.
