@@ -67,7 +67,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         if not reason or len(reason) > 500:
             raise OperationRefused("kill_reason_invalid")
         async with open_journal(_database_url(), _fingerprint()) as journal:
-            await journal.kill("p7k-" + secrets.token_hex(12), reason)
+            if not await journal.kill("p7k-" + secrets.token_hex(12), reason):
+                raise OperationRefused("kill_not_recorded")
         return {"status": "killed"}
 
     confirmation: Confirmation | None = None

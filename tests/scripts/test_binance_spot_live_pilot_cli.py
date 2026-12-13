@@ -1,6 +1,7 @@
 """P7 CLI is scheduleless and refuses absent write confirmation before DB."""
 
 import argparse
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -39,3 +40,19 @@ async def test_kill_rejects_blank_reason_before_opening_database(monkeypatch):
     monkeypatch.setattr(cli, "_database_url", forbidden)
     with pytest.raises(OperationRefused, match="kill_reason_invalid"):
         await cli.run(argparse.Namespace(mode="kill", reason="   "))
+
+
+async def test_kill_does_not_report_success_without_a_committed_event(monkeypatch):
+    class Journal:
+        async def kill(self, _key, _reason):
+            return False
+
+    @asynccontextmanager
+    async def fake_journal(_url, _fingerprint):
+        yield Journal()
+
+    monkeypatch.setattr(cli, "_database_url", lambda: "unused")
+    monkeypatch.setattr(cli, "_fingerprint", lambda: "a" * 64)
+    monkeypatch.setattr(cli, "open_journal", fake_journal)
+    with pytest.raises(OperationRefused, match="kill_not_recorded"):
+        await cli.run(argparse.Namespace(mode="kill", reason="stop"))
