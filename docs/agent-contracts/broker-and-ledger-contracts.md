@@ -648,7 +648,7 @@ due 에피소드별 증거 실패는 다른 청산을 막지 않고, 프로세�
 
 ### H5-LS-ENV-v1 Futures Demo 수동 어댑터 (847) — 은퇴 (hk 6457, hk 8717 정리)
 
-운영자 결정 `decision/2026-11-25/at-ncp-retire-unused`에 따라 H5 러너 코드(`app/services/brokers/binance/h5/`, `scripts/binance_h5_*`, `app/models/binance_h5.py`, H5 전용 런북과 테스트)를 제거했다. hk 8717의 전체 DB 인벤토리에서 `review.binance_h5_{signals,intents,lane_state,opportunities,nav_samples}`에 활성 writer/reader가 없음을 확인했고, 운영자 지시에 따라 적용 전에 표와 데이터를 `pg_dump`로 보존한 뒤 마이그레이션 `20261214_hk8717_table_cleanup`에서 삭제한다. 적용 전 확인에서 H5 보유 포지션이 0이어야 하며, 마이그레이션도 `entry_reserved`·`holding`·`uncertain` 신호와 미해결 intent가 있으면 거부한다. 해당 과거 생성 마이그레이션 `20260928_task847_h5_state`는 Alembic 이력으로 유지한다. 삭제 후 downgrade는 데이터를 복원하지 않으므로 거부하며, 복원 경로는 사전 덤프 복원이다. 같은 PR 의 TREND-TSMOM·ROB-993 공유 코드(`research/nautilus_scalping/rob974_features`, 데모 원장 서비스, 알림 패턴)는 유지했다.
+운영자 결정 `decision/2026-11-25/at-ncp-retire-unused`에 따라 H5 러너 코드(`app/services/brokers/binance/h5/`, `scripts/binance_h5_*`, `app/models/binance_h5.py`, H5 전용 런북과 테스트)를 제거했다. hk 8717의 전체 DB 인벤토리에서 `review.binance_h5_{signals,intents,lane_state,opportunities,nav_samples}`에 활성 writer/reader가 없음을 확인했고, 운영자 지시에 따라 적용 전에 표와 데이터를 `pg_dump`로 보존한 뒤 마이그레이션 `20261214_hk8717_table_cleanup`에서 삭제한다. 적용 전 확인에서 H5 보유 포지션이 0이어야 하며, 마이그레이션도 `entry_reserved`·`holding`·`uncertain` 신호와 `reserved`·`sending`·`acknowledged`·`evidenced`·`uncertain` intent가 있으면 거부한다. 해당 과거 생성 마이그레이션 `20260928_task847_h5_state`는 Alembic 이력으로 유지한다. downgrade는 이전 리비전과 같은 빈 H5 표·색인·권한만 재생성하며 데이터 행은 복구하지 않는다. 기존 데이터 복원은 사전 덤프에서만 수행한다. 같은 PR 의 TREND-TSMOM·ROB-993 공유 코드(`research/nautilus_scalping/rob974_features`, 데모 원장 서비스, 알림 패턴)는 유지했다.
 
 ### TREND-TSMOM-v1 Futures Demo 추세추종 패키지 — 상태 코어·실행기·CLI (hk 4702 CT-3, hk 4719 CT-4, hk 4753 CT-5a)
 
