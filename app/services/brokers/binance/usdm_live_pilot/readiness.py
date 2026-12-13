@@ -17,7 +17,7 @@ from .receipts import DEFINITIVE_ORDER_REJECTIONS
 from .signing import FUTURES_HOST as FUTURES_HOST
 from .signing import PERMISSION_HOST as PERMISSION_HOST
 from .signing import ReadinessError as ReadinessError
-from .signing import intended_request, request_url
+from .signing import intended_request, request_url, signed_headers
 
 PERMISSION_PATH = "/sapi/v1/account/apiRestrictions"
 ACCOUNT_PATH = "/fapi/v1/accountConfig"
@@ -139,7 +139,7 @@ class ReadinessClient:
         request = self._http.build_request(
             method,
             request_url(host, path, fields, self._secret, signed=signed),
-            headers={"X-MBX-APIKEY": self._key} if signed else {},
+            headers=signed_headers(self._key) if signed else {},
         )
         if not intended_request(request, method, host, path):
             raise OrderNotSent("unexpected_request")

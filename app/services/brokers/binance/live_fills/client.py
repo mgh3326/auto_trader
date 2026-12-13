@@ -12,6 +12,7 @@ from app.services.brokers.binance.usdm_live_pilot.signing import (
     ReadinessError,
     intended_request,
     request_url,
+    signed_headers,
 )
 
 
@@ -49,7 +50,7 @@ class FillClient:
         request = self._http.build_request(
             "GET",
             request_url(host, path, fields, self._secret, signed=True),
-            headers={"X-MBX-APIKEY": self._key},
+            headers=signed_headers(self._key),
         )
         if not intended_request(request, "GET", host, path):
             raise ReadinessError("unexpected_fill_request")

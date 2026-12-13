@@ -14,6 +14,10 @@ class ReadinessError(ValueError):
     """A Binance live read failure whose message is safe to show."""
 
 
+def signed_headers(key: str) -> dict[str, str]:
+    return {"X-MBX-APIKEY": key}
+
+
 def request_url(
     host: str,
     path: str,
