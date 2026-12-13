@@ -52,6 +52,11 @@ class FakeResult(list):
         return self
 
 
+class FakeMappingResult(FakeResult):
+    def mappings(self):
+        return self
+
+
 class FakeSession:
     def __init__(self, server):
         self.server = server
@@ -87,6 +92,8 @@ class FakeSession:
         if sql.startswith("SELECT"):
             if "FROM review.kis_live_p2_nxt_events" in sql:
                 return FakeResult(self.server.rows)
+            if "FROM review.binance_spot_pilot_events" in sql:
+                return FakeMappingResult()
             return FakeResult()
         assert sql.startswith("INSERT INTO review.kis_live_p2_nxt_events")
         self.server.rows.append(

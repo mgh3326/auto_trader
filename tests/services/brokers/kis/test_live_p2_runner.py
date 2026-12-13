@@ -8,7 +8,8 @@ from app.services import kis_live_p2_runner as runner
 from app.services.kis_live_p2_dispatch import GATE
 from app.services.kis_live_p2_evidence import KST
 from app.services.kis_live_p2_journal import PilotJournal
-from tests.services.brokers.kis.test_live_p2_journal import FakeDatabase
+from app.services.pilot_safety.journal_pnl import p7_ledger
+from tests.services.brokers.kis.test_live_p2_journal import FakeDatabase, FakeSession
 
 _NOW = datetime(2026, 12, 1, 8, 1, 1, tzinfo=KST)
 _EXPECTED_SYMBOLS = (
@@ -44,6 +45,31 @@ def test_book_price_accepts_prices_through_cap_and_rejects_above_it():
     assert runner._book_price(at_cap, _NOW, "ask") == 1_500_000
     with pytest.raises(ValueError, match="price cap"):
         runner._book_price(over_cap, _NOW, "ask")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unreadable", [False, True], ids=["empty", "read_failure"])
+async def test_p2_shared_check_distinguishes_empty_and_unreadable_p7(
+    monkeypatch, unreadable
+):
+    execute = FakeSession.execute
+
+    async def execute_with_p7_failure(self, sql, params=None):
+        if unreadable and "FROM review.binance_spot_pilot_events" in str(sql):
+            raise RuntimeError("P7 journal unavailable")
+        return await execute(self, sql, params)
+
+    monkeypatch.setattr(FakeSession, "execute", execute_with_p7_failure)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    async with journal._transaction() as session:
+        ledger = await p7_ledger(session)
+
+    assert ledger.currency == "USDT"
+    assert ledger.realized == (None if unreadable else Decimal(0))
+    assert ledger.unknown_reasons == (
+        ("p7_journal_unreadable:RuntimeError",) if unreadable else ()
+    )
+    assert await journal.global_kill_blocked() is unreadable
 
 
 @pytest.mark.asyncio
