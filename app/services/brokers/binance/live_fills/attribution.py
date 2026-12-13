@@ -1,7 +1,6 @@
 """Link USD-M fill order IDs to P4 claim keys using terminal journal evidence."""
 
 from dataclasses import dataclass, replace
-from datetime import datetime
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -16,7 +15,7 @@ from .types import Fill
 @dataclass(frozen=True)
 class PilotOrders:
     by_order_id: dict[int, str]
-    earliest_unresolved: datetime | None
+    has_unresolved: bool
 
 
 async def load_pilot_orders(
@@ -26,8 +25,7 @@ async def load_pilot_orders(
         async with sessions() as session:
             rows = await session.execute(
                 text(f"""
-                    SELECT claim.details ->> 'key' AS key, outcome.details AS outcome,
-                           claim.created_at
+                    SELECT claim.details ->> 'key' AS key, outcome.details AS outcome
                     FROM {P4_EVENTS_TABLE} AS claim
                     LEFT JOIN {P4_EVENTS_TABLE} AS outcome
                       ON outcome.fingerprint = claim.fingerprint
@@ -40,16 +38,10 @@ async def load_pilot_orders(
                 {"fingerprint": fingerprint, "symbol": symbol},
             )
             index: dict[int, str] = {}
-            unresolved: datetime | None = None
-            for key, outcome, created_at in rows:
+            unresolved = False
+            for key, outcome in rows:
                 if outcome is None:
-                    # Exchange times are reported at millisecond precision.
-                    created_at = created_at.replace(
-                        microsecond=created_at.microsecond // 1000 * 1000
-                    )
-                    unresolved = (
-                        min(unresolved, created_at) if unresolved else created_at
-                    )
+                    unresolved = True
                 elif type(outcome.get("order_id")) is int:
                     index[outcome["order_id"]] = key
             return PilotOrders(index, unresolved)
@@ -64,9 +56,7 @@ def attribute(fill: Fill, pilot: PilotOrders | None) -> Fill:
         raise ReadinessError("p4_journal_unavailable")
     if key := pilot.by_order_id.get(fill.order_id):
         return replace(fill, origin="p4", client_order_id=key)
-    if (
-        pilot.earliest_unresolved is not None
-        and fill.trade_time >= pilot.earliest_unresolved
-    ):
+    # The journal clock cannot bound the Binance matching-engine timestamp.
+    if pilot.has_unresolved:
         raise ReadinessError("p4_claim_unresolved")
     return replace(fill, origin="manual")

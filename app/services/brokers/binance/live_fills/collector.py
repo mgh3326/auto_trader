@@ -18,7 +18,8 @@ from .types import Fill, Product
 PAGE_SIZE = 1000
 PAGE_CAP = 100
 _DAY_MS = 86_400_000
-_SPOT_QUOTES = frozenset({"USDT", "USDC", "FDUSD", "BTC", "ETH", "BNB", "EUR", "TRY"})
+_USDT_FIAT_QUOTES = frozenset({"EUR", "MXN", "TRY"})
+_SPOT_QUOTES = _USDT_FIAT_QUOTES | {"USDT", "USDC", "FDUSD", "BTC", "ETH", "BNB"}
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -60,10 +61,11 @@ def spot_symbols(body: object) -> set[str]:
         for row in records(body.get("balances"))
         if exact(row["free"]) != 0 or exact(row["locked"]) != 0
     }
+    quotes = (assets & _SPOT_QUOTES) | {"USDT"}
     return {
         base + quote
-        for base in assets - {"USDT"}
-        for quote in (assets & _SPOT_QUOTES) | {"USDT"}
+        for base in assets
+        for quote in (quotes & _USDT_FIAT_QUOTES if base == "USDT" else quotes)
         if base != quote
     }
 
@@ -220,11 +222,8 @@ async def cursor_pages(
     fetch: Callable[..., Awaitable[list[dict]]],
 ) -> AsyncIterator[dict]:
     """Anchor at the requested time before using the trade ID cursor."""
-    calls = 0
     for start, stop in ranges:
-        calls += 1
-        if calls > PAGE_CAP:
-            raise ReadinessError("trade_page_cap")
+        calls = 1
         rows = await fetch(startTime=str(start), endTime=str(stop))
         while rows:
             times = [number(row["time"]) for row in rows]

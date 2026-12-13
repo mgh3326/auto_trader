@@ -10,7 +10,11 @@ import httpx
 import pytest
 
 from app.services.brokers.binance.live_fills import collector
-from app.services.brokers.binance.live_fills.attribution import PilotOrders, attribute
+from app.services.brokers.binance.live_fills.attribution import (
+    PilotOrders,
+    attribute,
+    load_pilot_orders,
+)
 from app.services.brokers.binance.live_fills.client import Feed, FillClient
 from app.services.brokers.binance.live_fills.collector import collect_symbol, parse_fill
 from app.services.brokers.binance.usdm_live_pilot.readiness import ReadinessError
@@ -132,13 +136,13 @@ def test_pagination_and_exact_amounts(monkeypatch, product):
 
 def test_attribution():
     fill = parse_fill(futures_trade(), ACCOUNT, "usdm", "BTCUSDT", TIME)
-    p4 = attribute(fill, PilotOrders({700: "p4-fixture"}, None))
+    p4 = attribute(fill, PilotOrders({700: "p4-fixture"}, False))
     assert (p4.origin, p4.client_order_id) == ("p4", "p4-fixture")
-    assert attribute(fill, PilotOrders({}, None)).origin == "manual"
+    assert attribute(fill, PilotOrders({}, False)).origin == "manual"
     with pytest.raises(ReadinessError, match="p4_journal_unavailable"):
         attribute(fill, None)
     with pytest.raises(ReadinessError, match="p4_claim_unresolved"):
-        attribute(fill, PilotOrders({}, TIME))
+        attribute(fill, PilotOrders({}, True))
 
 
 def test_failed_symbol_stages_nothing(monkeypatch, capsys):
@@ -323,10 +327,26 @@ def test_usdm_older_backfill_splits_full_date_windows(monkeypatch):
         )
 
 
-def test_old_manual_trade_predates_unresolved_claim():
+def test_unresolved_claim_requires_exchange_evidence_even_if_trade_looks_older():
     fill = parse_fill(futures_trade(), ACCOUNT, "usdm", "BTCUSDT", TIME)
-    when = TIME + timedelta(seconds=1)
-    assert attribute(fill, PilotOrders({}, when)).origin == "manual"
+    claim_db_time = TIME + timedelta(milliseconds=400)
+
+    async def execute(query, params):
+        assert params == {"fingerprint": ACCOUNT, "symbol": "BTCUSDT"}
+        if "claim.created_at" in str(query):
+            return [("p4-fixture", None, claim_db_time)]
+        return [("p4-fixture", None)]
+
+    @asynccontextmanager
+    async def sessions():
+        yield Mock(execute=execute)
+
+    pilot = asyncio.run(load_pilot_orders(sessions, ACCOUNT, "BTCUSDT"))
+    with pytest.raises(ReadinessError, match="p4_claim_unresolved"):
+        attribute(fill, pilot)
+
+    settled = PilotOrders({700: "p4-fixture"}, True)
+    assert attribute(fill, settled).client_order_id == "p4-fixture"
 
 
 def test_unavailable_journal_retries_before_writing(monkeypatch, capsys):
@@ -334,7 +354,7 @@ def test_unavailable_journal_retries_before_writing(monkeypatch, capsys):
     client = Mock(get=AsyncMock(return_value=[]))
     monkeypatch.setattr(cli, "known_symbols", lambda *_: {"BTCUSDT"})
     monkeypatch.setattr(cli, "collect_symbol", AsyncMock(return_value=[fill]))
-    journal = AsyncMock(side_effect=[None, PilotOrders({700: "p4-fixture"}, None)])
+    journal = AsyncMock(side_effect=[None, PilotOrders({700: "p4-fixture"}, False)])
     monkeypatch.setattr(cli, "load_pilot_orders", journal)
     writer = AsyncMock()
     monkeypatch.setattr(cli, "insert_fills", writer)
@@ -387,3 +407,29 @@ def test_income_rejects_saturated_millisecond(monkeypatch):
     with pytest.raises(ReadinessError, match="income_page_cap"):
         asyncio.run(collector.income_symbols(client, TIME, TIME))
     assert client.get.await_count == 1
+
+
+@pytest.mark.parametrize("fiat", ["TRY", "MXN"])
+def test_spot_discovery_keeps_usdt_as_base_for_held_fiat(fiat):
+    balances = {
+        "balances": [
+            {"asset": asset, "free": "1", "locked": "0"} for asset in ("USDT", fiat)
+        ]
+    }
+    assert "USDT" + fiat in collector.spot_symbols(balances)
+
+
+def test_sparse_spot_backfill_spans_more_than_100_daily_windows():
+    since = START - timedelta(days=101)
+    trade = {**spot_trade(), "time": collector.milliseconds(since)}
+
+    async def get(feed, **fields):
+        assert feed == Feed.SPOT_TRADES
+        if int(fields["startTime"]) <= trade["time"] <= int(fields["endTime"]):
+            return [trade]
+        return []
+
+    client = Mock(get=AsyncMock(side_effect=get))
+    rows = asyncio.run(collect_symbol(client, ACCOUNT, "spot", "BTCUSDT", since, END))
+    assert [row.trade_time for row in rows] == [since]
+    assert client.get.await_count == 102
