@@ -83,7 +83,6 @@ tests/research/dfc_v22_research_min/test_a2_golden.py
 tests/research/entry_confirm/test_entries.py
 tests/research/entry_confirm/test_registration.py
 tests/research/entry_confirm/test_stats.py
-tests/research/eval_contract/test_eval_contract_rob1383_q2.py
 tests/research/fib_reaction/test_bars.py
 tests/research/fib_reaction/test_events.py
 tests/research/fib_reaction/test_legs.py
@@ -101,8 +100,6 @@ tests/research/order_block/test_detect.py
 tests/research/order_block/test_registration.py
 tests/research/order_block/test_sim.py
 tests/research/order_block/test_stats.py
-tests/research/rob1391_us_resubmit_shadow/test_mutants.py
-tests/research/rob1391_us_resubmit_shadow/test_stats_report.py
 tests/research/selection_sweep/test_sweep.py
 tests/research/test_kr_backfill_build_clients.py
 tests/research/test_kr_backfill_collector_exit_codes.py
@@ -114,8 +111,6 @@ tests/research/trade_retro/test_positions.py
 tests/research/tradingview/test_compare_exports.py
 tests/research/tradingview/test_pine_headers.py
 tests/research/us_etf_taa/test_us_etf_taa.py
-tests/research/us_stage_b/test_engine.py
-tests/research/us_stage_b/test_isolation.py
 tests/research/us_universe/test_us_universe_symdir.py
 tests/research/usdm_trend_baseline/test_usdm_data.py
 tests/research/usdm_trend_baseline/test_usdm_engine.py
