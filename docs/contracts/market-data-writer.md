@@ -170,7 +170,7 @@ values between genuine receipts abort the transaction before copying. Keep the p
 conflict is reconciled. Resume the old image and Fillwire after a successful
 commit. Keep the expanded schema and bridge installed. Schema downgrade refuses once receipt-bearing data exists.
 
-All eight public continuous aggregates keep their definitions and policies.
+All eight public continuous aggregates keep their definitions and refresh policies.
 After the backfill commits, refresh the copied windows before serving
 historical charts. In psql with autocommit, run as the continuous-aggregate
 owner. Each generated CALL runs in its own transaction.
@@ -192,7 +192,27 @@ Verify the continuous aggregates through `timescaledb_information.continuous_agg
 and compare qualifying public base rows with the refreshed buckets, including
 US 2026-11-30 09:16–09:30 UTC. The US hourly chart retains its regular-session
 filter. A bucket's `SUM(value)` can be partial when any base value is NULL.
-The existing 90-day retention policies remain in effect.
+The refresh command above covers the original cutover copy window.
+
+## Operational minute retention and compression (hk 8937)
+
+TimescaleDB compresses public KR, US, and crypto minute chunks after seven
+days and drops chunks older than 365 days. KR segments by `(symbol, venue)`,
+US by `(symbol, exchange)`, and crypto by `instrument_id`. Each groups one
+series using its non-time conflict key and orders it by `time DESC`. All eight
+public KR/US continuous aggregates also retain 365 days. Daily bars continue
+to be retained indefinitely.
+
+TimescaleDB 2.26 can insert and deduplicate late rows and update existing
+rows in compressed chunks. A conflicting write can decompress matching data
+for the row-level guard and unique check. The compression policy picks up
+partially decompressed chunks again.
+
+Downgrade removes the compression jobs, decompresses existing chunks, then
+disables compression. Plan for time, locks, and disk space to rewrite the
+chunks. Downgrade restores the 90-day equity minute and aggregate policies
+and removes crypto minute retention. The next equity retention run can drop
+chunks older than 90 days.
 
 ## Minute bars
 
