@@ -91,7 +91,7 @@ MIN_BAR_START = datetime(2000, 1, 1, tzinfo=UTC)
 #: only: the same exchange bar from a different broker is the same data, so a
 #: closed list would refuse a valid bar and fail a whole batch. The storage
 #: CHECK of the minute tables is this same pattern (migration
-#: ``20261213_hk8874_minute_source_format``); the surface uses the same test
+#: ``20261213_hk8874_minute_src``); the surface uses the same test
 #: so it never accepts a value the table would reject. ``decide_bar`` trims and
 #: upper-cases first (existing normalisation) and then applies this full match.
 SOURCE_FORMAT = re.compile(r"[A-Z][A-Z0-9_]{1,23}")
