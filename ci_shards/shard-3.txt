@@ -204,6 +204,9 @@ tests/services/brokers/binance/spot_demo/test_d2_root_reconcile_unit.py
 tests/services/brokers/binance/spot_demo/test_transport.py
 tests/services/brokers/binance/test_broker_ack_scope_migration.py
 tests/services/brokers/binance/test_gap_detection.py
+tests/services/brokers/binance/test_live_fill_db.py
+tests/services/brokers/binance/test_live_fill_migration.py
+tests/services/brokers/binance/test_live_fills.py
 tests/services/brokers/binance/test_rate_limit_telemetry.py
 tests/services/brokers/binance/test_rest_client.py
 tests/services/brokers/binance/trend/test_alerting_control.py
