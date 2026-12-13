@@ -211,12 +211,12 @@ class Admission:
         if prior is not None:
             return prior
         if claim.side == "BUY":
+            reason = await self.journal.prepare_global_entry()
+            if reason is not None:
+                raise OperationRefused(reason)
             async with self.journal.global_entry_lock() as killed:
                 if killed:
                     raise OperationRefused("global_killed")
-                reason = await self.journal.prepare_global_entry()
-                if reason is not None:
-                    raise OperationRefused(reason)
                 await self._claim(claim, confirmation)
         else:
             await self._claim(claim, confirmation)
@@ -246,14 +246,14 @@ class Admission:
 
         try:
             if claim.side == "BUY":
+                reason = await self.journal.prepare_global_entry()
+                if reason is not None:
+                    refused = reason
+                    raise OperationRefused(reason)
                 async with self.journal.global_entry_lock() as killed:
                     if killed:
                         refused = "global_killed"
                         raise OperationRefused(refused)
-                    reason = await self.journal.prepare_global_entry()
-                    if reason is not None:
-                        refused = reason
-                        raise OperationRefused(reason)
                     response = await self.client.submit(
                         claim, confirm=confirmation.confirm, before_send=before_send
                     )

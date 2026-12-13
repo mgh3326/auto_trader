@@ -76,7 +76,7 @@ class FakeJournal:
         return self.kill_flag
 
     async def prepare_global_entry(self):
-        assert self.global_lock_held
+        assert not self.global_lock_held
         self.global_prepares += 1
         return self.global_reason
 
@@ -493,6 +493,29 @@ async def test_sell_account_free_is_rechecked_after_claim(pilot):
             and result["reason"] == "account_free_exceeded"
         )
         assert not exchange.post_bodies
+    finally:
+        await client.aclose()
+
+
+async def test_shared_global_kill_never_blocks_a_proven_exit(pilot):
+    journal, exchange, client = pilot
+    journal.own_buy()
+    journal.global_killed = True
+    journal.global_reason = "global_loss_kill"
+    claim = order(
+        request_id="exit-1", side="SELL", price=Decimal("100"), quantity=Decimal("0.5")
+    )
+    try:
+        result = await Admission(journal, client).place(
+            claim, Confirmation("exit-1", "exit-1")
+        )
+        assert result["status"] == "accepted" and len(exchange.post_bodies) == 1
+        assert (
+            journal.global_checks
+            == journal.global_prepares
+            == journal.global_fences
+            == 0
+        )
     finally:
         await client.aclose()
 

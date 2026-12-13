@@ -123,7 +123,7 @@ async def test_global_lock_spans_dispatch_commit(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_global_loss_adapter_uses_full_shared_check_without_extra_hosts(
+async def test_global_loss_adapter_uses_standard_shared_check_without_p7_key(
     monkeypatch,
 ):
     from app.services.pilot_safety import check, kill_store
@@ -143,9 +143,7 @@ async def test_global_loss_adapter_uses_full_shared_check_without_extra_hosts(
     monkeypatch.setattr(check, "check_global_kill", evaluate)
     monkeypatch.setattr(kill_store, "entry_blocked_at_fence", fence)
     assert await store.prepare_global_entry() is None
-    assert calls == [
-        (connection, {"pilot": "p7", "usd_krw": None, "allow_external_evidence": False})
-    ]
+    assert calls == [(connection, {"pilot": "p7", "usd_krw": None})]
     assert await store.global_entry_blocked() is True
 
 

@@ -287,7 +287,7 @@ class Journal:
         )
 
     async def prepare_global_entry(self) -> str | None:
-        """Fold all four shared journals without expanding P7's HTTP surface."""
+        """Use the standard shared checker and its own evidence services."""
         from app.services.pilot_safety.check import check_global_kill
 
         await self.check()
@@ -295,7 +295,6 @@ class Journal:
             self.connection,
             pilot="p7",
             usd_krw=None,
-            allow_external_evidence=False,
         )
         if type(result.blocked) is not bool:
             raise RuntimeError("global_safety_unknown")

@@ -1,6 +1,8 @@
-"""P7 uses the shared four-ledger gate without external evidence requests."""
+"""P7 uses the unmodified shared safety evaluator and separate evidence reads."""
 
+import sys
 from decimal import Decimal
+from types import ModuleType
 
 import pytest
 
@@ -11,7 +13,6 @@ pytestmark = pytest.mark.asyncio
 
 
 class Session:
-    # The patched watermark below represents an actual DB session's proof.
     begin_nested = True
 
 
@@ -22,7 +23,16 @@ def ledger(pilot, amount="0", *, lots=()):
 
 @pytest.fixture
 def evaluator(monkeypatch):
-    state = {"ledgers": (), "kills": [], "proofs": [], "pilots": None}
+    state = {
+        "ledgers": (),
+        "kills": [],
+        "proofs": [],
+        "pilots": None,
+        "funding_calls": [],
+        "funding_ok": True,
+        "fx_calls": 0,
+        "fx_ok": True,
+    }
 
     async def global_state(_session):
         return {"killed": False}
@@ -39,14 +49,24 @@ def evaluator(monkeypatch):
         state["kills"].append((pilot, details, commit))
         return True
 
-    async def forbidden(*_args):
-        raise AssertionError("P7 must not read a futures funding endpoint")
+    async def funding(symbol, through):
+        state["funding_calls"].append((symbol, through))
+        return state["funding_ok"]
 
+    async def fx():
+        state["fx_calls"] += 1
+        if not state["fx_ok"]:
+            raise RuntimeError("synthetic missing rate")
+        return 1400
+
+    fake_fx = ModuleType("app.services.exchange_rate_service")
+    fake_fx.get_usd_krw_rate = fx
+    monkeypatch.setitem(sys.modules, "app.services.exchange_rate_service", fake_fx)
     monkeypatch.setattr(check, "read_global_kill_state", global_state)
     monkeypatch.setattr(check, "journal_watermark", watermark)
     monkeypatch.setattr(check, "read_ledgers", ledgers)
     monkeypatch.setattr(check, "persist_kill", persist)
-    monkeypatch.setattr(check, "p4_funding_covered", forbidden)
+    monkeypatch.setattr(check, "p4_funding_covered", funding)
     monkeypatch.setattr(check, "set_entry_proof", state["proofs"].append)
     return state
 
@@ -58,42 +78,47 @@ async def test_four_ledger_loss_latches_shared_kill(evaluator):
         ledger("p5"),
         ledger("p6"),
     )
-    result = await check.check_global_kill(
-        Session(), pilot="p7", usd_krw=None, allow_external_evidence=False
-    )
+    result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
     assert result.blocked and result.reason == "global_loss_kill"
     assert evaluator["pilots"] == ("p2", "p4", "p5", "p6")
     assert evaluator["kills"][0][0] == "p7"
     assert evaluator["kills"][0][1]["total_krw"] == "-1000000"
 
 
-async def test_zero_shared_loss_establishes_watermark(evaluator):
-    evaluator["ledgers"] = tuple(ledger(name) for name in ("p2", "p4", "p5", "p6"))
-    result = await check.check_global_kill(
-        Session(), pilot="p7", usd_krw=None, allow_external_evidence=False
+async def test_shared_evidence_services_take_no_p7_key_and_establish_watermark(
+    evaluator,
+):
+    lot = OpenLot("p4", "binance_usdm", "BTCUSDT", Decimal("1"), Decimal("100"), "USDT")
+    evaluator["ledgers"] = (
+        ledger("p2"),
+        ledger("p4", "-1", lots=(lot,)),
+        ledger("p5"),
+        ledger("p6"),
     )
+    result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
     assert not result.blocked and evaluator["proofs"][-1] == (1, 2, 3, 4)
+    assert evaluator["fx_calls"] == 1 and evaluator["funding_calls"] == [
+        ("BTCUSDT", None)
+    ]
     assert not evaluator["kills"]
 
 
 @pytest.mark.parametrize("missing", ["fx", "funding"])
-async def test_external_evidence_requirement_refuses_without_false_latch(
+async def test_missing_shared_evidence_preserves_existing_latch_rule(
     evaluator, missing
 ):
     lot = OpenLot("p4", "binance_usdm", "BTCUSDT", Decimal("1"), Decimal("100"), "USDT")
-    p4 = ledger(
-        "p4",
-        "-1" if missing == "fx" else "0",
-        lots=(lot,) if missing == "funding" else (),
+    evaluator["ledgers"] = (
+        ledger("p2"),
+        ledger("p4", "-1", lots=(lot,)),
+        ledger("p5"),
+        ledger("p6"),
     )
-    evaluator["ledgers"] = (ledger("p2"), p4, ledger("p5"), ledger("p6"))
-    result = await check.check_global_kill(
-        Session(), pilot="p7", usd_krw=None, allow_external_evidence=False
-    )
-    assert (
-        result.blocked and result.reason == "global_safety_external_evidence_required"
-    )
-    assert not evaluator["kills"]
+    evaluator["fx_ok"] = missing != "fx"
+    evaluator["funding_ok"] = missing != "funding"
+    result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
+    assert result.blocked and result.reason == "global_loss_kill"
+    assert evaluator["kills"] and evaluator["proofs"][-1] is None
 
 
 async def test_pending_p4_income_remains_non_latching(evaluator):
@@ -103,22 +128,18 @@ async def test_pending_p4_income_remains_non_latching(evaluator):
         ledger("p5"),
         ledger("p6"),
     )
-    result = await check.check_global_kill(
-        Session(), pilot="p7", usd_krw=None, allow_external_evidence=False
-    )
+    result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
     assert result.blocked and result.reason == "p4_income_refresh_pending"
     assert not evaluator["kills"]
 
 
-async def test_unreadable_journal_still_latches_when_fx_was_not_read(evaluator):
+async def test_unreadable_shared_journal_latches(evaluator):
     evaluator["ledgers"] = (
         PilotLedger("p2", None, "KRW", unknown_reasons=("p2_journal_unreadable",)),
-        ledger("p4", "-1"),
+        ledger("p4"),
         ledger("p5"),
         ledger("p6"),
     )
-    result = await check.check_global_kill(
-        Session(), pilot="p7", usd_krw=None, allow_external_evidence=False
-    )
+    result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
     assert result.blocked and result.reason == "global_loss_kill"
     assert "p2_journal_unreadable" in evaluator["kills"][0][1]["unknown_reasons"]

@@ -2419,9 +2419,10 @@ P4 주문 ID로 확인되지 않은 체결이 있는 종목은 저장 전에 실
   완전한 `myTrades` 수량·금액 대조가 일치할 때만 수수료 원문과 함께 기록한다. 파일럿이 소유한 열린 주문만
   별도 cancel claim으로 한 번 DELETE하며 kill 중에도 취소할 수 있다. BUY는 공유 pilot global kill도 따른다.
   BUY 전 기존 P2·P4·P5·P6 실현손실을 다시 검사하고 claim·송신 직전 공유 락 아래 저널 watermark를
-  확인한다. P7에서 허용되지 않은 외부 환율 또는 P4 funding 조회가 필요한 경우에는 해당 증거가 확보될 때까지
-  P7 BUY를 `global_safety_external_evidence_required`로 거부한다. 단지 조회를 시도할 수 없다는 이유로
-  다른 파일럿의 공유 kill을 기록하지 않으며, 실제 저널 미상은 기존 공유 킬 규칙을 따른다.
+  확인한다. 운영자 결정에 따라 공유 검사기는 P7 현물 클라이언트 밖에서 기존 FX 서비스와 공개·익명의 P4
+  funding 및 income 증거 조회를 그대로 사용하며 P7 키를 전달하지 않는다. 증거 미상은 P2/P4/P5/P6에 적용되는
+  hk 7441의 기존 동작을 따르므로 공유 kill이 래치될 수 있다. P7은 별도 래치 규칙을 추가하거나 억제하지 않으며,
+  공유 검사는 매도 청산을 막지 않는다.
   UPDATE·DELETE·TRUNCATE는 모든 역할에서 거부되고, 비어 있지 않은 저널의 downgrade는 거부된다.
 - **표면**: `/trading/api/binance-spot-pilot/orders` POST/GET, `/orders/{client_order_id}/cancel` POST,
   `/status` GET. POST orders는 `request_id`, `symbol`, `side`, `limit_price`, `qty`, `rationale`을 받고,
