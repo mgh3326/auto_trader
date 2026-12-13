@@ -43,7 +43,7 @@ async def run_async_job(
     SystemExit and KeyboardInterrupt are NOT caught.
 
     Usage:
-        return await run_async_job(_job, process="sync_kr_candles")
+        return await run_async_job(_job, process="sync_daily_candles")
     """
     try:
         return await coro_factory()
