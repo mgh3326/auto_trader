@@ -664,7 +664,7 @@
       "markets": [
         "crypto"
       ],
-      "status": "sealed",
+      "status": "closed",
       "registered_at": "2026-12-13",
       "manifest": "research/experiments/manifests/hk-8922-regime.json",
       "manifest_sha256": "a4285cc44ab92945a4227bf3f20141447afae1e70f92bc35ed36438385f83ffb",
