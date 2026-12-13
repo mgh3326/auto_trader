@@ -87,6 +87,7 @@ tests/research/fib_reaction/test_bars.py
 tests/research/fib_reaction/test_events.py
 tests/research/fib_reaction/test_legs.py
 tests/research/fib_reaction/test_registration.py
+tests/research/fvg/test_study.py
 tests/research/kr_boosting/test_kr_boosting_splits.py
 tests/research/kr_corpus/d3_engine/test_d3_engine_acceptance.py
 tests/research/kr_corpus/d3_engine/test_d3_primary.py
