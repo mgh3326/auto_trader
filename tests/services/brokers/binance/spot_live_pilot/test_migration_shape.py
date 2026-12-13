@@ -99,4 +99,4 @@ def test_migration_chain_remains_single_head() -> None:
             )
     parents = set().union(*revisions.values())
     assert len(set(revisions) - parents) == 1
-    assert revisions["20261214_hk8926_spot_pilot"] == {"20261214_hk8924_binance_fills"}
+    assert revisions["20261214_hk8926_spot_pilot"] == {"20261214_hk8937_minute_storage"}
