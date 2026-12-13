@@ -2,6 +2,10 @@
 -- Run as the migration owner with psql -v ON_ERROR_STOP=1.
 BEGIN;
 
+-- The owner reconciles both hypertables atomically. A join-based UPDATE may
+-- decompress more rows than the transaction limit even when few receipts change.
+SET LOCAL timescaledb.max_tuples_decompressed_per_dml_transaction = 0;
+
 -- Lock bridge inputs before destinations. The research bridge also accesses public.
 LOCK TABLE research.kr_candles_1m, research.us_candles_1m IN SHARE ROW EXCLUSIVE MODE;
 LOCK TABLE public.kr_candles_1m, public.us_candles_1m IN SHARE ROW EXCLUSIVE MODE;

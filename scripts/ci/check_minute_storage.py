@@ -1,0 +1,428 @@
+"""Exercise hk 8937 on the disposable TimescaleDB service in PR CI."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from app.core.config import settings
+from app.services.minute_candles.repository import (
+    MinuteCandleRow,
+    MinuteCandlesRepository,
+)
+from app.services.research_candles.session_minutes_collector import (
+    _KR_INSERT,
+    _US_INSERT,
+)
+
+REVISION = "20261214_hk8937_minute_storage"
+READER_GRANTS_REVISION = "20261214_hk8865_ft_minute_grants"
+WIDTHS = ("5m", "15m", "30m", "1h")
+EQUITIES = (
+    ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
+    (
+        "us",
+        "exchange",
+        "session_date",
+        "NASD",
+        "US_REGULAR",
+        "America/New_York",
+        _US_INSERT,
+    ),
+)
+CAGGS = tuple(
+    f"{market}_candles_{width}" for market, *_ in EQUITIES for width in WIDTHS
+)
+MINUTES = ("kr_candles_1m", "us_candles_1m", "crypto_candles_1m")
+BARS = (*MINUTES, *CAGGS)
+SYMBOL = "HK8937"
+
+
+def migrate(direction: str, target: str) -> None:
+    subprocess.run([sys.executable, "-m", "alembic", direction, target], check=True)
+
+
+async def check_policies(engine, *, upgraded: bool):
+    async with engine.connect() as conn:
+        jobs = (
+            await conn.execute(
+                text("""
+                SELECT hypertable_name, proc_name, config, schedule_interval, scheduled
+                FROM timescaledb_information.jobs
+                WHERE hypertable_schema = 'public'
+                  AND (hypertable_name = ANY(:tables) OR hypertable_name LIKE '%candles_1d')
+                ORDER BY hypertable_name, proc_name
+            """),
+                {"tables": list(BARS)},
+            )
+        ).all()
+        retention = [
+            (table, config["drop_after"])
+            for table, name, config, _, scheduled in jobs
+            if name == "policy_retention" and scheduled
+        ]
+        expected = (
+            [(table, "365 days") for table in sorted(BARS)]
+            if upgraded
+            else [
+                (table, "90 days")
+                for table in sorted(set(BARS) - {"crypto_candles_1m"})
+            ]
+        )
+        assert retention == expected, retention
+        compression = [
+            (table, config["compress_after"])
+            for table, name, config, _, scheduled in jobs
+            if name == "policy_compression" and scheduled
+        ]
+        assert compression == (
+            [(table, "7 days") for table in sorted(MINUTES)] if upgraded else []
+        ), compression
+        enabled = (
+            (
+                await conn.execute(
+                    text("""
+                SELECT hypertable_name FROM timescaledb_information.hypertables
+                WHERE hypertable_schema = 'public' AND hypertable_name = ANY(:tables)
+                  AND compression_enabled ORDER BY hypertable_name
+            """),
+                    {"tables": list(MINUTES)},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert enabled == (sorted(MINUTES) if upgraded else []), enabled
+        grants = (
+            await conn.execute(
+                text("""
+                SELECT c.relname, c.relacl::text, a.attname, a.attacl::text
+                FROM pg_class c JOIN pg_attribute a ON c.oid = a.attrelid
+                WHERE c.relnamespace = 'public'::regnamespace
+                  AND c.relname = ANY(:tables) AND a.attnum > 0
+                ORDER BY c.relname, a.attnum
+            """),
+                {"tables": [*BARS, "kr_candles_1m_evidence", "us_candles_1m_evidence"]},
+            )
+        ).all()
+    print(
+        f"Verified {len(retention)} retention and {len(compression)} compression policies",
+        flush=True,
+    )
+    return [
+        job for job in jobs if job[1] == "policy_refresh_continuous_aggregate"
+    ], grants
+
+
+async def compress(engine, stamp):
+    async with engine.connect() as conn:
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
+        ids = (
+            (
+                await conn.execute(
+                    text("""
+                SELECT job_id FROM timescaledb_information.jobs
+                WHERE hypertable_schema = 'public' AND hypertable_name = ANY(:tables)
+                  AND proc_name = 'policy_compression'
+            """),
+                    {"tables": list(MINUTES)},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(ids) == len(MINUTES), ids
+        for job_id in ids:
+            await conn.execute(text(f"CALL run_job({job_id})"))
+        compressed = (
+            (
+                await conn.execute(
+                    text("""
+                SELECT hypertable_name FROM timescaledb_information.chunks
+                WHERE hypertable_schema = 'public' AND hypertable_name = ANY(:tables)
+                  AND range_start <= :stamp AND :stamp < range_end
+                  AND range_end < now() - interval '7 days' AND is_compressed
+            """),
+                    {"tables": list(MINUTES), "stamp": stamp},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert sorted(compressed) == sorted(MINUTES), compressed
+
+
+async def exercise_writers(engine):
+    async with engine.begin() as conn:
+        stamp = await conn.scalar(
+            text("""
+            SELECT date_trunc('week', now(), 'UTC') - interval '21 days' + interval '15 hours'
+        """)
+        )
+        instrument = await conn.scalar(
+            text("""
+            INSERT INTO public.crypto_instruments
+                (venue, product, venue_symbol, base_asset, quote_asset)
+            VALUES ('binance', 'spot', 'HK8937USDT', 'HK8937', 'USDT') RETURNING id
+        """)
+        )
+    prices = {"open": 10, "high": 10, "low": 10, "close": 10, "volume": 1, "value": 10}
+    crypto = MinuteCandleRow(instrument, stamp, 10, 10, 10, 10, 1, source="ci_history")
+    for market, venue_col, _day_col, venue, *_ in EQUITIES:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(f"""
+                INSERT INTO public.{market}_candles_1m
+                    (time, symbol, {venue_col}, open, high, low, close, volume, value)
+                VALUES (:stamp, :symbol, :venue, 10, 10, 10, 10, 1, 10)
+            """),
+                {"stamp": stamp, "symbol": SYMBOL, "venue": venue},
+            )
+    async with AsyncSession(engine) as session, session.begin():
+        assert (
+            await MinuteCandlesRepository(session=session).insert_rows(rows=[crypto])
+            == 1
+        )
+
+    await compress(engine, stamp)
+    late = stamp + timedelta(minutes=1)
+    for market, venue_col, _day_col, venue, *_ in EQUITIES:
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL ROLE at_marketdata_writer"))
+            insert = text(f"""
+                INSERT INTO public.{market}_candles_1m
+                    (time, symbol, {venue_col}, open, high, low, close, volume, value, batch_id)
+                VALUES (:stamp, :symbol, :venue, 20, 20, 20, 20, 1, 20, 'backfill-ci')
+                ON CONFLICT (time, symbol, {venue_col}) DO NOTHING RETURNING time
+            """)
+            params = {"stamp": stamp, "symbol": SYMBOL, "venue": venue}
+            assert await conn.scalar(insert, params) is None
+            params["stamp"] = late
+            assert await conn.scalar(insert, params) == late
+            assert await conn.scalar(insert, params) is None
+    async with AsyncSession(engine) as session, session.begin():
+        await session.execute(text("SET LOCAL ROLE at_marketdata_writer"))
+        repo = MinuteCandlesRepository(session=session)
+        assert await repo.insert_rows(rows=[replace(crypto, close=9, low=9)]) == 0
+        assert await repo.insert_rows(rows=[replace(crypto, time_utc=late)]) == 1
+        assert await repo.insert_rows(rows=[replace(crypto, time_utc=late)]) == 0
+
+    await compress(engine, stamp)
+    async with AsyncSession(engine) as session, session.begin():
+        repo = MinuteCandlesRepository(session=session)
+        corrected = replace(crypto, close=9, low=9, source="binance_sdk_ws")
+        assert await repo.upsert_rows(rows=[corrected]) == 1
+        assert await repo.upsert_rows(rows=[replace(corrected, close=8, low=8)]) == 0
+        close = await session.scalar(
+            text("""
+            SELECT close FROM public.crypto_candles_1m
+            WHERE instrument_id = :instrument AND time = :stamp
+        """),
+            {"instrument": instrument, "stamp": stamp},
+        )
+        assert close == 9
+
+    bridged = stamp + timedelta(minutes=2)
+    for market, venue_col, day_col, venue, segment, zone, direct in EQUITIES:
+        receipt = dict(
+            time_utc=stamp,
+            symbol=SYMBOL,
+            venue=venue,
+            session_date=stamp.astimezone(ZoneInfo(zone)).date(),
+            session_segment=segment,
+            source="KIS",
+            batch_id="direct-ci",
+            retrieved_at=stamp + timedelta(minutes=6),
+            **prices,
+        )
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL ROLE at_marketdata_writer"))
+            assert (await conn.execute(direct, receipt)).rowcount == 1
+            assert (await conn.execute(direct, receipt)).rowcount == 0
+        await compress(engine, stamp)
+        async with engine.begin() as conn:
+            # Cover bridge enrichment of an existing cache key, a new key, and
+            # an earlier genuine receipt for the rollback owner's UPDATE.
+            for minute, price in ((late, 30), (bridged, 40), (stamp, 10)):
+                await conn.execute(
+                    text(f"""
+                    INSERT INTO research.{market}_candles_1m
+                        (time_utc, symbol, venue, {day_col}, session_segment, source,
+                         retrieved_at, batch_id, open, high, low, close, volume, value)
+                    VALUES (:time_utc, :symbol, :venue, :session_date, :session_segment, :source,
+                            :retrieved_at, 'bridge-ci', :close, :close, :close, :close, :volume, :value)
+                """),
+                    receipt
+                    | {
+                        "time_utc": minute,
+                        "close": price,
+                        "retrieved_at": stamp + timedelta(minutes=5),
+                    },
+                )
+            rows = (
+                await conn.execute(
+                    text(f"""
+                    SELECT time, close, batch_id FROM public.{market}_candles_1m_evidence
+                    WHERE symbol = :symbol AND {venue_col} = :venue ORDER BY time
+                """),
+                    receipt,
+                )
+            ).all()
+            assert rows == [
+                (stamp, 10, "direct-ci"),
+                (late, 30, "bridge-ci"),
+                (bridged, 40, "bridge-ci"),
+            ], rows
+
+    await compress(engine, stamp)
+    async with engine.connect() as conn:
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
+        raw = await conn.get_raw_connection()
+        await raw.driver_connection.execute(
+            "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 1"
+        )
+        try:
+            await raw.driver_connection.execute(
+                Path("scripts/sql/hk8715_rollback_minutes.sql").read_text()
+            )
+            assert (
+                await raw.driver_connection.fetchval(
+                    "SHOW timescaledb.max_tuples_decompressed_per_dml_transaction"
+                )
+                == "1"
+            )
+        except BaseException:
+            await raw.driver_connection.execute("ROLLBACK")
+            raise
+        finally:
+            await raw.driver_connection.execute(
+                "RESET timescaledb.max_tuples_decompressed_per_dml_transaction"
+            )
+    await compress(engine, stamp)
+    async with engine.connect() as conn:
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
+        for market, *_ in EQUITIES:
+            batch = await conn.scalar(
+                text(f"""
+                SELECT batch_id FROM public.{market}_candles_1m_evidence
+                WHERE time = :stamp AND symbol = :symbol
+            """),
+                {"stamp": stamp, "symbol": SYMBOL},
+            )
+            assert batch == "bridge-ci", batch
+            # Use the real aggregate definitions with a window covering all
+            # eight bucket alignments, including US hourly at :30.
+            for width in WIDTHS:
+                table = f"public.{market}_candles_{width}"
+                await conn.execute(
+                    text(f"""
+                    CALL refresh_continuous_aggregate(
+                        '{table}', CAST(:start AS timestamptz), CAST(:end AS timestamptz))
+                """),
+                    {
+                        "start": stamp - timedelta(hours=2),
+                        "end": stamp + timedelta(hours=2),
+                    },
+                )
+                row = (
+                    await conn.execute(
+                        text(f"""
+                    SELECT open, close, volume FROM {table} WHERE symbol = :symbol
+                """),
+                        {"symbol": SYMBOL},
+                    )
+                ).one()
+                assert row == (10, 40, 3), (table, row)
+    print(
+        "Verified compressed late writes, guarded and owner updates, evidence, and all eight refreshes",
+        flush=True,
+    )
+    return stamp
+
+
+async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
+        await conn.execute(text("CREATE ROLE at_app NOLOGIN"))
+
+    # hk 7788 creates the NOLOGIN NOINHERIT group and skips its broad ACL
+    # checks without a login. A stock CI database grants PUBLIC read access to
+    # system catalogs. Seed only the minute-reader prerequisites here, before
+    # running the real hk 8865 grant for public equity bars and aggregates.
+    migrate("upgrade", reader_grants_parent)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "CREATE ROLE factortrail_board_login LOGIN INHERIT NOSUPERUSER "
+                "NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+            )
+        )
+        await conn.execute(
+            text("GRANT CONNECT ON DATABASE minute_storage TO factortrail_board_login")
+        )
+        await conn.execute(
+            text("GRANT USAGE ON SCHEMA public TO at_factortrail_reader")
+        )
+        await conn.execute(
+            text("GRANT SELECT ON public.crypto_candles_1m TO at_factortrail_reader")
+        )
+    migrate("upgrade", previous)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""
+            GRANT at_factortrail_reader TO factortrail_board_login
+            WITH ADMIN FALSE, INHERIT TRUE, SET FALSE
+        """)
+        )
+        await conn.execute(text("SET LOCAL ROLE factortrail_board_login"))
+        for table in (*BARS, "kr_candles_1m_evidence", "us_candles_1m_evidence"):
+            await conn.execute(text(f"SELECT 1 FROM public.{table} LIMIT 1"))
+
+
+async def main() -> None:
+    revisions = ScriptDirectory.from_config(Config("alembic.ini"))
+    revision = revisions.get_revision(REVISION)
+    reader_grants = revisions.get_revision(READER_GRANTS_REVISION)
+    assert revision is not None and isinstance(revision.down_revision, str)
+    assert reader_grants is not None and isinstance(reader_grants.down_revision, str)
+    previous = revision.down_revision
+    engine = create_async_engine(settings.DATABASE_URL)
+    try:
+        await prepare_parent(engine, reader_grants.down_revision, previous)
+        baseline = await check_policies(engine, upgraded=False)
+        migrate("upgrade", REVISION)
+        assert await check_policies(engine, upgraded=True) == baseline
+        stamp = await exercise_writers(engine)
+        migrate("downgrade", previous)
+        assert await check_policies(engine, upgraded=False) == baseline
+        async with engine.connect() as conn:
+            for table in MINUTES:
+                count = await conn.scalar(
+                    text(f"SELECT count(*) FROM public.{table} WHERE time >= :stamp"),
+                    {"stamp": stamp},
+                )
+                assert count == (2 if table == "crypto_candles_1m" else 3), (
+                    table,
+                    count,
+                )
+        migrate("upgrade", REVISION)
+        assert await check_policies(engine, upgraded=True) == baseline
+        print(
+            "Verified upgrade → downgrade with data → re-upgrade and unchanged ACLs/refresh policies"
+        )
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
