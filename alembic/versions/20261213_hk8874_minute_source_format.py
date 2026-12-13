@@ -16,7 +16,7 @@ The KR futures minute table keeps its own closed list (not in this migration).
 
 from alembic import op
 
-revision = "20261213_hk8874_minute_source_format"
+revision = "20261213_hk8874_minute_src"
 down_revision = "20261214_hk8865_ft_minute_grants"
 branch_labels = None
 depends_on = None

@@ -228,7 +228,7 @@ The existing HTTP ingest still computes and validates its own fields when that
 endpoint is used.
 
 KR and US minute `source` is provenance only, checked by format
-(`^[A-Z][A-Z0-9_]{1,23}$`, migration `20261213_hk8874_minute_source_format`,
+(`^[A-Z][A-Z0-9_]{1,23}$`, migration `20261213_hk8874_minute_src`,
 applied to `public` and `research`). It is not a closed broker list: a bar
 from NH, KB or another broker is the same exchange data and is stored with its
 own label. Writers upper-case and trim the label. Readers must not assume a

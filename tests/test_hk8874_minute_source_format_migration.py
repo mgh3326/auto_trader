@@ -46,7 +46,7 @@ TABLES = (
 
 def test_chain_follows_the_current_head() -> None:
     module = _load()
-    assert module.revision == "20261213_hk8874_minute_source_format"
+    assert module.revision == "20261213_hk8874_minute_src"
     assert module.down_revision == "20261214_hk8865_ft_minute_grants"
 
 
