@@ -292,6 +292,7 @@ class SpotClient:
     async def book(self, symbol: str) -> Book:
         if symbol not in constants.LOCKED_LIMITS.symbols:
             raise ClientError("symbol_not_allowed")
+        await self.readiness()
         started = time.monotonic()
         result = await self._request(
             "GET", "/api/v3/ticker/bookTicker", {"symbol": symbol}
@@ -310,11 +311,13 @@ class SpotClient:
     async def exchange_info(self, symbol: str) -> object:
         if symbol not in constants.LOCKED_LIMITS.symbols:
             raise ClientError("symbol_not_allowed")
+        await self.readiness()
         return await self._request("GET", "/api/v3/exchangeInfo", {"symbol": symbol})
 
     async def open_orders(self, symbol: str) -> object:
         if symbol not in constants.LOCKED_LIMITS.symbols:
             raise ClientError("symbol_not_allowed")
+        await self.readiness()
         return await self._request("GET", "/api/v3/openOrders", {"symbol": symbol})
 
     async def get_order(
@@ -349,12 +352,18 @@ class SpotClient:
             or order_id < 0
         ):
             raise ClientError("order_identity_invalid")
+        await self.readiness()
         result: list[object] = []
         last_id = -1
         for _ in range(20):
-            fields = {"symbol": symbol, "orderId": str(order_id), "limit": "1000"}
-            if last_id >= 0:
-                fields["fromId"] = str(last_id + 1)
+            # Without fromId Binance returns the most recent trades. Starting
+            # at zero proves that older fills were not silently omitted.
+            fields = {
+                "symbol": symbol,
+                "orderId": str(order_id),
+                "limit": "1000",
+                "fromId": str(last_id + 1),
+            }
             page = await self._request("GET", "/api/v3/myTrades", fields)
             if not isinstance(page, list) or len(page) > 1000:
                 raise ClientError("trade_pages_incomplete")

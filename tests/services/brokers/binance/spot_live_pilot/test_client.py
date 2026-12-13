@@ -150,6 +150,25 @@ async def test_account_fingerprint_mismatch_refuses_readiness():
         await c.aclose()
 
 
+async def test_trade_pagination_starts_at_oldest_id(monkeypatch):
+    starts = []
+
+    def handler(request):
+        start = int(request.url.params["fromId"])
+        starts.append(start)
+        rows = [{"id": item} for item in range(1000)] if start == 0 else [{"id": 1000}]
+        return httpx.Response(200, json=rows)
+
+    c = make_client(handler)
+    monkeypatch.setattr(c, "readiness", ready)
+    try:
+        rows = await c.trades("BTCUSDT", 123)
+        assert starts == [0, 1000]
+        assert len(rows) == 1001
+    finally:
+        await c.aclose()
+
+
 async def test_send_fence_allows_only_one_post_and_scrubs_request(monkeypatch):
     requests = []
 
