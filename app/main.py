@@ -109,6 +109,9 @@ from app.routers import (
     user_defaults,
     websocket,
 )
+from app.services.brokers.binance.live_fills import (
+    ingest_router as binance_live_fills_ingest,
+)
 from app.services.brokers.toss.market_calendar import (
     get_toss_market_calendar,
 )
@@ -291,6 +294,7 @@ def create_app() -> FastAPI:
     app.include_router(news_issues.router)
     app.include_router(alpaca_paper_ledger.router)
     app.include_router(execution_ledger_ingest.router)
+    app.include_router(binance_live_fills_ingest.router)
     # hk 6343 — research minute-bar ingest + target read. Always mounted; the
     # AuthMiddleware gate answers 404 (DB untouched) unless
     # RESEARCH_MINUTES_INGEST_ENABLED is exactly true.
