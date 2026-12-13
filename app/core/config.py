@@ -1181,6 +1181,10 @@ class Settings(BaseSettings):
     # effect (no order, proposal, reservation, E1 intent or ledger row).
     ORDER_DRAFTS_ENABLED: bool = False
 
+    # hk 8926: a separate machine credential; the pilot gate itself is read
+    # directly and must be exactly "true" at each request/send boundary.
+    BINANCE_SPOT_PILOT_FILLWIRE_TOKEN: str = ""
+
     # hk 8701 — the existing Binance Spot Demo gate, mirrored here ONLY so the
     # DEFAULT MCP profile can register the binance_demo_* order tools when (and
     # only when) it is exactly "true". It is the same env var the execution

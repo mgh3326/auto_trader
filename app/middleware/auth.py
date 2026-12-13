@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import os
 import re
 from contextlib import AbstractAsyncContextManager
 from typing import ClassVar, cast
@@ -76,6 +77,7 @@ class AuthMiddleware:
     ORDER_APPROVAL_BOARD_PATH_PREFIX: ClassVar[str] = "/trading/api/order-approvals"
     ORDER_REQUESTS_PATH_PREFIX: ClassVar[str] = "/trading/api/order-requests"
     ORDER_DRAFTS_PATH_PREFIX: ClassVar[str] = "/trading/api/order-drafts"
+    BINANCE_SPOT_PILOT_PATH_PREFIX: ClassVar[str] = "/trading/api/binance-spot-pilot"
     TRADINGVIEW_ALERT_INGEST_PATH: ClassVar[str] = "/trading/api/tradingview/alerts"
     TRADINGVIEW_ALERT_MAX_BODY_BYTES: ClassVar[int] = 4096
     TELEGRAM_CALLBACK_PATH_PREFIX: ClassVar[str] = "/trading/api/telegram/"
@@ -329,6 +331,53 @@ class AuthMiddleware:
             )
         return None
 
+    @staticmethod
+    def _refuse_binance_spot_pilot(request: Request) -> JSONResponse | None:
+        """Authenticate the origin without a session or database lookup."""
+        if os.environ.get("BINANCE_SPOT_LIVE_PILOT_ENABLED") != "true":
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        machine = request.headers.getlist("X-Binance-Spot-Pilot-Fillwire-Token")
+        board = request.headers.getlist("X-Order-Approval-Token")
+        if len(machine) > 1 or len(board) > 1 or (machine and board):
+            return JSONResponse(
+                status_code=401, content={"detail": "Invalid pilot credential"}
+            )
+        if machine:
+            expected = settings.BINANCE_SPOT_PILOT_FILLWIRE_TOKEN
+            other_tokens: set[str] = set()
+            for name in type(settings).model_fields:
+                if (
+                    not name.upper().endswith("TOKEN")
+                    or name == "BINANCE_SPOT_PILOT_FILLWIRE_TOKEN"
+                ):
+                    continue
+                value = getattr(settings, name, None)
+                if isinstance(value, SecretStr):
+                    value = value.get_secret_value()
+                if isinstance(value, str) and value:
+                    other_tokens.add(value)
+            if not expected.strip() or expected in other_tokens:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Pilot credential not configured"},
+                )
+            if not hmac.compare_digest(
+                machine[0].encode("utf-8", "surrogateescape"),
+                expected.encode("utf-8", "surrogateescape"),
+            ):
+                return JSONResponse(
+                    status_code=401, content={"detail": "Invalid pilot credential"}
+                )
+            request.scope.setdefault("state", {})["binance_spot_pilot_origin"] = (
+                "fillwire"
+            )
+            return None
+        refusal = AuthMiddleware._refuse_board_operator(request)
+        if refusal is not None:
+            return refusal
+        request.scope.setdefault("state", {})["binance_spot_pilot_origin"] = "board"
+        return None
+
     async def _maybe_authenticate(
         self, request: Request, scope: Scope, is_api_request: bool
     ) -> JSONResponse | RedirectResponse | None:
@@ -342,6 +391,8 @@ class AuthMiddleware:
         route_path = get_route_path(scope)
         # These routes use machine auth even when a deployment's root path
         # overlaps a public or deprecated web prefix.
+        if route_path.startswith(self.BINANCE_SPOT_PILOT_PATH_PREFIX):
+            return self._refuse_binance_spot_pilot(request)
         if route_path.startswith(self.ORDER_APPROVAL_BOARD_PATH_PREFIX):
             return self._refuse_order_approval_board(request)
         if route_path.startswith(self.ORDER_REQUESTS_PATH_PREFIX):
