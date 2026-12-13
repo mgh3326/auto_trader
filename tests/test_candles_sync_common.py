@@ -1,6 +1,7 @@
 # tests/test_candles_sync_common.py
 from __future__ import annotations
 
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 
@@ -110,3 +111,42 @@ class TestBuildSymbolUnion:
         )
 
         assert result == {"005930"}
+
+
+class TestLegacyCacheFill:
+    """The read paths stamp cache fills with non-receipt metadata."""
+
+    def test_metadata_marks_fill_as_backfill_without_receipt(self) -> None:
+        from app.services.minute_candles.equity_cache import (
+            legacy_batch,
+            legacy_metadata,
+        )
+
+        batch = legacy_batch()
+        assert batch[1].startswith("backfill-legacy-minute-")
+
+        us = legacy_metadata(
+            datetime(2026, 3, 9, 13, 30, tzinfo=UTC), "us", "NASD", "KIS", batch
+        )
+        assert us == {
+            "session_date": date(2026, 3, 9),
+            "session_segment": "US_REGULAR",
+            "source": "KIS",
+            "retrieved_at": None,
+            "batch_id": batch[1],
+        }
+        toss = legacy_metadata(
+            datetime(2026, 3, 9, 0, 0, tzinfo=UTC), "kr", "KRX", "TOSS", batch
+        )
+        assert toss["session_date_kst"] == date(2026, 3, 9)
+        assert toss["session_segment"] == "UNKNOWN"
+
+    def test_forming_bar_is_not_closed_for_write(self) -> None:
+        from app.services.minute_candles.equity_cache import (
+            is_closed_for_legacy_write,
+        )
+
+        bar = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+
+        assert not is_closed_for_legacy_write(bar, bar + timedelta(seconds=65))
+        assert is_closed_for_legacy_write(bar, bar + timedelta(seconds=70))
