@@ -1,5 +1,6 @@
 """Render P7 DDL offline; database round trips run only in CI."""
 
+import ast
 import importlib.util
 import io
 from pathlib import Path
@@ -65,3 +66,37 @@ def test_downgrade_refuses_to_lose_evidence_under_lock() -> None:
     assert (
         sql.index("LOCK TABLE") < sql.index("RAISE EXCEPTION") < sql.index("DROP TABLE")
     )
+
+
+def test_migration_chain_remains_single_head() -> None:
+    revisions = {}
+    for path in MIGRATION.parent.glob("*.py"):
+        values = {}
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                name, value = node.target.id, node.value
+            elif (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                name, value = node.targets[0].id, node.value
+            else:
+                continue
+            if name in {"revision", "down_revision"} and value is not None:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    values[name] = {value.value}
+                elif isinstance(value, (ast.Tuple, ast.List)):
+                    values[name] = {
+                        item.value
+                        for item in value.elts
+                        if isinstance(item, ast.Constant)
+                        and isinstance(item.value, str)
+                    }
+        if "revision" in values:
+            revisions[next(iter(values["revision"]))] = values.get(
+                "down_revision", set()
+            )
+    parents = set().union(*revisions.values())
+    assert len(set(revisions) - parents) == 1
+    assert revisions["20261214_hk8926_spot_pilot"] == {"20261214_hk8924_binance_fills"}
