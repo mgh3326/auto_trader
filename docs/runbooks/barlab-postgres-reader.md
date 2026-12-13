@@ -6,6 +6,12 @@ NOLOGIN group `at_barlab_reader` and the dedicated login `barlab_reader_login`.
 The password lives in Infisical, never in this repository, a command line or a
 chat. The login must have no other role memberships or database grants.
 
+`review.candidate_scoring_runs.payload` and `public.level_plans.inputs` expose
+account reference digests, held quantities and cash fields to this login. This is
+accepted: they hold no account number or credential. barlab's public reports and
+commits must not include account references, held quantities or cash fields, and
+barlab's hygiene check blocks them.
+
 Connect for the administrator steps (PostgreSQL runs in the `at-pg` container on
 pi, port 25432):
 
