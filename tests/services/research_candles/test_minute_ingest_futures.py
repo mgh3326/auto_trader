@@ -237,5 +237,5 @@ def test_every_futures_reason_is_in_the_closed_vocabulary() -> None:
 
 def test_a_stock_market_source_is_not_a_futures_source() -> None:
     # The futures set is its own closed list; a KR or US vendor label is refused.
-    assert "KIWOOM" not in mi.SOURCES_BY_MARKET["futures"]
-    assert "KIS" in mi.SOURCES_BY_MARKET["futures"]
+    assert "KIWOOM" not in mi.FUTURES_SOURCES
+    assert "KIS" in mi.FUTURES_SOURCES
