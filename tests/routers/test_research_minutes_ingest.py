@@ -168,7 +168,10 @@ async def test_refused_items_do_not_discard_the_rest_of_the_batch(
         "bars": [
             _bar("005930"),
             _bar("000660"),
-            {**_bar("035420"), "source": "UPBIT"},  # not in the closed vocabulary
+            {
+                **_bar("035420"),
+                "source": "UP-BIT",
+            },  # outside the source format (hk 8874)
             _bar("051910", received_at="2026-11-24T05:00:00Z"),  # future receipt
         ],
     }
