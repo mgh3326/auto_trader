@@ -76,8 +76,7 @@ Access 인증 호출은 `caller_agent_id="dots"`·`caller_source="cf_access"` �
 클라이언트가 보낸 `x-paperclip-agent-id` 는 무시된다(loss_cut 허용 목록 사칭 방지). 운영자 이메일은 호출 로그 한 줄
 (`consumer=dots operator=operator:<email>`)에만 남고 Sentry·DB 에는 없다. 🔴 Access 신원은 live 주문 도구에 닿을 수 있다 — env 게이트, 호출별
 `dry_run`/`confirm`, `approval_hash`, 손실매도 가드, 정확 계좌 검사, kis_mock 귀속, W5 inbox, ROB-1340, NHPLUG, 체결 ingest 토큰은
-전부 그대로이며 이 변경은 어떤 게이트도 완화하지 않는다. 배포(터널 경로·Access 앱·운영 env)는 별도 운영자 승인 사항이고
-승인 전에는 아무것도 노출되지 않는다. 런북 `docs/runbooks/mcp-dots-access.md`, 테스트 `tests/mcp_server/test_cf_access_auth.py`.
+전부 그대로이며 이 변경은 어떤 게이트도 완화하지 않는다. live 주문 도구가 포함된 DEFAULT 표면의 외부 공개는 `decision/2026-11-08/at-mcp-dots-all-tools`에 따라 별도 운영자 배포 승인이 필요하다. 승인 후 설계 세션이 터널 경로·Access 앱 배포와 비밀값이 아닌 운영 env 설정을 수행한다. 런북 `docs/runbooks/mcp-dots-access.md`, 테스트 `tests/mcp_server/test_cf_access_auth.py`.
 Task 881의 `kis_mock_ledger_expire_day_orders`는 별도 registrar로
 hermes-paper-kis에만 등록한다. default/live 및 다른 모든 profile에는 없으며
 스냅샷과 과거 감사 예외 테스트가 이 물리적 경계를 검증한다. DB-only 도구여도

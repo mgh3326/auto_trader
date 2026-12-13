@@ -20,7 +20,7 @@ import pytest
 pytestmark = pytest.mark.unit
 
 _REPO = pathlib.Path(__file__).resolve().parents[4]
-_AGENTS = _REPO / "AGENTS.md"
+_APPROVAL_CONTRACT = _REPO / "docs/agent-contracts/approval-and-shadow-contracts.md"
 _RUNBOOK = _REPO / "docs/runbooks/telegram-callback-durable-inbox.md"
 _CONTRACTS = _REPO / "app/services/order_proposals/callback_inbox/contracts.py"
 
@@ -80,7 +80,11 @@ def _retry_verdict_lines(text: str) -> list[str]:
 
 @pytest.mark.parametrize(
     ("label", "path"),
-    [("AGENTS.md", _AGENTS), ("runbook", _RUNBOOK), ("contracts.py", _CONTRACTS)],
+    [
+        ("approval-and-shadow", _APPROVAL_CONTRACT),
+        ("runbook", _RUNBOOK),
+        ("contracts.py", _CONTRACTS),
+    ],
 )
 def test_no_surface_says_a_handler_returned_flag_can_earn_a_retry(
     label: str, path: pathlib.Path
@@ -98,8 +102,8 @@ def test_the_runbook_states_the_worker_owned_rule() -> None:
         assert phrase in text, phrase
 
 
-def test_agents_md_states_the_worker_owned_rule() -> None:
-    text = _AGENTS.read_text(encoding="utf-8")
+def test_approval_contract_states_the_worker_owned_rule() -> None:
+    text = _APPROVAL_CONTRACT.read_text(encoding="utf-8")
     assert "PreCoreFailure" in text
     assert "handler_entered_at" in text
 
