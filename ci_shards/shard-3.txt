@@ -93,9 +93,7 @@ tests/research/minute_store/test_segments.py
 tests/research/minute_store/test_store_and_cli.py
 tests/research/minute_store/test_toss_staging.py
 tests/research/minute_store/test_us_corpus.py
-tests/research/test_adjacent_window_predicate.py
 tests/research/test_factor_builder.py
-tests/research/test_kr_backfill_count_witness_removal.py
 tests/research/test_screener_bakeoff_withdrawal.py
 tests/research/toss_phase2/test_adaptive_pacing.py
 tests/research/toss_phase2/test_migration.py

@@ -54,13 +54,7 @@ HOSTED = "ubuntu-latest"
 SENTINEL_RUNNER = "desk-linux-sentinel"
 
 #: Jobs that exist only in T-POST: a pull_request must never run them.
-POST_ONLY_JOBS = (
-    "security",
-    "alpaca-track-fast-tests",
-    "intraday-harness-v2-tests",
-    "kiwoom-dual-surface-smoke",
-    "alpaca-track-walkforward-tests",
-)
+POST_ONLY_JOBS = ("security",)
 #: Jobs a pull_request may run (some only on a classifier verdict or one branch).
 PR_JOBS = frozenset(
     {
@@ -671,7 +665,7 @@ def test_every_job_runs_on_t_post_except_the_pr_only_ones(
 
 
 def test_t_pr_runs_only_the_light_jobs(workflow: dict[str, Any]) -> None:
-    """The five T-POST research/smoke/security jobs are unreachable from a PR."""
+    """The T-POST security job is unreachable from a PR."""
 
     on_pr = {
         job_id

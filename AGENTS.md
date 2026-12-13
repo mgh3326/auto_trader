@@ -443,10 +443,9 @@ PR 은 자기가 바꾼 것만 검사받고 `lint` + `PR gate` 로 머지된다.
 예외 없이 같고, 그 목록은 리뷰 2회·자동 revert 없음을 뜻한다.
 
 - **T-PR** (`pull_request`): `lint` · `change-classifier` · `affected-tests` · `PR gate`.
-  `security`·`alpaca-track-fast-tests`·`intraday-harness-v2-tests`·`kiwoom-dual-surface-smoke`·
-  `alpaca-track-walkforward-tests` 는 T-POST 전용이고, `frontend` 는 분류기 `lanes` 에
+  `security` 는 T-POST 전용이고, `frontend` 는 분류기 `lanes` 에
   `frontend` 가 있는 PR 에서만 돈다.
-- **T-POST** (main/develop push, `workflow_dispatch`): 전체 스위트 + 위 T-POST 전용 job.
+- **T-POST** (main/develop push, `workflow_dispatch`): 전체 스위트 + `security` · `frontend`.
   main push 는 같은 ref 의 이전 push 실행을 취소한다(최신 head 만 돈다). `workflow_dispatch`
   는 `github.run_id` 가 든 자기 group 이라 push 에 취소되지 않는다. PR 동작은 그대로다.
 - **T-DEPLOY**: `scripts/deploy_ci_gate.py` 가 그 SHA 의 전체 스위트 초록을 강제한다.
