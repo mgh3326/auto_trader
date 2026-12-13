@@ -195,6 +195,8 @@ class Admission:
 
     async def _claim(self, claim: OrderClaim, confirmation: Confirmation) -> None:
         await self._check(claim, confirmation, exclude_own=False)
+        if claim.side == "BUY" and await self.journal.global_entry_blocked():
+            raise OperationRefused("global_safety_changed")
         if not await self.journal.claim_order(claim):
             raise OperationRefused("order_claim_conflict")
 
@@ -212,6 +214,9 @@ class Admission:
             async with self.journal.global_entry_lock() as killed:
                 if killed:
                     raise OperationRefused("global_killed")
+                reason = await self.journal.prepare_global_entry()
+                if reason is not None:
+                    raise OperationRefused(reason)
                 await self._claim(claim, confirmation)
         else:
             await self._claim(claim, confirmation)
@@ -222,6 +227,9 @@ class Admission:
             nonlocal refused
             try:
                 book, kst_day = await self._check(claim, confirmation, exclude_own=True)
+                if claim.side == "BUY" and await self.journal.global_entry_blocked():
+                    refused = "global_safety_changed"
+                    return False
                 if not await self.journal.dispatch(claim.key):
                     refused = "dispatch_conflict"
                     return False
@@ -242,6 +250,10 @@ class Admission:
                     if killed:
                         refused = "global_killed"
                         raise OperationRefused(refused)
+                    reason = await self.journal.prepare_global_entry()
+                    if reason is not None:
+                        refused = reason
+                        raise OperationRefused(reason)
                     response = await self.client.submit(
                         claim, confirm=confirmation.confirm, before_send=before_send
                     )

@@ -286,6 +286,31 @@ class Journal:
             {"key": event_key, "details": _json({"reason": reason})},
         )
 
+    async def prepare_global_entry(self) -> str | None:
+        """Fold all four shared journals without expanding P7's HTTP surface."""
+        from app.services.pilot_safety.check import check_global_kill
+
+        await self.check()
+        result = await check_global_kill(
+            self.connection,
+            pilot="p7",
+            usd_krw=None,
+            allow_external_evidence=False,
+        )
+        if type(result.blocked) is not bool:
+            raise RuntimeError("global_safety_unknown")
+        return (result.reason or "global_loss_kill") if result.blocked else None
+
+    async def global_entry_blocked(self) -> bool:
+        """Consume the shared watermark proof under the shared kill lock."""
+        from app.services.pilot_safety.kill_store import entry_blocked_at_fence
+
+        await self.check()
+        blocked = await entry_blocked_at_fence(self.connection)
+        if type(blocked) is not bool:
+            raise RuntimeError("global_safety_unknown")
+        return blocked
+
     @asynccontextmanager
     async def global_entry_lock(self) -> AsyncGenerator[bool]:
         """Serialize admission/send with the shared global-kill writers.

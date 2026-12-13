@@ -49,6 +49,10 @@ class FakeJournal:
         self.global_killed = False
         self.global_checks = 0
         self.global_lock_held = False
+        self.global_reason = None
+        self.global_fence_is_blocked = False
+        self.global_prepares = 0
+        self.global_fences = 0
         self.on_claim = lambda: None
         self.reads = 0
 
@@ -70,6 +74,16 @@ class FakeJournal:
 
     async def killed(self):
         return self.kill_flag
+
+    async def prepare_global_entry(self):
+        assert self.global_lock_held
+        self.global_prepares += 1
+        return self.global_reason
+
+    async def global_entry_blocked(self):
+        assert self.global_lock_held
+        self.global_fences += 1
+        return self.global_fence_is_blocked
 
     @asynccontextmanager
     async def global_entry_lock(self):
@@ -345,6 +359,7 @@ async def test_committed_claim_and_dispatch_precede_one_post_and_replay(pilot):
         assert len(exchange.post_bodies) == 1
         assert exchange.post_bodies[0]["timeInForce"] == "GTC"
         assert journal.global_checks == 2
+        assert journal.global_prepares == journal.global_fences == 2
         assert any(row["kind"] == "observation" for row in journal.rows)
         with pytest.raises(OperationRefused, match="request_id_conflict"):
             await service.place(
@@ -477,6 +492,39 @@ async def test_sell_account_free_is_rechecked_after_claim(pilot):
             result["status"] == "not_sent"
             and result["reason"] == "account_free_exceeded"
         )
+        assert not exchange.post_bodies
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize("stage", ["before_claim", "after_claim", "changed_watermark"])
+async def test_shared_global_loss_or_changed_watermark_refuses_without_post(
+    pilot, stage
+):
+    journal, exchange, client = pilot
+    if stage == "before_claim":
+        journal.global_reason = "global_loss_kill"
+    elif stage == "after_claim":
+        journal.on_claim = lambda: setattr(journal, "global_reason", "global_loss_kill")
+    else:
+        journal.on_claim = lambda: setattr(journal, "global_fence_is_blocked", True)
+    try:
+        if stage == "before_claim":
+            with pytest.raises(OperationRefused, match="global_loss_kill"):
+                await Admission(journal, client).place(
+                    order(), Confirmation("ticket-1", "ticket-1")
+                )
+            assert not journal.rows
+        else:
+            result = await Admission(journal, client).place(
+                order(), Confirmation("ticket-1", "ticket-1")
+            )
+            expected = (
+                "global_loss_kill"
+                if stage == "after_claim"
+                else "global_safety_changed"
+            )
+            assert result["status"] == "not_sent" and result["reason"] == expected
         assert not exchange.post_bodies
     finally:
         await client.aclose()

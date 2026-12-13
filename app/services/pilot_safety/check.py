@@ -46,6 +46,7 @@ async def check_global_kill(
     pilots: tuple[str, ...] = ("p2", "p4", "p5", "p6"),
     p4_fingerprint: str | None = None,
     commit_kill: bool = True,
+    allow_external_evidence: bool = True,
 ) -> GlobalCheck:
     set_entry_proof(None)
     state = await read_global_kill_state(session)
@@ -72,9 +73,28 @@ async def check_global_kill(
         else None
     )
     ledgers = await read_ledgers(session, pilots=pilots, p4_fingerprint=p4_fingerprint)
-    if usd_krw is None and any(
+    fx_needed = usd_krw is None and any(
         ledger.currency in {"USD", "USDT"} and ledger.realized for ledger in ledgers
-    ):
+    )
+    if not allow_external_evidence:
+        intrinsic_unknown = [ledger for ledger in ledgers if ledger.realized is None]
+        reasons = tuple(
+            reason for ledger in ledgers for reason in ledger.unknown_reasons
+        )
+        if intrinsic_unknown and reasons == ("p4_income_refresh_pending",):
+            return GlobalCheck(
+                blocked=True, reason="p4_income_refresh_pending", gl=None
+            )
+        if not intrinsic_unknown and (
+            fx_needed
+            or any(ledger.pilot == "p4" and ledger.open_lots for ledger in ledgers)
+        ):
+            # A disallowed read is not evidence that the shared source failed.
+            # Refuse this entry without claiming the global kill was tripped.
+            return GlobalCheck(
+                blocked=True, reason="global_safety_external_evidence_required", gl=None
+            )
+    if fx_needed and allow_external_evidence:
         from app.services.exchange_rate_service import get_usd_krw_rate
 
         try:
@@ -85,7 +105,9 @@ async def check_global_kill(
     for ledger in ledgers:
         if ledger.pilot == "p4" and not ledger.unknown_reasons:
             for lot in ledger.open_lots:
-                if not await p4_funding_covered(lot.symbol, ledger.income_through):
+                if not allow_external_evidence or not await p4_funding_covered(
+                    lot.symbol, ledger.income_through
+                ):
                     ledger = replace(
                         ledger,
                         realized=None,
