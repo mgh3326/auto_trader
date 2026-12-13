@@ -263,6 +263,24 @@ async def test_pre_send_order_orphan_is_closed_without_a_get_or_post(enabled):
     assert "GET /order" not in broker.calls and "DELETE /order" not in broker.calls
 
 
+async def test_reconcile_skips_get_for_proven_pre_wire_refusal(enabled):
+    journal, broker = FakeJournal(), FakeClient()
+    journal.append(
+        event_key=ORDER_KEY,
+        kind="outcome",
+        details={
+            "status": "not_sent",
+            "reason": "pre_wire_refused",
+            "proof": "client_pre_wire",
+        },
+    )
+    result = await PilotOperations(journal, broker).reconcile(
+        ORDER_KEY, Confirmation("order-1", "order-1")
+    )
+    assert result == {"client_order_id": ORDER_KEY, "status": "not_sent", "fills": []}
+    assert "GET /order" not in broker.calls
+
+
 async def test_cancel_ack_without_terminal_status_stays_uncertain(enabled):
     class MissingStatus(FakeClient):
         async def cancel(self, **kwargs):

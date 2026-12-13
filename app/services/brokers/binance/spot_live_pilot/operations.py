@@ -262,19 +262,26 @@ class PilotOperations:
         if claim.get("request_id") != confirmation.request_id:
             raise OperationRefused("confirm_order_mismatch")
         events = await self._close_unsent_cancel_claims(events, order_key)
+        outcomes = [
+            row
+            for row in events
+            if row.get("kind") == "outcome" and row.get("event_key") == order_key
+        ]
+        if len(outcomes) == 1:
+            details = outcomes[0].get("details")
+            if isinstance(details, Mapping) and details.get("status") == "not_sent":
+                dispatched = any(
+                    row.get("kind") == "dispatch" and row.get("event_key") == order_key
+                    for row in events
+                )
+                if dispatched and details.get("proof") != "client_pre_wire":
+                    raise OperationRefused("order_unresolved")
+                return {"client_order_id": order_key, "status": "not_sent", "fills": []}
         if not any(
             row.get("kind") == "dispatch" and row.get("event_key") == order_key
             for row in events
         ):
-            outcome = next(
-                (
-                    row
-                    for row in events
-                    if row.get("kind") == "outcome"
-                    and row.get("event_key") == order_key
-                ),
-                None,
-            )
+            outcome = outcomes[0] if len(outcomes) == 1 else None
             if outcome is None:
                 if not await self.journal.not_sent(order_key, reason="pre_send_orphan"):
                     raise OperationRefused("order_unresolved")
