@@ -419,6 +419,30 @@ def _has_broker_reference_beyond_imports(
     return "binance" in "".join(lines).lower()
 
 
+def _p7_shared_safety_is_only_projection(path: str, source: str) -> bool:
+    if path not in {
+        "app/services/pilot_safety/journal_pnl.py",
+        "app/services/pilot_safety/kill_store.py",
+    }:
+        return False
+    allowed = {
+        **_P4_PUBLIC_IMPORTS,
+        "app.services.brokers.binance.spot_live_pilot.projection": {"project"},
+    }
+    source = source.replace("review.binance_spot_pilot_events", "review.p7_events")
+    return not _has_broker_reference_beyond_imports(source, allowed)
+
+
+def test_p7_shared_safety_does_not_hide_other_broker_references() -> None:
+    safety = "app/services/pilot_safety/journal_pnl.py"
+    assert _p7_shared_safety_is_only_projection(
+        safety, 'TABLE = "review.binance_spot_pilot_events"'
+    )
+    assert not _p7_shared_safety_is_only_projection(
+        safety, 'URL = "https://fapi.binance.com/fapi/v1/order"'
+    )
+
+
 def test_p4_import_does_not_hide_other_broker_references() -> None:
     public_import = (
         "from app.services.brokers.binance.usdm_live_pilot.funding "
@@ -455,6 +479,8 @@ def test_only_one_binance_package_path_exists() -> None:
         ):
             continue
         if path in ALLOWED_LEGACY_FILES:
+            continue
+        if _p7_shared_safety_is_only_projection(path, (repo_root / path).read_text()):
             continue
         allowed_imports = (
             _ZONE_LADDER_IMPORTS
@@ -550,8 +576,9 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
     forbidden = "X-MBX-APIKEY"
     offenders: list[str] = []
     live_signer = pkg / "usdm_live_pilot" / "signing.py"
+    p7_client = pkg / "spot_live_pilot" / "client.py"
     for py_file in pkg.rglob("*.py"):
-        if py_file == live_signer:
+        if py_file in {live_signer, p7_client}:
             continue
         # ROB-286 + ROB-296 + ROB-298 PR 2: signed transports may legitimately
         # reference the header.

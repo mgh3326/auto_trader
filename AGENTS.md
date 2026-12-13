@@ -115,6 +115,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
    | 표에 없는 새 실주문 종류(선물·신용·공매도·1배 초과 pilot 포함) | 운영자 | `decision/2026-12-14/at-hardrule-cleanup` |
 
    파일럿별 예외·게이트·상한·저널·재송신 규칙은 [브로커·레저 계약](docs/agent-contracts/broker-and-ledger-contracts.md)에 있다.
+   hk 8926 P7은 운영자 결정 `decision/2026-12-14/at-binance-spot-manual-pilot`을 따르는 읽기·저널 코어만 제공하며 실주문 경로는 없고, 추후 hk 8927·8929가 기본 off `BINANCE_SPOT_LIVE_PILOT_ENABLED`, 주문별 확인과 기존 고정 상한·킬·추가 전용 저널을 갖춰야 한다.
 
 5. **레저 쓰기는 서비스 레이어 경유만**: `alpaca_paper_order_ledger`,
    `binance_demo_order_ledger`, `kis_live_order_ledger`, `live_order_ledger`,

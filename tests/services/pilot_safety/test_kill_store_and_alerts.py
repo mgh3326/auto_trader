@@ -242,6 +242,37 @@ async def test_entry_fence_refuses_stale_journal_proof(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["killed", "lock_error"])
+async def test_entry_proof_is_consumed_even_when_fence_fails(monkeypatch, failure):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from app.services.pilot_safety import kill_store
+
+    session = MagicMock(spec=AsyncConnection)
+    lock = AsyncMock(side_effect=[RuntimeError("lock failed"), None])
+    if failure == "killed":
+        lock = AsyncMock()
+    monkeypatch.setattr(kill_store, "_lock", lock)
+    state = AsyncMock(side_effect=[{"killed": True}, {"killed": False}])
+    if failure == "lock_error":
+        state = AsyncMock(return_value={"killed": False})
+    monkeypatch.setattr(kill_store, "read_global_kill_state", state)
+    monkeypatch.setattr(
+        kill_store, "journal_watermark", AsyncMock(return_value=(1, 2, 3, 4, 5))
+    )
+    kill_store.set_entry_proof((1, 2, 3, 4, 5))
+    if failure == "lock_error":
+        with pytest.raises(RuntimeError, match="lock failed"):
+            await kill_store.entry_blocked_at_fence(session)
+    else:
+        assert await kill_store.entry_blocked_at_fence(session)
+    # An operator resume or recovered read does not create a fresh evaluation.
+    assert await kill_store.entry_blocked_at_fence(session)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "reason, latches",
     [("p4_income_refresh_pending", False), ("p4_income_coverage_unknown", True)],
