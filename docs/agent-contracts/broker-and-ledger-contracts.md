@@ -646,9 +646,9 @@ due 에피소드별 증거 실패는 다른 청산을 막지 않고, 프로세�
 - **스케줄러 등록 없음** — CLI 수동 가동만, `--loop`도 operator 소유 foreground 프로세스
 - **틱 사유 투영·알림 (hk 6785)**: `TickOutcome.symbol_decisions`는 심볼·결정 시각별 닫힌 사유를 출력한다 — `signal_none`(완전한 입력, 진입 신호 없음), `data_missing_bars`(현재 완료 4h bucket 누락, `missing_buckets`에 epoch ms), `data_fetch_failed`(이력 조회 예외 클래스), `signal_entry`(신호 있음). 어느 데이터 사유도 주문을 만들지 않고 기존 complete-only 집계·공통 bucket 검증을 유지한다. CLI JSON은 이 투영을 `symbol_decisions`로 낸다. foreground `--loop`는 TREND와 같은 Discord ops episode 알림을 공유하며 심볼별 데이터 실패가 2 tick 연속일 때만 발화하고, 기존 `BINANCE_TREND_ALERT_ENABLED` gate·6시간 reminder를 따른다. 이 레인에는 no-signal 영속 관측 행이 없으므로 테이블·마이그레이션은 추가하지 않는다.
 
-### H5-LS-ENV-v1 Futures Demo 수동 어댑터 (847) — 은퇴 (hk 6457, 데이터 보존)
+### H5-LS-ENV-v1 Futures Demo 수동 어댑터 (847) — 은퇴 (hk 6457, hk 8717 정리)
 
-운영자 결정 `decision/2026-11-25/at-ncp-retire-unused`에 따라 H5 러너 코드(`app/services/brokers/binance/h5/`, `scripts/binance_h5_*`, `app/models/binance_h5.py`, H5 전용 런북과 테스트)를 제거했다. 🔴 `review.binance_h5_{signals,intents,lane_state,opportunities,nav_samples}` 테이블과 그 마이그레이션(`20260928_task847_h5_state`)은 **그대로 둔다 — 드롭하지 않았고 이 PR은 마이그레이션을 쓰지 않는다**. ORM 모델이 없으므로 이후 autogenerate 가 이 테이블들의 DROP 을 제안할 수 있다 — 새 리비전을 만들 때 생성된 drop 을 반드시 검토한다. 병합 전 H5 보유 포지션 0 확인은 PR 본문의 설계 세션 전제다. 같은 PR 의 TREND-TSMOM·ROB-993 공유 코드(`research/nautilus_scalping/rob974_features`, 데모 원장 서비스, 알림 패턴)는 유지했다.
+운영자 결정 `decision/2026-11-25/at-ncp-retire-unused`에 따라 H5 러너 코드(`app/services/brokers/binance/h5/`, `scripts/binance_h5_*`, `app/models/binance_h5.py`, H5 전용 런북과 테스트)를 제거했다. hk 8717의 전체 DB 인벤토리에서 `review.binance_h5_{signals,intents,lane_state,opportunities,nav_samples}`에 활성 writer/reader가 없음을 확인했고, 운영자 지시에 따라 적용 전에 표와 데이터를 `pg_dump`로 보존한 뒤 마이그레이션 `20261214_hk8717_table_cleanup`에서 삭제한다. 적용 전 확인에서 H5 보유 포지션이 0이어야 하며, 마이그레이션도 `entry_reserved`·`holding`·`uncertain` 신호와 미해결 intent가 있으면 거부한다. 해당 과거 생성 마이그레이션 `20260928_task847_h5_state`는 Alembic 이력으로 유지한다. 삭제 후 downgrade는 데이터를 복원하지 않으므로 거부하며, 복원 경로는 사전 덤프 복원이다. 같은 PR 의 TREND-TSMOM·ROB-993 공유 코드(`research/nautilus_scalping/rob974_features`, 데모 원장 서비스, 알림 패턴)는 유지했다.
 
 ### TREND-TSMOM-v1 Futures Demo 추세추종 패키지 — 상태 코어·실행기·CLI (hk 4702 CT-3, hk 4719 CT-4, hk 4753 CT-5a)
 
