@@ -9,6 +9,9 @@ import pytest
 from app.services.brokers.binance.spot_live_pilot.evidence import (
     EvidenceError,
     ExpectedOrder,
+    _decimal,
+    _journal_decimal,
+    validate_observation_progress,
     validate_order_and_trades,
 )
 
@@ -56,6 +59,11 @@ def test_partial_fill_preserves_the_exchange_commission():
     assert result.terminal is False
 
 
+def test_small_commission_preserves_wire_decimal_text():
+    trade = {**TRADES[0], "commission": "0.00000010"}
+    assert _validate(trades=[trade]).fills[0]["commission"] == "0.00000010"
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -81,8 +89,8 @@ def test_order_identity_must_match_claim(field, value):
         ({"isBuyer": False}, "trade_identity_conflict"),
         ({"time": 1798761600001}, "trade_identity_conflict"),
         ({"price": "100.01"}, "trade_price_outside_limit"),
-        ({"qty": "0.4"}, "trade_totals_mismatch"),
-        ({"quoteQty": "49"}, "trade_totals_mismatch"),
+        ({"qty": "0.4"}, "trade_quote_inconsistent"),
+        ({"quoteQty": "49"}, "trade_quote_inconsistent"),
         ({"commission": None}, "evidence_decimal_invalid"),
         ({"commissionAsset": None}, "commission_asset_unknown"),
     ],
@@ -130,3 +138,34 @@ def test_zero_fill_requires_an_explicit_zero_order_and_empty_trades():
     assert result.executed_quantity == 0 and result.fills == ()
     with pytest.raises(EvidenceError, match="trade_totals_mismatch"):
         _validate(trades=[])
+
+
+def test_trade_quote_must_match_own_price_times_quantity_even_if_totals_match():
+    trade = {**TRADES[0], "quoteQty": "1"}
+    order = {**ORDER, "cummulativeQuoteQty": "1"}
+    with pytest.raises(EvidenceError, match="trade_quote_inconsistent"):
+        _validate(order=order, trades=[trade])
+
+
+def test_persisted_padded_zero_can_progress_but_wire_parser_stays_strict():
+    previous = {
+        "order_id": 123,
+        "status": "NEW",
+        "executed_quantity": "0E-8",
+        "quote_quantity": "0E-8",
+    }
+    current = {
+        **previous,
+        "status": "CANCELED",
+        "executed_quantity": "0.00000000",
+        "quote_quantity": "0",
+    }
+    validate_observation_progress(previous, current)
+    with pytest.raises(EvidenceError, match="evidence_decimal_invalid"):
+        _decimal("0E-8")
+
+
+@pytest.mark.parametrize("value", ["0E-999", "0E+999", "NaN", "-1", "1e99", True])
+def test_journal_decimal_rejects_unbounded_or_invalid_values(value):
+    with pytest.raises(EvidenceError, match="journal_decimal_invalid"):
+        _journal_decimal(value)

@@ -112,6 +112,55 @@ async def test_unknown_p7_realized_fee_evidence_latches_existing_global_kill(eva
     )
 
 
+@pytest.mark.parametrize("commit", [True, False])
+async def test_watermark_read_failure_uses_existing_unknown_kill(
+    evaluator, monkeypatch, commit
+):
+    async def unavailable(_session):
+        raise RuntimeError("synthetic watermark SELECT failure")
+
+    monkeypatch.setattr(check, "journal_watermark", unavailable)
+    evaluator["ledgers"] = (
+        ledger("p2"),
+        ledger("p4"),
+        ledger("p5"),
+        ledger("p6"),
+        ledger("p7"),
+    )
+    result = await check.check_global_kill(
+        Session(), pilot="p2", usd_krw=None, commit_kill=commit
+    )
+    assert result.blocked and result.reason == "global_loss_kill"
+    assert evaluator["kills"][0][1]["unknown_reasons"] == [
+        "shared_watermark_unreadable"
+    ]
+    assert evaluator["kills"][0][2] is commit
+    assert evaluator["proofs"] == [None]
+
+
+async def test_watermark_and_kill_write_failure_never_approves_entry(
+    evaluator, monkeypatch
+):
+    async def unavailable(_session):
+        raise RuntimeError("synthetic watermark SELECT failure")
+
+    async def failed_kill(*_args, **_kwargs):
+        raise RuntimeError("synthetic kill write failure")
+
+    monkeypatch.setattr(check, "journal_watermark", unavailable)
+    monkeypatch.setattr(check, "persist_kill", failed_kill)
+    evaluator["ledgers"] = (
+        ledger("p2"),
+        ledger("p4"),
+        ledger("p5"),
+        ledger("p6"),
+        ledger("p7"),
+    )
+    with pytest.raises(RuntimeError, match="kill write failure"):
+        await check.check_global_kill(Session(), pilot="p2", usd_krw=None)
+    assert evaluator["proofs"] == [None]
+
+
 async def test_shared_evidence_services_take_no_p7_key_and_establish_watermark(
     evaluator,
 ):
@@ -158,6 +207,25 @@ async def test_pending_p4_income_remains_non_latching(evaluator):
     result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
     assert result.blocked and result.reason == "p4_income_refresh_pending"
     assert not evaluator["kills"]
+
+
+async def test_pending_p4_income_does_not_hide_independent_watermark_failure(
+    evaluator, monkeypatch
+):
+    async def unavailable(_session):
+        raise RuntimeError("synthetic watermark SELECT failure")
+
+    monkeypatch.setattr(check, "journal_watermark", unavailable)
+    evaluator["ledgers"] = (
+        ledger("p2"),
+        PilotLedger("p4", None, "USDT", unknown_reasons=("p4_income_refresh_pending",)),
+        ledger("p5"),
+        ledger("p6"),
+        ledger("p7"),
+    )
+    result = await check.check_global_kill(Session(), pilot="p2", usd_krw=None)
+    assert result.blocked and result.reason == "global_loss_kill"
+    assert "shared_watermark_unreadable" in evaluator["kills"][0][1]["unknown_reasons"]
 
 
 async def test_unreadable_shared_journal_latches(evaluator):

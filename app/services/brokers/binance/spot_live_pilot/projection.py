@@ -170,6 +170,8 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
             if kind == "dispatch":
                 if key in dispatches:
                     raise ProjectionError("duplicate_dispatch")
+                if key in outcomes:
+                    raise ProjectionError("dispatch_after_outcome")
                 dispatches[key] = event
                 if event_date(event) == today:
                     counted_today.add(key)
@@ -196,6 +198,8 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         elif kind in {"cancel_dispatch", "cancel_outcome"}:
             if key not in cancel_claims:
                 raise ProjectionError("cancel_claim_missing")
+            if kind == "cancel_dispatch" and key in cancel_outcomes:
+                raise ProjectionError("cancel_dispatch_after_outcome")
             destination = (
                 cancel_dispatches if kind == "cancel_dispatch" else cancel_outcomes
             )

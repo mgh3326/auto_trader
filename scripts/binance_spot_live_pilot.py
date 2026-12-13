@@ -46,7 +46,10 @@ def _fingerprint() -> str:
 
 
 def _database_url() -> str:
-    value = os.environ.get("DATABASE_URL", "")
+    # Use the same resolved configuration as the rest of the application.
+    from app.core.config import settings
+
+    value = settings.DATABASE_URL
     if not value:
         raise OperationRefused("database_url_missing")
     return value
@@ -117,6 +120,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                 else None,
                 "uncertain_symbols": sorted(snapshot.uncertain_symbols),
                 "limits": {
+                    "symbols": sorted(limits.symbols),
+                    "disabled_symbols": dict(limits.disabled_symbols),
                     "order_usdt": str(limits.order_notional_usdt),
                     "daily_orders": limits.orders_per_kst_day,
                     "held_cost_usdt": str(limits.held_cost_and_open_buys_usdt),

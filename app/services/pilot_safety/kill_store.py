@@ -38,6 +38,11 @@ def set_entry_proof(value: tuple[int, ...] | None) -> None:
     _entry_proof.set(value)
 
 
+def get_entry_proof() -> tuple[int, ...] | None:
+    """Read the proof that the normal shared checker most recently prepared."""
+    return _entry_proof.get()
+
+
 async def journal_watermark(session) -> tuple[int, ...]:
     """One statement snapshot across all pilot append-only journals."""
     statement = text(
@@ -76,6 +81,9 @@ async def _lock(session) -> None:
 
 async def entry_blocked_at_fence(session) -> bool:
     """Hold the global lock until the caller commits or rolls back its claim."""
+    # A proof is single-use, including when a kill or a failed read blocks it.
+    proof = _entry_proof.get()
+    set_entry_proof(None)
     if session is None:
         return False
     await _lock(session)
@@ -83,8 +91,6 @@ async def entry_blocked_at_fence(session) -> bool:
         return True
     if not isinstance(session, (AsyncConnection, AsyncSession)):
         return False
-    proof = _entry_proof.get()
-    set_entry_proof(None)
     return proof is None or proof != await journal_watermark(session)
 
 

@@ -8,6 +8,7 @@ from decimal import Decimal
 @dataclass(frozen=True, slots=True)
 class Limits:
     symbols: frozenset[str]
+    disabled_symbols: tuple[tuple[str, str], ...]
     order_notional_usdt: Decimal
     orders_per_kst_day: int
     held_cost_and_open_buys_usdt: Decimal
@@ -25,6 +26,7 @@ LOCKED_LIMITS = Limits(
     symbols=frozenset(
         {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"}
     ),
+    disabled_symbols=(("BNBUSDT", "bnb_fee_bound_unproven"),),
     order_notional_usdt=Decimal("200"),
     orders_per_kst_day=20,
     held_cost_and_open_buys_usdt=Decimal("600"),
@@ -45,6 +47,7 @@ def assert_limits_locked() -> None:
         symbols=frozenset(
             {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"}
         ),
+        disabled_symbols=(("BNBUSDT", "bnb_fee_bound_unproven"),),
         order_notional_usdt=Decimal("200"),
         orders_per_kst_day=20,
         held_cost_and_open_buys_usdt=Decimal("600"),

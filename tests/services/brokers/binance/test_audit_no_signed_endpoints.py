@@ -419,42 +419,6 @@ def _has_broker_reference_beyond_imports(
     return "binance" in "".join(lines).lower()
 
 
-def _p7_boundary_is_only_routing(path: str, source: str) -> bool:
-    """The P7 router delegates all exchange I/O to its isolated client."""
-    if path != "app/routers/binance_spot_pilot.py":
-        return False
-    for line in source.splitlines():
-        lower = line.lower()
-        if "binance" not in lower:
-            continue
-        if "://" in lower or "x-mbx-apikey" in lower:
-            return False
-        if not any(
-            token in lower
-            for token in (
-                "binance_spot_pilot",
-                "binance_spot_live_pilot",
-                "binance-spot-pilot",
-                "brokers.binance.spot_live_pilot",
-                "binance spot manual pilot",
-            )
-        ):
-            return False
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import) and any(
-            alias.name.split(".")[0] in {"httpx", "aiohttp", "requests"}
-            for alias in node.names
-        ):
-            return False
-        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in {
-            "httpx",
-            "aiohttp",
-            "requests",
-        }:
-            return False
-    return True
-
-
 def _p7_shared_safety_is_only_projection(path: str, source: str) -> bool:
     if path not in {
         "app/services/pilot_safety/journal_pnl.py",
@@ -469,15 +433,7 @@ def _p7_shared_safety_is_only_projection(path: str, source: str) -> bool:
     return not _has_broker_reference_beyond_imports(source, allowed)
 
 
-def test_p7_boundary_does_not_hide_transport_or_other_broker_references() -> None:
-    path = "app/routers/binance_spot_pilot.py"
-    assert _p7_boundary_is_only_routing(path, 'TOKEN = "BINANCE_SPOT_PILOT_TOKEN"')
-    assert not _p7_boundary_is_only_routing(
-        path, 'url = "https://api.binance.com/api/v3/order"'
-    )
-    assert not _p7_boundary_is_only_routing(
-        path, 'import httpx\nTOKEN = "BINANCE_SPOT_PILOT_TOKEN"'
-    )
+def test_p7_shared_safety_does_not_hide_other_broker_references() -> None:
     safety = "app/services/pilot_safety/journal_pnl.py"
     assert _p7_shared_safety_is_only_projection(
         safety, 'TABLE = "review.binance_spot_pilot_events"'
@@ -523,8 +479,6 @@ def test_only_one_binance_package_path_exists() -> None:
         ):
             continue
         if path in ALLOWED_LEGACY_FILES:
-            continue
-        if _p7_boundary_is_only_routing(path, (repo_root / path).read_text()):
             continue
         if _p7_shared_safety_is_only_projection(path, (repo_root / path).read_text()):
             continue
@@ -577,9 +531,6 @@ def test_no_signed_endpoint_surface_in_binance_public_package() -> None:
     )
     offenders: list[tuple[pathlib.Path, int, str]] = []
     for py_file in pkg.rglob("*.py"):
-        # hk 8926: the separately gated P7 client is the only new signed file.
-        if py_file == pkg / "spot_live_pilot" / "client.py":
-            continue
         # ROB-286 + ROB-296 + ROB-298 PR 2: skip the isolated signed sub-packages
         # — signed methods legitimately live there.
         skip = False

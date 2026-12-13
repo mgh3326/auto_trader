@@ -108,10 +108,10 @@ def validate_observation_progress(
     terminal = {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}
     if not isinstance(old_status, str) or not isinstance(new_status, str):
         raise EvidenceError("order_observation_regressed")
-    old_qty = _decimal(previous.get("executed_quantity"))
-    new_qty = _decimal(current.get("executed_quantity"))
-    old_quote = _decimal(previous.get("quote_quantity"))
-    new_quote = _decimal(current.get("quote_quantity"))
+    old_qty = _journal_decimal(previous.get("executed_quantity"))
+    new_qty = _journal_decimal(current.get("executed_quantity"))
+    old_quote = _journal_decimal(previous.get("quote_quantity"))
+    new_quote = _journal_decimal(current.get("quote_quantity"))
     if (
         type(previous.get("order_id")) is not int
         or type(current.get("order_id")) is not int
@@ -156,6 +156,77 @@ def _decimal(value: object, *, positive: bool = False) -> Decimal:
     ):
         raise EvidenceError("evidence_decimal_invalid")
     return result
+
+
+def _journal_decimal(value: object, *, positive: bool = False) -> Decimal:
+    """Read bounded persisted decimals, including older exponent notation."""
+    if (
+        not isinstance(value, str)
+        or len(value) > 80
+        or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]{1,3})?", value)
+    ):
+        raise EvidenceError("journal_decimal_invalid")
+    try:
+        result = Decimal(value)
+    except InvalidOperation:
+        raise EvidenceError("journal_decimal_invalid") from None
+    exponent = result.as_tuple().exponent
+    if (
+        not result.is_finite()
+        or not isinstance(exponent, int)
+        or not -18 <= exponent <= 19
+        or (result and result.adjusted() > 19)
+        or result < 0
+        or (positive and result == 0)
+    ):
+        raise EvidenceError("journal_decimal_invalid")
+    return result
+
+
+def validate_prior_fills(
+    previous: list[Mapping[str, Any]], current: tuple[dict[str, Any], ...]
+) -> None:
+    """A complete read cannot replace or change an already recorded fill."""
+    numeric = {"quantity", "price", "quote_quantity", "commission"}
+    fields = {
+        "trade_id",
+        "order_id",
+        "side",
+        "quantity",
+        "price",
+        "quote_quantity",
+        "commission",
+        "commission_asset",
+        "time_ms",
+    }
+    new_by_id: dict[str, Mapping[str, Any]] = {}
+    for fill in current:
+        trade_id = fill.get("trade_id")
+        if not isinstance(trade_id, str) or trade_id in new_by_id:
+            raise EvidenceError("trade_history_conflict")
+        new_by_id[trade_id] = fill
+    seen: set[str] = set()
+    for row in previous:
+        trade_id = row.get("trade_id")
+        old = row.get("details")
+        if (
+            not isinstance(trade_id, str)
+            or trade_id in seen
+            or not isinstance(old, Mapping)
+            or old.get("trade_id") != trade_id
+            or trade_id not in new_by_id
+        ):
+            raise EvidenceError("trade_history_conflict")
+        seen.add(trade_id)
+        new = new_by_id[trade_id]
+        for field in fields:
+            if field not in old or field not in new:
+                raise EvidenceError("trade_history_conflict")
+            if field in numeric:
+                if _journal_decimal(old[field]) != _journal_decimal(new[field]):
+                    raise EvidenceError("trade_history_conflict")
+            elif type(old[field]) is not type(new[field]) or old[field] != new[field]:
+                raise EvidenceError("trade_history_conflict")
 
 
 def _integer(value: object) -> int:
@@ -266,7 +337,11 @@ def validate_order_and_trades(
             ):
                 raise EvidenceError("trade_price_outside_limit")
             quote_qty = _decimal(row.get("quoteQty"), positive=True)
-            commission = _decimal(row.get("commission"))
+            # The exchange's rounding mode for this historical fill is not
+            # established. Accept only the provably exact product for now.
+            if quote_qty != price * qty:
+                raise EvidenceError("trade_quote_inconsistent")
+            _decimal(row.get("commission"))
             asset = row.get("commissionAsset")
             if not isinstance(asset, str) or not re.fullmatch(r"[A-Z0-9]{1,20}", asset):
                 raise EvidenceError("commission_asset_unknown")
@@ -280,7 +355,7 @@ def validate_order_and_trades(
                     "quantity": str(qty),
                     "price": str(price),
                     "quote_quantity": str(quote_qty),
-                    "commission": str(commission),
+                    "commission": row["commission"],
                     "commission_asset": asset,
                     "time_ms": when,
                 }

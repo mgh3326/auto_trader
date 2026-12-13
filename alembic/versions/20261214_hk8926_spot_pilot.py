@@ -65,7 +65,8 @@ def upgrade() -> None:
             "(origin = 'fillwire' AND side = 'SELL' AND time_in_force = 'IOC' "
             "AND line_ref IS NOT NULL AND length(btrim(line_ref)) > 0 "
             "AND rationale IS NOT NULL AND length(btrim(rationale)) > 0 "
-            "AND line_price IS NOT NULL AND line_price > 0)))",
+            "AND line_price IS NOT NULL AND line_price > 0 "
+            "AND line_price NOT IN ('NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric))))",
             name="ck_binance_spot_pilot_claim_terms",
         ),
         sa.CheckConstraint(

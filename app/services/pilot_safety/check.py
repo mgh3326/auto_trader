@@ -19,7 +19,11 @@ from app.services.brokers.binance.usdm_live_pilot.config import (
 )
 from app.services.brokers.binance.usdm_live_pilot.funding import p4_funding_covered
 from app.services.pilot_safety.global_loss import GlobalLoss, combine, limit_reached
-from app.services.pilot_safety.journal_pnl import p4_fingerprint_valid, read_ledgers
+from app.services.pilot_safety.journal_pnl import (
+    PilotLedger,
+    p4_fingerprint_valid,
+    read_ledgers,
+)
 from app.services.pilot_safety.kill_store import (
     journal_watermark,
     persist_kill,
@@ -66,12 +70,25 @@ async def check_global_kill(
         and p4_fingerprint is not None
         and not p4_fingerprint_valid(p4_fingerprint)
     )
-    proof = (
-        await journal_watermark(session)
-        if hasattr(session, "begin_nested") and not p4_invalid
-        else None
-    )
+    proof = None
+    watermark_unknown = False
+    if hasattr(session, "begin_nested") and not p4_invalid:
+        try:
+            # journal_watermark isolates its SELECT in a savepoint so the
+            # existing unknown-evidence kill can still be written.
+            proof = await journal_watermark(session)
+        except Exception:  # noqa: BLE001 - missing evidence must fail closed
+            watermark_unknown = True
     ledgers = await read_ledgers(session, pilots=pilots, p4_fingerprint=p4_fingerprint)
+    if watermark_unknown:
+        ledgers += (
+            PilotLedger(
+                pilot="watermark",
+                realized=None,
+                currency="KRW",
+                unknown_reasons=("shared_watermark_unreadable",),
+            ),
+        )
     if usd_krw is None and any(
         ledger.currency in {"USD", "USDT"} and ledger.realized for ledger in ledgers
     ):

@@ -13,12 +13,19 @@ def test_locked_envelope() -> None:
     constants.assert_limits_locked()
     assert constants.LOCKED_LIMITS.order_notional_usdt == Decimal("200")
     assert constants.LOCKED_LIMITS.orders_per_kst_day == 20
+    assert constants.LOCKED_LIMITS.symbols == frozenset(
+        {"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT"}
+    )
+    assert dict(constants.LOCKED_LIMITS.disabled_symbols) == {
+        "BNBUSDT": "bnb_fee_bound_unproven"
+    }
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
     [
         ("symbols", frozenset({"BTCUSDT", "UNAUTHORIZEDUSDT"})),
+        ("disabled_symbols", ()),
         ("order_notional_usdt", Decimal("201")),
         ("orders_per_kst_day", 21),
         ("held_cost_and_open_buys_usdt", Decimal("601")),

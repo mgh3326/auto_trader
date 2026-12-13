@@ -2593,57 +2593,53 @@ REST 수집기와 같은 귀속 함수 및 INSERT를 사용한다. 항목별 sav
 미해결 P4 claim으로 귀속을 판단할 수 없으면 `attribution_pending`으로 거부하며 저장하지 않는다.
 이후 재전송 또는 REST 대사에서 다시 판단한다.
 
-### Binance spot manual pilot P7 (hk 8926)
+### Binance spot manual pilot P7 core (hk 8926)
 
-운영자 결정 `decision/2026-12-14/at-binance-spot-manual-pilot`에 따른 현물 전용 파일럿이다.
-기본 off `BINANCE_SPOT_LIVE_PILOT_ENABLED`는 정확히 `"true"`여야 하며 주문·취소마다
-`X-Binance-Spot-Pilot-Confirm`이 해당 `request_id`와 정확히 같아야 한다. 보드는 기존
-`_refuse_board_operator`를 통과하고, fillwire는 별도 `BINANCE_SPOT_PILOT_FILLWIRE_TOKEN`을
-`X-Binance-Spot-Pilot-Fillwire-Token`으로 보낸다. 자격증명으로 origin을 정하며 본문으로 정하지 않는다.
-보드 주문에는 앞뒤 공백을 뺀 10자 이상의 `rationale`이 필요하다. fillwire 청산 요청은 `line_ref`,
-`line_price`, 그 라인의 저장 `rationale`을 모두 전달하며 세 값을 claim에 저장한다. fillwire는 매도만
-가능하다. 겹치는 토큰·중복 자격증명 헤더는 거부한다.
+설계 세션이 `consult-8926-root3` §3.1의 범위 축소를 승인했다(hk 8926 댓글 50870).
+이 단계는 추가 전용 저널, 증거 검증·투영, DB 전용 kill, 읽기 전용 대사, readiness와
+P7을 포함한 공유 손실 리더·watermark만 제공한다. P7 주문 API·인증 미들웨어·실제 주문/취소
+송신·IOC 라인 경로는 없다. 실주문 전체 수명주기는 운영자 답변을 선행하는 hk 8927,
+fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주문 완성으로 기록하지 않는다.
 
-- **잠금**: BTCUSDT·ETHUSDT·SOLUSDT·XRPUSDT·BNBUSDT·DOGEUSDT, LIMIT만. 보드는 GTC,
-  fillwire 매도 청산은 IOC다. 주문당 200 USDT, KST 일 20건, 파일럿 보유원가와 열린 매수 합계
-  600 USDT, KST 일 실현손실 50 USDT 이상 또는 손실 미상이면 새 매수를 멈춘다. 새 매수는
-  2027-03-31 23:59 KST까지이고 보유 청산은 그 뒤에도 가능하다. 환경·CLI·본문은 상수를 올리지 못한다.
-  BNBUSDT는 고정 종목 목록에 남지만 BNB 수수료의 상한을 후속 작업에서 입증할 때까지 신규 매수와 매도 모두
-  `bnb_fee_bound_unproven`으로 거부한다. 나머지 다섯 종목은 이 제한을 받지 않는다.
-- **가격·수량**: 매수 지정가는 최우선 매도호가 × 1.005 이하, 매도 지정가는 최우선 매수호가 × 0.995 이상.
-  fillwire IOC 가격 하한은 `max(best_bid × 0.998, line_price × 0.99)`이며 거래소 PRICE_FILTER tick에
-  올림한다. 송신 직전 새 bid로 하한을 다시 계산해 기존 가격이 하한 이상이면 유지하고, 아니면 새 하한을
-  tick에 올려 한 번 다시 정한다. 실제 송신 가격은 dispatch에 기록한다. Binance bookTicker에는 거래소 시각이
-  없으므로 로컬 단조시계에서 호가 요청 시작부터 사용까지 5초 이하여야 한다. claim 전과 송신 직전에 다시
-  확인하고 교차·누락은 거부한다. 보드 가격과 수량은 거래소 격자에 맞지 않으면 거부한다. 매도 가능 수량은 이 파일럿의
-  브로커가 증명한 순체결에서 열린 매도 예약을 뺀 수량과 계좌 free 잔량 이하이며 기존 보유분을 팔지 않는다.
-  평단 이하라는 이유만의 손실매도 가드는 적용하지 않는다.
-- **원장과 복구**: `review.binance_spot_pilot_events`는 추가 전용이다. claim 커밋 뒤 dispatch 마커를
-  커밋한 승자만 claim key를 `clientOrderId`로 한 번 송신한다. 신규 주문의 모호한 전송은 재송신하지 않으며 해당
-  `origClientOrderId` 또는 검증된 ACK·GET이 결속한 거래소 order ID의 GET으로만 해소하고 그 심볼의 새 주문을
-  막는다. ACK의 order ID는 신원 증거로만 보존한다. 체결은 주문 GET과 해당 주문의
-  완전한 `myTrades` 수량·금액 대조가 일치할 때만 수수료 원문과 함께 기록한다. 파일럿이 소유한 열린 주문만
-  별도 cancel claim으로 한 번 DELETE하며 kill 중에도 취소할 수 있다. kill은 즉시 새 claim을 막고 이미 dispatch한
-  주문이 미해결이면 `kill_pending`을 보고한다. dispatch 뒤와 실제 전송 직전에 저널 lease·kill·호가 신선도를
-  다시 확인한다. dispatch 뒤 outcome을 남기지 못한 경우 GET 대사로 체결 증거를 복구해도 송신자 종료의
-  증명은 아니므로 `kill_pending`을 유지한다. BUY는 공유 pilot global kill도 따른다.
-  BUY 전 P2·P4·P5·P6·P7의 누적 실현손익을 기존 공유 검사기로 다시 검사하고 claim·송신 직전 공유 락 아래
-  저널 watermark를 확인한다. P7이 열린 주문을 GET으로 갱신해도 미상이 남거나 수수료의 USDT 가치가
-  입증되지 않으면 기존 공유 kill 규칙을 따른다. 운영자 결정에 따라 공유 검사기는 P7 현물 클라이언트 밖에서 기존 FX 서비스, 공개·익명 P4
-  funding 조회와 기존 P4 저널의 income 증거를 그대로 사용하며 P7 키를 전달하지 않는다. 증거 미상은 P2/P4/P5/P6에 적용되는
-  hk 7441의 기존 동작을 따르므로 공유 kill이 래치될 수 있다. P7은 별도 래치 규칙을 추가하거나 억제하지 않으며,
-  공유 검사는 매도 청산을 막지 않는다.
-  UPDATE·DELETE·TRUNCATE는 모든 역할에서 거부되고, 비어 있지 않은 저널의 downgrade는 거부된다.
-- **표면**: `/trading/api/binance-spot-pilot/orders` POST/GET, `/orders/{client_order_id}/cancel` POST,
-  `/status` GET. POST orders는 `request_id`, `symbol`, `side`, `limit_price`, `qty`, `rationale`을 받고,
-  fillwire 청산에는 `line_ref`와 `line_price`도 필수다. `python -m scripts.binance_spot_live_pilot {readiness,status,kill,reconcile}`은 수동 도구이며
-  reconcile은 GET만 한다. 스케줄러 연결은 없다. 전용 키 설정은 `BINANCE_SPOT_LIVE_PILOT_API_KEY`,
-  `BINANCE_SPOT_LIVE_PILOT_API_SECRET`, `BINANCE_SPOT_LIVE_PILOT_ACCOUNT_FINGERPRINT`이다.
-- **호스트·경로**: `https://api.binance.com`의 `POST`·`DELETE`·`GET /api/v3/order`와 `GET`
-  `/api/v3/openOrders`, `/api/v3/account`, `/api/v3/myTrades`, `/api/v3/ticker/bookTicker`,
-  `/api/v3/exchangeInfo`, `/sapi/v1/account/apiRestrictions`만 허용한다. readiness는
-  `enableSpotAndMarginTrading=true`를 요구하며 `enableFutures`와 `permitsUniversalTransfer`는 true도
-  허용한다(현물·선물 공유 키와 universal transfer 유지에 대한 2026-12-14 운영자 결정). 반면
-  `enableWithdrawals`, `enableMargin`, `enablePortfolioMarginTrading`, `enableInternalTransfer` 중 하나라도
-  true이거나 이 일곱 권한 필드 중 하나라도 없으면 거부한다. 계좌 지문 불일치도 거부한다. P7 경로
-  allowlist에 선물·이체·출금 경로는 없어 공유 키의 추가 권한을 P7 코드에서 사용할 수 없다.
+- **읽기 전용 경계**: P7 클라이언트는 `https://api.binance.com`의 `GET /api/v3/order`,
+  `/api/v3/openOrders`, `/api/v3/account`, `/api/v3/myTrades`, `/api/v3/exchangeInfo`,
+  `/sapi/v1/account/apiRestrictions`만 허용한다. 서명 POST·DELETE, 선물·이체·출금 경로는
+  transport 전에도 거부한다. readiness는 `enableSpotAndMarginTrading=true`를 요구하고
+  `enableFutures`와 `permitsUniversalTransfer`는 불리언이면 true도 허용한다. 반면
+  `enableWithdrawals`, `enableMargin`, `enablePortfolioMarginTrading`, `enableInternalTransfer`는
+  모두 false여야 하며 일곱 필드 중 하나라도 없으면 거부한다. 계좌 지문 불일치도 거부한다.
+- **저널과 대사**: `review.binance_spot_pilot_events`는 claim·dispatch·outcome, 주문 관측과
+  체결, kill을 추가 전용으로 저장한다. UPDATE·DELETE·TRUNCATE와 비어 있지 않은 저널의
+  downgrade는 거부한다. 대사는 P7 claim에 결속된 주문 GET과 완전한 `myTrades`만 사용하며,
+  주문 식별자·조건·수량·금액 합계와 종전 체결 ID·불변 내용을 검증한다. 각 체결의 `quoteQty`는
+  입증된 `price × qty`와 정확히 같아야 한다. 거래소의 해당 과거 체결에 적용된 반올림 규칙을
+  입증하지 못했으므로 실제 반올림 체결도 보수적으로 보류될 수 있다. 수수료 수량 원문은 저장한다.
+  이전에 저장된 `0E-8` 등 유한하고 제한된 decimal은 저널에서 읽되 거래소 wire 파서는 엄격히 유지한다.
+- **kill과 공유 검사**: `kill`은 거래 gate나 브로커 연결 없이 DB에 기록한다. dispatch 뒤 outcome이
+  없거나, `uncertain`/`accepted` 주문이 증명된 terminal GET까지 도달하지 않으면 `kill_pending`이다.
+  새 claim과 kill은 같은 P7 트랜잭션 잠금으로 순서를 정한다. kill이 먼저 기록되면 claim은 거부된다.
+  outcome 자체가 없을 때는 terminal GET만으로 발신자 종료를 추정하지 않는다. 직접 거절과
+  `client_pre_wire`는 검증된 증거가 있을 때만 종결한다. BUY dispatch의 저널 전용 검사는 승인된 공유
+  watermark에 자신의 dispatch 한 건을 더해 저장하고, 이후 lease·local/global kill과 watermark를
+  짧은 잠금 아래 재검사한다. 이 코어는 실제 HTTP 전송을 하지 않는다. 다른 pilot의 증거 변경 또는
+  미상 watermark는 닫힌다. P2·P4·P5·P6·P7 누적 순실현손익과 기존 1,000,000 KRW 공유 kill을
+  사용하며 열린 P7 주문이나 BNB 수수료 가치 미상은 기존 미상 래치를 따른다. FX와 공개 P4 funding,
+  P4 저널 income 증거는 P7 키 없이 기존 경로로 읽는다.
+- **수동 도구**: `python -m scripts.binance_spot_live_pilot {readiness,status,kill,reconcile}`.
+  reconcile은 기존 주문 GET만 수행하며 기존 기본 off gate와 request_id별 확인을 유지한다.
+  kill은 gate 없이 독립 DB 연결로 동작한다. API 키·secret·계좌 지문 설정은 기존 P7 이름을 사용한다.
+  스케줄러 연결은 없다.
+- **향후 실주문 계약**: BNBUSDT는 고정 목록에 남되 수수료 상한이 증명되기 전 신규 매수와 매도를
+  `bnb_fee_bound_unproven`으로 막는다. 이 코어는 양쪽 신규 claim을 같은 사유로 DB 접근 전에 거부하고
+  status의 고정 목록에 비활성 사유를 표시한다. 나머지 다섯 종목과 200 USDT·KST 하루 20건·600 USDT·
+  일 실현손실 50 USDT·신규 매수 종료일 상수는 변경하지 않는다. hk 8927은 공용 계좌의 소유 수량과
+  외부 차감 경쟁, 제3자산 수수료 가치, 송신·취소·복구의 완전한 수명주기를 해결해야 한다.
+  hk 8929가 IOC를 도입할 때 line_ref·line_price·rationale과 SELL-only를 보존하고,
+  `max(bid×0.998, line_price×0.99)` 하한을 tick에 올림한다. 송신 직전 새 bid의 하한을 충족하면
+  기존 가격을 유지하고 아니면 한 번 재가격한다. bookTicker의 5초는 로컬 요청 시작 시각부터 잰다.
+- **배포 순서와 롤백 증거**: 이 코어는 실 P7 체결을 생성할 경로가 없으며 정적 검사와 가짜 transport로
+  그 범위를 검증한다. 이는 현재 운영 이미지가 P7-aware라는 배포 증거가 아니다. hk 8927에서 실전 송신을
+  허용하기 전에 schema와 P7-aware 공유 리더를 먼저 배포하고, 모든 동시 BUY 실행 이미지와 허용 롤백
+  이미지가 P7 손익·watermark를 읽는다는 실제 환경 증거를 기록해야 한다. P7 증거가 있는 DB에서
+  구 리더로 되돌리기 전에는 기존 공유 kill로 모든 신규 진입을 차단하고, P7-aware 호환 리더 없이
+  resume할 수 없음을 운영 절차로 입증해야 한다. 이 PR은 배포나 구 이미지의 안전성을 주장하지 않는다.
