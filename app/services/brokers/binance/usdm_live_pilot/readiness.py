@@ -9,14 +9,16 @@ import re
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlencode
 
 import httpx
 
+from .config import UNIVERSE as UNIVERSE
 from .receipts import DEFINITIVE_ORDER_REJECTIONS
+from .signing import FUTURES_HOST as FUTURES_HOST
+from .signing import PERMISSION_HOST as PERMISSION_HOST
+from .signing import ReadinessError as ReadinessError
+from .signing import intended_request, request_url, signed_headers
 
-FUTURES_HOST = "fapi.binance.com"
-PERMISSION_HOST = "api.binance.com"
 PERMISSION_PATH = "/sapi/v1/account/apiRestrictions"
 ACCOUNT_PATH = "/fapi/v1/accountConfig"
 SYMBOL_PATH = "/fapi/v1/symbolConfig"
@@ -24,6 +26,8 @@ BALANCE_PATH = "/fapi/v3/balance"
 READ_ENDPOINTS = frozenset(
     {
         (PERMISSION_HOST, PERMISSION_PATH),
+        (PERMISSION_HOST, "/api/v3/account"),
+        (PERMISSION_HOST, "/api/v3/myTrades"),
         (FUTURES_HOST, ACCOUNT_PATH),
         (FUTURES_HOST, SYMBOL_PATH),
         (FUTURES_HOST, BALANCE_PATH),
@@ -44,12 +48,7 @@ READ_ENDPOINTS = frozenset(
         ),
     }
 )
-UNIVERSE = frozenset({"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"})
 LEVERAGE = 1
-
-
-class ReadinessError(ValueError):
-    """A preflight failure whose message is safe to show to the operator."""
 
 
 class OrderNotSent(ReadinessError):
@@ -137,33 +136,12 @@ class ReadinessClient:
             or Decimal(fields["quantity"]) <= 0
         ):
             raise OrderNotSent("order_shape_invalid")
-        params = urlencode(
-            {
-                **(fields or {}),
-                **(
-                    {"timestamp": time.time_ns() // 1_000_000, "recvWindow": 5000}
-                    if signed
-                    else {}
-                ),
-            }
-        )
-        signature = hmac.digest(self._secret, params.encode(), "sha256").hex()
         request = self._http.build_request(
             method,
-            f"https://{host}{path}?{params}"
-            + (f"&signature={signature}" if signed else ""),
-            headers={"X-MBX-APIKEY": self._key} if signed else {},
+            request_url(host, path, fields, self._secret, signed=signed),
+            headers=signed_headers(self._key) if signed else {},
         )
-        url = request.url
-        if (
-            request.method != method
-            or url.scheme != "https"
-            or url.port is not None
-            or url.userinfo
-            or url.fragment
-            or url.host != host
-            or url.path != path
-        ):
+        if not intended_request(request, method, host, path):
             raise OrderNotSent("unexpected_request")
         if quote_started is not None:
             now_ms = time.time_ns() // 1_000_000

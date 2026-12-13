@@ -73,7 +73,6 @@ tests/research/btc_1205_replay/test_level_fill.py
 tests/research/btc_1205_replay/test_options.py
 tests/research/btc_1205_replay/test_sealed.py
 tests/research/btc_1205_replay/test_table.py
-tests/research/crypto_drop_case/test_case.py
 tests/research/crypto_trend/test_archive.py
 tests/research/crypto_trend/test_http_allowlist.py
 tests/research/crypto_trend/test_run_guard.py
@@ -90,14 +89,11 @@ tests/research/kr_disclosure_hold/test_v2_engine.py
 tests/research/kr_disclosure_hold/test_v2_guards.py
 tests/research/kr_sector_rs/test_boundaries.py
 tests/research/kr_sector_rs/test_engine.py
-tests/research/rob1391_us_resubmit_shadow/test_fills.py
-tests/research/rob1391_us_resubmit_shadow/test_isolation.py
-tests/research/rob1391_us_resubmit_shadow/test_ledger_manifest.py
-tests/research/test_adjacent_window_predicate.py
+tests/research/minute_store/test_segments.py
+tests/research/minute_store/test_store_and_cli.py
+tests/research/minute_store/test_toss_staging.py
+tests/research/minute_store/test_us_corpus.py
 tests/research/test_factor_builder.py
-tests/research/test_kr_backfill_count_witness_removal.py
-tests/research/test_krb1_c_stress_reducer.py
-tests/research/test_rob1383_buy_drought_core.py
 tests/research/test_screener_bakeoff_withdrawal.py
 tests/research/toss_phase2/test_adaptive_pacing.py
 tests/research/toss_phase2/test_migration.py
@@ -114,8 +110,6 @@ tests/research/upbit_virtual_fill/test_decisions.py
 tests/research/upbit_virtual_fill/test_model.py
 tests/research/upbit_virtual_fill/test_retro.py
 tests/research/upbit_virtual_fill/test_static_guard.py
-tests/research/us_stage_b/test_registry_and_contracts.py
-tests/research/us_stage_b/test_signals.py
 tests/routers/test_dependencies.py
 tests/routers/test_execution_ledger_ingest.py
 tests/routers/test_invest_buy_plan_router.py
@@ -165,7 +159,6 @@ tests/scripts/test_native_retirement.py
 tests/scripts/test_nhplug_mock_smoke.py
 tests/scripts/test_orb_paper_run.py
 tests/scripts/test_policy_table_us.py
-tests/scripts/test_probe_us_earnings_coverage_cli.py
 tests/scripts/test_quarantine_execution_ledger_rows_cli.py
 tests/scripts/test_r4_p0_manifest_cli.py
 tests/scripts/test_request_market_event_backfill.py
@@ -211,6 +204,9 @@ tests/services/brokers/binance/spot_demo/test_d2_root_reconcile_unit.py
 tests/services/brokers/binance/spot_demo/test_transport.py
 tests/services/brokers/binance/test_broker_ack_scope_migration.py
 tests/services/brokers/binance/test_gap_detection.py
+tests/services/brokers/binance/test_live_fill_db.py
+tests/services/brokers/binance/test_live_fill_migration.py
+tests/services/brokers/binance/test_live_fills.py
 tests/services/brokers/binance/test_rate_limit_telemetry.py
 tests/services/brokers/binance/test_rest_client.py
 tests/services/brokers/binance/trend/test_alerting_control.py
@@ -586,6 +582,7 @@ tests/test_hk8221_strategy_approval_migration.py
 tests/test_hk8664_news_url_c_index_migration.py
 tests/test_hk8667_news_idx_drop_migration.py
 tests/test_hk8674_receipt_indexes_migration.py
+tests/test_hk8910_ft_chart_grants_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py
 tests/test_invest_calendar_weekly_summary_router.py

@@ -31,11 +31,6 @@ PROBES: tuple[Probe, ...] = (
         "the corpus backtest treats 2015-2024 as one exploration window",
     ),
     Probe(
-        "research/underwater_spike_trim_study/README.md",
-        r"\| kr \| `kr-corpus-v1` run `20260803-1001` \| 2015-01-01 → 2024-12-31",
-        "the underwater spike trim study read KR through 2024-12-31",
-    ),
-    Probe(
         "research/kr_corpus/d3_engine/calibration_run.py",
         r"2015-2024 exploration corpus",
         "D3 calibration loaded 2015-2024 as warm-up",

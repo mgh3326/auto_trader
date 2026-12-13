@@ -98,9 +98,9 @@ The equity OHLCV store is **not** in `app/models/` (only `crypto_candles.py` +
   `kis_daily_fetcher.py` / `yahoo_us_fallback.py` / `constants.py` (`*_BACKFILL_BARS`=400 CLI
   knob, not a vendor cap). **Backfill CLI** `scripts/backfill_daily_candles.py` exposes
   `--market/--symbols/--horizon-bars/--partition/--dry-run` — **no `--end-date`**.
-- **TaskIQ crons exist** (static fact, *not* activated here): `app/tasks/us_candles_tasks.py`,
-  `kr_candles_tasks.py`, `daily_candles_tasks.py` — incremental, forward-only, universe-gated
-  (~10-bar). They do **not** backfill historical event windows.
+- **TaskIQ crons exist** (static fact, *not* activated here): `app/tasks/daily_candles_tasks.py`
+  — incremental, forward-only, universe-gated (~10-bar). It does **not** backfill historical
+  event windows.
 - **`market_quote_snapshots`** (`app/models/market_quote_snapshot.py`) is a **forward-only**
   PIT snapshot (unique on market/symbol/source/`snapshot_at`) — it cannot reconstruct a *past*
   window.

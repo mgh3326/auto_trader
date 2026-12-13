@@ -608,6 +608,77 @@
           "report_sha256": "76ec777a9e80a364f84bd7609dd067d150cdc6402e20558718479ba379933859"
         }
       ]
+    },
+    {
+      "id": "HK-8862-order-block",
+      "title": "Order block ladder trades vs ordinary support zone (Binance spot 1h/4h)",
+      "tracker": "hk-8862",
+      "markets": [
+        "crypto"
+      ],
+      "status": "closed",
+      "registered_at": "2026-12-13",
+      "manifest": "research/experiments/manifests/hk-8862-order-block.json",
+      "manifest_sha256": "4dcb99ce876cff8d9615212053f5eee519d0672af8948ca98119dd055d8d1621",
+      "previous_manifest_sha256": [],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-13",
+          "manifest_sha256": "4dcb99ce876cff8d9615212053f5eee519d0672af8948ca98119dd055d8d1621",
+          "report": "research/experiments/reports/hk-8862-order-block.md",
+          "report_sha256": "e299bb2ea43a41158b626c6c0828a99afaa27b39f97a656a1aa1d1546fe88207"
+        }
+      ]
+    },
+    {
+      "id": "HK-8916-fvg",
+      "title": "FVG 사다리 거래와 같은 폭·손절 거리의 일반 구간 비교",
+      "tracker": "hk-8916",
+      "markets": [
+        "crypto"
+      ],
+      "status": "closed",
+      "registered_at": "2026-12-13",
+      "manifest": "research/experiments/manifests/hk-8916-fvg.json",
+      "manifest_sha256": "da0a92ba4d92c882b68695cd0b81f4ecb74816fb089aefff90585ac589ecb865",
+      "previous_manifest_sha256": [
+        "d41426f339cb4d10e0a060eb9d72e41cc49847e318fa9daead71579b7f396d52"
+      ],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-13",
+          "manifest_sha256": "da0a92ba4d92c882b68695cd0b81f4ecb74816fb089aefff90585ac589ecb865",
+          "report": "research/experiments/reports/hk-8916-fvg.md",
+          "report_sha256": "4ef0431c264315b00e07c2af7354072a10cd281c0a3f9c553a029e709570acab"
+        }
+      ]
+    },
+    {
+      "id": "HK-8922-regime",
+      "title": "급락 후 횡보에서 FVG·오더블록의 성과",
+      "tracker": "hk-8922",
+      "markets": [
+        "crypto"
+      ],
+      "status": "closed",
+      "registered_at": "2026-12-13",
+      "manifest": "research/experiments/manifests/hk-8922-regime.json",
+      "manifest_sha256": "a4285cc44ab92945a4227bf3f20141447afae1e70f92bc35ed36438385f83ffb",
+      "previous_manifest_sha256": [],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-13",
+          "manifest_sha256": "a4285cc44ab92945a4227bf3f20141447afae1e70f92bc35ed36438385f83ffb",
+          "report": "research/regime/test-look.md",
+          "report_sha256": "796c5a2d22fc26a14b25fe2d8be195d329f902e67fbb50bc9d6e288cfd490c06"
+        }
+      ]
     }
   ]
 }

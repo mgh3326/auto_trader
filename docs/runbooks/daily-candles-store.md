@@ -230,7 +230,6 @@ Recommended rollback sequence:
 `rows_upserted` total) returns 0 even when rows are successfully inserted.
 This is due to asyncpg's `executemany`-style batch execute returning
 `rowcount = -1` for batch statements, so the Python-side count is always 0.
-The same behaviour affects the existing intraday `us_candles_sync_service`.
 
 Log output from the CLI will show:
 ```

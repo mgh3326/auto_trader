@@ -304,6 +304,17 @@ def test_rollback_reconciles_both_equity_receipt_views():
     )
     assert sql.count("r.retrieved_at <= p.retrieved_at") == 2
     assert "Application rollback requires the minute guard owner" in sql
+    limit = "SET LOCAL timescaledb.max_tuples_decompressed_per_dml_transaction = 0;"
+    assert (
+        sql.index("BEGIN;")
+        < sql.index(limit)
+        < sql.index("UPDATE public.kr_candles_1m")
+    )
+    assert (
+        sql.index(limit)
+        < sql.index("UPDATE public.us_candles_1m")
+        < sql.index("COMMIT;")
+    )
     assert "Research and public receipts disagree; application rollback blocked" in sql
     assert sql.endswith("COMMIT;\n")
 

@@ -5,10 +5,11 @@ from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from statistics import median
 from typing import Annotated, Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, PlainSerializer, WithJsonSchema
+from pydantic import BaseModel, Field, PlainSerializer, WithJsonSchema
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +17,7 @@ from app.services.level_plans.continuity import continuous_until
 from app.services.level_plans.vocabulary import live_batch_predicate
 
 OutcomeMarket = Literal["kr", "kr_nxt", "us", "upbit"]
-Outcome = Literal[
+NoCancelOutcome = Literal[
     "not_evaluated",
     "excluded_unreconciled_close",
     "no_minute_bars",
@@ -28,6 +29,7 @@ Outcome = Literal[
     "ambiguous_same_bar",
     "invalidated",
 ]
+Outcome = Literal[NoCancelOutcome, "target_before_touch"]
 _ONE_MINUTE = timedelta(minutes=1)
 _UNOBSERVABLE = {"not_evaluated", "excluded_unreconciled_close", "no_minute_bars"}
 
@@ -77,6 +79,20 @@ WireDecimal = Annotated[
 ]
 
 
+class NetReturn(BaseModel):
+    cost_10bp: WireDecimal | None
+    cost_25bp: WireDecimal | None
+
+
+class NoCancelResult(BaseModel):
+    outcome: NoCancelOutcome
+    reason: str | None
+    touched_at: datetime | None
+    exit_at: datetime | None
+    gross_return: WireDecimal | None
+    net_return: NetReturn
+
+
 class Result(BaseModel):
     outcome: Outcome
     reason: str | None = None
@@ -90,6 +106,8 @@ class Result(BaseModel):
     net_return_25bp: WireDecimal | None = None
     mfe_pct: WireDecimal | None = None
     mae_pct: WireDecimal | None = None
+    target_first_at: datetime | None = None
+    if_not_cancelled: NoCancelResult | None = None
 
 
 class OutcomeRow(Result):
@@ -120,6 +138,17 @@ class OutcomeGroup(BaseModel):
     mean_mae_pct: WireDecimal | None
 
 
+class TargetFirstComparison(BaseModel):
+    market: OutcomeMarket
+    board: str | None
+    target_before_touch_count: int
+    later_touched_count: int
+    late_touch_outcomes: dict[NoCancelOutcome, int]
+    mean_net_return: NetReturn
+    median_net_return: NetReturn
+    cancelled_net_return: WireDecimal
+
+
 class OutcomeReport(BaseModel):
     evaluated_at: datetime
     #: The one batch every row belongs to, or null when the cohort spans several
@@ -130,6 +159,7 @@ class OutcomeReport(BaseModel):
     total: int = 0
     next_offset: int | None = None
     aggregate: list[OutcomeGroup]
+    target_first_comparison: list[TargetFirstComparison] = Field(default_factory=list)
 
 
 def _floor_minute(moment: datetime) -> datetime:
@@ -145,6 +175,7 @@ def evaluate(
     covered_until: datetime | None,
     watch_reason: str | None = None,
     unreconciled_close: bool = False,
+    buy_plan: bool = True,
 ) -> Result:
     """Apply the first-event rules to minutes in chronological order.
 
@@ -162,10 +193,11 @@ def evaluate(
     end = min(levels.valid_until, evaluated_at)
     proof_end = None if covered_until is None else min(end, covered_until)
     touched_at = None
+    target_first_at = None
     last_close = None
     highest = lowest = None
     has_bars = False
-    outcome: Outcome = "pending"
+    outcome: NoCancelOutcome = "pending"
     reason = None
     exit_at = exit_reference = None
     for bar in bars:
@@ -185,6 +217,8 @@ def evaluate(
                 touched_at = bar.start
                 if closed_at < levels.valid_until:
                     last_close = bar.close
+            elif buy_plan and target_first_at is None and bar.high >= levels.target:
+                target_first_at = bar.start
             continue
         if closed_at < levels.valid_until:
             last_close = bar.close
@@ -229,6 +263,21 @@ def evaluate(
         if exit_reference is None
         else (exit_reference - levels.entry) / levels.entry
     )
+    net_10bp = None if gross is None else gross - Decimal("0.001")
+    net_25bp = None if gross is None else gross - Decimal("0.0025")
+    if target_first_at is not None:
+        return Result(
+            outcome="target_before_touch",
+            target_first_at=target_first_at,
+            if_not_cancelled=NoCancelResult(
+                outcome=outcome,
+                reason=reason,
+                touched_at=touched_at,
+                exit_at=exit_at,
+                gross_return=gross,
+                net_return=NetReturn(cost_10bp=net_10bp, cost_25bp=net_25bp),
+            ),
+        )
     return Result(
         outcome=outcome,
         reason=reason,
@@ -238,8 +287,8 @@ def evaluate(
         entry_reference=None if touched_at is None else levels.entry,
         exit_reference=exit_reference,
         gross_return=gross,
-        net_return_10bp=None if gross is None else gross - Decimal("0.001"),
-        net_return_25bp=None if gross is None else gross - Decimal("0.0025"),
+        net_return_10bp=net_10bp,
+        net_return_25bp=net_25bp,
         mfe_pct=None
         if highest is None
         else (highest - levels.entry) / levels.entry * 100,
@@ -283,7 +332,11 @@ def aggregate(rows: Iterable[OutcomeRow]) -> list[OutcomeGroup]:
         counts = Counter(row.outcome for row in members)
         # A provisional row is unproven, not a miss: leave it out of every rate
         # and mean, but keep it visible in the counts.
-        settled = [row for row in members if not _provisional(row)]
+        settled = [
+            row
+            for row in members
+            if not _provisional(row) and row.outcome != "target_before_touch"
+        ]
         evaluated = sum(row.outcome not in _UNOBSERVABLE for row in settled)
         touched = sum(row.touched_at is not None for row in settled)
         groups.append(
@@ -303,6 +356,50 @@ def aggregate(rows: Iterable[OutcomeRow]) -> list[OutcomeGroup]:
             )
         )
     return groups
+
+
+def compare_target_first(rows: Iterable[OutcomeRow]) -> list[TargetFirstComparison]:
+    grouped: dict[tuple[OutcomeMarket, str | None], list[NoCancelResult]] = defaultdict(
+        list
+    )
+    for row in rows:
+        if row.if_not_cancelled is not None:
+            grouped[row.market, row.board].append(row.if_not_cancelled)
+
+    comparisons = []
+    for market, board in sorted(
+        grouped, key=lambda key: (key[0], key[1] is None, key[1] or "")
+    ):
+        cases = grouped[market, board]
+        touched = [case for case in cases if case.touched_at is not None]
+        returns_10bp = [
+            case.net_return.cost_10bp
+            for case in touched
+            if case.net_return.cost_10bp is not None
+        ]
+        returns_25bp = [
+            case.net_return.cost_25bp
+            for case in touched
+            if case.net_return.cost_25bp is not None
+        ]
+        comparisons.append(
+            TargetFirstComparison(
+                market=market,
+                board=board,
+                target_before_touch_count=len(cases),
+                later_touched_count=len(touched),
+                late_touch_outcomes=dict(Counter(case.outcome for case in touched)),
+                mean_net_return=NetReturn(
+                    cost_10bp=_mean(returns_10bp), cost_25bp=_mean(returns_25bp)
+                ),
+                median_net_return=NetReturn(
+                    cost_10bp=median(returns_10bp) if returns_10bp else None,
+                    cost_25bp=median(returns_25bp) if returns_25bp else None,
+                ),
+                cancelled_net_return=Decimal(0),
+            )
+        )
+    return comparisons
 
 
 _KR_BARS = """
@@ -419,7 +516,7 @@ def _statement(market: OutcomeMarket):
     covered = "coverage.covered_until" if market == "upbit" else "NULL::timestamptz"
     return text(f"""
         WITH plans AS (
-            SELECT p.id, b.id AS batch_id, p.market, p.symbol, p.state,
+            SELECT p.id, b.id AS batch_id, p.market, p.symbol, p.state, p.side,
                    p.reason_code, p.mock_only,
                    p.buy_limit_price, p.sell_target_price, p.stop_price,
                    p.invalidation_price, p.valid_until, b.cutoff_at,
@@ -537,6 +634,7 @@ def _outcome_row(plan: PlanBars, market: OutcomeMarket, now: datetime) -> Outcom
         covered_until=plan.covered_until,
         watch_reason=first.reason_code,
         unreconciled_close=first.unreconciled_close,
+        buy_plan=first.side in (None, "buy"),
     )
     if (
         market == "us"
@@ -634,6 +732,7 @@ def cohort_report(
         batch_id=next(iter(batches)) if len(batches) == 1 else None,
         rows=rows[offset : offset + limit],
         aggregate=aggregate(rows),
+        target_first_comparison=compare_target_first(rows),
         total=len(rows),
         next_offset=offset + limit if offset + limit < len(rows) else None,
     )

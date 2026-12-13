@@ -20,6 +20,13 @@ def repo(tmp_path: Path) -> Path:
     """A throwaway checkout holding a copy of the real registry files."""
 
     shutil.copytree(REPO / "research/experiments", tmp_path / "research/experiments")
+    registry = json.loads((REPO / lint.REGISTRY_PATH).read_text())
+    for hyp in registry["hypotheses"]:
+        for look in hyp.get("test_looks", []):
+            report = look.get("report")
+            if isinstance(report, str) and not (tmp_path / report).exists():
+                (tmp_path / report).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(REPO / report, tmp_path / report)
     return tmp_path
 
 

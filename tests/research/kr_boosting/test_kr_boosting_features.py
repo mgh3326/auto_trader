@@ -339,7 +339,6 @@ def test_exposure_audit_finds_the_repository_evidence() -> None:
     assert not provably_untouched(hits)
     assert {h.path for h in hits} >= {
         "research/kr_corpus/config.py",
-        "research/underwater_spike_trim_study/README.md",
     }
 
 

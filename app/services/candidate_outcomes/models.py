@@ -32,6 +32,7 @@ OutcomeReason = Literal[
     # condition_not_met
     "window_open",
     "window_expired",
+    "target_reached_before_entry",
     # unfilled / partially_filled / filled
     "touched_without_order",
     "order_working",
