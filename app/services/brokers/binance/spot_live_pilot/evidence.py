@@ -31,6 +31,7 @@ class OrderEvidence:
     status: str
     executed_quantity: Decimal
     quote_quantity: Decimal
+    order_time_ms: int
     fills: tuple[dict[str, Any], ...]
 
     @property
@@ -88,6 +89,10 @@ def validate_observation_progress(
         type(previous.get("order_id")) is not int
         or type(current.get("order_id")) is not int
         or previous["order_id"] != current["order_id"]
+        or (
+            previous.get("order_time_ms") is not None
+            and previous.get("order_time_ms") != current.get("order_time_ms")
+        )
         or new_qty < old_qty
         or new_quote < old_quote
         or (
@@ -245,4 +250,4 @@ def validate_order_and_trades(
             )
         if quantity_sum != executed or quote_sum != quote:
             raise EvidenceError("trade_totals_mismatch")
-    return OrderEvidence(order_id, status, executed, quote, tuple(fills))
+    return OrderEvidence(order_id, status, executed, quote, order_time, tuple(fills))

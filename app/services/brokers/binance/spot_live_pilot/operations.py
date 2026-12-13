@@ -226,6 +226,7 @@ class PilotOperations:
             "status": evidence.status,
             "executed_quantity": str(evidence.executed_quantity),
             "quote_quantity": str(evidence.quote_quantity),
+            "order_time_ms": evidence.order_time_ms,
         }
         previous = [
             row

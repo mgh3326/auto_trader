@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from itertools import groupby
@@ -127,7 +127,19 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
     cancel_dispatches: dict[str, Mapping[str, Any]] = {}
     cancel_outcomes: dict[str, Mapping[str, Any]] = {}
     last_id = 0
-    orders_today = 0
+    counted_today: set[str] = set()
+
+    def event_date(event: Mapping[str, Any]) -> date:
+        timestamp = event.get("recorded_at")
+        if (
+            not isinstance(timestamp, datetime)
+            or timestamp.tzinfo is None
+            or timestamp.utcoffset() is None
+        ):
+            raise ProjectionError("journal_time_unknown")
+        if timestamp > now:
+            raise ProjectionError("journal_time_in_future")
+        return timestamp.astimezone(_KST).date()
 
     for event in events:
         event_id, key, kind = event.get("id"), event.get("event_key"), event.get("kind")
@@ -138,13 +150,8 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         if kind == "claim":
             if key in claims:
                 raise ProjectionError("duplicate_claim")
-            timestamp = event.get("recorded_at")
-            if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
-                raise ProjectionError("claim_time_unknown")
-            if timestamp > now:
-                raise ProjectionError("claim_time_in_future")
-            if timestamp.astimezone(_KST).date() == today:
-                orders_today += 1
+            if event_date(event) == today:
+                counted_today.add(key)
             claims[key] = event
         elif kind in {"dispatch", "outcome", "observation", "fill"}:
             if key not in claims:
@@ -153,6 +160,8 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
                 if key in dispatches:
                     raise ProjectionError("duplicate_dispatch")
                 dispatches[key] = event
+                if event_date(event) == today:
+                    counted_today.add(key)
             elif kind == "outcome":
                 if key in outcomes:
                     raise ProjectionError("duplicate_outcome")
@@ -212,6 +221,10 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
             if fills[key]:
                 raise ProjectionError("fill_without_observation")
             uncertain.add(symbol)
+            if key in dispatches:
+                # An unresolved cross-midnight send may have reached Binance
+                # after its durable dispatch marker; reserve one daily slot.
+                counted_today.add(key)
             if side == "BUY":
                 open_buys += price * quantity
                 holdings_cost_unknown = True
@@ -223,6 +236,21 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         if key not in dispatches:
             raise ProjectionError("observation_without_dispatch")
         details = _details(observation)
+        # The exchange's validated order time identifies the actual trading
+        # day; reconciliation of an old order must not spend a new slot.
+        exchange_time = details.get("order_time_ms")
+        if type(exchange_time) is not int or exchange_time <= 0:
+            raise ProjectionError("order_time_unknown")
+        try:
+            accepted_at = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
+                milliseconds=exchange_time
+            )
+        except (OverflowError, ValueError):
+            raise ProjectionError("order_time_unknown") from None
+        if accepted_at > now:
+            raise ProjectionError("order_time_in_future")
+        if accepted_at.astimezone(_KST).date() == today:
+            counted_today.add(key)
         if observation.get("symbol") != symbol:
             raise ProjectionError("observation_symbol_conflict")
         status = details.get("status")
@@ -372,7 +400,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
     if any(lot.unknown_cost for queue in lots.values() for lot in queue):
         holdings_cost_unknown = True
     return Snapshot(
-        orders_today=orders_today,
+        orders_today=len(counted_today),
         held_base=held_base,
         open_sell_base={
             symbol: _rounded(sell_reservations[symbol], up=True) for symbol in _BASES

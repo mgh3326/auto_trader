@@ -3,6 +3,7 @@
 import hashlib
 import time
 from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal
 from urllib.parse import parse_qs
 
@@ -52,7 +53,7 @@ async def ready():
 
 
 async def yes():
-    return client.SendPermit(time.monotonic())
+    return client.SendPermit(time.monotonic(), client._kst_today())
 
 
 async def no():
@@ -223,7 +224,7 @@ async def test_send_fence_allows_only_one_post_and_scrubs_request(monkeypatch):
         if sent:
             return False
         sent = True
-        return client.SendPermit(time.monotonic())
+        return client.SendPermit(time.monotonic(), client._kst_today())
 
     try:
         assert await c.submit(claim(), confirm="ticket-1", before_send=fence) == {
@@ -245,7 +246,7 @@ async def test_gate_is_rechecked_after_the_fence(monkeypatch):
 
     async def fence():
         monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "false")
-        return client.SendPermit(time.monotonic())
+        return client.SendPermit(time.monotonic(), client._kst_today())
 
     try:
         with pytest.raises(client.ClientError, match="order_gate_closed"):
@@ -262,11 +263,29 @@ async def test_book_can_expire_while_the_dispatch_marker_commits(monkeypatch):
     monkeypatch.setattr(c, "readiness", ready)
 
     async def stale():
-        return client.SendPermit(time.monotonic() - 6)
+        return client.SendPermit(time.monotonic() - 6, client._kst_today())
 
     try:
         with pytest.raises(client.ClientError, match="dispatch_fence_refused"):
             await c.submit(claim(), confirm="ticket-1", before_send=stale)
+        assert requests == []
+    finally:
+        await c.aclose()
+
+
+async def test_kst_day_cannot_change_after_dispatch_fence(monkeypatch):
+    requests = []
+    c = make_client(lambda request: requests.append(request))
+    monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "true")
+    monkeypatch.setattr(c, "readiness", ready)
+    yesterday = client._kst_today() - timedelta(days=1)
+
+    async def prior_day():
+        return client.SendPermit(time.monotonic(), yesterday)
+
+    try:
+        with pytest.raises(client.ClientError, match="dispatch_fence_refused"):
+            await c.submit(claim(), confirm="ticket-1", before_send=prior_day)
         assert requests == []
     finally:
         await c.aclose()

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from . import constants
-from .client import ClientError, SendPermit, SpotClient
+from .client import ClientError, SendPermit, SpotClient, _kst_today
 from .evidence import EvidenceError, _decimal
 from .filters import FilterError, validate_filters
 from .guards import Book, Order, Position, Refused, _number, check_order
@@ -138,7 +139,7 @@ class Admission:
 
     async def _check(
         self, claim: OrderClaim, confirmation: Confirmation, *, exclude_own: bool
-    ) -> Book:
+    ) -> tuple[Book, date]:
         confirmation.check()
         if await self.journal.killed():
             raise OperationRefused("pilot_killed")
@@ -187,7 +188,10 @@ class Admission:
             <= constants.LOCKED_LIMITS.quote_max_age_seconds
         ):
             raise Refused("book_stale")
-        return book
+        kst_day = now.astimezone(ZoneInfo("Asia/Seoul")).date()
+        if kst_day != _kst_today():
+            raise Refused("kst_day_changed")
+        return book, kst_day
 
     async def _claim(self, claim: OrderClaim, confirmation: Confirmation) -> None:
         await self._check(claim, confirmation, exclude_own=False)
@@ -217,11 +221,11 @@ class Admission:
         async def before_send() -> SendPermit | bool:
             nonlocal refused
             try:
-                book = await self._check(claim, confirmation, exclude_own=True)
+                book, kst_day = await self._check(claim, confirmation, exclude_own=True)
                 if not await self.journal.dispatch(claim.key):
                     refused = "dispatch_conflict"
                     return False
-                return SendPermit(book.request_started)
+                return SendPermit(book.request_started, kst_day)
             except (
                 ClientError,
                 FilterError,

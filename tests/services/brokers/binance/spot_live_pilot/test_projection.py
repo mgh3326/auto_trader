@@ -29,7 +29,13 @@ def claim(event_id, key, *, side="BUY", symbol="BTCUSDT", price="100", quantity=
 
 
 def dispatch(event_id, key):
-    return {"id": event_id, "event_key": key, "kind": "dispatch", "details": {}}
+    return {
+        "id": event_id,
+        "event_key": key,
+        "kind": "dispatch",
+        "recorded_at": NOW - timedelta(seconds=1),
+        "details": {},
+    }
 
 
 def fill(
@@ -78,6 +84,7 @@ def observation(
             "executed_quantity": qty,
             "quote_quantity": quote,
             "order_id": 10,
+            "order_time_ms": WHEN,
         },
     }
 
@@ -133,6 +140,31 @@ def test_unresolved_claim_blocks_its_symbol_and_keeps_reservation():
     assert result.uncertain_symbols == {"BTCUSDT"}
     assert result.open_buy_cost_usdt == D("100")
     assert result.held_cost_usdt is None
+
+
+def test_dispatch_and_exchange_order_day_count_across_kst_midnight():
+    midnight = datetime(2027, 1, 1, 15, 0, tzinfo=UTC)
+    prior = claim(1, "b") | {"recorded_at": midnight - timedelta(seconds=2)}
+    sent = dispatch(2, "b") | {"recorded_at": midnight - timedelta(seconds=1)}
+    observed = observation(3, "b", qty="0", quote="0", status="CANCELED")
+    observed["details"]["order_time_ms"] = int(
+        (midnight + timedelta(seconds=1)).timestamp() * 1000
+    )
+    result = project([prior, sent, observed], now=midnight + timedelta(seconds=2))
+    assert result.orders_today == 1
+
+
+def test_unresolved_prior_day_dispatch_reserves_slot_and_old_reconcile_does_not():
+    midnight = datetime(2027, 1, 1, 15, 0, tzinfo=UTC)
+    prior = claim(1, "b") | {"recorded_at": midnight - timedelta(seconds=2)}
+    sent = dispatch(2, "b") | {"recorded_at": midnight - timedelta(seconds=1)}
+    now = midnight + timedelta(seconds=2)
+    assert project([prior, sent], now=now).orders_today == 1
+    observed = observation(3, "b", qty="0", quote="0", status="CANCELED")
+    observed["details"]["order_time_ms"] = int(
+        (midnight - timedelta(seconds=1)).timestamp() * 1000
+    )
+    assert project([prior, sent, observed], now=now).orders_today == 0
 
 
 def test_third_asset_fee_is_not_given_a_fabricated_value():

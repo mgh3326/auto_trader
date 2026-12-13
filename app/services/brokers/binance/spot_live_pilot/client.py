@@ -10,8 +10,10 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal, localcontext
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -58,9 +60,14 @@ class SendPermit:
     """Pre-send validation's book observation, after the dispatch marker commits."""
 
     book_request_started: float
+    kst_day: date
 
 
 BeforeSend = Callable[[], Awaitable[bool | SendPermit]]
+
+
+def _kst_today() -> date:
+    return datetime.now(ZoneInfo("Asia/Seoul")).date()
 
 
 class _ScrubTransport(httpx.AsyncBaseTransport):
@@ -222,6 +229,7 @@ class SpotClient:
             or not 0
             <= time.monotonic() - permit.book_request_started
             <= constants.LOCKED_LIMITS.quote_max_age_seconds
+            or permit.kst_day != _kst_today()
         ):
             raise ClientError("dispatch_fence_refused")
         failed = False

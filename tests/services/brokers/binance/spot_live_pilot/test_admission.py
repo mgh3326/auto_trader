@@ -57,6 +57,7 @@ class FakeJournal:
                 "id": len(self.rows) + 1,
                 "event_key": key,
                 "kind": kind,
+                "recorded_at": datetime.now(UTC),
                 "details": {},
                 **fields,
             }
@@ -174,6 +175,7 @@ class FakeJournal:
             symbol="BTCUSDT",
             details={
                 "order_id": 1,
+                "order_time_ms": int(at.timestamp() * 1000),
                 "status": "FILLED",
                 "executed_quantity": "1",
                 "quote_quantity": "100",
