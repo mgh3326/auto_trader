@@ -5,6 +5,8 @@ can take time and disk space. Restoring 90-day retention makes older equity
 chunks eligible for removal on the next policy run.
 """
 
+# expand-contract: contract-step 8937
+
 from alembic import op
 
 revision = "20261214_hk8937_minute_storage"
