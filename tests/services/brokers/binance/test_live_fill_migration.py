@@ -42,6 +42,6 @@ def test_migration_guards_and_grants(monkeypatch):
     migration.downgrade()
     assert "ACCESS EXCLUSIVE" in op.execute.call_args_list[0].args[0]
     assert (
-        "IF EXISTS (SELECT 1 FROM review.binance_live_fills)"
+        "IF EXISTS (SELECT FROM review.binance_live_fills)"
         in op.execute.call_args_list[1].args[0]
     )

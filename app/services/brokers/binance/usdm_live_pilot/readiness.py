@@ -24,6 +24,8 @@ BALANCE_PATH = "/fapi/v3/balance"
 READ_ENDPOINTS = frozenset(
     {
         (PERMISSION_HOST, PERMISSION_PATH),
+        (PERMISSION_HOST, "/api/v3/account"),
+        (PERMISSION_HOST, "/api/v3/myTrades"),
         (FUTURES_HOST, ACCOUNT_PATH),
         (FUTURES_HOST, SYMBOL_PATH),
         (FUTURES_HOST, BALANCE_PATH),
