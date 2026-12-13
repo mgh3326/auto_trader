@@ -69,9 +69,6 @@ tests/research/kr_fundamentals_pit/test_history.py
 tests/research/perp_xvenue/test_perp_xvenue.py
 tests/research/stock_selection/test_harness.py
 tests/research/strategy_evidence/test_core_calculations.py
-tests/research/test_kr_backfill_hard_ratio_guards.py
-tests/research/test_kr_backfill_no_public_dml.py
-tests/research/test_kr_backfill_surface_runtime.py
 tests/research/test_kr_futures_sessions.py
 tests/research/test_paper_forward.py
 tests/research/test_screener_bakeoff_contract.py
@@ -605,7 +602,6 @@ tests/test_kis_token_circuit_open_propagation.py
 tests/test_kis_trading_service.py
 tests/test_kiwoom_auth_token_cache.py
 tests/test_kiwoom_domestic_orders.py
-tests/test_kiwoom_dual_surface.py
 tests/test_kiwoom_g1_canonical_wiring.py
 tests/test_kiwoom_mock_place_ledger_wiring.py
 tests/test_kiwoom_token_refresh.py

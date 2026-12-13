@@ -101,10 +101,6 @@ tests/research/order_block/test_registration.py
 tests/research/order_block/test_sim.py
 tests/research/order_block/test_stats.py
 tests/research/selection_sweep/test_sweep.py
-tests/research/test_kr_backfill_build_clients.py
-tests/research/test_kr_backfill_collector_exit_codes.py
-tests/research/test_kr_backfill_fetch_window.py
-tests/research/test_kr_backfill_kiwoom_payload.py
 tests/research/toss_phase2/test_collect.py
 tests/research/toss_phase2/test_toss_phase2_reader.py
 tests/research/trade_retro/test_positions.py
@@ -410,7 +406,6 @@ tests/services/paper_evaluation/test_scorecard.py
 tests/services/paper_validation/test_service_transitions.py
 tests/services/protected_quantity/test_auto_follow.py
 tests/services/quotes_consumer/test_ladder.py
-tests/services/research/test_alpaca_track_seal_registration.py
 tests/services/research/test_research_campaign_bridge_observer_effect.py
 tests/services/research/test_research_db_write_guard.py
 tests/services/research/test_rob944_campaign_controller.py
