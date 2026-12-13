@@ -7,7 +7,7 @@ Source of truth: herdr-inbox/jobs/ROB-1311-verify-20260820-1458/final.md.
   unnecessary — quick's current_price is a stale DB daily close.
 - B2: every quick field removed by PR #1915 relative to the pre-PR quick
   summary must be enumerated in the docs the hard invariant points at
-  (root AGENTS.md, MCP README).
+  (market-data contract, MCP README).
 - B3: the batched decision_history read model must preserve five ROB-884 /
   ROB-711 invariants: real `overdue`, `open_actions_meta.count`,
   default-mode mock-counterfactual exclusion, `sql_is_learning_eligible()`
@@ -216,55 +216,6 @@ def test_quick_tool_description_states_stale_price_and_get_quote_guidance():
     assert "not a live quote" in description.lower()
     assert "get_quote" in description
     assert "stale" in description.lower()
-
-
-# ---------------------------------------------------------------------------
-# B2 — every field removed from the quick contract must be enumerated in
-# root AGENTS.md and the MCP README (the hard invariant demands PR-body/doc
-# enumeration, not silent removal).
-# ---------------------------------------------------------------------------
-
-_REMOVED_QUICK_FIELDS = (
-    "nxt_tradable",
-    "price_source",
-    "session_state",
-    "krx_prev_close",
-    "change_pct",
-    "venue",
-    "quote_asof",
-    "delayed",
-    "price_data_state",
-    "fresh_artifact_exists",
-)
-
-
-def test_agents_md_enumerates_removed_quick_fields():
-    from pathlib import Path
-
-    repo_root = Path(__file__).resolve().parents[2]
-    agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
-    section_start = agents_md.index("analyze quick fast projection (ROB-1311)")
-    section = agents_md[section_start : section_start + 4000]
-
-    missing = [field for field in _REMOVED_QUICK_FIELDS if field not in section]
-    assert not missing, (
-        f"AGENTS.md ROB-1311 section is missing removed fields: {missing}"
-    )
-    assert "get_quote" in section
-
-
-def test_mcp_readme_enumerates_removed_quick_fields():
-    from pathlib import Path
-
-    repo_root = Path(__file__).resolve().parents[2]
-    readme = (repo_root / "app" / "mcp_server" / "README.md").read_text(
-        encoding="utf-8"
-    )
-    section_start = readme.index("analyze_stock_batch(symbols")
-    section = readme[section_start : section_start + 3000]
-
-    missing = [field for field in _REMOVED_QUICK_FIELDS if field not in section]
-    assert not missing, f"MCP README quick section is missing removed fields: {missing}"
 
 
 # ---------------------------------------------------------------------------

@@ -653,3 +653,52 @@ def test_quick_support_resistance_survives_an_infinite_volume() -> None:
     supports, resistances = analysis_quick._build_support_resistance(frame, 103.0)
 
     assert supports or resistances
+
+
+# ---------------------------------------------------------------------------
+# B2 — every field removed from the quick contract must be enumerated in
+# market-data contract and the MCP README (the hard invariant demands PR-body/doc
+# enumeration, not silent removal).
+# ---------------------------------------------------------------------------
+
+_REMOVED_QUICK_FIELDS = (
+    "nxt_tradable",
+    "price_source",
+    "session_state",
+    "krx_prev_close",
+    "change_pct",
+    "venue",
+    "quote_asof",
+    "delayed",
+    "price_data_state",
+    "fresh_artifact_exists",
+)
+
+
+def test_market_data_contract_enumerates_removed_quick_fields():
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    contract = (
+        repo_root / "docs/agent-contracts/market-data-and-screener-contracts.md"
+    ).read_text(encoding="utf-8")
+    _, _, section = contract.partition("### analyze quick fast projection (ROB-1311)\n")
+    section = section.split("\n### ", 1)[0]
+
+    missing = [field for field in _REMOVED_QUICK_FIELDS if field not in section]
+    assert not missing, f"Market-data contract is missing removed fields: {missing}"
+    assert "get_quote" in section
+
+
+def test_mcp_readme_enumerates_removed_quick_fields():
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[2]
+    readme = (repo_root / "app" / "mcp_server" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    section_start = readme.index("analyze_stock_batch(symbols")
+    section = readme[section_start : section_start + 3000]
+
+    missing = [field for field in _REMOVED_QUICK_FIELDS if field not in section]
+    assert not missing, f"MCP README quick section is missing removed fields: {missing}"
