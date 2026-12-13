@@ -101,6 +101,7 @@ tests/research/order_block/test_detect.py
 tests/research/order_block/test_registration.py
 tests/research/order_block/test_sim.py
 tests/research/order_block/test_stats.py
+tests/research/regime/test_regime.py
 tests/research/selection_sweep/test_sweep.py
 tests/research/toss_phase2/test_collect.py
 tests/research/toss_phase2/test_toss_phase2_reader.py
