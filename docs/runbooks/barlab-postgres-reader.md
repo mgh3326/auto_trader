@@ -82,8 +82,8 @@ uv run alembic upgrade --sql 20261213_hk8874_minute_src:20261213_hk8897_barlab_r
 ```
 
 Review the block before applying it. It grants schema `USAGE` on `public`,
-`research` and `review` and table `SELECT` on the 39 approved tables, with no
-write, sequence or future-table grant.
+`research` and `review` and `SELECT` on the 41 approved relations (39 tables and
+the two minute evidence views), with no write, sequence or future-table grant.
 
 ## 3. Bind the login
 
@@ -162,6 +162,8 @@ WITH approved(name) AS (
         ('public.krx_official_daily_market_completions'),
         ('public.kr_candles_1m'),
         ('public.us_candles_1m'),
+        ('public.kr_candles_1m_evidence'),
+        ('public.us_candles_1m_evidence'),
         ('public.crypto_candles_1m'),
         ('public.crypto_instruments'),
         ('public.kr_symbol_universe'),

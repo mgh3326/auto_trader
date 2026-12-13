@@ -2,8 +2,8 @@
 
 barlab (a public research repository that runs on the desktop) reads the data the
 service already keeps instead of copying it, and never writes to it. This grants
-schema ``USAGE`` on ``public``, ``research`` and ``review`` and table ``SELECT``
-on the explicit list below to the ``at_barlab_reader`` group, and nothing else:
+schema ``USAGE`` on ``public``, ``research`` and ``review`` and ``SELECT`` on the
+explicit list of tables and views below to the ``at_barlab_reader`` group, and nothing else:
 no write, sequence or future-table grant. The list holds no ledger, order,
 proposal, account, journal or user table.
 
@@ -36,6 +36,9 @@ TABLES = (
     "public.krx_official_daily_market_completions",
     "public.kr_candles_1m",
     "public.us_candles_1m",
+    # hk 8715 views: first-received values for point-in-time research.
+    "public.kr_candles_1m_evidence",
+    "public.us_candles_1m_evidence",
     "public.crypto_candles_1m",
     "public.crypto_instruments",
     "public.kr_symbol_universe",

@@ -3398,7 +3398,9 @@ role. Downgrade revokes exactly the same set.
   their `_revisions` tables, `public.krx_official_daily`,
   `public.krx_official_daily_market_completions`
 - `public.kr_candles_1m`, `public.us_candles_1m`, `public.crypto_candles_1m`,
-  `public.crypto_instruments`
+  `public.crypto_instruments`, and the views `public.kr_candles_1m_evidence`,
+  `public.us_candles_1m_evidence` (first-received values for point-in-time
+  research)
 - `public.kr_symbol_universe`, `public.us_symbol_universe`,
   `public.upbit_symbol_universe`, `public.symbol_sectors`
 - `public.market_events`, `public.market_event_values`,

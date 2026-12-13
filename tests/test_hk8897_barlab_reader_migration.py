@@ -13,6 +13,7 @@ ROLE = "at_barlab_reader"
 LOGIN_ROLE = "barlab_reader_login"
 TABLES = set(
     """
+    public.kr_candles_1m_evidence public.us_candles_1m_evidence
     public.kr_candles_1d public.us_candles_1d public.crypto_candles_1d
     public.kr_candles_1d_revisions public.us_candles_1d_revisions
     public.crypto_candles_1d_revisions public.krx_official_daily
@@ -67,7 +68,7 @@ def test_revision_follows_the_previous_head() -> None:
 def test_upgrade_grants_only_usage_and_select_on_the_explicit_list() -> None:
     upgrade = offline_sql(_migration())
 
-    assert len(TABLES) == 39
+    assert len(TABLES) == 41
     grants = re.findall(r"\bGRANT\s+(.+?)\s+TO\s+(\w+);", upgrade)
     assert {grantee for _, grantee in grants} == {ROLE}
     assert {privilege for privilege, _ in grants} == EXPECTED_GRANTS
