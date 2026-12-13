@@ -36,6 +36,7 @@ from app.routers import (
     alpaca_paper_ledger,
     benchmarks,
     benzinga_pro_ingest,
+    binance_spot_pilot,
     candidate_discovery,
     candidate_scoring,
     collection_status,
@@ -318,6 +319,7 @@ def create_app() -> FastAPI:
     app.include_router(order_approvals_board.router)
     app.include_router(order_requests.router)
     app.include_router(order_drafts.router)
+    app.include_router(binance_spot_pilot.router)
     app.include_router(tradingview_alerts.router)
     app.include_router(benzinga_pro_ingest.router)
     app.include_router(market_calendar.router)
