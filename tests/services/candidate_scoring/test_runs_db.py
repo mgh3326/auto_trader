@@ -1,6 +1,7 @@
 """CI PostgreSQL check of the real append-only migration and query path."""
 
 import importlib.util
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -8,7 +9,8 @@ from pathlib import Path
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 
 from app.services.candidate_scoring.policy import load_policy
@@ -17,6 +19,8 @@ from app.services.candidate_scoring.runs import (
     append_run,
     read_run,
     read_run_page,
+    run_context,
+    run_page_from_rows,
     top_candidates,
 )
 
@@ -390,4 +394,112 @@ async def test_holdings_history_uses_observation_and_storage_cutoffs(db_session)
         assert row["reasons"] == ["holdings_read_failed"]
         assert row["last_good_snapshot_at"] == good
         assert row["observed_at"] == failure
+        await db_session.rollback()
+
+
+# The list query before the payload was detoasted once per row. It is kept only
+# as the golden reference: read_run_page must return the same page for the same
+# stored rows.
+_LEGACY_RUN_PAGE_SQL = """
+                SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
+                       payload->>'policy_version' AS policy_version,
+                       payload->'trigger' AS trigger,
+                       payload->>'price_basis_at' AS price_basis_at,
+                       payload->>'price_basis' AS price_basis,
+                       payload->>'price_basis_reason' AS price_basis_reason,
+                       jsonb_array_length(payload->'buy') AS buy_count,
+                       jsonb_array_length(payload->'sell') AS sell_count,
+                       jsonb_array_length(payload->'cash_raising')
+                           AS cash_raising_count,
+                       jsonb_array_length(payload->'futures_close')
+                           AS futures_close_count,
+                       jsonb_array_length(payload->'futures_short')
+                           AS futures_short_count
+                FROM review.candidate_scoring_runs
+                WHERE market = :market
+                ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+                LIMIT :limit OFFSET :offset
+"""
+
+_INSERT_FIXTURE_RUN = text(
+    """
+    INSERT INTO review.candidate_scoring_runs (id, market, venue, session, cutoff_at, payload)
+    VALUES (:id, :market, :venue, :session, :cutoff_at, :payload)
+    """
+).bindparams(bindparam("payload", type_=JSONB))
+
+
+def _fixture_payload(index: int) -> dict:
+    """Return a stored-shape payload; the rules vary the boards and metadata."""
+    payload: dict = {
+        "policy_version": f"fixture-v{index % 3}",
+        # ~1 kB per row so each payload is large enough to be TOASTed.
+        "buy": [
+            {"symbol": f"R{index:03d}B{row:02d}", "rank": row + 1, "pad": "x" * 1000}
+            for row in range(80)
+        ],
+        "sell": [
+            {"symbol": f"R{index:03d}S{row}", "rank": row + 1}
+            for row in range(index % 5)
+        ],
+        "cash_raising": [{"symbol": "CASH"}] * (index % 3),
+        "futures_close": [],
+    }
+    if index % 7:  # Every seventh run predates the futures_short board.
+        payload["futures_short"] = [{"symbol": "F1"}, {"symbol": "F2"}]
+    if index % 4 != 1:
+        payload["price_basis_at"] = f"2026-12-01T00:{index % 60:02d}:00+00:00"
+        payload["price_basis"] = "latest_price_factor_bar"
+        if index % 4 == 2:
+            payload["price_basis_reason"] = "fixture_reason"
+    if index % 5 == 2:
+        payload["trigger"] = {"kind": "change", "symbols": 3}
+    return payload
+
+
+async def test_run_page_matches_legacy_query_on_fixture_payloads(db_session):
+    base = datetime(2026, 12, 1, tzinfo=UTC)
+    async with db_session.begin():
+        conn = await db_session.connection()
+        await conn.run_sync(_migrate)
+        for index in range(100):
+            cutoff = base + timedelta(minutes=index)
+            await db_session.execute(
+                _INSERT_FIXTURE_RUN,
+                {
+                    "id": f"00000000-0000-4000-8000-{index:012d}",
+                    "market": "upbit",
+                    **run_context("upbit", cutoff),
+                    "cutoff_at": cutoff,
+                    "payload": _fixture_payload(index),
+                },
+            )
+        for limit, offset in ((40, 0), (40, 40), (40, 80)):
+            page = await read_run_page(db_session, "upbit", limit, offset)
+            legacy_rows = (
+                (
+                    await db_session.execute(
+                        text(_LEGACY_RUN_PAGE_SQL),
+                        {"market": "upbit", "limit": limit + 1, "offset": offset},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            expected = run_page_from_rows(legacy_rows, limit, offset)
+            assert json.dumps(page, default=str) == json.dumps(expected, default=str)
+        first = (await read_run_page(db_session, "upbit", 40, 0))["runs"]
+        # Index 99 is the newest run: the rules above give these exact counts.
+        assert first[0]["policy_version"] == "fixture-v0"
+        assert first[0]["board_counts"] == {
+            "buy": 80,
+            "sell": 4,
+            "cash_raising": 0,
+            "futures_close": 0,
+            "futures_short": 2,
+        }
+        assert "trigger" not in first[0]
+        # Index 98 predates futures_short: its count is absent, not zero.
+        assert first[1]["board_counts"]["futures_short"] is None
+        assert (await read_run_page(db_session, "upbit", 40, 80))["next_offset"] is None
         await db_session.rollback()

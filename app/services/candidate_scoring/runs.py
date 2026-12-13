@@ -933,32 +933,48 @@ async def read_run_page(
     rows = (
         (
             await db.execute(
-                text("""
-                SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
-                       payload->>'policy_version' AS policy_version,
-                       payload->'trigger' AS trigger,
-                       payload->>'price_basis_at' AS price_basis_at,
-                       payload->>'price_basis' AS price_basis,
-                       payload->>'price_basis_reason' AS price_basis_reason,
-                       jsonb_array_length(payload->'buy') AS buy_count,
-                       jsonb_array_length(payload->'sell') AS sell_count,
-                       jsonb_array_length(payload->'cash_raising')
-                           AS cash_raising_count,
-                       jsonb_array_length(payload->'futures_close')
-                           AS futures_close_count,
-                       jsonb_array_length(payload->'futures_short')
-                           AS futures_short_count
-                FROM review.candidate_scoring_runs
-                WHERE market = :market
-                ORDER BY cutoff_at DESC, stored_at DESC, id DESC
-                LIMIT :limit OFFSET :offset
-            """),
+                text(RUN_PAGE_SQL),
                 {"market": market, "limit": limit + 1, "offset": offset},
             )
         )
         .mappings()
         .all()
     )
+    return run_page_from_rows(rows, limit, offset)
+
+
+# Each jsonb call on a stored payload detoasts it again (~86 kB per run). The
+# inner `payload || '{}'` materialises one in-memory jsonb per row, so the
+# outer `->` and `jsonb_array_length` calls read that copy. The LIMIT/OFFSET
+# keeps the subquery from being flattened into the outer query, and the outer
+# rows keep the subquery's ORDER BY, which a subquery scan preserves.
+RUN_PAGE_SQL = """
+    SELECT run_id, market, venue, session, cutoff_at, stored_at,
+           p->>'policy_version' AS policy_version,
+           p->'trigger' AS trigger,
+           p->>'price_basis_at' AS price_basis_at,
+           p->>'price_basis' AS price_basis,
+           p->>'price_basis_reason' AS price_basis_reason,
+           jsonb_array_length(p->'buy') AS buy_count,
+           jsonb_array_length(p->'sell') AS sell_count,
+           jsonb_array_length(p->'cash_raising') AS cash_raising_count,
+           jsonb_array_length(p->'futures_close') AS futures_close_count,
+           jsonb_array_length(p->'futures_short') AS futures_short_count
+    FROM (
+        SELECT id AS run_id, market, venue, session, cutoff_at, stored_at,
+               payload || CAST('{}' AS jsonb) AS p
+        FROM review.candidate_scoring_runs
+        WHERE market = :market
+        ORDER BY cutoff_at DESC, stored_at DESC, id DESC
+        LIMIT :limit OFFSET :offset
+    ) page
+"""
+
+
+def run_page_from_rows(
+    rows: Sequence[Mapping[str, Any]], limit: int, offset: int
+) -> dict[str, Any]:
+    """Shape RUN_PAGE_SQL rows into the run page response (pure)."""
     return {
         "runs": [
             {
