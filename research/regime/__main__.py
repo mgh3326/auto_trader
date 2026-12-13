@@ -71,6 +71,9 @@ def count_symbol(by_tf, hourly, labels):
 
 
 def counts(root, frozen):
+    def share(r, n):
+        return {"R": r, "n": n, "fraction_R": r / n if n else None}
+
     result = {}
     grids = {}
     earlier = (
@@ -97,9 +100,9 @@ def counts(root, frozen):
             hourly.ok & (ends >= epoch(C.TEST_START)) & (ends < epoch(C.TEST_END))
         )
         result[symbol] = {
-            "bars": [int((labels & selected).sum()), int(selected.sum())],
+            "bars": share(int((labels & selected).sum()), int(selected.sum())),
             "candidates": {
-                f"{tf}/{arm}": ns
+                f"{tf}/{arm}": share(*ns)
                 for (tf, arm), ns in count_symbol(by_tf, hourly, labels).items()
             },
         }
@@ -220,7 +223,7 @@ def test_once(root, output):
     frozen = json.loads(manifest["hashes"]["regime_thresholds"])
     tally, grids = counts(root, frozen)
     insufficient = {
-        arm: sum(row["candidates"][f"1h/{arm}"][0] for row in tally.values())
+        arm: sum(row["candidates"][f"1h/{arm}"]["R"] for row in tally.values())
         < C.MIN_CANDIDATES
         for arm in ("FVG E", "OB E")
     }

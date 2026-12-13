@@ -656,6 +656,29 @@
           "report_sha256": "4ef0431c264315b00e07c2af7354072a10cd281c0a3f9c553a029e709570acab"
         }
       ]
+    },
+    {
+      "id": "HK-8922-regime",
+      "title": "급락 후 횡보에서 FVG·오더블록의 성과",
+      "tracker": "hk-8922",
+      "markets": [
+        "crypto"
+      ],
+      "status": "sealed",
+      "registered_at": "2026-12-13",
+      "manifest": "research/experiments/manifests/hk-8922-regime.json",
+      "manifest_sha256": "a4285cc44ab92945a4227bf3f20141447afae1e70f92bc35ed36438385f83ffb",
+      "previous_manifest_sha256": [],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-13",
+          "manifest_sha256": "a4285cc44ab92945a4227bf3f20141447afae1e70f92bc35ed36438385f83ffb",
+          "report": "research/regime/test-look.md",
+          "report_sha256": "796c5a2d22fc26a14b25fe2d8be195d329f902e67fbb50bc9d6e288cfd490c06"
+        }
+      ]
     }
   ]
 }
