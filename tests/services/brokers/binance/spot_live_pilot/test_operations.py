@@ -4,7 +4,10 @@ from decimal import Decimal
 
 import pytest
 
-from app.services.brokers.binance.spot_live_pilot.client import ClientError
+from app.services.brokers.binance.spot_live_pilot.client import (
+    ClientError,
+    PreWireRefused,
+)
 from app.services.brokers.binance.spot_live_pilot.journal import claim_key
 from app.services.brokers.binance.spot_live_pilot.operations import (
     Confirmation,
@@ -228,6 +231,26 @@ async def test_ambiguous_cancel_is_not_resent(enabled):
     assert broker.calls.count("DELETE /order") == 1
     with pytest.raises(OperationRefused, match="cancel_unresolved"):
         await service.cancel(ORDER_KEY, Confirmation("cancel-2", "cancel-2"))
+
+
+async def test_cancel_proven_pre_wire_refusal_replays_without_delete(enabled):
+    class LocalRefusal(FakeClient):
+        async def cancel(self, *, before_send, **kwargs):
+            assert await before_send() is True
+            raise PreWireRefused("order_gate_closed")
+
+    journal, broker = FakeJournal(), LocalRefusal()
+    service = PilotOperations(journal, broker)
+    confirmation = Confirmation("cancel-1", "cancel-1")
+    first = await service.cancel(ORDER_KEY, confirmation)
+    assert first == await service.cancel(ORDER_KEY, confirmation)
+    assert first["status"] == "not_sent" and "DELETE /order" not in broker.calls
+    assert any(row["kind"] == "cancel_dispatch" for row in journal.rows)
+    assert any(
+        row["kind"] == "cancel_outcome"
+        and row["details"].get("proof") == "client_pre_wire"
+        for row in journal.rows
+    )
 
 
 async def test_pre_send_cancel_orphan_is_closed_before_a_new_claim(enabled):

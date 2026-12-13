@@ -221,6 +221,31 @@ def test_terminal_evidence_cannot_regress_to_open():
         project(events, now=NOW)
 
 
+def test_pre_wire_cancel_proof_releases_cancel_reservation():
+    events = [
+        claim(1, "b"),
+        dispatch(2, "b"),
+        observation(3, "b", qty="0", quote="0", status="NEW"),
+        {
+            "id": 4,
+            "event_key": "c",
+            "kind": "cancel_claim",
+            "details": {"order_key": "b"},
+        },
+        {"id": 5, "event_key": "c", "kind": "cancel_dispatch", "details": {}},
+        {
+            "id": 6,
+            "event_key": "c",
+            "kind": "cancel_outcome",
+            "details": {"status": "not_sent", "proof": "client_pre_wire"},
+        },
+    ]
+    assert project(events, now=NOW).uncertain_symbols == frozenset()
+    events[-1]["details"].pop("proof")
+    with pytest.raises(ProjectionError, match="cancel_not_sent_conflict"):
+        project(events, now=NOW)
+
+
 def test_preexisting_account_holdings_do_not_create_pilot_inventory():
     with pytest.raises(ProjectionError, match="pilot_inventory_conflict"):
         project(

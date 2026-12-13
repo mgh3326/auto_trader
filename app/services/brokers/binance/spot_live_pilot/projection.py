@@ -315,7 +315,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         target = _details(cancel)["order_key"]
         outcome = _details(cancel_outcomes[key]) if key in cancel_outcomes else {}
         if outcome.get("status") == "not_sent":
-            if key in cancel_dispatches:
+            if key in cancel_dispatches and outcome.get("proof") != "client_pre_wire":
                 raise ProjectionError("cancel_not_sent_conflict")
             continue
         observation = observations.get(target)

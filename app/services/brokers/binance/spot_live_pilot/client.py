@@ -222,7 +222,9 @@ class SpotClient:
             )
 
         def refuse_before_wire(reason: str) -> None:
-            if method == "POST" and type(permit) is SendPermit:
+            if (method == "POST" and type(permit) is SendPermit) or (
+                method == "DELETE" and permit is True
+            ):
                 raise PreWireRefused(reason)
             raise ClientError(reason)
 

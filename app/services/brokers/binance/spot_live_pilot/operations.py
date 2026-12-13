@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from .client import ClientError, SpotClient, _confirmed
+from .client import ClientError, PreWireRefused, SpotClient, _confirmed
 from .evidence import (
     EvidenceError,
     ExpectedOrder,
@@ -127,6 +127,13 @@ def _pending_cancel(events: Sequence[Mapping[str, Any]], order_key: str) -> bool
             and isinstance(outcome.get("details"), Mapping)
             and outcome["details"].get("status") == "not_sent"
         ):
+            dispatched = any(
+                event.get("kind") == "cancel_dispatch"
+                and event.get("event_key") == cancel_key
+                for event in events
+            )
+            if dispatched and outcome["details"].get("proof") != "client_pre_wire":
+                raise OperationRefused("journal_evidence_invalid")
             continue
         dispatch = next(
             (
@@ -373,6 +380,12 @@ class PilotOperations:
                 order_id=evidence.order_id,
                 before_send=before_send,
             )
+        except PreWireRefused:
+            if not await self.journal.outcome(
+                key, {"status": "not_sent", "proof": "client_pre_wire"}, cancel=True
+            ):
+                raise OperationRefused("cancel_outcome_conflict")
+            return {"cancel_id": key, "status": "not_sent"}
         except (ClientError, OperationRefused):
             if await self.journal.not_sent(key, reason="pre_send_refused", cancel=True):
                 return {"cancel_id": key, "status": "not_sent"}

@@ -330,6 +330,30 @@ async def test_cancel_requires_one_committed_cancel_fence(monkeypatch):
         await c.aclose()
 
 
+async def test_cancel_gate_change_after_dispatch_is_a_proven_local_refusal(monkeypatch):
+    requests = []
+    c = make_client(lambda request: requests.append(request))
+    monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "true")
+    monkeypatch.setattr(c, "readiness", ready)
+
+    async def fence():
+        monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "false")
+        return True
+
+    try:
+        with pytest.raises(client.PreWireRefused, match="order_gate_closed"):
+            await c.cancel(
+                request_id="cancel-1",
+                confirm="cancel-1",
+                symbol="BTCUSDT",
+                order_id=123,
+                before_send=fence,
+            )
+        assert requests == []
+    finally:
+        await c.aclose()
+
+
 async def test_cancel_is_signed_after_a_slow_pre_send_fence(monkeypatch):
     clock_ns = [1_800_000_000_000_000_000]
     observed = []
