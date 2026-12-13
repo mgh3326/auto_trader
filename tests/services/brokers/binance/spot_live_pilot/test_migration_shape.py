@@ -56,6 +56,7 @@ def test_claim_and_dispatch_are_fenced_by_unique_indexes() -> None:
     assert "UNIQUE INDEX uq_binance_spot_pilot_request" in sql
     assert "UNIQUE INDEX uq_binance_spot_pilot_trade" in sql
     assert "limit_price * quantity <= 200" in sql
+    assert "line_price IS NOT NULL AND line_price > 0" in sql
     assert "ck_binance_spot_pilot_claim_terms" in sql
 
 

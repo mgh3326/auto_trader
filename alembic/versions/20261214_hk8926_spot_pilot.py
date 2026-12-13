@@ -33,6 +33,7 @@ def upgrade() -> None:
         sa.Column("quantity", sa.Numeric(38, 18)),
         sa.Column("rationale", sa.Text()),
         sa.Column("line_ref", sa.Text()),
+        sa.Column("line_price", sa.Numeric(38, 18)),
         sa.Column("trade_id", sa.String(64)),
         sa.Column("details", postgresql.JSONB(), nullable=False),
         sa.CheckConstraint(
@@ -60,9 +61,11 @@ def upgrade() -> None:
             "limit_price IS NOT NULL AND limit_price > 0 AND "
             "quantity IS NOT NULL AND quantity > 0 AND limit_price * quantity <= 200 AND "
             "((origin = 'board' AND time_in_force = 'GTC' AND rationale IS NOT NULL "
-            "AND length(btrim(rationale)) >= 10 AND line_ref IS NULL) OR "
+            "AND length(btrim(rationale)) >= 10 AND line_ref IS NULL AND line_price IS NULL) OR "
             "(origin = 'fillwire' AND side = 'SELL' AND time_in_force = 'IOC' "
-            "AND line_ref IS NOT NULL AND length(btrim(line_ref)) > 0)))",
+            "AND line_ref IS NOT NULL AND length(btrim(line_ref)) > 0 "
+            "AND rationale IS NOT NULL AND length(btrim(rationale)) > 0 "
+            "AND line_price IS NOT NULL AND line_price > 0)))",
             name="ck_binance_spot_pilot_claim_terms",
         ),
         sa.CheckConstraint(

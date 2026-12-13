@@ -41,6 +41,7 @@ class OrderClaim:
     rationale: str | None
     line_ref: str | None
     details: Mapping[str, Any]
+    line_price: Decimal | None = None
 
     @property
     def key(self) -> str:
@@ -104,9 +105,9 @@ class Journal:
     async def claim_order(self, claim: OrderClaim) -> bool:
         return await self._insert(
             f"INSERT INTO {TABLE} (fingerprint, event_key, kind, request_id, symbol, "
-            "side, origin, time_in_force, limit_price, quantity, rationale, line_ref, details) "
+            "side, origin, time_in_force, limit_price, quantity, rationale, line_ref, line_price, details) "
             "SELECT :fp, :key, 'claim', :request_id, :symbol, :side, :origin, :tif, "
-            ":price, :quantity, :rationale, :line_ref, CAST(:details AS jsonb) "
+            ":price, :quantity, :rationale, :line_ref, :line_price, CAST(:details AS jsonb) "
             "WHERE pg_backend_pid() = :pid ON CONFLICT DO NOTHING RETURNING id",
             {
                 "key": claim.key,
@@ -119,6 +120,7 @@ class Journal:
                 "quantity": claim.quantity,
                 "rationale": claim.rationale,
                 "line_ref": claim.line_ref,
+                "line_price": claim.line_price,
                 "details": _json(claim.details),
             },
         )
