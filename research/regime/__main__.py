@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -76,8 +77,18 @@ def counts(root, frozen):
         (datetime.fromisoformat(C.TEST_START) - timedelta(days=7)).date().isoformat()
     )
     for symbol in C.SYMBOLS:
-        hourly = load_symbol(root, symbol, earlier, C.TEST_END)[0]["1h"]
+        prefix = load_symbol(root, symbol, earlier, C.TEST_START)[0]["1h"]
         by_tf, _ = load_symbol(root, symbol, C.TEST_START, C.TEST_END)
+        main = by_tf["1h"]
+        extra = (main.t0 - prefix.t0) // HOUR
+        hourly = replace(
+            main,
+            t0=prefix.t0,
+            **{
+                key: np.concatenate([getattr(prefix, key)[:extra], getattr(main, key)])
+                for key in ("ok", "o", "h", "lo", "c")
+            },
+        )
         labels = classify(
             hourly, Thresholds(**{k: float(v) for k, v in frozen[symbol].items()})
         )
@@ -206,7 +217,7 @@ def test_once(root, output):
         os.fsync(fd)
     finally:
         os.close(fd)
-    frozen = manifest["regime_thresholds"]
+    frozen = json.loads(manifest["hashes"]["regime_thresholds"])
     tally, grids = counts(root, frozen)
     insufficient = {
         arm: sum(row["candidates"][f"1h/{arm}"][0] for row in tally.values())
