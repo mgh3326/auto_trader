@@ -608,6 +608,29 @@
           "report_sha256": "76ec777a9e80a364f84bd7609dd067d150cdc6402e20558718479ba379933859"
         }
       ]
+    },
+    {
+      "id": "HK-8862-order-block",
+      "title": "Order block ladder trades vs ordinary support zone (Binance spot 1h/4h)",
+      "tracker": "hk-8862",
+      "markets": [
+        "crypto"
+      ],
+      "status": "closed",
+      "registered_at": "2026-12-13",
+      "manifest": "research/experiments/manifests/hk-8862-order-block.json",
+      "manifest_sha256": "4dcb99ce876cff8d9615212053f5eee519d0672af8948ca98119dd055d8d1621",
+      "previous_manifest_sha256": [],
+      "k": 1,
+      "test_looks": [
+        {
+          "seq": 1,
+          "at": "2026-12-13",
+          "manifest_sha256": "4dcb99ce876cff8d9615212053f5eee519d0672af8948ca98119dd055d8d1621",
+          "report": "research/experiments/reports/hk-8862-order-block.md",
+          "report_sha256": "e299bb2ea43a41158b626c6c0828a99afaa27b39f97a656a1aa1d1546fe88207"
+        }
+      ]
     }
   ]
 }
