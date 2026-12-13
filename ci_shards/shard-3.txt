@@ -90,6 +90,10 @@ tests/research/kr_disclosure_hold/test_v2_engine.py
 tests/research/kr_disclosure_hold/test_v2_guards.py
 tests/research/kr_sector_rs/test_boundaries.py
 tests/research/kr_sector_rs/test_engine.py
+tests/research/minute_store/test_segments.py
+tests/research/minute_store/test_store_and_cli.py
+tests/research/minute_store/test_toss_staging.py
+tests/research/minute_store/test_us_corpus.py
 tests/research/rob1391_us_resubmit_shadow/test_fills.py
 tests/research/rob1391_us_resubmit_shadow/test_isolation.py
 tests/research/rob1391_us_resubmit_shadow/test_ledger_manifest.py
