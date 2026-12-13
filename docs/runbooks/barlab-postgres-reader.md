@@ -59,8 +59,12 @@ Set the password from Infisical at the psql prompt. `\password` hashes it on the
 client, so the plaintext reaches neither the server log nor shell history:
 
 ```text
+SHOW password_encryption;
 \password barlab_reader_login
 ```
+
+`SHOW` must return `scram-sha-256` before the password is set; an md5 verifier
+fails against the `scram-sha-256` `pg_hba` line below.
 
 Do not grant the group to the login yet.
 

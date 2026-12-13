@@ -3417,7 +3417,10 @@ role. Downgrade revokes exactly the same set.
   `research.toss_sector_ranking_rows`
 
 No ledger, order, proposal, account, journal, secret-bearing or user table is
-granted. Adding a table needs a new additive migration with an explicit list; do
+granted. Two listed tables still carry account-level data inside their JSON:
+`review.candidate_scoring_runs.payload` and `public.level_plans.inputs` hold
+account reference digests and held quantities. barlab is public, so it must not
+publish those values. Adding a table needs a new additive migration with an explicit list; do
 not grant on a whole schema or set default privileges. Login creation, `pg_hba`
 and verification are in the
 [barlab reader provisioning runbook](../runbooks/barlab-postgres-reader.md).
