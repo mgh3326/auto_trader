@@ -158,7 +158,10 @@ the operator resolve the ownership or access issue.
 
 Stop both app images and the minute writers, then run
 `\i scripts/sql/hk8715_rollback_minutes.sql` in that same psql session from
-the repository root. The transaction checks ownership again under lock.
+the repository root. The transaction checks ownership again under lock. With
+hk 8937 compression, the owner updates can decompress historical batches. The rollback transaction
+sets the TimescaleDB DML decompression limit to unlimited for its own duration.
+Allow time and free disk for the batches touched while services are stopped.
 The earliest genuine receipt wins when OHLCV agrees and any two known trade
 values agree. Research
 wins a timestamp tie. The transaction copies the winning receipt to both

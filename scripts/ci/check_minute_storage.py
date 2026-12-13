@@ -26,6 +26,7 @@ from app.services.research_candles.session_minutes_collector import (
 )
 
 REVISION = "20261214_hk8937_minute_storage"
+READER_GRANTS_REVISION = "20261214_hk8865_ft_minute_grants"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -201,7 +202,7 @@ async def exercise_writers(engine):
             insert = text(f"""
                 INSERT INTO public.{market}_candles_1m
                     (time, symbol, {venue_col}, open, high, low, close, volume, value, batch_id)
-                VALUES (:stamp, :symbol, :venue, 20, 20, 20, 20, 2, 40, 'backfill-ci')
+                VALUES (:stamp, :symbol, :venue, 20, 20, 20, 20, 1, 20, 'backfill-ci')
                 ON CONFLICT (time, symbol, {venue_col}) DO NOTHING RETURNING time
             """)
             params = {"stamp": stamp, "symbol": SYMBOL, "venue": venue}
@@ -288,8 +289,25 @@ async def exercise_writers(engine):
         await conn.execution_options(isolation_level="AUTOCOMMIT")
         raw = await conn.get_raw_connection()
         await raw.driver_connection.execute(
-            Path("scripts/sql/hk8715_rollback_minutes.sql").read_text()
+            "SET timescaledb.max_tuples_decompressed_per_dml_transaction = 1"
         )
+        try:
+            await raw.driver_connection.execute(
+                Path("scripts/sql/hk8715_rollback_minutes.sql").read_text()
+            )
+            assert (
+                await raw.driver_connection.fetchval(
+                    "SHOW timescaledb.max_tuples_decompressed_per_dml_transaction"
+                )
+                == "1"
+            )
+        except BaseException:
+            await raw.driver_connection.execute("ROLLBACK")
+            raise
+        finally:
+            await raw.driver_connection.execute(
+                "RESET timescaledb.max_tuples_decompressed_per_dml_transaction"
+            )
     await compress(engine, stamp)
     async with engine.connect() as conn:
         await conn.execution_options(isolation_level="AUTOCOMMIT")
@@ -332,18 +350,55 @@ async def exercise_writers(engine):
     return stamp
 
 
+async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
+        await conn.execute(text("CREATE ROLE at_app NOLOGIN"))
+
+    # hk 7788 creates the NOLOGIN NOINHERIT group and skips its broad ACL
+    # checks without a login. A stock CI database grants PUBLIC read access to
+    # system catalogs. Seed only the minute-reader prerequisites here, before
+    # running the real hk 8865 grant for public equity bars and aggregates.
+    migrate("upgrade", reader_grants_parent)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "CREATE ROLE factortrail_board_login LOGIN INHERIT NOSUPERUSER "
+                "NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
+            )
+        )
+        await conn.execute(
+            text("GRANT CONNECT ON DATABASE minute_storage TO factortrail_board_login")
+        )
+        await conn.execute(
+            text("GRANT USAGE ON SCHEMA public TO at_factortrail_reader")
+        )
+        await conn.execute(
+            text("GRANT SELECT ON public.crypto_candles_1m TO at_factortrail_reader")
+        )
+    migrate("upgrade", previous)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""
+            GRANT at_factortrail_reader TO factortrail_board_login
+            WITH ADMIN FALSE, INHERIT TRUE, SET FALSE
+        """)
+        )
+        await conn.execute(text("SET LOCAL ROLE factortrail_board_login"))
+        for table in (*BARS, "kr_candles_1m_evidence", "us_candles_1m_evidence"):
+            await conn.execute(text(f"SELECT 1 FROM public.{table} LIMIT 1"))
+
+
 async def main() -> None:
-    revision = ScriptDirectory.from_config(Config("alembic.ini")).get_revision(REVISION)
+    revisions = ScriptDirectory.from_config(Config("alembic.ini"))
+    revision = revisions.get_revision(REVISION)
+    reader_grants = revisions.get_revision(READER_GRANTS_REVISION)
     assert revision is not None and isinstance(revision.down_revision, str)
+    assert reader_grants is not None and isinstance(reader_grants.down_revision, str)
     previous = revision.down_revision
     engine = create_async_engine(settings.DATABASE_URL)
     try:
-        async with engine.begin() as conn:
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
-            await conn.execute(text("CREATE ROLE at_app NOLOGIN"))
-            await conn.execute(text("CREATE ROLE at_factortrail_reader NOLOGIN"))
-            await conn.execute(text("CREATE ROLE factortrail_board_login NOLOGIN"))
-        migrate("upgrade", previous)
+        await prepare_parent(engine, reader_grants.down_revision, previous)
         baseline = await check_policies(engine, upgraded=False)
         migrate("upgrade", REVISION)
         assert await check_policies(engine, upgraded=True) == baseline
