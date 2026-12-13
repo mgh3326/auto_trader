@@ -3382,6 +3382,51 @@ Each name was checked against `app/models` and the alembic history before listin
 all twelve exist in the default `public` schema, so none was dropped. The reader
 keeps no other SELECT: a later table needs its own additive migration with an
 explicit list.
+
+### barlab research reader (hk 8897)
+
+barlab (a public research repository on the desktop) reads the stored market data
+from pi PostgreSQL instead of copying it and never writes it
+(`decision/2026-12-13/barlab-direction` item 7). The additive migration
+`20261213_hk8897_barlab_reader` gives the `NOLOGIN NOINHERIT` group
+`at_barlab_reader` schema `USAGE` on `public`, `research` and `review` and table
+`SELECT` only on the explicit list below. It applies only when both the group and
+`barlab_reader_login` exist (otherwise a warning and no grant), and creates no
+role. Downgrade revokes exactly the same set.
+
+- `public.kr_candles_1d`, `public.us_candles_1d`, `public.crypto_candles_1d` and
+  their `_revisions` tables, `public.krx_official_daily`,
+  `public.krx_official_daily_market_completions`
+- `public.kr_candles_1m`, `public.us_candles_1m`, `public.crypto_candles_1m`,
+  `public.crypto_instruments`, and the views `public.kr_candles_1m_evidence`,
+  `public.us_candles_1m_evidence` (first-received values for point-in-time
+  research)
+- `public.kr_symbol_universe`, `public.us_symbol_universe`,
+  `public.upbit_symbol_universe`, `public.symbol_sectors`
+- `public.market_events`, `public.market_event_values`,
+  `public.market_event_revisions`
+- `public.kr_market_investor_net`, `public.kr_market_investor_net_revisions`,
+  `public.kr_market_investor_intraday`, `public.investor_flow_snapshots`,
+  `public.kr_short_selling_daily`, `public.kr_securities_lending_daily`,
+  `public.kr_credit_trades_daily`, `public.kr_program_trading_observations`
+- `public.invest_momentum_event_snapshots`, `public.daily_indicators`,
+  `public.kr_market_temperature`, `public.technical_rating`
+- `review.candidate_scoring_runs`, `public.level_plan_batches`,
+  `public.level_plans`
+- `research.kr_rsi_5m`, `research.toss_investor_ranking_snapshots`,
+  `research.toss_investor_ranking_rows`,
+  `research.toss_sector_ranking_snapshots`,
+  `research.toss_sector_ranking_rows`
+
+No ledger, order, proposal, account, journal, secret-bearing or user table is
+granted. Two listed tables still carry account-level data inside their JSON:
+`review.candidate_scoring_runs.payload` and `public.level_plans.inputs` hold
+account reference digests, held quantities and cash fields. barlab's public
+reports and commits must not include them (barlab's hygiene check blocks them).
+Adding a table needs a new additive migration with an explicit list; do
+not grant on a whole schema or set default privileges. Login creation, `pg_hba`
+and verification are in the
+[barlab reader provisioning runbook](../runbooks/barlab-postgres-reader.md).
 ### Toss investor flow and sector snapshots (hk 7826)
 
 `research.toss_investor_ranking_snapshots` and `research.toss_investor_ranking_rows`
