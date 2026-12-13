@@ -6,6 +6,7 @@ from decimal import Decimal as D
 
 import pytest
 
+from app.services.brokers.binance.spot_live_pilot import constants
 from app.services.brokers.binance.spot_live_pilot.guards import (
     Book,
     Order,
@@ -112,6 +113,16 @@ def test_limits_accept_exact_boundaries():
     )
     with pytest.raises(Refused, match="order_notional_limit"):
         _check(replace(BUY, price=D("100"), quantity=D("2.00000001")))
+
+
+def test_order_checks_reject_a_mutated_envelope(monkeypatch):
+    monkeypatch.setattr(
+        constants,
+        "LOCKED_LIMITS",
+        replace(constants.LOCKED_LIMITS, order_notional_usdt=D("1000")),
+    )
+    with pytest.raises(RuntimeError, match="pilot_limits_changed"):
+        _check()
 
 
 def test_buy_expiry_does_not_block_exits():

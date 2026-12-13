@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, localcontext
 
-from .constants import LOCKED_LIMITS, assert_limits_locked
+from . import constants
 
 
 class Refused(ValueError):
@@ -72,8 +72,8 @@ def check_order(
     separately establish any required exchange-source freshness before calling.
     At the pre-send recheck, the projection must exclude this order's own claim.
     """
-    assert_limits_locked()
-    if order.symbol not in LOCKED_LIMITS.symbols:
+    constants.assert_limits_locked()
+    if order.symbol not in constants.LOCKED_LIMITS.symbols:
         raise Refused("symbol_not_allowed")
     if order.side not in {"BUY", "SELL"} or order.origin not in {"board", "fillwire"}:
         raise Refused("order_shape_invalid")
@@ -88,12 +88,12 @@ def check_order(
     if (
         not 0
         <= monotonic_now - book.request_started
-        <= LOCKED_LIMITS.quote_max_age_seconds
+        <= constants.LOCKED_LIMITS.quote_max_age_seconds
     ):
         raise Refused("book_stale")
     if type(position.orders_today) is not int or position.orders_today < 0:
         raise Refused("order_count_unknown")
-    if position.orders_today >= LOCKED_LIMITS.orders_per_kst_day:
+    if position.orders_today >= constants.LOCKED_LIMITS.orders_per_kst_day:
         raise Refused("daily_order_limit")
     if type(position.symbol_uncertain) is not bool or position.symbol_uncertain:
         raise Refused("symbol_uncertain")
@@ -104,12 +104,12 @@ def check_order(
         # Two NUMERIC(38,18) operands require more than the default precision.
         context.prec = 100
         notional = price * quantity
-        if notional > LOCKED_LIMITS.order_notional_usdt:
+        if notional > constants.LOCKED_LIMITS.order_notional_usdt:
             raise Refused("order_notional_limit")
         if order.side == "BUY":
-            if now >= LOCKED_LIMITS.buy_end_exclusive_utc:
+            if now >= constants.LOCKED_LIMITS.buy_end_exclusive_utc:
                 raise Refused("buy_pilot_expired")
-            if price > ask * LOCKED_LIMITS.buy_ask_factor:
+            if price > ask * constants.LOCKED_LIMITS.buy_ask_factor:
                 raise Refused("buy_price_above_guard")
             if (
                 position.held_cost_usdt is None
@@ -122,22 +122,22 @@ def check_order(
             pnl = position.realized_pnl_today_usdt
             if type(pnl) is not Decimal or not pnl.is_finite():
                 raise Refused("buy_risk_unknown")
-            if pnl <= -LOCKED_LIMITS.daily_realized_loss_usdt:
+            if pnl <= -constants.LOCKED_LIMITS.daily_realized_loss_usdt:
                 raise Refused("daily_loss_limit")
             if (
                 held_cost + open_cost + notional
-                > LOCKED_LIMITS.held_cost_and_open_buys_usdt
+                > constants.LOCKED_LIMITS.held_cost_and_open_buys_usdt
             ):
                 raise Refused("held_cost_limit")
             return
 
-        if price < bid * LOCKED_LIMITS.sell_bid_factor:
+        if price < bid * constants.LOCKED_LIMITS.sell_bid_factor:
             raise Refused("sell_price_below_guard")
         if order.origin == "fillwire":
             line = _number(order.line_price, positive=True)
             expected = max(
-                bid * LOCKED_LIMITS.exit_bid_factor,
-                line * LOCKED_LIMITS.exit_line_factor,
+                bid * constants.LOCKED_LIMITS.exit_bid_factor,
+                line * constants.LOCKED_LIMITS.exit_line_factor,
             )
             if price != expected:
                 raise Refused("fillwire_price_mismatch")
