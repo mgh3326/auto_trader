@@ -110,6 +110,8 @@ tests/research/upbit_virtual_fill/test_decisions.py
 tests/research/upbit_virtual_fill/test_model.py
 tests/research/upbit_virtual_fill/test_retro.py
 tests/research/upbit_virtual_fill/test_static_guard.py
+tests/routers/test_binance_spot_pilot_api.py
+tests/routers/test_binance_spot_pilot_auth.py
 tests/routers/test_dependencies.py
 tests/routers/test_execution_ledger_ingest.py
 tests/routers/test_invest_buy_plan_router.py
@@ -132,6 +134,7 @@ tests/scripts/b0x/test_owner_release_observation.py
 tests/scripts/b0x/us/test_alpaca_lab_mutation_seam.py
 tests/scripts/b0x/us/test_cycle.py
 tests/scripts/test_binance_demo_strategy_loop.py
+tests/scripts/test_binance_spot_live_pilot_cli.py
 tests/scripts/test_binance_trend_income.py
 tests/scripts/test_binance_trend_ncp_playbook.py
 tests/scripts/test_binance_trend_tick_export.py
@@ -202,6 +205,18 @@ tests/services/brokers/binance/spot_demo/test_d2_remediation_single.py
 tests/services/brokers/binance/spot_demo/test_d2_root_reconcile_mutants.py
 tests/services/brokers/binance/spot_demo/test_d2_root_reconcile_unit.py
 tests/services/brokers/binance/spot_demo/test_transport.py
+tests/services/brokers/binance/spot_live_pilot/test_admission.py
+tests/services/brokers/binance/spot_live_pilot/test_client.py
+tests/services/brokers/binance/spot_live_pilot/test_constants.py
+tests/services/brokers/binance/spot_live_pilot/test_evidence.py
+tests/services/brokers/binance/spot_live_pilot/test_filters.py
+tests/services/brokers/binance/spot_live_pilot/test_global_safety.py
+tests/services/brokers/binance/spot_live_pilot/test_guards.py
+tests/services/brokers/binance/spot_live_pilot/test_journal.py
+tests/services/brokers/binance/spot_live_pilot/test_migration_db.py
+tests/services/brokers/binance/spot_live_pilot/test_migration_shape.py
+tests/services/brokers/binance/spot_live_pilot/test_operations.py
+tests/services/brokers/binance/spot_live_pilot/test_projection.py
 tests/services/brokers/binance/test_broker_ack_scope_migration.py
 tests/services/brokers/binance/test_gap_detection.py
 tests/services/brokers/binance/test_live_fill_db.py
