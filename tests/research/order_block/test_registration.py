@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from research.fib_reaction import config as FC
 from research.order_block import config as C
 from research.order_block.run import (
