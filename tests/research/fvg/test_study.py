@@ -132,3 +132,19 @@ def test_minute_path_through_existing_ladder():
     assert resolve(s, view, minutes, minutes.view(1), replace(box, top=15)) == {
         "status": "target_not_above_box"
     }
+
+
+def test_study_preserves_trade_stop_and_closed_bar_stop_as_distinct_metrics(
+    monkeypatch,
+):
+    from research.fvg import study
+
+    s = bars([*A, (13, 14, 8, 13), *([(20, 21, 19, 20)] * 47)], minutes=1)
+    m = Minutes(0, s.o, s.h, s.lo, s.c)
+    monkeypatch.setattr(study.C, "SYMBOLS", ("BTCUSDT",))
+    monkeypatch.setattr(study, "load_symbol", lambda *_: ({"1h": s}, m))
+    rows, _ = study.collect(None, "unused", "unused", counts_only=False)
+    assert rows.columns.is_unique
+    result = study.summarize(rows)["1h"]
+    assert result["arms"]["E"]["stop_rate"] == 1
+    assert result["contacts"]["E"]["stopped"] == 1

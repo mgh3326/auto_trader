@@ -1,7 +1,7 @@
 {
   "manifest_format": "experiment-manifest/v1",
   "hypothesis_id": "HK-8916-fvg",
-  "version": 1,
+  "version": 2,
   "title": "FVG 사다리 거래와 같은 폭·손절 거리의 일반 구간 비교",
   "question": "Binance 현물 1h·4h에서 fvg-v1 사다리 거래의 후보당 순R이 같은 폭과 손절 거리의 일반 구간보다 높은가?",
   "status": "sealed",
@@ -16,7 +16,7 @@
     "file:research/fvg/PREREG.md": "5e9a11875de2c54c28331639e5faa26273a7b00f34a376c72943a5497c5d13e2",
     "file:research/fvg/__main__.py": "7980b342dbebfa8b3fbae82232db568bab3fa97d5ad4a29b6b77c4f9bd1c053e",
     "file:research/fvg/detect.py": "539a53ffd02971c386937dca9510e7d42f42362746ef10ed348d5a28aa09d9a4",
-    "file:research/fvg/study.py": "fdd448a542edca028bed30c6db86f6c15244c3f278c927e3a9209f39ad21d8c6",
+    "file:research/fvg/study.py": "bd6c70495e230f3852d22f791ec78e2af6d9d93d0e24a65dce652bbfb28f6df7",
     "file:research/order_block/config.py": "02a5da1931fdc772abbf05f7ba7ec02499f494e67277bfa15f4b6d8dab818bd1",
     "file:research/order_block/data.py": "110bbe65624003f9d420b3d0b69afe2d52c285a166cf6229758c115010708f8d",
     "file:research/order_block/detect.py": "39277c2752d76670b632de805d8b6f43d1a791591b9916fa993a7edeb950fbae",

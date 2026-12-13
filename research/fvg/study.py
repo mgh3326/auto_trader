@@ -91,7 +91,12 @@ def collect(
 ) -> tuple[pd.DataFrame, dict]:
     rows = []
     audits = {}
-    columns = [*ROW_COLUMNS, "EO", "W", *CONTACT_STATES]
+    columns = [
+        *ROW_COLUMNS,
+        "EO",
+        "W",
+        *(f"contact_{state}" for state in CONTACT_STATES),
+    ]
     for symbol in C.SYMBOLS:
         by_tf, minutes = load_symbol(root, symbol, start, end)
         minute_views = {} if counts_only else {s: minutes.view(s) for s in (1, -1)}
@@ -128,8 +133,11 @@ def collect(
                         ),
                         "EO": kind == "E" and overlaps_order_block(series, flags, box),
                         "W": kind == "E" and box.width_pct >= COST_FLOOR,
-                        **{state: state in events for state in CONTACT_STATES},
-                        "untouched": "touched_top" not in events,
+                        **{
+                            f"contact_{state}": state in events
+                            for state in CONTACT_STATES
+                        },
+                        "contact_untouched": "touched_top" not in events,
                     }
                 )
             audits[f"{tf}/{symbol}"] = dict(audit)
@@ -161,7 +169,10 @@ def summarize(rows: pd.DataFrame) -> dict:
                 )
             },
             "contacts": {
-                name: {state: int(arm[state].sum()) for state in CONTACT_STATES}
+                name: {
+                    state: int(arm[f"contact_{state}"].sum())
+                    for state in CONTACT_STATES
+                }
                 for name, arm in (("E", e), ("C", c))
             },
         }
