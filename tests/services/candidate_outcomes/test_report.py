@@ -290,7 +290,8 @@ class SnapshotDb(FakeDb):
         return SimpleNamespace(all=lambda: [])
 
 
-def test_the_cli_prints_every_candidate(monkeypatch, capsys):
+@pytest.mark.parametrize("compare", [False, True])
+def test_the_cli_prints_every_candidate(monkeypatch, capsys, compare):
     db = SnapshotDb(answers("buy", plan_row(), [fx.child()]), ledger=[fx.execution(10)])
 
     @asynccontextmanager
@@ -301,11 +302,16 @@ def test_the_cli_prints_every_candidate(monkeypatch, capsys):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["level_plan_outcomes", "--market", "kr", "--evaluated-at", NOW.isoformat()],
+        ["level_plan_outcomes", "--market", "kr", "--evaluated-at", NOW.isoformat()]
+        + (["--compare-target-first"] if compare else []),
     )
     level_plan_outcomes.main()
     printed = json.loads(capsys.readouterr().out)
     assert printed["rows"] == [] and printed["candidate_total"] == 1
+    if compare:
+        assert printed["target_first_comparison"] == []
+    else:
+        assert "target_first_comparison" not in printed
     (item,) = printed["candidates"]
     assert item["outcome"] == "filled"
     assert item["fill"]["price"] == "10050"
