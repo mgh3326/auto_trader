@@ -36,7 +36,6 @@ from app.routers import (
     alpaca_paper_ledger,
     benchmarks,
     benzinga_pro_ingest,
-    binance_live_fills_ingest,
     candidate_discovery,
     candidate_scoring,
     collection_status,
@@ -109,6 +108,9 @@ from app.routers import (
     upbit_market_snapshot,
     user_defaults,
     websocket,
+)
+from app.services.brokers.binance.live_fills import (
+    ingest_router as binance_live_fills_ingest,
 )
 from app.services.brokers.toss.market_calendar import (
     get_toss_market_calendar,

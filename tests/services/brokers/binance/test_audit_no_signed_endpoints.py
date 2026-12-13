@@ -43,6 +43,11 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 8940 — inbound Fillwire route mounting and machine-token gate.
+        # Binance exchange clients and all fill ingest handling stay in the
+        # Binance package. These files do not connect to Binance or sign calls.
+        "app/main.py",
+        "app/middleware/auth.py",
         # hk 8793 — the E1 gateway's ``binance_spot_demo`` account. These files
         # name Binance as an account/venue label and hold decisions, ids, store
         # reads and the closed child shapes. None defines an HTTP/WS client,
