@@ -1116,11 +1116,13 @@ sink 스위치까지이며 **Go 0줄 · Redis Streams 0줄 · 스케줄러 0건 
   같은 `row_id` 라 **부분 재전송이 안전**하다.
 - 항목별 savepoint — 한 fill 의 검증/DB 실패가 배치의 다른 fill 을 롤백하지 않는다.
   응답 항목은 정확히 `{status, row_id, reason}` 이며 요청 순서와 대응한다.
-- 🔴 **행의 `source` 는 `websocket` 또는 `fillwire_rest`**다. 토큰 인증 ingest로
-  fillwire가 REST에서 복구한 체결을 받아 `fillwire_rest`로 기록한다
-  (`decision/2026-12-14/at-hardrule-cleanup`, 구현은 hk 8943 F0). WebSocket 체결의 출처는
-  `websocket`이다. `reconciler`·`manual_import`는 외부 ingest 행 출처로 쓰지 않는다.
-  envelope `source`(`fillwire`/`websocket_monitor`)는 transport provenance이다.
+- 🔴 **현재 ingest의 행 출처는 `websocket`**이다. 항목 검증에서 `fillwire_rest`를 거부하고
+  수락한 행의 출처는 라우터가 `websocket`으로 고정한다. envelope `source`(`fillwire`/
+  `websocket_monitor`)는 transport provenance이며 행 출처로 쓰지 않는다.
+- **hk 8943 F0 배포 후** 토큰 ingest는 Fillwire의 REST 복구 체결을 수락하고 행 출처
+  `websocket` 또는 `fillwire_rest`를 기록한다(`decision/2026-12-14/at-hardrule-cleanup`).
+  R16의 F0 마이그레이션 예외는 `execution_ledger.source` CHECK에 `fillwire_rest`를
+  추가하는 범위다. 해당 스키마와 라우터가 모두 배포되기 전에는 이 출처를 보내지 않는다.
   **outer `source_run_id` 가 transport run authority**이며 item 값을 이긴다.
 - `raw_payload_json` 은 optional. 없으면 canonical 필드로 `FillOrder` 를 재구성해
   **알림은 그대로 나간다**. raw frame 은 Upbit 누적 `executed_volume` 같은 추가 문맥용이며

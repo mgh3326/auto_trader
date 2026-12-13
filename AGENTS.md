@@ -99,6 +99,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
    게이트 완화와 읽기 전용 시세 호스트 추가는 무엇을(게이트, 이전→이후, 이유) hk 에 적고, 그 결정을 이 규칙이나
    계약 문구에 적는 PR 로 적용한다(운영자 2026-11-26 `decision/2026-11-26/at-6667-live-orders-and-gates`,
    2026-11-29 `decision/2026-11-29/at-market-data-all-sources`). 실전 파일럿 잠금 상한 인상과 종료일 연장은 R6의 운영자 결정 사항이다.
+   fail-closed→fail-open 전환 예외에는 운영자 결정이 먼저 필요하다.
 
    **누가 주문을 시작하나** (표에 없는 새 실주문 종류는 R6을 따른다.)
 
@@ -110,7 +111,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
    | 새 실전 pilot: 기존 실계좌, 현금 또는 1배, 지정가만, 주문당 300,000 KRW 이하, 잠금 상수, 기본 off 게이트와 실행별 `--confirm`, kill, append-only 저널, 종료일 | 설계 세션이 결정 문서를 쓰고 시작한다. 그 PR에서 브로커·레저 계약에 예외를 기록한다. 표에 없는 새 실주문 종류는 R6을 따른다 | 같은 결정 2항 |
    | 전략 자동 실주문(Fillwire → E1 게이트웨이) | 승인 단위는 전략이다. 운영자가 전략 레지스트리 항목을 `live`로 승격하면(보드 승인 포함, hk 8221) Fillwire가 주문별 승인 없이 실행한다. KIS KRX 정규장은 기본 off `EXECUTION_INTENT_GATEWAY_KIS_LIVE_ENABLED`와 계좌 kill·계좌 지문·호출별 confirm이 필요하다. Toss 미국(hk 8463)은 기본 off `EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_ENABLED`와 kill 행 `toss_live_us`·계좌 지문·confirm이 필요하고, 정규장 밖은 `EXECUTION_INTENT_GATEWAY_TOSS_LIVE_US_SESSIONS`(`pre`·`post`)가 있을 때만 Toss 달력 창 안에서 연다. Upbit live v3 레벨 플랜(hk 8500)은 `upbit` 시장 전략의 `live` 상태를 예약과 송신에서 확인하고 기본 off `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`, kill 행 `upbit_live`의 `ACTIVE`, 계좌 지문, 호출별 confirm이 필요하다. E1 NXT 신규 주문은 P2 공유 저널(`PilotJournal.claim`, origin `e1`)과 기존 P2 `PilotDispatch`로만 나가며 추가로 기본 off `EXECUTION_INTENT_GATEWAY_KIS_LIVE_NXT_ENABLED`와 `KIS_LIVE_P2_NXT_ENABLED`가 필요하다(hk 8288). E1 NXT 취소·정정은 hk 8458까지 송신 전에 거부한다 | `decision/2026-12-03/at-live-orders-by-approved-strategy`, `decision/2026-12-03/at-strategy-approval-on-board`, `decision/2026-12-03/at-live-pilot-caps-stage1`, `decision/2026-12-05/at-upbit-accumulate-by-strategy`. 운영자가 승격한 전략에 한해 `decision/2026-11-28/at-operator-list-recommended` 5항의 보류를 푼다 |
    | 실계좌 세션의 판단 주문 | 기존 제안·자동승인·승인 카드 경로 | `docs/agent-contracts/approval-and-shadow-contracts.md` |
-   | 기존 Upbit funding buy(hk 7378) | 설계 세션이 계약의 정책과 실행별 가드를 적용한다 | `decision/2026-12-14/at-hardrule-cleanup` |
+   | Upbit funding buy(hk 7378) | 운영자가 매수 정책을 작성하고 각 실전 실행을 `--confirm`으로 시작한다. 설계 세션은 구현·검증·명령 준비를 맡는다 | `decision/2026-11-29/at-funding-buy-runner` |
    | 표에 없는 새 실주문 종류(선물·신용·공매도·1배 초과 pilot 포함) | 운영자 | `decision/2026-12-14/at-hardrule-cleanup` |
 
    파일럿별 예외·게이트·상한·저널·재송신 규칙은 [브로커·레저 계약](docs/agent-contracts/broker-and-ledger-contracts.md)에 있다.
@@ -158,9 +159,11 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 16. **execution-ledger HTTP ingest (fillwire P0)**: `EXECUTION_LEDGER_INGEST_TOKEN`
     미설정 403 · 오류 401 을 유지하고 세션 쿠키가 이 토큰을 대체하게 만들지 마라.
     멱등키 `(broker, account_mode, venue, broker_order_id, fill_seq)` 를 약화하지 말고
-    (`venue`/`account_mode` 제거 금지), 토큰 ingest는 fillwire가 REST로 복구한 체결도 수신하며
-    행의 `source` 를 `websocket` 또는 `fillwire_rest` 로 기록한다
-    (`decision/2026-12-14/at-hardrule-cleanup`, 구현은 hk 8943 F0). outer `source_run_id` 가 authority 다.
+    (`venue`/`account_mode` 제거 금지). 현재 토큰 ingest는 수락한 행의 `source` 를 `websocket` 으로 기록하며
+    `fillwire_rest` 입력을 거부한다. hk 8943 F0의 스키마·라우터가 배포된 뒤에는 fillwire의 REST 복구 체결도
+    받아 출처를 `websocket` 또는 `fillwire_rest` 로 기록한다(`decision/2026-12-14/at-hardrule-cleanup`).
+    F0의 마이그레이션 예외는 `execution_ledger.source` CHECK에 `fillwire_rest` 를 추가하는 범위다.
+    outer `source_run_id` 가 authority 다.
     항목별 savepoint 를 전체 롤백으로 바꾸지 마라. 원장 커밋이 권한자이며 다운스트림 실패로 커밋된 fill 을 되돌리지 마라.
     reconcile 트리거는 기존 커널만 호출하고 `dry_run` 기본 true · dry-run `backfilled=0`
     을 유지한다. `WS_LEDGER_SINK` 기본 `db` 유지, `http` 실패는 DB fail-open(유실 0),
@@ -318,7 +321,8 @@ main 에서 skip 될 수 있게 바꾸지 마라(`tests/ci/test_pr_gate_workflow
 🔴 **배포는 그 SHA 에서 전체 스위트가 초록이어야 한다** —
 `scripts/deploy_ci_gate.py`가 pi 전진 배포(`deploy/shiftgate/pi/deploy.sh`)와 이미지 게시 전에 강제한다
 (`docs/runbooks/pi-shiftgate-deploy.md` §8 Exact-SHA full-suite gate).
-PR 의 `PR gate` 초록은 이 증거를 충족하지 않는다. Branch protection 편집에는 GitHub 저장소 권한이 필요하다.
+PR 의 `PR gate` 초록은 이 증거를 충족하지 않는다. Branch protection 편집은 운영자 전용이다
+(`docs/runbooks/ci-required-aggregator.md`).
 
 ## 주요 워크플로우
 
