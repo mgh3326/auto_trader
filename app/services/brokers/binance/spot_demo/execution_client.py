@@ -590,9 +590,9 @@ class BinanceSpotDemoExecutionClient:
         return SpotDemoOpenOrdersResult(orders=orders)
 
     async def get_order_status(
-        self, *, symbol: str, client_order_id: str
+        self, *, symbol: str, client_order_id: str, broker_order_id: str | None = None
     ) -> dict[str, Any]:
-        """Query a specific order's status by client_order_id (read-side).
+        """Query by client ID or a previously proven exchange order ID.
 
         Returns the redacted broker response dict; callers map fields as
         needed. No DTO wrap here because the status payload shape varies
@@ -608,6 +608,11 @@ class BinanceSpotDemoExecutionClient:
             "origClientOrderId": client_order_id,
             "recvWindow": str(BINANCE_SPOT_DEMO_RECV_WINDOW_MS),
         }
+        if broker_order_id is not None:
+            if not broker_order_id.isascii() or not broker_order_id.isdecimal():
+                raise ValueError("invalid exchange order ID")
+            del params["origClientOrderId"]
+            params["orderId"] = broker_order_id
         signed = _sign_request_params(params=params, api_secret=self._api_secret)
         resp = await self._client.get(_ORDER_PATH, params=signed)
         if resp.status_code == 400:

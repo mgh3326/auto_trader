@@ -33,10 +33,13 @@ class Episode(BaseModel):
     trigger_minute: int | None = None
     average: Decimal | None = None
     first_exit_qty: Decimal | None = None
-    second_stop: bool = False
-    second_target: bool = False
-    seen_touch: bool = False
+    t1_done: bool = False
+    t1_bar: tuple[Decimal, Decimal] | None = None
+    expiry_close: Decimal | None = None
+    contact_done: bool = False
+    ob_state: str | None = None
     contact: dict[str, int] = Field(default_factory=dict)
+    data_issue: str | None = None
     dust: Decimal | None = None
     net_r: Decimal | None = None
     research_r: Decimal | None = None
@@ -61,6 +64,9 @@ class Journal:
                 query = query.where(
                     or_(
                         ZoneLadderCandidate.active,
+                        ZoneLadderCandidate.payload["contact_done"]
+                        .as_boolean()
+                        .is_(False),
                         ZoneLadderCandidate.payload["zone"]["formed"].as_integer()
                         >= since,
                     )

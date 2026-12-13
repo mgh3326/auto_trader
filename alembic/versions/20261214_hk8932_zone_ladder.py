@@ -36,4 +36,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(
+        "DO $$ BEGIN IF EXISTS (SELECT FROM review.zone_ladder_mock_candidates) "
+        "THEN RAISE EXCEPTION 'preserve the zone ladder candidate journal'; END IF; END $$"
+    )
     op.drop_table(TABLE, schema="review")

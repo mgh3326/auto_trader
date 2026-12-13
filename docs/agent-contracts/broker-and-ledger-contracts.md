@@ -415,6 +415,46 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **범위 밖**: 실계좌, Upbit live, 점수·플랜 규칙 변경, 스케줄러 등록, 감축(`reduce`) 플랜 실행, 실현 손익 기록(체결 증거는 leg meta에 있다).
 - **테스트**: `tests/services/level_plan_mock_executor/`(`test_core.py` 결정표 · `test_runner.py` 가짜 베뉴·저널 · `test_adapter.py` · `test_gates_and_boundary.py`), `tests/scripts/test_dagu_level_plan_mock_dag.py`.
 
+### Binance 현물 데모 오더블록·FVG 사다리 (hk 8932)
+
+- `python -m scripts.zone_ladder_mock --once|--loop --dry-run|--confirm`은
+  `demo-api.binance.com`의 BTCUSDT·ETHUSDT·SOLUSDT·XRPUSDT·BNBUSDT·DOGEUSDT 닫힌
+  UTC 1시간 봉에서 `ob-v1`과 `fvg-v1` 매수 후보를 찾는다. 하락 박스는
+  `skipped_spot_long_only`로 기록한다. 오더블록은 연구 detector의 확정 스윙 고점과
+  ATR 위험 제외를 사용한다. FVG는 확인 봉부터 첫 가격 접촉이 있는 시간봉 직전까지
+  닫힌 시간봉의 최고가를 T1로 고정한다(hk 8916). 목표 없음과 박스 윗변 이하 목표는
+  `no_target`·`target_not_above_box`로 기록한다. 늦게 시작해 가격이 이미 닿은 후보는
+  `contact_before_dispatch`다.
+- 계좌별 최대 6개, 종목별 1개 후보를 선점한다. 동시 확인이면 오더블록부터 평가한다.
+  초기 명목 300 USDT를 75/75/150 USDT로 박스 위/중간/아래 지정가 GTC 매수에 배분한다.
+  가격은 아래 틱, 수량은 아래 LOT_SIZE 격자를 사용하고 주문별 기존 1,000 USDT 상한을
+  적용한다. 전체 사다리의 USDT 잔고와 세 주문의 필터를 첫 송신 전에 확인한다.
+  BNB는 수수료 자산이기도 하므로 진입 전에 다른 BNB 잔고가 있거나 청산 직전 계좌
+  잔고가 후보의 증명된 보유량보다 많으면 해당 송신을 보류한다.
+- 손절과 목표의 판정은 닫힌 1분 봉을 시간순으로 읽는다. 매수 첫 체결 분의 T1은
+  건너뛰고 초기 손절과 T1이 같은 분에 닿으면 손절을 우선한다. T1에 닿으면
+  사다리 취소를 확인하고 그 분 전에 체결한 수량의 절반을 T1 지정가로 낸다.
+  절반의 증명된 매도 체결 후 손절을 매수 평균가로 옮긴다. T1 분에 평균가와
+  T2가 같이 닿으면 평균가 손절을 우선한다. T2는 `평균 + 2 × (T1 − 평균)`이다.
+  48시간 만기에 남은 주문을 취소한 뒤 증명된 수량을 정리한다. 손절·만기는
+  발화 가격과 최신 최우선 매수호가 중 낮은 가격으로 내림한 IOC 지정가를 쓴다.
+  IOC 잔량은 앞 주문의 종결을 확인한 뒤 다음 분에 새 ID로 평가한다.
+  만기까지 분봉이 빠지면 `gap_minutes`를 남기고 현재 매수호가로 만기 청산을 평가한다.
+- 송신은 `ZONE_LADDER_MOCK_ENABLED`가 정확히 `true`이고 기존
+  `BINANCE_SPOT_DEMO_ENABLED`, `MOCK_STRATEGY_ENABLED`, 데모 호스트와 예상 fingerprint,
+  실행별 `--confirm`이 모두 필요하다. `--dry-run`(기본)은 공개 시세와 마지막 저널 증거를
+  읽고 결정을 출력한다. `review.zone_ladder_mock_candidates`는 후보·결정·결과를,
+  `MockStrategyRecorder`는 계좌 advisory lock과 주문별 CAS 선점을 담당한다.
+  POST 전에 선점을 커밋하며 송신 결과가 불명확하면 주문 조회로만 대사한다.
+  `-2013` 단독으로는 예약을 풀지 않는다. 체결과 매수·매도 기초자산 수수료는 주문
+  조회와 해당 주문의 완전한 `myTrades`로 확인한다. 401/403/418/429는 실행을 중단한다.
+- `--report`는 1h 전진 결과와 hk 8862·8916의 1h/4h 시험 수치를 팔별로 출력한다.
+  데모 순R은 실제 매수·매도 명목에 연구의 편도 0.1% 비용을 적용하고 계획된 사다리의
+  손절 위험으로 나눈다. 연구 비중 순R은 증명된 체결을 연구의 수량 비중으로 환산한다.
+  데모의 시간 우선순위·호가·부분 체결은 연구의 분봉 가정 체결가와 다를 수 있다.
+  후보의 48시간 봉 접촉은 연구 상태 함수로 기록한다. Dagu 매분 사본은
+  `deploy/dagu/at-zone-ladder-mock/`에 있다.
+
 ### E1 미국 레벨 플랜 — Alpaca paper (hk 8795)
 
 - 저장된 `us`·`mock` 플랜의 최신 활성 버전만 `alpaca_paper` v3 인텐트로 발급한다. 매수와 감축의 목표·손절에 같은 플랜·계좌 결속을 쓴다. 전략 `level_plan.<rule_version>.e1_alpaca`가 레지스트리에서 `us`의 `mock_running`이어야 하며 발급, 예약, 송신에서 확인한다.

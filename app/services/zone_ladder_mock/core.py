@@ -67,7 +67,7 @@ class Zone(BaseModel, frozen=True):
 
 
 def _series(symbol: str, hours: list[Bar]) -> BarSeries:
-    arrays = [
+    o, h, lo, c = [
         np.array([float(getattr(bar, attr)) for bar in hours])
         for attr in ("open", "high", "low", "close")
     ]
@@ -77,7 +77,10 @@ def _series(symbol: str, hours: list[Bar]) -> BarSeries:
         60,
         hours[0].start,
         np.ones(len(hours), dtype=bool),
-        *arrays,
+        o,
+        h,
+        lo,
+        c,
         hours[-1].start + HOUR,
         hours[-1].start + 2 * HOUR,
     )

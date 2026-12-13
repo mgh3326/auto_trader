@@ -51,6 +51,7 @@ ENTRY_SCRIPTS = (
     "scripts/mock_strategy_crypto.py",
     "scripts/mock_data_refresh.py",
     "scripts/upbit_intraday_shadow.py",
+    "scripts/zone_ladder_mock.py",
 )
 RESEARCH_MODULE = "research.nautilus_scalping.rob974_features"
 SCRIPT_COPY = "COPY --chown=appuser:appuser research/nautilus_scalping/ ./research/nautilus_scalping/"
@@ -109,6 +110,19 @@ KR_FUTURES_SESSIONS_FILES = {
     "research/kr_futures_sessions/README.md",
     "research/kr_futures_sessions/PREREG.md",
     "research/experiments/manifests/hk-7315-futures-day-night.json",
+}
+
+
+ZONE_RESEARCH_COPIES = {
+    "order_block": ("__init__.py", "config.py", "detect.py", "sim.py"),
+    "fvg": ("__init__.py", "detect.py"),
+    "fib_reaction": ("__init__.py", "bars.py", "config.py", "legs.py"),
+    "binance_archive": ("__init__.py", "archive.py", "reader.py"),
+}
+ZONE_RESEARCH_FILES = {
+    f"research/{module}/{file}"
+    for module, files in ZONE_RESEARCH_COPIES.items()
+    for file in files
 }
 
 
@@ -328,6 +342,7 @@ def research_scope_violations(files: dict[str, Path], workdir: str) -> list[str]
         and rel not in KR_DISCLOSURE_HOLD_FILES
         and rel not in UPBIT_NOTICE_HOLD_FILES
         and rel not in KR_FUTURES_SESSIONS_FILES
+        and rel not in ZONE_RESEARCH_FILES
         and rel != "research/__init__.py"
     )
 
@@ -506,7 +521,7 @@ def test_only_execution_research_dependencies_are_added(real_image) -> None:
     assert shipped, "research/nautilus_scalping must ship"
     assert research_scope_violations(files, workdir) == []
     assert "research/nautilus_scalping/rob974_features.py" in shipped
-    assert PAPER_RESEARCH_FILES <= shipped
+    assert PAPER_RESEARCH_FILES | ZONE_RESEARCH_FILES <= shipped
     # Keep the COPY source list explicit: no datasets or other research runners.
     dockerfile_copies, _ = final_stage((REPO_ROOT / "Dockerfile.api").read_text())
     research_copies = [
@@ -569,6 +584,13 @@ def test_only_execution_research_dependencies_are_added(real_image) -> None:
             ),
             "/app/research/kr_disclosure_hold",
         ),
+        *[
+            (
+                tuple(f"research/{module}/{file}" for file in files),
+                f"/app/research/{module}",
+            )
+            for module, files in ZONE_RESEARCH_COPIES.items()
+        ],
         (("research/experiments/registry.json",), "/app/research/experiments"),
         (
             ("research/experiments/manifests/h-7299-kr-disclosure-hold-v2.json",),

@@ -521,6 +521,7 @@ tests/services/watch_trigger_repricing/test_invariants.py
 tests/services/watch_trigger_repricing/test_lifecycle_completion.py
 tests/services/watch_trigger_repricing/test_migration_render.py
 tests/services/watch_trigger_repricing/test_real_server_surface.py
+tests/services/zone_ladder_mock/test_runner.py
 tests/tasks/test_toss_live_reconcile_tasks.py
 tests/test_agent_callback_auth.py
 tests/test_alembic_revision_ids.py
