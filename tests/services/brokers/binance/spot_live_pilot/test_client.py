@@ -2,6 +2,7 @@
 
 import hashlib
 import time
+from dataclasses import replace
 from decimal import Decimal
 from urllib.parse import parse_qs
 
@@ -76,6 +77,23 @@ async def test_exact_endpoint_allowlist_rejects_test_order_without_wire():
             ("GET", "/api/v3/exchangeInfo"),
             ("GET", "/sapi/v1/account/apiRestrictions"),
         }
+    finally:
+        await c.aclose()
+
+
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+async def test_disabled_bnb_cannot_reach_transport(monkeypatch, side):
+    requests = []
+    c = make_client(lambda request: requests.append(request))
+    monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "true")
+    try:
+        with pytest.raises(client.ClientError, match="bnb_fee_bound_unproven"):
+            await c.submit(
+                replace(claim(), symbol="BNBUSDT", side=side),
+                confirm="ticket-1",
+                before_send=yes,
+            )
+        assert requests == []
     finally:
         await c.aclose()
 

@@ -12,6 +12,7 @@ import pytest
 
 from app.services.brokers.binance.spot_live_pilot.admission import Admission
 from app.services.brokers.binance.spot_live_pilot.client import SpotClient
+from app.services.brokers.binance.spot_live_pilot.filters import FilterError
 from app.services.brokers.binance.spot_live_pilot.guards import Book, Refused
 from app.services.brokers.binance.spot_live_pilot.journal import OrderClaim, claim_key
 from app.services.brokers.binance.spot_live_pilot.operations import (
@@ -474,6 +475,51 @@ async def test_sell_account_free_is_rechecked_after_claim(pilot):
             and result["reason"] == "account_free_exceeded"
         )
         assert not exchange.post_bodies
+    finally:
+        await client.aclose()
+
+
+async def test_fillwire_exact_formula_cannot_be_rounded_to_the_tick(pilot):
+    journal, exchange, client = pilot
+    journal.own_buy()
+    exchange.bid = exchange.ask = "100.1"
+    claim = order(
+        request_id="exit-1",
+        side="SELL",
+        origin="fillwire",
+        time_in_force="IOC",
+        price=Decimal("99.8998"),
+        quantity=Decimal("0.5"),
+        rationale="line crossed",
+        line_ref="line-1",
+        line_price=Decimal("100"),
+    )
+    try:
+        with pytest.raises(FilterError, match="price_off_exchange_grid"):
+            await Admission(journal, client).place(
+                claim, Confirmation("exit-1", "exit-1")
+            )
+        rounded = order(
+            request_id="exit-2",
+            side="SELL",
+            origin="fillwire",
+            time_in_force="IOC",
+            price=Decimal("99.9"),
+            quantity=Decimal("0.5"),
+            rationale="line crossed",
+            line_ref="line-1",
+            line_price=Decimal("100"),
+        )
+        with pytest.raises(Refused, match="fillwire_price_mismatch"):
+            await Admission(journal, client).place(
+                rounded, Confirmation("exit-2", "exit-2")
+            )
+        assert not exchange.post_bodies
+        assert all(
+            row.get("request_id") == "prior-buy"
+            for row in journal.rows
+            if row["kind"] == "claim"
+        )
     finally:
         await client.aclose()
 

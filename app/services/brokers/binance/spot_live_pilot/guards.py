@@ -68,8 +68,8 @@ def check_order(
 ) -> None:
     """Check one admission against an already-serialized journal projection.
 
-    ``request_started`` bounds local observation age only. The caller must
-    separately establish any required exchange-source freshness before calling.
+    ``request_started`` bounds local observation age only: Binance bookTicker
+    supplies no exchange timestamp. This is the operator-approved freshness rule.
     At the pre-send recheck, the projection must exclude this order's own claim.
     """
     constants.assert_limits_locked()

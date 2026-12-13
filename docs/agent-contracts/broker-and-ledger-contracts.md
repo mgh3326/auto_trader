@@ -2368,16 +2368,20 @@ shared kill; thresholds and exits are unchanged.
 `X-Binance-Spot-Pilot-Confirm`이 해당 `request_id`와 정확히 같아야 한다. 보드는 기존
 `_refuse_board_operator`를 통과하고, fillwire는 별도 `BINANCE_SPOT_PILOT_FILLWIRE_TOKEN`을
 `X-Binance-Spot-Pilot-Fillwire-Token`으로 보낸다. 자격증명으로 origin을 정하며 본문으로 정하지 않는다.
-보드 주문에는 앞뒤 공백을 뺀 10자 이상의 rationale이 필요하고 fillwire 청산은 armed `line_ref`와 그 라인의
-저장 rationale에 결속된다. 겹치는 토큰·중복 자격증명 헤더는 거부한다.
+보드 주문에는 앞뒤 공백을 뺀 10자 이상의 `rationale`이 필요하다. fillwire 청산 요청은 `line_ref`,
+`line_price`, 그 라인의 저장 `rationale`을 모두 전달하며 세 값을 claim에 저장한다. fillwire는 매도만
+가능하다. 겹치는 토큰·중복 자격증명 헤더는 거부한다.
 
 - **잠금**: BTCUSDT·ETHUSDT·SOLUSDT·XRPUSDT·BNBUSDT·DOGEUSDT, LIMIT만. 보드는 GTC,
   fillwire 매도 청산은 IOC다. 주문당 200 USDT, KST 일 20건, 파일럿 보유원가와 열린 매수 합계
   600 USDT, KST 일 실현손실 50 USDT 이상 또는 손실 미상이면 새 매수를 멈춘다. 새 매수는
   2027-03-31 23:59 KST까지이고 보유 청산은 그 뒤에도 가능하다. 환경·CLI·본문은 상수를 올리지 못한다.
+  BNBUSDT는 고정 종목 목록에 남지만 BNB 수수료의 상한을 후속 작업에서 입증할 때까지 신규 매수와 매도 모두
+  `bnb_fee_bound_unproven`으로 거부한다. 나머지 다섯 종목은 이 제한을 받지 않는다.
 - **가격·수량**: 매수 지정가는 최우선 매도호가 × 1.005 이하, 매도 지정가는 최우선 매수호가 × 0.995 이상.
-  fillwire 가격은 `max(best_bid × 0.998, line_price × 0.99)`다. 호가는 5초 이내여야 하고 교차·누락은
-  거부한다. 거래소 가격·수량 격자에 맞지 않는 값은 임의로 반올림하지 않는다. 매도 가능 수량은 이 파일럿의
+  fillwire 가격은 `max(best_bid × 0.998, line_price × 0.99)`다. Binance bookTicker에는 거래소 시각이
+  없으므로 로컬 단조시계에서 호가 요청 시작부터 사용까지 5초 이하여야 한다. claim 전과 송신 전에 다시
+  확인하고 교차·누락은 거부한다. 거래소 가격·수량 격자에 맞지 않는 값은 임의로 반올림하지 않는다. 매도 가능 수량은 이 파일럿의
   브로커가 증명한 순체결에서 열린 매도 예약을 뺀 수량과 계좌 free 잔량 이하이며 기존 보유분을 팔지 않는다.
   평단 이하라는 이유만의 손실매도 가드는 적용하지 않는다.
 - **원장과 복구**: `review.binance_spot_pilot_events`는 추가 전용이다. claim 커밋 뒤 dispatch 마커를
@@ -2387,11 +2391,15 @@ shared kill; thresholds and exits are unchanged.
   별도 cancel claim으로 한 번 DELETE하며 kill 중에도 취소할 수 있다. BUY는 공유 pilot global kill도 따른다.
   UPDATE·DELETE·TRUNCATE는 모든 역할에서 거부되고, 비어 있지 않은 저널의 downgrade는 거부된다.
 - **표면**: `/trading/api/binance-spot-pilot/orders` POST/GET, `/orders/{client_order_id}/cancel` POST,
-  `/status` GET. `python -m scripts.binance_spot_live_pilot {readiness,status,kill,reconcile}`은 수동 도구이며
+  `/status` GET. POST orders는 `request_id`, `symbol`, `side`, `limit_price`, `qty`, `rationale`을 받고,
+  fillwire 청산에는 `line_ref`와 `line_price`도 필수다. `python -m scripts.binance_spot_live_pilot {readiness,status,kill,reconcile}`은 수동 도구이며
   reconcile은 GET만 한다. 스케줄러 연결은 없다. 전용 키 설정은 `BINANCE_SPOT_LIVE_PILOT_API_KEY`,
   `BINANCE_SPOT_LIVE_PILOT_API_SECRET`, `BINANCE_SPOT_LIVE_PILOT_ACCOUNT_FINGERPRINT`이다.
 - **호스트·경로**: `https://api.binance.com`의 `POST`·`DELETE`·`GET /api/v3/order`와 `GET`
   `/api/v3/openOrders`, `/api/v3/account`, `/api/v3/myTrades`, `/api/v3/ticker/bookTicker`,
-  `/api/v3/exchangeInfo`, `/sapi/v1/account/apiRestrictions`만 허용한다. 키의 출금·마진·선물 권한과
-  계좌 지문을 확인하지 못하면 거부한다. 모호한 키 권한, 라인 가격·저장 근거, 거래소 호가 시각을
-  증명할 수 없는 동안 해당 경로는 닫힌 채로 둔다.
+  `/api/v3/exchangeInfo`, `/sapi/v1/account/apiRestrictions`만 허용한다. readiness는
+  `enableSpotAndMarginTrading=true`를 요구하며 `enableFutures`와 `permitsUniversalTransfer`는 true도
+  허용한다(현물·선물 공유 키와 universal transfer 유지에 대한 2026-12-14 운영자 결정). 반면
+  `enableWithdrawals`, `enableMargin`, `enablePortfolioMarginTrading`, `enableInternalTransfer` 중 하나라도
+  true이거나 이 일곱 권한 필드 중 하나라도 없으면 거부한다. 계좌 지문 불일치도 거부한다. P7 경로
+  allowlist에 선물·이체·출금 경로는 없어 공유 키의 추가 권한을 P7 코드에서 사용할 수 없다.

@@ -389,6 +389,8 @@ class SpotClient:
     async def submit(
         self, claim: OrderClaim, *, confirm: str, before_send: BeforeSend
     ) -> object:
+        if claim.symbol == "BNBUSDT":
+            raise ClientError("bnb_fee_bound_unproven")
         if not _CLIENT_ID.fullmatch(claim.key):
             raise ClientError("order_identity_invalid")
         if (
