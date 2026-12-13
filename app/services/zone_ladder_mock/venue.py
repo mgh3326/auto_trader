@@ -14,6 +14,7 @@ from app.services.brokers.binance.demo_scalping.market_data import (
     build_demo_data_client,
 )
 from app.services.brokers.binance.spot_demo.mcp_orders import (
+    ABSENCE_MIN_AGE_SECONDS,
     MAX_ORDER_NOTIONAL_USDT,
     OrderIntent,
     OrderRefused,
@@ -192,6 +193,8 @@ class Orders:
         row = await self.recorder.get(cid, read_only=dry_run)
         if row is None or row.status == "planned":
             return None
+        if row.status == "rejected" and row.meta.get("no_order_proven") is True:
+            return Evidence(order_id="", status="REJECTED")
         cached = row.meta.get("zone_evidence")
         old = Evidence.model_validate(cached) if cached is not None else None
         if dry_run:
@@ -210,7 +213,28 @@ class Orders:
                 **params,
             )
         except BinanceDemoOrderNotFound:
-            # A lookup miss alone leaves the send and its reservation unresolved.
+            claimed = row.meta.get("zone_claimed_at")
+            if (
+                row.status in {"sending", "uncertain"}
+                and not row.broker_order_id
+                and old is None
+                and isinstance(claimed, str)
+            ):
+                start = datetime.fromisoformat(claimed)
+                now = datetime.now(UTC)
+                if (
+                    (now - start).total_seconds() >= ABSENCE_MIN_AGE_SECONDS
+                    and await self._empty_trade_window(zone.symbol, start, now)
+                ):
+                    settled = await self.recorder.confirm_binance_spot_absence(
+                        cid,
+                        account_ref=self.account_ref,
+                    )
+                    if (
+                        settled.status == "rejected"
+                        and settled.meta.get("no_order_proven") is True
+                    ):
+                        return Evidence(order_id="", status="REJECTED")
             raise Unresolved("order_lookup_missing") from None
         if (
             row.broker_order_id
@@ -269,6 +293,21 @@ class Orders:
             meta={"zone_evidence": proven.model_dump(mode="json")},
         )
         return proven
+
+    async def _empty_trade_window(
+        self, symbol: str, start: datetime, end: datetime
+    ) -> bool:
+        window_ms = 24 * HOUR * 1000
+        first_ms, last_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+        for begin_ms in range(first_ms, last_ms + 1, window_ms):
+            trades = await self.client.get_symbol_trades_since(
+                symbol=symbol,
+                start_time_ms=begin_ms,
+                end_time_ms=min(begin_ms + window_ms - 1, last_ms),
+            )
+            if trades:
+                return False
+        return True
 
     async def preflight(self, zone: Zone, legs: list[Leg]) -> None:
         cost = sum((leg.qty * leg.price for leg in legs), ZERO)
@@ -340,7 +379,12 @@ class Orders:
                 meta={"zone_arm": zone.arm, "leg": leg.model_dump(mode="json")},
             )
         )
-        if not await self.recorder.claim(cid):
+        if not await self.recorder.claim(
+            cid,
+            entry_dispatch={
+                "zone_claimed_at": datetime.now(UTC).isoformat(),
+            },
+        ):
             raise Unresolved("order_already_claimed")
         try:
             await self.client.submit_order(

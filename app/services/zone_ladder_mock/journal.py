@@ -41,6 +41,8 @@ class Episode(BaseModel):
     contact: dict[str, int] = Field(default_factory=dict)
     data_issue: str | None = None
     dust: Decimal | None = None
+    dust_reason: str | None = None
+    dust_price: Decimal | None = None
     net_r: Decimal | None = None
     research_r: Decimal | None = None
 

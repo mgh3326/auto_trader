@@ -268,7 +268,12 @@ class BinanceSpotDemoExecutionClient:
         return [_redact(row) for row in response.json()]
 
     async def get_symbol_trades_since(
-        self, *, symbol: str, start_time_ms: int, limit: int = 1000
+        self,
+        *,
+        symbol: str,
+        start_time_ms: int,
+        limit: int = 1000,
+        end_time_ms: int | None = None,
     ) -> list[dict[str, Any]]:
         """Signed ``GET /api/v3/myTrades`` for a symbol from ``start_time_ms``.
 
@@ -282,6 +287,8 @@ class BinanceSpotDemoExecutionClient:
             "limit": str(limit),
             "recvWindow": str(BINANCE_SPOT_DEMO_RECV_WINDOW_MS),
         }
+        if end_time_ms is not None:
+            params["endTime"] = str(end_time_ms)
         signed = _sign_request_params(params=params, api_secret=self._api_secret)
         response = await self._client.get("/api/v3/myTrades", params=signed)
         response.raise_for_status()

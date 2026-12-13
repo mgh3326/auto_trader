@@ -1,13 +1,15 @@
 """One pass over the closed hourly signals and each active minute cursor."""
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 import httpx
+import numpy as np
 
 from app.services.brokers.binance.spot_demo.mcp_orders import OrderRefused, SymbolRules
 from research.fvg.detect import Box, contacts
 from research.order_block.config import T2_MULT
-from research.order_block.sim import rule_state
+from research.order_block.sim import rule_state, simulate
 
 from .core import (
     BUDGET,
@@ -89,18 +91,6 @@ def _performance(episode: Episode, evidence: dict[str, Evidence | None]) -> None
         (leg.qty * (leg.price - episode.zone.stop) for leg in buys), ZERO
     )
     episode.net_r = (received - spend - FEE * (received + spend)) / planned_risk
-    weighted_spend, weighted_qty = ZERO, ZERO
-    for leg, weight in zip(buys, WEIGHTS, strict=True):
-        if (view := evidence[leg.name]) is not None:
-            weighted_qty += view.qty * weight / leg.qty
-            weighted_spend += (
-                sum((t.qty * t.price for t in view.trades), ZERO) * weight / leg.qty
-            )
-    total_bought = sum((t.qty for t in bought), ZERO)
-    weighted_received = received * weighted_qty / total_bought if total_bought else ZERO
-    episode.research_r = (
-        weighted_received - weighted_spend - FEE * (weighted_received + weighted_spend)
-    ) / episode.zone.risk
 
 
 def _trigger(episode: Episode, bar: Bar, first_fill: int | None) -> None:
@@ -299,10 +289,38 @@ class Runner:
         confirm: bool,
     ) -> None:
         zone = episode.zone
-        evidence = {
-            leg.name: await self.orders.read(zone, leg, dry_run=dry_run)
-            for leg in episode.legs
-        }
+        evidence = {}
+        unresolved = []
+        for leg in episode.legs:
+            try:
+                evidence[leg.name] = await self.orders.read(zone, leg, dry_run=dry_run)
+            except (
+                Unresolved,
+                ValueError,
+                KeyError,
+                ArithmeticError,
+                httpx.HTTPError,
+            ) as exc:
+                self._error(f"{zone.key} {leg.name}", exc)
+                unresolved.append(exc)
+        if unresolved:
+            if now >= zone.expiry:
+                if episode.trigger != "stop":
+                    episode.trigger, episode.trigger_price = (
+                        "expiry",
+                        episode.expiry_close,
+                    )
+                await self.save(episode, dry_run=dry_run)
+                # A known resting order can be cancelled independently. Even a
+                # successful cancel cannot prove unknown legs held no inventory.
+                await self._cancel_open(
+                    episode, evidence, keep=None, dry_run=dry_run, confirm=confirm
+                )
+            raise Unresolved(
+                str(unresolved[0])
+                if isinstance(unresolved[0], Unresolved)
+                else "order_evidence_pending"
+            ) from None
         if (
             episode.trigger is not None
             and any(
@@ -323,12 +341,6 @@ class Runner:
             proof = evidence[first_exit.name]
             if proof and proof.terminal and proof.qty == first_exit.qty:
                 _finish_t1(episode)
-        if (
-            episode.cursor == zone.expiry
-            and episode.trigger in {"t1", "t2"}
-            and any(leg.name == episode.trigger for leg in episode.legs)
-        ):
-            episode.trigger, episode.trigger_price = "expiry", episode.expiry_close
         if episode.trigger not in {"stop", "expiry"}:
             end = min(now - now % MINUTE, zone.expiry)
             try:
@@ -358,11 +370,13 @@ class Runner:
                 if episode.trigger is not None:
                     # Dispatch at the first action; a working target may yield
                     # to a later stop or expiry on subsequent passes.
-                    if not any(leg.side == "sell" for leg in episode.legs):
-                        break
                     if episode.trigger in {"stop", "expiry"}:
                         break
-        if now >= zone.expiry + MINUTE and episode.trigger in {"t1", "t2", None}:
+                    if now < zone.expiry and not any(
+                        leg.side == "sell" for leg in episode.legs
+                    ):
+                        break
+        if now >= zone.expiry and episode.trigger != "stop":
             episode.trigger, episode.trigger_price = "expiry", episode.expiry_close
         await self.save(episode, dry_run=dry_run)
 
@@ -375,20 +389,12 @@ class Runner:
             return
 
         keep = episode.trigger
-        working = [
-            leg
-            for leg in episode.legs
-            if (view := evidence[leg.name]) is not None
-            and not view.terminal
-            and leg.name != keep
-        ]
-        for leg in working:
-            self.output(f"{zone.key} {leg.name} 취소")
-            if not dry_run:
-                await self.orders.cancel(zone, leg, confirm=confirm)
-                evidence[leg.name] = await self.orders.read(zone, leg, dry_run=False)
-        if any(
-            not (evidence[leg.name] and evidence[leg.name].terminal) for leg in working
+        if not await self._cancel_open(
+            episode,
+            evidence,
+            keep=keep,
+            dry_run=dry_run,
+            confirm=confirm,
         ):
             return
 
@@ -402,6 +408,7 @@ class Runner:
         rules = rules_for(zone.symbol, await self.market.info(zone.symbol))
         if remaining < rules.min_qty or grid(remaining, rules.step_size) == 0:
             episode.dust = remaining
+            episode.dust_reason = "lot_size"
             await self._close(episode, evidence, keep, dry_run=dry_run)
             return
         if keep == "t1":
@@ -432,6 +439,15 @@ class Runner:
             assert episode.first_exit_qty is not None
             remaining = min(remaining, episode.first_exit_qty)
         price = grid(price, rules.tick_size, up=tif == "GTC")
+        if (
+            tif == "IOC"
+            and grid(remaining, rules.step_size) * price < rules.min_notional
+        ):
+            episode.dust = remaining
+            episode.dust_reason = "min_notional"
+            episode.dust_price = price
+            await self._close(episode, evidence, keep, dry_run=dry_run)
+            return
         leg = make_leg(rules, name, "sell", remaining, price, tif)
         episode.legs.append(leg)
         await self.save(episode, dry_run=dry_run)
@@ -442,6 +458,42 @@ class Runner:
             confirm=confirm,
             inventory=inventory,
         )
+
+    async def _cancel_open(
+        self,
+        episode: Episode,
+        evidence: dict[str, Evidence | None],
+        *,
+        keep: str | None,
+        dry_run: bool,
+        confirm: bool,
+    ) -> bool:
+        clear = True
+        for leg in episode.legs:
+            view = evidence.get(leg.name)
+            if view is None or view.terminal or leg.name == keep:
+                continue
+            self.output(f"{episode.zone.key} {leg.name} 취소")
+            if dry_run:
+                clear = False
+                continue
+            try:
+                await self.orders.cancel(episode.zone, leg, confirm=confirm)
+                proof = await self.orders.read(episode.zone, leg, dry_run=False)
+            except (
+                Unresolved,
+                ValueError,
+                KeyError,
+                ArithmeticError,
+                httpx.HTTPError,
+            ) as exc:
+                self._error(f"{episode.zone.key} {leg.name}", exc)
+                clear = False
+                continue
+            evidence[leg.name] = proof
+            if proof is None or not proof.terminal:
+                clear = False
+        return clear
 
     async def _send(
         self,
@@ -500,5 +552,43 @@ class Runner:
                 (sign * series.o, hi, lo, sign * series.c),
                 box,
             )
+        if episode.legs:
+            try:
+                minutes = await self.market.bars(
+                    zone.symbol, MINUTE, zone.formed, zone.expiry
+                )
+            except CandleGap:
+                episode.data_issue = "gap_minutes"
+            else:
+                episode.research_r = _simulate_research(zone, hours, minutes)
         episode.contact_done = True
         await self.save(episode, dry_run=dry_run)
+
+
+def _simulate_research(
+    zone: Zone, hours: list[Bar], minutes: list[Bar]
+) -> Decimal | None:
+    target = zone.t1
+    if zone.arm == "fvg":
+        # hk 8916 takes the max of the confirming high and complete hours
+        # preceding the first hour whose low touches the box.
+        assert target is not None
+        for hour in hours:
+            if hour.low <= zone.top:
+                break
+            target = max(target, hour.high)
+    if target is None or target <= zone.top:
+        return None
+    view = tuple(
+        np.array([float(getattr(bar, field)) for bar in minutes])
+        for field in ("open", "high", "low", "close")
+    )
+    candidate = SimpleNamespace(
+        **{
+            name: float(getattr(zone, name))
+            for name in ("top", "mid", "bottom", "stop", "risk")
+        },
+        t1=float(target),
+    )
+    outcome = simulate(view, candidate, 0, 60)
+    return Decimal(str(outcome["net_R"])) if outcome["status"] == "ok" else None

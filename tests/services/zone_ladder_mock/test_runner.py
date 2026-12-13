@@ -94,12 +94,20 @@ class MemoryRecorder:
             ),
         )
 
-    async def claim(self, cid):
+    async def claim(self, cid, *, entry_dispatch=None):
         row = self.rows[cid]
         if row.status == "planned":
             row.status = "sending"
+            row.meta.update(entry_dispatch or {})
             return True
         return False
+
+    async def confirm_binance_spot_absence(self, cid, *, account_ref):
+        row = self.rows[cid]
+        assert row.status in ("sending", "uncertain") and row.broker_order_id is None
+        row.status = "rejected"
+        row.meta["no_order_proven"] = True
+        return row
 
     async def update(self, cid, *, status, meta=None, broker_order_id=None):
         row = self.rows[cid]
@@ -120,6 +128,8 @@ class FakeExchange:
         self.fail_post = False
         self.bid = "100"
         self.found = True
+        self.hidden = set()
+        self.symbol_trades = []
 
     def reply(self, request):
         assert request.url.host == "demo-api.binance.com"
@@ -158,7 +168,12 @@ class FakeExchange:
                 },
             )
         if path.endswith("/myTrades"):
-            return httpx.Response(200, json=self.fills.get(q["orderId"], []))
+            return httpx.Response(
+                200,
+                json=self.fills.get(q["orderId"], [])
+                if "orderId" in q
+                else self.symbol_trades,
+            )
         assert path.endswith("/order")
         if method == "POST":
             cid = q["newClientOrderId"]
@@ -187,7 +202,7 @@ class FakeExchange:
             if "orderId" in q
             else self.orders.get(q.get("origClientOrderId"))
         )
-        if row is None or not self.found:
+        if row is None or not self.found or row["orderId"] in self.hidden:
             return httpx.Response(400, json={"code": -2013})
         if method == "DELETE":
             self.cancels.append(row["clientOrderId"])
@@ -317,7 +332,14 @@ async def test_same_minute_ordering_matches_research(harness):
     reference = simulate(arrays, research_candidate, 0, 60)
     assert reference["amb_fill_target"] and reference["amb_t1_stop"]
     assert reference["exit"] == "t1_be"
-    assert float(finished.research_r) == pytest.approx(reference["net_R"])
+    result = await recorded_research_r(
+        runner,
+        exchange,
+        finished,
+        [(105, 111, 99, 105), (105, 122, 100, 105)],
+        default=(105, 105, 105, 105),
+    )
+    assert float(result) == pytest.approx(reference["net_R"])
 
 
 @pytest.mark.asyncio
@@ -472,3 +494,155 @@ async def test_remainder_reaches_t2_after_t1(harness):
     assert D(exchange.posts[-1]["origQty"]) == D("0.375")
     exchange.fill(4, "0.375", "120", FORMED + 3 * MINUTE)
     assert (await tick(runner, episode, FORMED + 4 * MINUTE)).status == "t1_t2"
+
+
+@pytest.mark.asyncio
+async def test_expiry_cancels_proven_orders_even_with_a_lookup_miss(harness):
+    runner, exchange = harness
+    episode = await entry(runner)
+    # Bind all known orders. Keep the second leg's POST outcome unresolved.
+    exchange.hidden.add(2)
+    exchange.symbol_trades = [{"symbol": ZONE.symbol, "orderId": 2, "isBuyer": True}]
+    with pytest.raises(Unresolved):
+        await tick(runner, episode, ZONE.expiry)
+    assert len(exchange.cancels) == 2
+    assert len(exchange.posts) == 3
+    assert (await runner.journal.list("fixture"))[0].active
+
+
+@pytest.mark.parametrize("expiry", [False, True])
+@pytest.mark.asyncio
+async def test_min_notional_dust_closes_confirmed_remainder(harness, expiry):
+    runner, exchange = harness
+    episode = await entry(runner)
+    exchange.fill(0, "0.020", "100", FORMED)
+    if expiry:
+        episode.cursor = ZONE.expiry - MINUTE
+        await runner.journal.save("fixture", episode)
+        exchange.bar(LIFE // MINUTE - 1, 100, 101, 95, 100)
+        now = ZONE.expiry
+    else:
+        exchange.bar(0, 100, 101, 85, 88)
+        now = FORMED + MINUTE
+    finished = await tick(runner, episode, now)
+    assert not finished.active and finished.dust == D("0.020")
+    assert len(exchange.cancels) == 3
+    assert len(exchange.posts) == 3
+
+
+@pytest.mark.asyncio
+async def test_no_fresh_t1_gtc_at_expiry(harness):
+    runner, exchange = harness
+    episode = await entry(runner)
+    episode.cursor = ZONE.expiry - MINUTE
+    await runner.journal.save("fixture", episode)
+    exchange.fill(0, "0.750", "100", FORMED)
+    exchange.bar(LIFE // MINUTE - 1, 105, 111, 99, 104)
+    assert (await tick(runner, episode, ZONE.expiry)).trigger == "expiry"
+    assert exchange.posts[-1]["timeInForce"] == "IOC"
+    assert D(exchange.posts[-1]["origQty"]) == D("0.750")
+
+
+@pytest.mark.asyncio
+async def test_aged_lookup_miss_needs_complete_empty_trades(harness, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.zone_ladder_mock import venue
+
+    class TestClock(datetime):
+        value = datetime(2026, 12, 14, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.value
+
+    monkeypatch.setattr(venue, "datetime", TestClock)
+    runner, exchange = harness
+    exchange.fail_post = True
+    with pytest.raises(httpx.ReadTimeout):
+        await entry(runner)
+    zone = (await runner.journal.list("fixture"))[0]
+    leg = zone.legs[0]
+    exchange.hidden.add(1)
+    with pytest.raises(Unresolved):
+        await runner.orders.read(ZONE, leg, dry_run=False)
+    TestClock.value += timedelta(minutes=6)
+    for trades in ([{"orderId": 1}], [{}] * 1000):
+        exchange.symbol_trades = trades
+        with pytest.raises(Unresolved):
+            await runner.orders.read(ZONE, leg, dry_run=False)
+    exchange.symbol_trades = []
+    assert (await runner.orders.read(ZONE, leg, dry_run=False)).terminal
+    assert (await runner.orders.read(ZONE, leg, dry_run=True)).terminal
+    assert len(exchange.posts) == 1
+
+
+async def recorded_research_r(runner, exchange, episode, bars, *, default):
+    for i in range(LIFE // MINUTE):
+        exchange.bar(i, *(bars[i] if i < len(bars) else default))
+    for i in range(LIFE // HOUR):
+        start = FORMED + i * HOUR
+        exchange.feed[HOUR, start] = Bar(start, D(105), D(123), D(95), D(105))
+    await runner.record_contact(episode, dry_run=False)
+    return episode.research_r
+
+
+@pytest.mark.asyncio
+async def test_two_rung_research_average_wins_over_same_minute_t2(harness):
+    runner, exchange = harness
+    episode = await entry(runner)
+    exchange.fill(0, "0.750", "100", FORMED)
+    exchange.fill(1, "0.781", "96", FORMED)
+    bars = [(105, 107, 96, 99), (105, 123, 98, 110)]
+    for i, bar in enumerate(bars):
+        exchange.bar(i, *bar)
+    await tick(runner, episode, FORMED + 2 * MINUTE)
+    assert D(exchange.posts[3]["origQty"]) == D("0.765")
+    exchange.fill(3, "0.765", "110", FORMED + 2 * MINUTE)
+    after_t1 = await tick(runner, episode, FORMED + 2 * MINUTE)
+    assert after_t1.average < 98 and after_t1.trigger == "t2"
+    second = exchange.posts[4]
+    exchange.fill(4, second["origQty"], second["price"], FORMED + 2 * MINUTE)
+    finished = await tick(runner, episode, FORMED + 3 * MINUTE)
+    assert finished.status == "t1_t2"
+    default = (105, 105, 105, 105)
+    series = tuple(
+        np.array(col)
+        for col in zip(
+            *bars,
+            *([default] * (LIFE // MINUTE - len(bars))),
+            strict=True,
+        )
+    )
+    candidate = SimpleNamespace(
+        **{
+            key: float(getattr(ZONE, key))
+            for key in ("top", "mid", "bottom", "stop", "t1", "risk")
+        }
+    )
+    reference = simulate(series, candidate, 0, 60)
+    assert reference["exit"] == "t1_be"
+    result = await recorded_research_r(
+        runner, exchange, finished, bars, default=default
+    )
+    assert float(result) == pytest.approx(reference["net_R"])
+
+
+def test_zone_migration_preserves_metadata_bootstrapped_table():
+    from io import StringIO
+    from runpy import run_path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = run_path("alembic/versions/20261214_hk8932_zone_ladder.py")
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": output},
+    )
+    with Operations.context(context):
+        migration["upgrade"]()
+    sql = output.getvalue()
+    assert "CREATE TABLE IF NOT EXISTS review.zone_ladder_mock_candidates" in sql
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS uq_zone_ladder_mock_active_symbol" in sql

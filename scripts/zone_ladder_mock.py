@@ -30,7 +30,7 @@ BASELINES = {
 
 def report(episodes: list[Episode]) -> None:
     print(
-        "팔 | 봉 | 데모 종결/진입 | 데모 평균 순R | 연구 비중 평균 순R | 시험 평균 순R"
+        "팔 | 봉 | 데모 종결/진입 | 데모 평균 순R | 연구 재현 평균 순R | 시험 평균 순R"
     )
     for arm, (task, h1, h4) in BASELINES.items():
         rows = [episode for episode in episodes if episode.zone.arm == arm]
@@ -41,7 +41,7 @@ def report(episodes: list[Episode]) -> None:
             return f"{sum(numbers) / len(numbers):.4f}" if numbers else "자료 없음"
 
         a = average([e.net_r for e in completed])
-        b = average([e.research_r for e in completed])
+        b = average([e.research_r for e in rows])
         print(
             f"{arm} | 1h | {len(completed)}/{sum(bool(e.legs) for e in rows)} | {a} | {b} | {h1} (hk {task})"
         )
