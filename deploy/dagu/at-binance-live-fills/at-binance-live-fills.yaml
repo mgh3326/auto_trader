@@ -1,0 +1,8 @@
+# 등록용 사본. 저장소에서 이 작업을 설치하거나 등록하지 않는다.
+description: Binance 실계좌 체결 수집
+schedule: "*/15 * * * *"
+max_active_runs: 1
+steps:
+  - name: collect
+    working_dir: ${AUTO_TRADER_DIR}
+    command: uv run python -m scripts.collect_binance_live_fills --product all --commit
