@@ -42,6 +42,7 @@ class Position:
     open_sell_base: Decimal | None
     account_free_base: Decimal | None
     symbol_uncertain: bool
+    account_free_quote: Decimal | None = None
 
 
 def _number(value: object, *, positive: bool = False) -> Decimal:
@@ -115,6 +116,10 @@ def check_order(
                 raise Refused("buy_pilot_expired")
             if price > ask * constants.LOCKED_LIMITS.buy_ask_factor:
                 raise Refused("buy_price_above_guard")
+            if position.account_free_quote is None:
+                raise Refused("buy_balance_unknown")
+            if notional > _number(position.account_free_quote):
+                raise Refused("account_free_quote_exceeded")
             if (
                 position.held_cost_usdt is None
                 or position.open_buy_cost_usdt is None
@@ -143,8 +148,8 @@ def check_order(
                 bid * constants.LOCKED_LIMITS.exit_bid_factor,
                 line * constants.LOCKED_LIMITS.exit_line_factor,
             )
-            if price != expected:
-                raise Refused("fillwire_price_mismatch")
+            if price < expected:
+                raise Refused("fillwire_price_below_floor")
         if (
             position.held_base is None
             or position.open_sell_base is None

@@ -15,11 +15,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.services.pilot_safety.kill_store import read_global_kill_state
-
 TABLE = "review.binance_spot_pilot_events"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}\Z")
+_KILL_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('binance-spot-p7-kill', 0))"
+
+
+class FenceRefused(ValueError):
+    """A final transactional safety fence was not satisfied."""
 
 
 def claim_key(request_id: str, *, cancel: bool = False) -> str:
@@ -81,7 +84,7 @@ class Journal:
         value = await self.connection.scalar(
             text(
                 f"SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE fingerprint = :fp "
-                "AND kind = 'kill')"
+                "AND kind IN ('kill_pending','kill'))"
             ),
             {"fp": self.fingerprint},
         )
@@ -145,13 +148,19 @@ class Journal:
             },
         )
 
-    async def dispatch(self, key: str, *, cancel: bool = False) -> bool:
+    async def dispatch(
+        self,
+        key: str,
+        *,
+        cancel: bool = False,
+        details: Mapping[str, Any] | None = None,
+    ) -> bool:
         claim_kind = "cancel_claim" if cancel else "claim"
         dispatch_kind = "cancel_dispatch" if cancel else "dispatch"
         outcome_kind = "cancel_outcome" if cancel else "outcome"
         return await self._insert(
             f"INSERT INTO {TABLE} (fingerprint, event_key, kind, details) "
-            "SELECT :fp, :key, :dispatch_kind, '{}'::jsonb "
+            "SELECT :fp, :key, :dispatch_kind, CAST(:details AS jsonb) "
             f"WHERE pg_backend_pid() = :pid AND EXISTS (SELECT 1 FROM {TABLE} "
             "WHERE fingerprint = :fp AND event_key = :key AND kind = :claim_kind) "
             f"AND NOT EXISTS (SELECT 1 FROM {TABLE} WHERE fingerprint = :fp "
@@ -162,6 +171,7 @@ class Journal:
                 "claim_kind": claim_kind,
                 "dispatch_kind": dispatch_kind,
                 "outcome_kind": outcome_kind,
+                "details": _json(details or {}),
             },
         )
 
@@ -278,13 +288,36 @@ class Journal:
             await self.connection.rollback()
             raise
 
-    async def kill(self, event_key: str, reason: str) -> bool:
-        return await self._insert(
-            f"INSERT INTO {TABLE} (fingerprint,event_key,kind,details) "
-            "SELECT :fp,:key,'kill',CAST(:details AS jsonb) "
-            "WHERE pg_backend_pid()=:pid RETURNING id",
-            {"key": event_key, "details": _json({"reason": reason})},
-        )
+    async def kill(self, event_key: str, reason: str) -> str:
+        await self.connection.rollback()
+        try:
+            await self.check()
+            await self.connection.execute(text(_KILL_LOCK))
+            pending_result = await self.connection.execute(
+                text(
+                    f"SELECT EXISTS (SELECT 1 FROM {TABLE} d WHERE d.fingerprint=:fp "
+                    "AND d.kind='dispatch' AND NOT EXISTS "
+                    f"(SELECT 1 FROM {TABLE} o WHERE o.fingerprint=d.fingerprint "
+                    "AND o.event_key=d.event_key AND o.kind='outcome'))"
+                ),
+                {"fp": self.fingerprint},
+            )
+            pending = pending_result.scalar_one_or_none()
+            if type(pending) is not bool:
+                raise RuntimeError("pilot_dispatch_state_unknown")
+            kind = "kill_pending" if pending else "kill"
+            inserted = await self._insert(
+                f"INSERT INTO {TABLE} (fingerprint,event_key,kind,details) "
+                "SELECT :fp,:key,:kind,CAST(:details AS jsonb) "
+                "WHERE pg_backend_pid()=:pid RETURNING id",
+                {"key": event_key, "kind": kind, "details": _json({"reason": reason})},
+            )
+            if not inserted:
+                raise RuntimeError("kill_not_recorded")
+            return kind
+        except BaseException:
+            await self.connection.rollback()
+            raise
 
     async def prepare_global_entry(self) -> str | None:
         """Use the standard shared checker and its own evidence services."""
@@ -300,62 +333,71 @@ class Journal:
             raise RuntimeError("global_safety_unknown")
         return (result.reason or "global_loss_kill") if result.blocked else None
 
-    async def global_entry_blocked(self) -> bool:
-        """Consume the shared watermark proof under the shared kill lock."""
-        from app.services.pilot_safety.kill_store import entry_blocked_at_fence
+    async def wire_permitted(self, *, buy: bool) -> bool:
+        """Recheck the lease and current kill state immediately before HTTP."""
+        from app.services.pilot_safety.kill_store import read_global_kill_state
 
         await self.check()
-        blocked = await entry_blocked_at_fence(self.connection)
-        if type(blocked) is not bool:
-            raise RuntimeError("global_safety_unknown")
-        return blocked
+        if await self.killed():
+            return False
+        if buy:
+            state = await read_global_kill_state(self.connection)
+            if type(state.get("killed")) is not bool or state["killed"]:
+                return False
+        return True
 
     @asynccontextmanager
-    async def global_entry_lock(self) -> AsyncGenerator[bool]:
-        """Serialize admission/send with the shared global-kill writers.
+    async def entry_fence(self, *, buy: bool) -> AsyncGenerator[None]:
+        """Short transaction: global proof, P7 kill, then claim/dispatch commit."""
+        from app.services.pilot_safety.kill_store import entry_blocked_at_fence
 
-        This session lock survives a claim/dispatch commit and remains held
-        through the wire attempt. Global kill writers take the same key.
-        """
-        await self.check()
-        await self.connection.execute(text("SELECT pg_advisory_lock(7441001)"))
+        # Prior checks are reads; start a fresh READ COMMITTED transaction so
+        # a kill committed before this fence is visible after acquiring the lock.
+        await self.connection.rollback()
         try:
             await self.check()
-            killed = (await read_global_kill_state(self.connection))["killed"]
-            if type(killed) is not bool:
-                raise RuntimeError("global_kill_unknown")
-            yield killed
+            if buy:
+                blocked = await entry_blocked_at_fence(self.connection)
+                if type(blocked) is not bool or blocked:
+                    raise FenceRefused("global_safety_changed")
+            else:
+                await self.connection.execute(
+                    text("SELECT pg_advisory_xact_lock(7441001)")
+                )
+            await self.connection.execute(text(_KILL_LOCK))
+            if await self.killed():
+                raise FenceRefused("pilot_killed")
+            yield
+            await self.connection.commit()
         except BaseException:
             await self.connection.rollback()
             raise
-        finally:
-            if not self.connection.invalidated:
-                try:
-                    await self.check()
-                    await self.connection.execute(
-                        text("SELECT pg_advisory_unlock(7441001)")
-                    )
-                    await self.connection.commit()
-                except BaseException:
-                    # A possibly locked connection must never return to a pool.
-                    await self.connection.invalidate()
-                    raise
 
 
 @asynccontextmanager
-async def open_journal(database_url: str, fingerprint: str) -> AsyncGenerator[Journal]:
+async def open_journal(
+    database_url: str, fingerprint: str, *, lease: bool = True
+) -> AsyncGenerator[Journal]:
     if not _FINGERPRINT.fullmatch(fingerprint):
         raise ValueError("journal_identity_invalid")
-    engine = create_async_engine(database_url, poolclass=NullPool, hide_parameters=True)
+    # Kill/dispatch fences must see a row committed while they were waiting,
+    # even when the PostgreSQL role or database defaults to REPEATABLE READ.
+    engine = create_async_engine(
+        database_url,
+        poolclass=NullPool,
+        hide_parameters=True,
+        isolation_level="READ COMMITTED",
+    )
     try:
         async with engine.connect() as connection:
-            acquired = await connection.scalar(
-                text(
-                    "SELECT pg_try_advisory_lock(hashtextextended('binance-spot-p7', 0))"
+            if lease:
+                acquired = await connection.scalar(
+                    text(
+                        "SELECT pg_try_advisory_lock(hashtextextended('binance-spot-p7', 0))"
+                    )
                 )
-            )
-            if acquired is not True:
-                raise RuntimeError("journal_busy")
+                if acquired is not True:
+                    raise RuntimeError("journal_busy")
             pid = await connection.scalar(text("SELECT pg_backend_pid()"))
             if type(pid) is not int:
                 raise RuntimeError("journal_lease_lost")

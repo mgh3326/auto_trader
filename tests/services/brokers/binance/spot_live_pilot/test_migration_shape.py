@@ -31,6 +31,8 @@ def _render(method: str) -> str:
 def test_append_only_and_conditional_grants() -> None:
     sql = _render("upgrade")
     assert "BEFORE UPDATE OR DELETE OR TRUNCATE" in sql
+    assert "binance_spot_pilot_global_evidence_lock" in sql
+    assert "pg_advisory_xact_lock(7441001)" in sql
     assert "RAISE EXCEPTION 'Binance spot pilot journal is append-only'" in sql
     assert "rolname = 'at_app'" in sql
     assert "GRANT SELECT, INSERT ON review.binance_spot_pilot_events TO at_app" in sql

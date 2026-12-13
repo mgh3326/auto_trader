@@ -8,15 +8,23 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from .client import ClientError, PreWireRefused, SpotClient, _confirmed
+from .client import (
+    ClientError,
+    ExchangeRejected,
+    PreWireRefused,
+    SpotClient,
+    _confirmed,
+)
 from .evidence import (
     EvidenceError,
     ExpectedOrder,
     OrderEvidence,
+    effective_limit_price,
     validate_observation_progress,
     validate_order_and_trades,
 )
 from .journal import Journal, claim_key
+from .rejections import valid_proof
 
 
 class OperationRefused(ValueError):
@@ -50,9 +58,12 @@ def _expected(
     events: Sequence[Mapping[str, Any]], claim: Mapping[str, Any]
 ) -> ExpectedOrder:
     key = claim["event_key"]
-    if not any(
-        row.get("kind") == "dispatch" and row.get("event_key") == key for row in events
-    ):
+    dispatches = [
+        row
+        for row in events
+        if row.get("kind") == "dispatch" and row.get("event_key") == key
+    ]
+    if len(dispatches) != 1:
         raise OperationRefused("order_not_dispatched")
     observations = [
         row
@@ -60,9 +71,29 @@ def _expected(
         if row.get("kind") == "observation" and row.get("event_key") == key
     ]
     known_id = None
+    accepted = [
+        row
+        for row in events
+        if row.get("kind") == "outcome"
+        and row.get("event_key") == key
+        and isinstance(row.get("details"), Mapping)
+        and row["details"].get("status") == "accepted"
+    ]
+    if len(accepted) > 1:
+        raise OperationRefused("journal_evidence_invalid")
+    if accepted and "order_id" in accepted[0]["details"]:
+        order_id = accepted[0]["details"]["order_id"]
+        if type(order_id) is not int or order_id < 0:
+            raise OperationRefused("journal_evidence_invalid")
+        known_id = order_id
     if observations:
         details = observations[-1].get("details")
-        if not isinstance(details, Mapping) or type(details.get("order_id")) is not int:
+        if (
+            not isinstance(details, Mapping)
+            or type(details.get("order_id")) is not int
+            or details["order_id"] < 0
+            or (known_id is not None and details["order_id"] != known_id)
+        ):
             raise OperationRefused("journal_evidence_invalid")
         known_id = details["order_id"]
     cancel_dispatches = {
@@ -91,12 +122,16 @@ def _expected(
         or type(claim.get("quantity")) is not Decimal
     ):
         raise OperationRefused("journal_claim_invalid")
+    try:
+        effective_price = effective_limit_price(claim, dispatches[0])
+    except EvidenceError:
+        raise OperationRefused("journal_claim_invalid") from None
     return ExpectedOrder(
         key,
         claim["symbol"],
         claim["side"],
         claim["time_in_force"],
-        claim["limit_price"],
+        effective_price,
         claim["quantity"],
         known_order_id=known_id,
         cancel_client_ids=tuple(cancel_ids),
@@ -133,6 +168,18 @@ def _pending_cancel(events: Sequence[Mapping[str, Any]], order_key: str) -> bool
                 for event in events
             )
             if dispatched and outcome["details"].get("proof") != "client_pre_wire":
+                raise OperationRefused("journal_evidence_invalid")
+            continue
+        if (
+            outcome is not None
+            and isinstance(outcome.get("details"), Mapping)
+            and outcome["details"].get("status") == "rejected"
+        ):
+            if not valid_proof(outcome["details"], "DELETE") or not any(
+                event.get("kind") == "cancel_dispatch"
+                and event.get("event_key") == cancel_key
+                for event in events
+            ):
                 raise OperationRefused("journal_evidence_invalid")
             continue
         dispatch = next(
@@ -276,6 +323,10 @@ class PilotOperations:
         ]
         if len(outcomes) == 1:
             details = outcomes[0].get("details")
+            if isinstance(details, Mapping) and details.get("status") == "rejected":
+                if not valid_proof(details, "POST"):
+                    raise OperationRefused("journal_evidence_invalid")
+                return {"client_order_id": order_key, "status": "rejected", "fills": []}
             if isinstance(details, Mapping) and details.get("status") == "not_sent":
                 dispatched = any(
                     row.get("kind") == "dispatch" and row.get("event_key") == order_key
@@ -337,6 +388,11 @@ class PilotOperations:
                 ),
                 None,
             )
+            if result and result["details"].get("status") == "accepted":
+                try:
+                    await self._settle(_claim(events, order_key), events, confirmation)
+                except (ClientError, OperationRefused, EvidenceError):
+                    pass
             return {
                 "cancel_id": row["event_key"],
                 "status": result["details"].get("status", "uncertain")
@@ -380,6 +436,12 @@ class PilotOperations:
                 order_id=evidence.order_id,
                 before_send=before_send,
             )
+        except ExchangeRejected as exc:
+            if not valid_proof(exc.proof, "DELETE") or not await self.journal.outcome(
+                key, exc.proof, cancel=True
+            ):
+                raise OperationRefused("cancel_outcome_conflict") from None
+            return {"cancel_id": key, "status": "rejected"}
         except PreWireRefused:
             if not await self.journal.outcome(
                 key, {"status": "not_sent", "proof": "client_pre_wire"}, cancel=True
@@ -401,5 +463,12 @@ class PilotOperations:
             and response.get("status") == "CANCELED"
         )
         status = "accepted" if valid_ack else "uncertain"
-        await self.journal.outcome(key, {"status": status}, cancel=True)
+        if not await self.journal.outcome(key, {"status": status}, cancel=True):
+            raise OperationRefused("cancel_outcome_conflict")
+        if status == "accepted":
+            try:
+                events = await self.journal.events()
+                await self._settle(_claim(events, order_key), events, confirmation)
+            except (ClientError, OperationRefused, EvidenceError):
+                pass
         return {"cancel_id": key, "status": status}

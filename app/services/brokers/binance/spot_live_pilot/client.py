@@ -21,6 +21,7 @@ from . import constants
 from .evidence import EvidenceError, _decimal
 from .guards import Book
 from .journal import OrderClaim, claim_key
+from .rejections import response_proof
 
 # httpcore DEBUG output can include signed query strings and credentials.
 logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -53,6 +54,14 @@ class PreWireRefused(ClientError):
     """The client proved locally that the HTTP send has not started."""
 
 
+class ExchangeRejected(ClientError):
+    """A direct documented rejection proves this request had no effect."""
+
+    def __init__(self, proof: Mapping[str, object]) -> None:
+        super().__init__("exchange_rejected")
+        self.proof = dict(proof)
+
+
 @dataclass(frozen=True, slots=True)
 class Account:
     fingerprint: str
@@ -65,9 +74,11 @@ class SendPermit:
 
     book_request_started: float
     kst_day: date
+    limit_price: Decimal | None = None
 
 
 BeforeSend = Callable[[], Awaitable[bool | SendPermit]]
+BeforeWire = Callable[[], Awaitable[bool]]
 
 
 def _kst_today() -> date:
@@ -82,6 +93,14 @@ class _ScrubTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         try:
+            guard = request.extensions.pop("p7_wire_guard", None)
+            if guard is not None:
+                try:
+                    permitted = await guard()
+                except Exception:  # noqa: BLE001 - never enter transport on failed proof
+                    permitted = False
+                if permitted is not True:
+                    raise PreWireRefused("wire_fence_refused")
             return await self.inner.handle_async_request(request)
         finally:
             request.url = request.url.copy_with(query=None)
@@ -146,6 +165,7 @@ class SpotClient:
         request_id: str = "",
         confirm: str = "",
         before_send: BeforeSend | None = None,
+        before_wire: BeforeWire | None = None,
     ) -> object:
         constants.assert_limits_locked()
         if (method, path) not in ENDPOINTS:
@@ -168,6 +188,8 @@ class SpotClient:
             await self.readiness()
         if method in {"POST", "DELETE"} and before_send is None:
             raise ClientError("dispatch_fence_required")
+        if method == "POST" and before_wire is None:
+            raise ClientError("wire_fence_required")
 
         original_fields = dict(fields)
         permit: bool | SendPermit = False
@@ -180,6 +202,31 @@ class SpotClient:
                 method != "POST" and permit is not True
             ):
                 raise ClientError("dispatch_fence_refused")
+
+        if (
+            method == "POST"
+            and type(permit) is SendPermit
+            and permit.limit_price is not None
+        ):
+            updated_price: Decimal | None = None
+            try:
+                original_price = _decimal(original_fields.get("price"), positive=True)
+                quantity = _decimal(original_fields.get("quantity"), positive=True)
+                updated_price = _decimal(format(permit.limit_price, "f"), positive=True)
+                with localcontext() as context:
+                    context.prec = 100
+                    valid_reprice = (
+                        original_fields.get("side") == "SELL"
+                        and original_fields.get("timeInForce") == "IOC"
+                        and updated_price >= original_price
+                        and updated_price * quantity
+                        <= constants.LOCKED_LIMITS.order_notional_usdt
+                    )
+            except (EvidenceError, ValueError, TypeError):
+                valid_reprice = False
+            if not valid_reprice or updated_price is None:
+                raise PreWireRefused("repricing_invalid")
+            original_fields["price"] = format(updated_price, "f")
 
         # Build and sign only after the potentially slow pre-send checks and
         # durable marker. A stale recvWindow must not strand a sent marker.
@@ -230,6 +277,15 @@ class SpotClient:
 
         if not valid_request():
             refuse_before_wire("unexpected_request")
+        if method == "POST":
+            allowed = False
+            try:
+                if before_wire is not None:
+                    allowed = await before_wire()
+            except Exception:  # noqa: BLE001 - failed lease/kill reads cannot send
+                pass
+            if allowed is not True:
+                refuse_before_wire("wire_fence_refused")
         if is_order and (
             os.environ.get("BINANCE_SPOT_LIVE_PILOT_ENABLED") != "true"
             or not _confirmed(request_id, confirm)
@@ -243,16 +299,44 @@ class SpotClient:
             or permit.kst_day != _kst_today()
         ):
             refuse_before_wire("dispatch_fence_refused")
+        if method == "POST":
+
+            async def transport_guard() -> bool:
+                if before_wire is None or await before_wire() is not True:
+                    return False
+                return (
+                    os.environ.get("BINANCE_SPOT_LIVE_PILOT_ENABLED") == "true"
+                    and _confirmed(request_id, confirm)
+                    and type(permit) is SendPermit
+                    and 0
+                    <= time.monotonic() - permit.book_request_started
+                    <= constants.LOCKED_LIMITS.quote_max_age_seconds
+                    and permit.kst_day == _kst_today()
+                )
+
+            request.extensions["p7_wire_guard"] = transport_guard
         failed = False
+        pre_wire_refused = False
         body: object = None
+        rejection: Mapping[str, object] | None = None
         try:
             response = await self._http.send(request, follow_redirects=False)
             if not response.is_success:
+                if method in {"POST", "DELETE"}:
+                    rejection = response_proof(
+                        method, response.status_code, response.content
+                    )
                 failed = True
             else:
                 body = response.json()
+        except PreWireRefused:
+            pre_wire_refused = True
         except Exception:  # noqa: BLE001 - provider errors may contain signed URLs
             failed = True
+        if pre_wire_refused:
+            raise PreWireRefused("wire_fence_refused") from None
+        if rejection is not None:
+            raise ExchangeRejected(rejection)
         if failed:
             raise ClientError(
                 "send_uncertain" if method in {"POST", "DELETE"} else "read_failed"
@@ -298,16 +382,19 @@ class SpotClient:
         if not isinstance(rows, list):
             raise ClientError("account_balance_unknown")
         balances: dict[str, Decimal] = {}
+        tracked = {"USDT"} | {
+            symbol.removesuffix("USDT") for symbol in constants.LOCKED_LIMITS.symbols
+        }
         try:
             for row in rows:
                 if not isinstance(row, dict):
                     raise EvidenceError("balance_invalid")
                 asset = row.get("asset")
-                if (
-                    not isinstance(asset, str)
-                    or not re.fullmatch(r"[A-Z0-9]{1,20}", asset)
-                    or asset in balances
-                ):
+                if not isinstance(asset, str) or not asset:
+                    raise EvidenceError("balance_invalid")
+                if asset not in tracked:
+                    continue
+                if asset in balances:
                     raise EvidenceError("balance_invalid")
                 balances[asset] = _decimal(row.get("free"))
         except EvidenceError:
@@ -406,7 +493,12 @@ class SpotClient:
         raise ClientError("trade_pages_incomplete")
 
     async def submit(
-        self, claim: OrderClaim, *, confirm: str, before_send: BeforeSend
+        self,
+        claim: OrderClaim,
+        *,
+        confirm: str,
+        before_send: BeforeSend,
+        before_wire: BeforeWire,
     ) -> object:
         if claim.symbol == "BNBUSDT":
             raise ClientError("bnb_fee_bound_unproven")
@@ -452,6 +544,7 @@ class SpotClient:
             request_id=claim.request_id,
             confirm=confirm,
             before_send=before_send,
+            before_wire=before_wire,
         )
 
     async def cancel(

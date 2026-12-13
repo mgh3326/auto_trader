@@ -1,7 +1,7 @@
 """Fail-closed validation of Binance spot LIMIT price and lot filters."""
 
 from collections.abc import Mapping
-from decimal import Decimal, localcontext
+from decimal import ROUND_CEILING, Decimal, localcontext
 
 from . import constants
 from .evidence import EvidenceError, _decimal
@@ -18,10 +18,7 @@ def _read(row: Mapping[str, object], name: str, *, positive: bool = False) -> De
         raise FilterError("exchange_filter_invalid") from None
 
 
-def validate_filters(
-    response: object, symbol: str, price: Decimal, quantity: Decimal
-) -> None:
-    """Check exact values; never round a caller's authorized price or quantity."""
+def _filters(response: object, symbol: str) -> dict[str, Mapping[str, object]]:
     constants.assert_limits_locked()
     if symbol not in constants.LOCKED_LIMITS.symbols or not isinstance(
         response, Mapping
@@ -57,6 +54,25 @@ def validate_filters(
         or not ({"NOTIONAL", "MIN_NOTIONAL"} & by_kind.keys())
     ):
         raise FilterError("exchange_filter_missing")
+    return by_kind
+
+
+def ceil_to_price_tick(response: object, symbol: str, floor: Decimal) -> Decimal:
+    """Round the operator-authorized fillwire floor up to the exchange tick."""
+    filters = _filters(response, symbol)
+    tick = _read(filters["PRICE_FILTER"], "tickSize", positive=True)
+    if type(floor) is not Decimal or not floor.is_finite() or floor <= 0:
+        raise FilterError("order_terms_invalid")
+    with localcontext() as context:
+        context.prec = 100
+        return (floor / tick).to_integral_value(rounding=ROUND_CEILING) * tick
+
+
+def validate_filters(
+    response: object, symbol: str, price: Decimal, quantity: Decimal
+) -> None:
+    """Check exact values; manual board prices and all quantities are unchanged."""
+    by_kind = _filters(response, symbol)
     if (
         type(price) is not Decimal
         or type(quantity) is not Decimal

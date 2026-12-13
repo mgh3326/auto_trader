@@ -27,6 +27,7 @@ _JOURNALS = (
     P4_EVENTS_TABLE,
     "review.bithumb_pilot_events",
     "review.kis_us_daymarket_pilot_events",
+    "review.binance_spot_pilot_events",
 )
 _entry_proof: ContextVar[tuple[int, ...] | None] = ContextVar(
     "pilot_entry_proof", default=None
@@ -38,7 +39,7 @@ def set_entry_proof(value: tuple[int, ...] | None) -> None:
 
 
 async def journal_watermark(session) -> tuple[int, ...]:
-    """One statement snapshot across all four append-only journals."""
+    """One statement snapshot across all pilot append-only journals."""
     statement = text(
         "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in _JOURNALS)
     )

@@ -455,6 +455,20 @@ def _p7_boundary_is_only_routing(path: str, source: str) -> bool:
     return True
 
 
+def _p7_shared_safety_is_only_projection(path: str, source: str) -> bool:
+    if path not in {
+        "app/services/pilot_safety/journal_pnl.py",
+        "app/services/pilot_safety/kill_store.py",
+    }:
+        return False
+    allowed = {
+        **_P4_PUBLIC_IMPORTS,
+        "app.services.brokers.binance.spot_live_pilot.projection": {"project"},
+    }
+    source = source.replace("review.binance_spot_pilot_events", "review.p7_events")
+    return not _has_broker_reference_beyond_imports(source, allowed)
+
+
 def test_p7_boundary_does_not_hide_transport_or_other_broker_references() -> None:
     path = "app/routers/binance_spot_pilot.py"
     assert _p7_boundary_is_only_routing(path, 'TOKEN = "BINANCE_SPOT_PILOT_TOKEN"')
@@ -463,6 +477,13 @@ def test_p7_boundary_does_not_hide_transport_or_other_broker_references() -> Non
     )
     assert not _p7_boundary_is_only_routing(
         path, 'import httpx\nTOKEN = "BINANCE_SPOT_PILOT_TOKEN"'
+    )
+    safety = "app/services/pilot_safety/journal_pnl.py"
+    assert _p7_shared_safety_is_only_projection(
+        safety, 'TABLE = "review.binance_spot_pilot_events"'
+    )
+    assert not _p7_shared_safety_is_only_projection(
+        safety, 'URL = "https://fapi.binance.com/fapi/v1/order"'
     )
 
 
@@ -504,6 +525,8 @@ def test_only_one_binance_package_path_exists() -> None:
         if path in ALLOWED_LEGACY_FILES:
             continue
         if _p7_boundary_is_only_routing(path, (repo_root / path).read_text()):
+            continue
+        if _p7_shared_safety_is_only_projection(path, (repo_root / path).read_text()):
             continue
         allowed_imports = (
             _ZONE_LADDER_IMPORTS

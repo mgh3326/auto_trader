@@ -26,6 +26,7 @@ POSITION = Position(
     open_sell_base=D("0"),
     account_free_base=D("2"),
     symbol_uncertain=False,
+    account_free_quote=D("1000"),
 )
 BUY = Order("BTCUSDT", "BUY", "board", D("100"), D("1"))
 SELL = Order("BTCUSDT", "SELL", "board", D("99"), D("1"))
@@ -45,6 +46,15 @@ def test_buy_price_boundary(price, reason):
     else:
         with pytest.raises(Refused, match=reason):
             _check(replace(BUY, price=D(price)))
+
+
+@pytest.mark.parametrize(
+    "free,reason",
+    [(None, "buy_balance_unknown"), (D("99"), "account_free_quote_exceeded")],
+)
+def test_buy_requires_sufficient_free_quote(free, reason):
+    with pytest.raises(Refused, match=reason):
+        _check(position=replace(POSITION, account_free_quote=free))
 
 
 @pytest.mark.parametrize(
@@ -80,8 +90,9 @@ def test_sell_uses_pilot_inventory_and_free_balance(changes, reason):
 def test_fillwire_exit_formula_checks_both_terms():
     _check(replace(SELL, origin="fillwire", price=D("98.802"), line_price=D("90")))
     _check(replace(SELL, origin="fillwire", price=D("99.99"), line_price=D("101")))
-    with pytest.raises(Refused, match="fillwire_price_mismatch"):
-        _check(replace(SELL, origin="fillwire", price=D("98.803"), line_price=D("90")))
+    _check(replace(SELL, origin="fillwire", price=D("98.803"), line_price=D("90")))
+    with pytest.raises(Refused, match="fillwire_price_below_floor"):
+        _check(replace(SELL, origin="fillwire", price=D("98.801"), line_price=D("90")))
 
 
 @pytest.mark.parametrize(

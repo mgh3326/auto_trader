@@ -1,6 +1,6 @@
 """Global kill check used by every pilot's admission path (hk 7441).
 
-Order matters: a persisted ``global_kill`` blocks first. Otherwise the four
+Order matters: a persisted ``global_kill`` blocks first. Otherwise the pilot
 journals are folded into one KRW loss; ``limit_reached`` (which also fires on
 unknown — fail closed) persists the kill and emits a ``kill`` alert. Blocking
 refuses new entries only; exits and recovery still run.
@@ -43,7 +43,7 @@ async def check_global_kill(
     pilot: str,
     usd_krw: Decimal | None,
     alert: AlertFn | None = None,
-    pilots: tuple[str, ...] = ("p2", "p4", "p5", "p6"),
+    pilots: tuple[str, ...] = ("p2", "p4", "p5", "p6", "p7"),
     p4_fingerprint: str | None = None,
     commit_kill: bool = True,
 ) -> GlobalCheck:

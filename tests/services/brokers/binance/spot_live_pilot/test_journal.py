@@ -1,5 +1,6 @@
 """Local journal boundary checks with a non-network fake connection."""
 
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -96,30 +97,76 @@ async def test_unknown_pilot_kill_state_fails_closed():
 
 
 @pytest.mark.asyncio
-async def test_global_lock_spans_dispatch_commit(monkeypatch):
-    connection = Connection([None, 1, None])
+async def test_short_kill_and_global_fence_ends_at_dispatch_commit(monkeypatch):
+    from app.services.pilot_safety import kill_store
+
+    connection = Connection([None, 1])
     store = journal.Journal(connection, "a" * 64, 101)
 
-    async def not_killed(_connection):
-        return {"killed": False}
+    async def not_blocked(_connection):
+        return False
 
-    monkeypatch.setattr(journal, "read_global_kill_state", not_killed)
-    async with store.global_entry_lock() as killed:
-        assert killed is False
+    async def not_killed():
+        return False
+
+    monkeypatch.setattr(kill_store, "entry_blocked_at_fence", not_blocked)
+    monkeypatch.setattr(store, "killed", not_killed)
+    async with store.entry_fence(buy=True):
         assert await store.dispatch(order().key)
     operations = connection.operations
     lock = next(
         i
         for i, op in enumerate(operations)
-        if op[0] == "execute" and "pg_advisory_lock(" in op[1]
+        if op[0] == "execute" and "pg_advisory_xact_lock(" in op[1]
     )
     dispatch_commit = next(i for i, op in enumerate(operations) if op[0] == "commit")
-    unlock = next(
-        i
-        for i, op in enumerate(operations)
-        if op[0] == "execute" and "pg_advisory_unlock(" in op[1]
+    assert lock < dispatch_commit
+    assert not any(
+        op[0] == "execute" and "pg_advisory_lock(" in op[1] for op in operations
     )
-    assert lock < dispatch_commit < unlock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending,expected", [(False, "kill"), (True, "kill_pending")])
+async def test_kill_uses_short_p7_transaction_fence(pending, expected):
+    connection = Connection([None, pending, 1])
+    store = journal.Journal(connection, "a" * 64, 101)
+    assert await store.kill("p7k-test", "stop") == expected
+    statements = [op[1] for op in connection.operations if op[0] == "execute"]
+    assert (
+        "binance-spot-p7-kill" in statements[0]
+        and "SELECT EXISTS" in statements[1]
+        and "INSERT INTO" in statements[2]
+        and all("7441001" not in sql for sql in statements)
+    )
+    assert connection.operations[-1] == ("commit",)
+
+
+@pytest.mark.asyncio
+async def test_unleased_connection_does_not_acquire_writer_lease(monkeypatch):
+    connection = Connection()
+    options = {}
+
+    class Engine:
+        @asynccontextmanager
+        async def connect(self):
+            yield connection
+
+        async def dispose(self):
+            pass
+
+    def create_engine(*_args, **kwargs):
+        options.update(kwargs)
+        return Engine()
+
+    monkeypatch.setattr(journal, "create_async_engine", create_engine)
+    async with journal.open_journal("unused", "a" * 64, lease=False) as store:
+        assert store.connection is connection
+    assert options["isolation_level"] == "READ COMMITTED"
+    assert not any(
+        op[0] == "scalar" and "pg_try_advisory_lock" in op[1]
+        for op in connection.operations
+    )
 
 
 @pytest.mark.asyncio
@@ -144,7 +191,10 @@ async def test_global_loss_adapter_uses_standard_shared_check_without_p7_key(
     monkeypatch.setattr(kill_store, "entry_blocked_at_fence", fence)
     assert await store.prepare_global_entry() is None
     assert calls == [(connection, {"pilot": "p7", "usd_krw": None})]
-    assert await store.global_entry_blocked() is True
+    with pytest.raises(journal.FenceRefused, match="global_safety_changed"):
+        async with store.entry_fence(buy=True):
+            pass
+    assert connection.operations[-1] == ("rollback",)
 
 
 @pytest.mark.asyncio

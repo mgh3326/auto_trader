@@ -45,6 +45,33 @@ class OrderEvidence:
         }
 
 
+def effective_limit_price(
+    claim: Mapping[str, Any], dispatch: Mapping[str, Any] | None
+) -> Decimal:
+    """Read a single pre-send fillwire repricing from the durable dispatch."""
+    original = claim.get("limit_price")
+    if type(original) is not Decimal or not original.is_finite() or original <= 0:
+        raise EvidenceError("claim_price_invalid")
+    if dispatch is None:
+        return original
+    details = dispatch.get("details")
+    if not isinstance(details, Mapping):
+        raise EvidenceError("dispatch_price_invalid")
+    if "effective_limit_price" not in details:
+        return original
+    raw = details["effective_limit_price"]
+    if (
+        claim.get("origin") != "fillwire"
+        or claim.get("side") != "SELL"
+        or claim.get("time_in_force") != "IOC"
+    ):
+        raise EvidenceError("dispatch_price_invalid")
+    current = _decimal(raw, positive=True)
+    if current < original:
+        raise EvidenceError("dispatch_price_invalid")
+    return current
+
+
 def validate_observation_progress(
     previous: Mapping[str, Any], current: Mapping[str, Any]
 ) -> None:
@@ -163,8 +190,18 @@ def validate_order_and_trades(
         and order_id == expected.known_order_id
         and client_id in expected.cancel_client_ids
     )
+    # Binance may replace clientOrderId when an already-bound order is
+    # cancelled elsewhere. The immutable exchange order ID and terms plus a
+    # complete trade read still prove this terminal order belongs to the claim.
+    matches_external_cancel = (
+        expected.known_order_id is not None
+        and order_id == expected.known_order_id
+        and order.get("status") == "CANCELED"
+        and isinstance(client_id, str)
+        and re.fullmatch(r"[A-Za-z0-9._:/-]{1,36}", client_id) is not None
+    )
     if (
-        not (matches_original or matches_owned_cancel)
+        not (matches_original or matches_owned_cancel or matches_external_cancel)
         or (expected.known_order_id is not None and order_id != expected.known_order_id)
         or order.get("symbol") != expected.symbol
         or order.get("side") != expected.side

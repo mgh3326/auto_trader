@@ -1,5 +1,6 @@
 """Placement uses the real client with a counted fake exchange and journal."""
 
+import asyncio
 import hashlib
 import time
 from contextlib import asynccontextmanager
@@ -15,10 +16,15 @@ from app.services.brokers.binance.spot_live_pilot.admission import Admission
 from app.services.brokers.binance.spot_live_pilot.client import SpotClient
 from app.services.brokers.binance.spot_live_pilot.filters import FilterError
 from app.services.brokers.binance.spot_live_pilot.guards import Book, Refused
-from app.services.brokers.binance.spot_live_pilot.journal import OrderClaim, claim_key
+from app.services.brokers.binance.spot_live_pilot.journal import (
+    FenceRefused,
+    OrderClaim,
+    claim_key,
+)
 from app.services.brokers.binance.spot_live_pilot.operations import (
     Confirmation,
     OperationRefused,
+    PilotOperations,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -54,6 +60,8 @@ class FakeJournal:
         self.global_prepares = 0
         self.global_fences = 0
         self.on_claim = lambda: None
+        self.on_dispatch = lambda: None
+        self.lease_alive = True
         self.reads = 0
 
     def append(self, key, kind, **fields):
@@ -75,22 +83,28 @@ class FakeJournal:
     async def killed(self):
         return self.kill_flag
 
+    async def wire_permitted(self, *, buy):
+        if not self.lease_alive:
+            raise RuntimeError("journal_lease_lost")
+        return not self.kill_flag and not (buy and self.global_killed)
+
     async def prepare_global_entry(self):
         assert not self.global_lock_held
         self.global_prepares += 1
         return self.global_reason
 
-    async def global_entry_blocked(self):
-        assert self.global_lock_held
-        self.global_fences += 1
-        return self.global_fence_is_blocked
-
     @asynccontextmanager
-    async def global_entry_lock(self):
-        self.global_checks += 1
-        self.global_lock_held = True
+    async def entry_fence(self, *, buy):
+        if buy:
+            self.global_checks += 1
+            self.global_fences += 1
+            self.global_lock_held = True
         try:
-            yield self.global_killed
+            if buy and (self.global_killed or self.global_fence_is_blocked):
+                raise FenceRefused("global_safety_changed")
+            if self.kill_flag:
+                raise FenceRefused("pilot_killed")
+            yield
         finally:
             self.global_lock_held = False
 
@@ -108,37 +122,55 @@ class FakeJournal:
             rationale=claim.rationale,
             line_ref=claim.line_ref,
             line_price=claim.line_price,
+            details=dict(claim.details),
             recorded_at=datetime.now(UTC),
         )
         self.on_claim()
         return True
 
-    async def dispatch(self, key):
+    async def claim_cancel(self, request_id, *, order_key, symbol, order_id):
+        self.append(
+            claim_key(request_id, cancel=True),
+            "cancel_claim",
+            request_id=request_id,
+            symbol=symbol,
+            details={"order_key": order_key, "order_id": order_id},
+        )
+        return True
+
+    async def dispatch(self, key, *, cancel=False, details=None):
+        dispatch_kind = "cancel_dispatch" if cancel else "dispatch"
+        outcome_kind = "cancel_outcome" if cancel else "outcome"
         if any(
-            r["event_key"] == key and r["kind"] in {"dispatch", "outcome"}
+            r["event_key"] == key and r["kind"] in {dispatch_kind, outcome_kind}
             for r in self.rows
         ):
             return False
-        self.append(key, "dispatch")
+        self.append(key, dispatch_kind, details=details or {})
+        self.on_dispatch()
         return True
 
-    async def not_sent(self, key, *, reason):
+    async def not_sent(self, key, *, reason, cancel=False):
+        dispatch_kind = "cancel_dispatch" if cancel else "dispatch"
+        outcome_kind = "cancel_outcome" if cancel else "outcome"
         if any(
-            r["event_key"] == key and r["kind"] in {"dispatch", "outcome"}
+            r["event_key"] == key and r["kind"] in {dispatch_kind, outcome_kind}
             for r in self.rows
         ):
             return False
-        self.append(key, "outcome", details={"status": "not_sent", "reason": reason})
+        self.append(key, outcome_kind, details={"status": "not_sent", "reason": reason})
         return True
 
-    async def outcome(self, key, details):
+    async def outcome(self, key, details, *, cancel=False):
+        dispatch_kind = "cancel_dispatch" if cancel else "dispatch"
+        outcome_kind = "cancel_outcome" if cancel else "outcome"
         if not any(
-            r["event_key"] == key and r["kind"] == "dispatch" for r in self.rows
+            r["event_key"] == key and r["kind"] == dispatch_kind for r in self.rows
         ):
             return False
-        if any(r["event_key"] == key and r["kind"] == "outcome" for r in self.rows):
+        if any(r["event_key"] == key and r["kind"] == outcome_kind for r in self.rows):
             return False
-        self.append(key, "outcome", details=dict(details))
+        self.append(key, outcome_kind, details=dict(details))
         return True
 
     async def record_evidence(self, key, symbol, observation, fills):
@@ -204,10 +236,18 @@ class FakeExchange:
         self.requests = []
         self.post_bodies = []
         self.free = "3"
+        self.quote_free = "1000"
         self.bid = "100"
         self.ask = "100"
         self.fail_post = False
+        self.post_error = None
         self.ack_valid = True
+        self.cancelled = False
+        self.cancel_client_id = None
+        self.order_time_ms = 0
+        self.filled = False
+        self.fail_get = False
+        self.order_get_queries = []
 
     def __call__(self, request):
         path = request.url.path
@@ -234,7 +274,7 @@ class FakeExchange:
                     "canTrade": True,
                     "balances": [
                         {"asset": "BTC", "free": self.free},
-                        {"asset": "USDT", "free": "1000"},
+                        {"asset": "USDT", "free": self.quote_free},
                     ],
                 },
             )
@@ -269,6 +309,7 @@ class FakeExchange:
                 },
             )
         if path == "/api/v3/ticker/bookTicker":
+            assert not self.journal.global_lock_held
             return httpx.Response(
                 200,
                 json={
@@ -280,13 +321,32 @@ class FakeExchange:
                 },
             )
         if path == "/api/v3/myTrades":
-            return httpx.Response(200, json=[])
+            rows = []
+            if self.filled:
+                rows = [
+                    {
+                        "id": 17,
+                        "orderId": 2,
+                        "symbol": "BTCUSDT",
+                        "price": "100",
+                        "qty": "1",
+                        "quoteQty": "100",
+                        "commission": "0",
+                        "commissionAsset": "BTC",
+                        "time": self.order_time_ms,
+                        "isBuyer": True,
+                    }
+                ]
+            return httpx.Response(200, json=rows)
         if path == "/api/v3/order" and request.method == "POST":
             body = {
                 key: values[0]
                 for key, values in parse_qs(request.content.decode()).items()
             }
             self.post_bodies.append(body)
+            self.cancelled = False
+            self.filled = False
+            self.order_time_ms = int(time.time() * 1000) - 1
             key = body["newClientOrderId"]
             assert any(
                 r["event_key"] == key and r["kind"] == "claim"
@@ -296,10 +356,11 @@ class FakeExchange:
                 r["event_key"] == key and r["kind"] == "dispatch"
                 for r in self.journal.rows
             )
-            if body["side"] == "BUY":
-                assert self.journal.global_lock_held
+            assert not self.journal.global_lock_held
             if self.fail_post:
                 raise httpx.ReadTimeout("synthetic", request=request)
+            if self.post_error is not None:
+                return httpx.Response(400, json=self.post_error)
             response = {
                 "symbol": body["symbol"],
                 "clientOrderId": key,
@@ -314,28 +375,77 @@ class FakeExchange:
             if not self.ack_valid:
                 response["clientOrderId"] = "foreign"
             return httpx.Response(200, json=response)
+        if path == "/api/v3/order" and request.method == "DELETE":
+            body = {
+                key: values[0]
+                for key, values in parse_qs(request.content.decode()).items()
+            }
+            self.cancelled = True
+            self.cancel_client_id = body["newClientOrderId"]
+            return httpx.Response(
+                200,
+                json={
+                    "symbol": body["symbol"],
+                    "orderId": 2,
+                    "origClientOrderId": self.post_bodies[-1]["newClientOrderId"],
+                    "clientOrderId": self.cancel_client_id,
+                    "status": "CANCELED",
+                },
+            )
         if path == "/api/v3/order" and request.method == "GET":
+            self.order_get_queries.append(dict(request.url.params))
+            if self.fail_get:
+                raise httpx.ReadTimeout("synthetic", request=request)
             body = self.post_bodies[-1]
             now_ms = int(time.time() * 1000)
             return httpx.Response(
                 200,
                 json={
                     "symbol": body["symbol"],
-                    "clientOrderId": body["newClientOrderId"],
+                    "clientOrderId": self.cancel_client_id
+                    if self.cancelled
+                    else body["newClientOrderId"],
                     "orderId": 2,
                     "side": body["side"],
                     "type": "LIMIT",
                     "timeInForce": body["timeInForce"],
                     "price": body["price"],
                     "origQty": body["quantity"],
-                    "status": "NEW",
-                    "executedQty": "0",
-                    "cummulativeQuoteQty": "0",
-                    "time": now_ms - 1,
+                    "status": "CANCELED"
+                    if self.cancelled
+                    else "FILLED"
+                    if self.filled
+                    else "NEW",
+                    "executedQty": "1" if self.filled else "0",
+                    "cummulativeQuoteQty": "100" if self.filled else "0",
+                    "time": self.order_time_ms,
                     "updateTime": now_ms,
                 },
             )
         raise AssertionError((request.method, path))
+
+
+async def test_ack_identity_survives_immediate_get_failure_and_external_cancel(pilot):
+    journal, exchange, client = pilot
+    exchange.fail_get = True
+    claim = order()
+    result = await Admission(journal, client).place(
+        claim, Confirmation(claim.request_id, claim.request_id)
+    )
+    assert result["status"] == "accepted"
+    outcome = next(row for row in journal.rows if row["kind"] == "outcome")
+    assert outcome["details"] == {"status": "accepted", "order_id": 2}
+    assert not any(row["kind"] in {"observation", "fill"} for row in journal.rows)
+
+    exchange.fail_get = False
+    exchange.cancelled = True
+    exchange.cancel_client_id = "external-cancel"
+    result = await PilotOperations(journal, client).reconcile(
+        claim.key, Confirmation(claim.request_id, claim.request_id)
+    )
+    assert result["status"] == "CANCELED"
+    assert exchange.order_get_queries[-1]["orderId"] == "2"
+    assert "origClientOrderId" not in exchange.order_get_queries[-1]
 
 
 @pytest.fixture
@@ -370,6 +480,32 @@ async def test_committed_claim_and_dispatch_precede_one_post_and_replay(pilot):
         await client.aclose()
 
 
+async def test_successful_cancel_settles_before_next_order_on_symbol(pilot):
+    journal, exchange, client = pilot
+    try:
+        service = Admission(journal, client)
+        assert (await service.place(order(), Confirmation("ticket-1", "ticket-1")))[
+            "status"
+        ] == "accepted"
+        cancel = await PilotOperations(journal, client).cancel(
+            order().key, Confirmation("cancel-1", "cancel-1")
+        )
+        assert cancel["status"] == "accepted"
+        observations = [
+            row
+            for row in journal.rows
+            if row["event_key"] == order().key and row["kind"] == "observation"
+        ]
+        assert observations[-1]["details"]["status"] == "CANCELED"
+        next_order = order(request_id="ticket-2")
+        assert (await service.place(next_order, Confirmation("ticket-2", "ticket-2")))[
+            "status"
+        ] == "accepted"
+        assert len(exchange.post_bodies) == 2
+    finally:
+        await client.aclose()
+
+
 @pytest.mark.parametrize("failure", ["timeout", "invalid_ack"])
 async def test_ambiguous_post_is_never_resent(pilot, failure):
     journal, exchange, client = pilot
@@ -383,7 +519,8 @@ async def test_ambiguous_post_is_never_resent(pilot, failure):
             first == second == {"client_order_id": order().key, "status": "uncertain"}
         )
         assert len(exchange.post_bodies) == 1
-        with pytest.raises(Refused, match="symbol_uncertain"):
+        # A matching GET resolves identity; the still-open buy keeps risk unknown.
+        with pytest.raises(Refused, match="buy_risk_unknown"):
             await service.place(
                 order(request_id="ticket-2"), Confirmation("ticket-2", "ticket-2")
             )
@@ -393,10 +530,79 @@ async def test_ambiguous_post_is_never_resent(pilot, failure):
 
 
 @pytest.mark.parametrize(
+    "error",
+    [
+        {"code": -1013, "msg": "Filter failure: PERCENT_PRICE"},
+        {
+            "code": -2010,
+            "msg": "Account has insufficient balance for requested action.",
+        },
+    ],
+)
+async def test_proven_post_rejection_releases_only_that_claim_and_never_replays(
+    pilot, error
+):
+    journal, exchange, client = pilot
+    journal.own_buy()
+    exchange.post_error = error
+    try:
+        service = Admission(journal, client)
+        confirmation = Confirmation("ticket-1", "ticket-1")
+        result = await service.place(order(), confirmation)
+        assert result["status"] == "rejected" and result == await service.place(
+            order(), confirmation
+        )
+        assert len(exchange.post_bodies) == 1
+        exchange.post_error = None
+        sell = order(
+            request_id="sell-after-rejection",
+            side="SELL",
+            price=Decimal("100"),
+            quantity=Decimal("0.5"),
+        )
+        assert (
+            await service.place(sell, Confirmation(sell.request_id, sell.request_id))
+        )["status"] == "accepted"
+        assert (
+            len(exchange.post_bodies) == 2
+            and exchange.post_bodies[-1]["side"] == "SELL"
+        )
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize("stage", ["before_claim", "after_claim"])
+async def test_buy_free_usdt_is_checked_before_claim_and_send(pilot, stage):
+    journal, exchange, client = pilot
+    if stage == "before_claim":
+        exchange.quote_free = "99"
+    else:
+        journal.on_claim = lambda: setattr(exchange, "quote_free", "99")
+    try:
+        if stage == "before_claim":
+            with pytest.raises(Refused, match="account_free_quote_exceeded"):
+                await Admission(journal, client).place(
+                    order(), Confirmation("ticket-1", "ticket-1")
+                )
+            assert not journal.rows
+        else:
+            result = await Admission(journal, client).place(
+                order(), Confirmation("ticket-1", "ticket-1")
+            )
+            assert (
+                result["status"] == "not_sent"
+                and result["reason"] == "account_free_quote_exceeded"
+            )
+        assert not exchange.post_bodies
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize(
     "change,reason",
     [
         ("pilot_kill", "pilot_killed"),
-        ("global_kill", "global_killed"),
+        ("global_kill", "global_safety_changed"),
         ("stale_book", "book_stale"),
         ("price", "buy_price_above_guard"),
     ],
@@ -553,10 +759,20 @@ async def test_shared_global_loss_or_changed_watermark_refuses_without_post(
         await client.aclose()
 
 
-async def test_fillwire_exact_formula_cannot_be_rounded_to_the_tick(pilot):
+@pytest.mark.parametrize(
+    ("fresh_bid", "expected"), [("100.4", "100.2"), ("100.0", "99.9")]
+)
+async def test_fillwire_rounds_up_and_reprices_once_on_fresh_book(
+    pilot, fresh_bid, expected
+):
     journal, exchange, client = pilot
     journal.own_buy()
     exchange.bid = exchange.ask = "100.1"
+
+    def new_book():
+        exchange.bid = exchange.ask = fresh_bid
+
+    journal.on_claim = new_book
     claim = order(
         request_id="exit-1",
         side="SELL",
@@ -569,30 +785,27 @@ async def test_fillwire_exact_formula_cannot_be_rounded_to_the_tick(pilot):
         line_price=Decimal("100"),
     )
     try:
-        with pytest.raises(FilterError, match="price_off_exchange_grid"):
-            await Admission(journal, client).place(
-                claim, Confirmation("exit-1", "exit-1")
-            )
-        rounded = order(
-            request_id="exit-2",
-            side="SELL",
-            origin="fillwire",
-            time_in_force="IOC",
-            price=Decimal("99.9"),
-            quantity=Decimal("0.5"),
-            rationale="line crossed",
-            line_ref="line-1",
-            line_price=Decimal("100"),
-        )
-        with pytest.raises(Refused, match="fillwire_price_mismatch"):
-            await Admission(journal, client).place(
-                rounded, Confirmation("exit-2", "exit-2")
-            )
-        assert not exchange.post_bodies
-        assert all(
-            row.get("request_id") == "prior-buy"
+        service = Admission(journal, client)
+        result = await service.place(claim, Confirmation("exit-1", "exit-1"))
+        assert result["status"] == "accepted"
+        assert result == await service.place(claim, Confirmation("exit-1", "exit-1"))
+        assert len(exchange.post_bodies) == 1
+        assert exchange.post_bodies[0]["price"] == expected
+        stored = next(
+            row
             for row in journal.rows
-            if row["kind"] == "claim"
+            if row["event_key"] == claim.key and row["kind"] == "claim"
+        )
+        dispatch = next(
+            row
+            for row in journal.rows
+            if row["event_key"] == claim.key and row["kind"] == "dispatch"
+        )
+        assert stored["limit_price"] == Decimal("99.9")
+        assert dispatch["details"]["effective_limit_price"] == expected
+        assert any(
+            row["event_key"] == claim.key and row["kind"] == "observation"
+            for row in journal.rows
         )
     finally:
         await client.aclose()
@@ -659,5 +872,195 @@ async def test_day_change_after_dispatch_is_proven_not_sent_and_replayed(
 
         snapshot = project(journal.rows, now=datetime.now(UTC))
         assert not snapshot.uncertain_symbols and snapshot.open_buy_cost_usdt == 0
+    finally:
+        await client.aclose()
+
+
+async def test_kill_can_latch_during_slow_pre_send_book(pilot):
+    journal, exchange, client = pilot
+    started, resume = asyncio.Event(), asyncio.Event()
+    original_book = client.book
+    count = 0
+
+    async def slow_book(symbol):
+        nonlocal count
+        count += 1
+        if count == 2:
+            started.set()
+            await resume.wait()
+        return await original_book(symbol)
+
+    client.book = slow_book
+    try:
+        task = asyncio.create_task(
+            Admission(journal, client).place(
+                order(), Confirmation("ticket-1", "ticket-1")
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert not journal.global_lock_held
+        journal.kill_flag = True
+        resume.set()
+        result = await asyncio.wait_for(task, timeout=1)
+        assert result["status"] == "not_sent" and result["reason"] == "pilot_killed"
+        assert not exchange.post_bodies
+    finally:
+        await client.aclose()
+
+
+async def test_watermark_change_before_claim_refuses_without_post(pilot):
+    journal, exchange, client = pilot
+    original_book = client.book
+
+    async def changed_book(symbol):
+        book = await original_book(symbol)
+        journal.global_fence_is_blocked = True
+        return book
+
+    client.book = changed_book
+    try:
+        with pytest.raises(OperationRefused, match="global_safety_changed"):
+            await Admission(journal, client).place(
+                order(), Confirmation("ticket-1", "ticket-1")
+            )
+        assert not journal.rows and not exchange.post_bodies
+    finally:
+        await client.aclose()
+
+
+async def test_lost_journal_lease_and_kill_after_dispatch_prevent_wire(pilot):
+    journal, exchange, client = pilot
+
+    def lose_lease_and_kill():
+        journal.lease_alive = False
+        journal.kill_flag = True
+
+    journal.on_dispatch = lose_lease_and_kill
+    try:
+        result = await Admission(journal, client).place(
+            order(), Confirmation("ticket-1", "ticket-1")
+        )
+        assert result["status"] == "not_sent"
+        assert any(row["kind"] == "dispatch" for row in journal.rows)
+        assert not exchange.post_bodies
+    finally:
+        await client.aclose()
+
+
+async def test_fillwire_line_floor_is_rounded_up_and_cannot_exceed_notional_cap(pilot):
+    journal, exchange, client = pilot
+    journal.own_buy()
+    claim = order(
+        request_id="line-floor",
+        side="SELL",
+        origin="fillwire",
+        time_in_force="IOC",
+        price=Decimal("1"),
+        quantity=Decimal("0.5"),
+        rationale="line crossed",
+        line_ref="line-2",
+        line_price=Decimal("101.03"),
+    )
+    try:
+        result = await Admission(journal, client).place(
+            claim, Confirmation("line-floor", "line-floor")
+        )
+        assert (
+            result["status"] == "accepted"
+            and exchange.post_bodies[0]["price"] == "100.1"
+        )
+        too_large = order(
+            request_id="line-too-large",
+            side="SELL",
+            origin="fillwire",
+            time_in_force="IOC",
+            price=Decimal("1"),
+            quantity=Decimal("2"),
+            rationale="line crossed",
+            line_ref="line-2",
+            line_price=Decimal("101.03"),
+        )
+        with pytest.raises(FilterError, match="order_notional_limit"):
+            await Admission(journal, client).place(
+                too_large, Confirmation("line-too-large", "line-too-large")
+            )
+        assert len(exchange.post_bodies) == 1
+    finally:
+        await client.aclose()
+
+
+async def test_new_sell_refreshes_later_filled_owned_gtc_order(pilot):
+    journal, exchange, client = pilot
+    try:
+        service = Admission(journal, client)
+        assert (await service.place(order(), Confirmation("ticket-1", "ticket-1")))[
+            "status"
+        ] == "accepted"
+        exchange.filled = True
+        sell = order(
+            request_id="protective-exit",
+            side="SELL",
+            price=Decimal("100"),
+            quantity=Decimal("0.5"),
+        )
+        result = await service.place(
+            sell, Confirmation(sell.request_id, sell.request_id)
+        )
+        assert (
+            result["status"] == "accepted"
+            and exchange.post_bodies[-1]["side"] == "SELL"
+        )
+        assert any(
+            row["kind"] == "fill" and row["event_key"] == order().key
+            for row in journal.rows
+        )
+    finally:
+        await client.aclose()
+
+
+async def test_buy_refreshes_old_terminal_order_before_shared_unknown_check(pilot):
+    journal, exchange, client = pilot
+    try:
+        service = Admission(journal, client)
+        await service.place(order(), Confirmation("ticket-1", "ticket-1"))
+        exchange.filled = True
+        original_check = journal.prepare_global_entry
+
+        async def check_observations():
+            observations = [row for row in journal.rows if row["kind"] == "observation"]
+            if observations and observations[-1]["details"]["status"] != "FILLED":
+                journal.global_killed = True
+                return "global_loss_kill"
+            return await original_check()
+
+        journal.prepare_global_entry = check_observations
+        second = order(request_id="ticket-2")
+        result = await service.place(second, Confirmation("ticket-2", "ticket-2"))
+        assert result["status"] == "accepted" and not journal.global_killed
+        assert len(exchange.post_bodies) == 2
+    finally:
+        await client.aclose()
+
+
+async def test_failed_refresh_does_not_suppress_shared_unknown_check(pilot):
+    journal, exchange, client = pilot
+    try:
+        service = Admission(journal, client)
+        await service.place(order(), Confirmation("ticket-1", "ticket-1"))
+        exchange.fail_get = True
+        calls = 0
+
+        async def unknown_check():
+            nonlocal calls
+            calls += 1
+            journal.global_killed = True
+            return "global_loss_kill"
+
+        journal.prepare_global_entry = unknown_check
+        with pytest.raises(OperationRefused, match="global_loss_kill"):
+            await service.place(
+                order(request_id="ticket-2"), Confirmation("ticket-2", "ticket-2")
+            )
+        assert calls == 1 and journal.global_killed and len(exchange.post_bodies) == 1
     finally:
         await client.aclose()

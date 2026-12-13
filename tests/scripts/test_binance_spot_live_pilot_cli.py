@@ -1,6 +1,8 @@
 """P7 CLI is scheduleless and refuses absent write confirmation before DB."""
 
 import argparse
+import asyncio
+import sys
 from contextlib import asynccontextmanager
 
 import pytest
@@ -48,7 +50,8 @@ async def test_kill_does_not_report_success_without_a_committed_event(monkeypatc
             return False
 
     @asynccontextmanager
-    async def fake_journal(_url, _fingerprint):
+    async def fake_journal(_url, _fingerprint, *, lease):
+        assert lease is False
         yield Journal()
 
     monkeypatch.setattr(cli, "_database_url", lambda: "unused")
@@ -56,3 +59,33 @@ async def test_kill_does_not_report_success_without_a_committed_event(monkeypatc
     monkeypatch.setattr(cli, "open_journal", fake_journal)
     with pytest.raises(OperationRefused, match="kill_not_recorded"):
         await cli.run(argparse.Namespace(mode="kill", reason="stop"))
+
+
+async def test_kill_reports_pending_until_inflight_dispatch_quiesces(monkeypatch):
+    class Journal:
+        async def kill(self, _key, _reason):
+            return "kill_pending"
+
+    @asynccontextmanager
+    async def fake_journal(_url, _fingerprint, *, lease):
+        assert lease is False
+        yield Journal()
+
+    monkeypatch.setattr(cli, "_database_url", lambda: "unused")
+    monkeypatch.setattr(cli, "_fingerprint", lambda: "a" * 64)
+    monkeypatch.setattr(cli, "open_journal", fake_journal)
+    assert await cli.run(argparse.Namespace(mode="kill", reason="stop")) == {
+        "status": "kill_pending"
+    }
+
+
+async def test_pending_kill_cli_exits_nonzero(monkeypatch, capsys):
+    async def pending(_args):
+        return {"status": "kill_pending"}
+
+    monkeypatch.setattr(cli, "run", pending)
+    monkeypatch.setattr(
+        sys, "argv", ["binance_spot_live_pilot", "kill", "--reason", "stop"]
+    )
+    assert await asyncio.to_thread(cli.main) == 2
+    assert '"kill_pending"' in capsys.readouterr().out

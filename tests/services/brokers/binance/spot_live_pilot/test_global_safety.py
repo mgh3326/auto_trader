@@ -17,7 +17,7 @@ class Session:
 
 
 def ledger(pilot, amount="0", *, lots=()):
-    currency = "USD" if pilot == "p6" else "USDT" if pilot == "p4" else "KRW"
+    currency = "USD" if pilot == "p6" else "USDT" if pilot in {"p4", "p7"} else "KRW"
     return PilotLedger(pilot, Decimal(amount), currency, open_lots=lots)
 
 
@@ -80,9 +80,36 @@ async def test_four_ledger_loss_latches_shared_kill(evaluator):
     )
     result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
     assert result.blocked and result.reason == "global_loss_kill"
-    assert evaluator["pilots"] == ("p2", "p4", "p5", "p6")
+    assert evaluator["pilots"] == ("p2", "p4", "p5", "p6", "p7")
     assert evaluator["kills"][0][0] == "p7"
     assert evaluator["kills"][0][1]["total_krw"] == "-1000000"
+
+
+async def test_p7_lifetime_loss_contributes_to_shared_limit(evaluator):
+    evaluator["ledgers"] = (
+        ledger("p2", "-999900"),
+        ledger("p4"),
+        ledger("p5"),
+        ledger("p6"),
+        ledger("p7", "-30"),
+    )
+    result = await check.check_global_kill(Session(), pilot="p2", usd_krw=None)
+    assert result.blocked and evaluator["kills"][0][1]["total_krw"] == "-1041900"
+
+
+async def test_unknown_p7_realized_fee_evidence_latches_existing_global_kill(evaluator):
+    evaluator["ledgers"] = (
+        ledger("p2"),
+        ledger("p4"),
+        ledger("p5"),
+        ledger("p6"),
+        PilotLedger("p7", None, "USDT", unknown_reasons=("p7_realized_unknown",)),
+    )
+    result = await check.check_global_kill(Session(), pilot="p4", usd_krw=None)
+    assert (
+        result.blocked
+        and "p7_realized_unknown" in evaluator["kills"][0][1]["unknown_reasons"]
+    )
 
 
 async def test_shared_evidence_services_take_no_p7_key_and_establish_watermark(
@@ -143,3 +170,23 @@ async def test_unreadable_shared_journal_latches(evaluator):
     result = await check.check_global_kill(Session(), pilot="p7", usd_krw=None)
     assert result.blocked and result.reason == "global_loss_kill"
     assert "p2_journal_unreadable" in evaluator["kills"][0][1]["unknown_reasons"]
+
+
+async def test_p7_event_changes_invalidate_shared_watermark(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from app.services.pilot_safety import kill_store
+
+    session = MagicMock(spec=AsyncConnection)
+    monkeypatch.setattr(kill_store, "_lock", AsyncMock())
+    monkeypatch.setattr(
+        kill_store, "read_global_kill_state", AsyncMock(return_value={"killed": False})
+    )
+    monkeypatch.setattr(
+        kill_store, "journal_watermark", AsyncMock(return_value=(1, 2, 3, 4, 6))
+    )
+    kill_store.set_entry_proof((1, 2, 3, 4, 5))
+    assert "review.binance_spot_pilot_events" in kill_store._JOURNALS
+    assert await kill_store.entry_blocked_at_fence(session) is True

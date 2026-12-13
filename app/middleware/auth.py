@@ -417,7 +417,26 @@ class AuthMiddleware:
             return None
 
         if route_path.startswith(self.BINANCE_SPOT_PILOT_PATH_PREFIX):
-            return self._refuse_binance_spot_pilot(request)
+            try:
+                return self._refuse_binance_spot_pilot(request)
+            except Exception:  # noqa: BLE001 - auth errors must not expose credentials
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Pilot authentication unavailable"},
+                )
+            finally:
+                # Consume credentials even on a refusal or an exception.
+                # Downstream ASGI/Sentry frames must not retain raw bytes.
+                credentials = {
+                    b"x-order-approval-token",
+                    b"x-binance-spot-pilot-fillwire-token",
+                }
+                raw_headers = scope["headers"]
+                raw_headers[:] = [
+                    (key, value)
+                    for key, value in raw_headers
+                    if key.lower() not in credentials
+                ]
         if route_path.startswith(self.ORDER_APPROVAL_BOARD_PATH_PREFIX):
             return self._refuse_order_approval_board(request)
         if route_path.startswith(self.ORDER_REQUESTS_PATH_PREFIX):

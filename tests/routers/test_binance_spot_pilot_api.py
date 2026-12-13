@@ -168,7 +168,7 @@ async def test_status_reports_readiness_failure_without_a_journal(
     configured, monkeypatch
 ):
     @asynccontextmanager
-    async def unavailable():
+    async def unavailable(*, lease=True):
         raise ClientError("margin_permission_unproven")
         yield
 

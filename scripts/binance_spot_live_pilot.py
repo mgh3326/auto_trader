@@ -66,10 +66,13 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         reason = args.reason.strip()
         if not reason or len(reason) > 500:
             raise OperationRefused("kill_reason_invalid")
-        async with open_journal(_database_url(), _fingerprint()) as journal:
-            if not await journal.kill("p7k-" + secrets.token_hex(12), reason):
+        async with open_journal(
+            _database_url(), _fingerprint(), lease=False
+        ) as journal:
+            kill_state = await journal.kill("p7k-" + secrets.token_hex(12), reason)
+            if kill_state not in {"kill", "kill_pending"}:
                 raise OperationRefused("kill_not_recorded")
-        return {"status": "killed"}
+        return {"status": "killed" if kill_state == "kill" else "kill_pending"}
 
     confirmation: Confirmation | None = None
     if args.mode == "reconcile":
@@ -86,7 +89,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         await client.readiness()
         if args.mode == "readiness":
             return {"ready": True, "reason": None}
-        async with open_journal(_database_url(), _fingerprint()) as journal:
+        async with open_journal(
+            _database_url(), _fingerprint(), lease=args.mode == "reconcile"
+        ) as journal:
             if args.mode == "reconcile":
                 if confirmation is None:
                     raise OperationRefused("confirmation_missing")
@@ -134,7 +139,7 @@ def main() -> int:
         print(json.dumps({"ready": False, "reason": "pilot_unavailable"}))
         return 2
     print(json.dumps(result, ensure_ascii=False))
-    return 0
+    return 2 if result.get("status") == "kill_pending" else 0
 
 
 if __name__ == "__main__":

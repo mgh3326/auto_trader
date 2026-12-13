@@ -13,7 +13,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from . import constants
-from .evidence import EvidenceError, validate_observation_progress
+from .evidence import (
+    EvidenceError,
+    effective_limit_price,
+    validate_observation_progress,
+)
+from .rejections import valid_proof
 
 _BASES = {
     "BTCUSDT": "BTC",
@@ -41,6 +46,7 @@ class Snapshot:
     open_buy_cost_usdt: Decimal
     held_cost_usdt: Decimal | None
     realized_pnl_today_usdt: Decimal | None
+    realized_pnl_lifetime_usdt: Decimal | None
     uncertain_symbols: frozenset[str]
 
 
@@ -48,6 +54,7 @@ class Snapshot:
 class _Lot:
     quantity: Fraction
     cost: Fraction
+    lifetime_cost: Fraction
     unknown_cost: bool
 
 
@@ -89,23 +96,27 @@ def _details(event: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _consume(
     lots: deque[_Lot], wanted: Fraction, *, strict: bool
-) -> tuple[Fraction, bool]:
+) -> tuple[Fraction, Fraction, bool]:
     cost = Fraction(0)
+    lifetime_cost = Fraction(0)
     unknown = False
     while wanted > 0 and lots:
         lot = lots[0]
         taken = min(wanted, lot.quantity)
         part_cost = lot.cost * taken / lot.quantity
+        part_lifetime_cost = lot.lifetime_cost * taken / lot.quantity
         cost += part_cost
+        lifetime_cost += part_lifetime_cost
         unknown = unknown or lot.unknown_cost
         lot.quantity -= taken
         lot.cost -= part_cost
+        lot.lifetime_cost -= part_lifetime_cost
         wanted -= taken
         if lot.quantity == 0:
             lots.popleft()
     if strict and wanted > 0:
         raise ProjectionError("pilot_inventory_conflict")
-    return cost, unknown
+    return cost, lifetime_cost, unknown
 
 
 def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
@@ -191,7 +202,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
             if key in destination:
                 raise ProjectionError("cancel_event_duplicate")
             destination[key] = event
-        elif kind != "kill":
+        elif kind not in {"kill_pending", "kill"}:
             raise ProjectionError("journal_kind_unknown")
 
     open_buys = Fraction(0)
@@ -199,6 +210,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
     uncertain: set[str] = set()
     holdings_cost_unknown = False
     realized_unknown = False
+    lifetime_unknown = False
     ordered_fills: list[tuple[int, str, int, Mapping[str, Any]]] = []
     seen_trade_ids: set[tuple[str, int]] = set()
 
@@ -206,11 +218,40 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         symbol, side = claim.get("symbol"), claim.get("side")
         if symbol not in _BASES or side not in {"BUY", "SELL"}:
             raise ProjectionError("claim_terms_invalid")
-        price = _amount(claim.get("limit_price"), positive=True)
+        try:
+            effective_price = effective_limit_price(claim, dispatches.get(key))
+        except EvidenceError:
+            raise ProjectionError("claim_terms_invalid") from None
+        price = _amount(effective_price, positive=True)
         quantity = _amount(claim.get("quantity"), positive=True)
         if price * quantity > Fraction(200):
             raise ProjectionError("claim_terms_invalid")
         outcome = _details(outcomes[key]) if key in outcomes else {}
+        if key in outcomes and outcome.get("status") not in {
+            "accepted",
+            "uncertain",
+            "not_sent",
+            "rejected",
+        }:
+            raise ProjectionError("outcome_status_unknown")
+        if outcome.get("status") in {"accepted", "uncertain"} and key not in dispatches:
+            raise ProjectionError("outcome_without_dispatch")
+        bound_order_id = outcome.get("order_id")
+        if "order_id" in outcome and (
+            outcome.get("status") != "accepted"
+            or type(bound_order_id) is not int
+            or bound_order_id < 0
+        ):
+            raise ProjectionError("outcome_order_invalid")
+        if outcome.get("status") == "rejected":
+            if (
+                key not in dispatches
+                or key in observations
+                or fills[key]
+                or not valid_proof(outcome, "POST")
+            ):
+                raise ProjectionError("rejected_conflict")
+            continue
         if outcome.get("status") == "not_sent":
             if (
                 key in observations
@@ -226,6 +267,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
                 raise ProjectionError("fill_without_observation")
             uncertain.add(symbol)
             if key in dispatches:
+                lifetime_unknown = True
                 # An unresolved cross-midnight send may have reached Binance
                 # after its durable dispatch marker; reserve one daily slot.
                 counted_today.add(key)
@@ -263,7 +305,11 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         observed_qty = _amount(details.get("executed_quantity"))
         observed_quote = _amount(details.get("quote_quantity"))
         order_id = details.get("order_id")
-        if type(order_id) is not int or order_id < 0:
+        if (
+            type(order_id) is not int
+            or order_id < 0
+            or (bound_order_id is not None and bound_order_id != order_id)
+        ):
             raise ProjectionError("observation_order_invalid")
         if (
             observed_qty > quantity
@@ -303,6 +349,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         if total_qty != observed_qty or total_quote != observed_quote:
             raise ProjectionError("observation_fill_mismatch")
         if status in _OPEN:
+            lifetime_unknown = True
             remaining = quantity - observed_qty
             if side == "BUY":
                 open_buys += price * remaining
@@ -314,6 +361,10 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
     for key, cancel in cancel_claims.items():
         target = _details(cancel)["order_key"]
         outcome = _details(cancel_outcomes[key]) if key in cancel_outcomes else {}
+        if outcome.get("status") == "rejected":
+            if key not in cancel_dispatches or not valid_proof(outcome, "DELETE"):
+                raise ProjectionError("cancel_rejected_conflict")
+            continue
         if outcome.get("status") == "not_sent":
             if key in cancel_dispatches and outcome.get("proof") != "client_pre_wire":
                 raise ProjectionError("cancel_not_sent_conflict")
@@ -330,6 +381,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
 
     lots: dict[str, deque[_Lot]] = {symbol: deque() for symbol in _BASES}
     realized_today = Fraction(0)
+    realized_lifetime = Fraction(0)
     for timestamp, group in groupby(sorted(ordered_fills), key=lambda item: item[0]):
         try:
             fill_time = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
@@ -353,6 +405,7 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
             ):
                 raise ProjectionError("commission_asset_unknown")
             if commission > 0 and asset not in {_BASES[symbol], "USDT"}:
+                lifetime_unknown = True
                 fee_symbol = _SYMBOL_FOR_BASE.get(asset)
                 if fee_symbol is not None:
                     fee_debits[fee_symbol] += commission
@@ -378,7 +431,18 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
                 if received <= 0:
                     raise ProjectionError("net_fill_invalid")
                 cost = quote + commission if asset == "USDT" else quote
-                lots[symbol].append(_Lot(received, cost, third_asset))
+                lifetime_cost = quote
+                if asset == "USDT":
+                    realized_lifetime -= commission
+                elif asset == base and commission:
+                    # Book the base-asset entry fee at the proven trade price;
+                    # remove it from the remaining lot to avoid charging twice.
+                    fee_value = _amount(fill.get("price"), positive=True) * commission
+                    if fee_value > quote:
+                        raise ProjectionError("net_fill_invalid")
+                    realized_lifetime -= fee_value
+                    lifetime_cost -= fee_value
+                lots[symbol].append(_Lot(received, cost, lifetime_cost, third_asset))
                 remaining = remaining_fees.get(symbol, Fraction(0))
                 if remaining:
                     deducted = min(remaining, received)
@@ -386,10 +450,16 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
                     remaining_fees[symbol] = remaining - deducted
             else:
                 delivered = qty + commission if asset == base else qty
-                cost, unknown_basis = _consume(lots[symbol], delivered, strict=True)
+                cost, lifetime_cost, unknown_basis = _consume(
+                    lots[symbol], delivered, strict=True
+                )
                 proceeds = quote - commission if asset == "USDT" else quote
                 if proceeds < 0:
                     raise ProjectionError("net_fill_invalid")
+                if unknown_basis or third_asset:
+                    lifetime_unknown = True
+                else:
+                    realized_lifetime += proceeds - lifetime_cost
                 if fill_date == today:
                     if unknown_basis or third_asset:
                         realized_unknown = True
@@ -414,5 +484,8 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
         realized_pnl_today_usdt=None
         if realized_unknown
         else _rounded(realized_today, up=False),
+        realized_pnl_lifetime_usdt=None
+        if lifetime_unknown
+        else _rounded(realized_lifetime, up=False),
         uncertain_symbols=frozenset(uncertain),
     )

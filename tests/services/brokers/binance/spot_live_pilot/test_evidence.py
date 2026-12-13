@@ -110,6 +110,20 @@ def test_cancel_id_requires_the_same_known_exchange_order():
         _validate(order={**cancelled, "orderId": 124}, expected=expected)
 
 
+def test_externally_cancelled_known_order_keeps_bound_identity_and_fill_evidence():
+    cancelled = {**ORDER, "clientOrderId": "external-cancel-123", "status": "CANCELED"}
+    known = replace(EXPECTED, known_order_id=123)
+    assert _validate(order=cancelled, expected=known).fills[0]["trade_id"] == "1"
+    with pytest.raises(EvidenceError, match="order_identity_mismatch"):
+        _validate(order=cancelled)
+    with pytest.raises(EvidenceError, match="order_identity_mismatch"):
+        _validate(order={**cancelled, "status": "PARTIALLY_FILLED"}, expected=known)
+    with pytest.raises(EvidenceError, match="order_identity_mismatch"):
+        _validate(order={**cancelled, "price": "99"}, expected=known)
+    with pytest.raises(EvidenceError, match="trade_totals_mismatch"):
+        _validate(order=cancelled, trades=[], expected=known)
+
+
 def test_zero_fill_requires_an_explicit_zero_order_and_empty_trades():
     empty = {**ORDER, "executedQty": "0", "cummulativeQuoteQty": "0", "status": "NEW"}
     result = _validate(order=empty, trades=[])

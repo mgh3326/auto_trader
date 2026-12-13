@@ -84,6 +84,83 @@ async def test_duplicate_or_mixed_credentials_are_refused(configured):
             ]
         )
     ).status_code == 401
+
+
+@pytest.mark.parametrize("origin", ["board", "fillwire"])
+async def test_authenticated_exception_event_has_no_raw_pilot_credential(
+    configured, monkeypatch, origin
+):
+    from sentry_sdk.consts import DEFAULT_OPTIONS
+    from sentry_sdk.utils import event_from_exception
+
+    from app.monitoring.sentry import _before_send
+
+    secret = "opaque-p7-test-secret-37kQ"
+    headers = {"X-Binance-Spot-Pilot-Fillwire-Token": secret}
+    if origin == "board":
+        monkeypatch.setattr(settings, "ORDER_APPROVAL_BOARD_TOKEN", secret)
+        headers = {
+            "X-Order-Approval-Token": secret,
+            "X-Operator-Email": "operator@example.com",
+        }
+    else:
+        monkeypatch.setattr(settings, "BINANCE_SPOT_PILOT_FILLWIRE_TOKEN", secret)
+
+    app = FastAPI()
+    app.add_middleware(auth.AuthMiddleware)
+
+    @app.get(PATH)
+    async def failing(request: Request):
+        assert all(
+            key.lower()
+            not in {b"x-order-approval-token", b"x-binance-spot-pilot-fillwire-token"}
+            for key, _value in request.scope["headers"]
+        )
+        raise RuntimeError("synthetic downstream failure")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        with pytest.raises(
+            RuntimeError, match="synthetic downstream failure"
+        ) as caught:
+            await client.get(PATH, headers=headers)
+    traceback = caught.value.__traceback__
+    while (
+        traceback
+        and traceback.tb_frame.f_globals.get("__name__") != "httpx._transports.asgi"
+    ):
+        traceback = traceback.tb_next
+    assert traceback is not None and traceback.tb_next is not None
+    event, hint = event_from_exception(
+        (type(caught.value), caught.value, traceback.tb_next),
+        client_options={**DEFAULT_OPTIONS, "include_local_variables": True},
+    )
+    sanitized = _before_send(event, hint)
+    assert sanitized is not None and secret not in repr(sanitized)
+
+
+@pytest.mark.parametrize("origin", ["board", "fillwire"])
+async def test_authentication_exception_fails_closed_without_exposing_token(
+    configured, monkeypatch, origin
+):
+    secret = "opaque-auth-error-token"
+    if origin == "board":
+        monkeypatch.setattr(settings, "ORDER_APPROVAL_BOARD_TOKEN", secret)
+        headers = {
+            "X-Order-Approval-Token": secret,
+            "X-Operator-Email": "operator@example.com",
+        }
+    else:
+        monkeypatch.setattr(settings, "BINANCE_SPOT_PILOT_FILLWIRE_TOKEN", secret)
+        headers = {"X-Binance-Spot-Pilot-Fillwire-Token": secret}
+
+    def fail_comparison(*_args):
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(auth.hmac, "compare_digest", fail_comparison)
+    response = await call(headers)
+    assert response.status_code == 403 and secret not in response.text
     assert (
         await call(
             {

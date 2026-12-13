@@ -44,7 +44,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "kind IN ('claim', 'dispatch', 'outcome', 'observation', 'fill', "
-            "'cancel_claim', 'cancel_dispatch', 'cancel_outcome', 'kill')",
+            "'cancel_claim', 'cancel_dispatch', 'cancel_outcome', 'kill_pending', 'kill')",
             name="ck_binance_spot_pilot_kind",
         ),
         sa.CheckConstraint(
@@ -117,6 +117,26 @@ def upgrade() -> None:
         BEFORE UPDATE OR DELETE OR TRUNCATE ON review.binance_spot_pilot_events
         FOR EACH STATEMENT EXECUTE FUNCTION review.reject_binance_spot_pilot_mutation()
     """)
+    # Serialize P7 financial evidence with the cross-pilot watermark fence.
+    # Kill rows do not change P&L and must not wait for another pilot's lock.
+    # expand-contract: contract-step 8926
+    op.execute("""
+        CREATE FUNCTION review.binance_spot_pilot_lock_evidence() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.kind NOT IN ('kill', 'kill_pending') THEN
+                PERFORM pg_advisory_xact_lock(7441001);
+            END IF;
+            RETURN NEW;
+        END;
+        $$
+    """)
+    # expand-contract: contract-step 8926
+    op.execute("""
+        CREATE TRIGGER binance_spot_pilot_global_evidence_lock
+        BEFORE INSERT ON review.binance_spot_pilot_events
+        FOR EACH ROW EXECUTE FUNCTION review.binance_spot_pilot_lock_evidence()
+    """)
     # expand-contract: contract-step 8926
     op.execute("""
         DO $$ BEGIN
@@ -145,5 +165,7 @@ def downgrade() -> None:
     """)
     # expand-contract: contract-step 8926
     op.execute("DROP TABLE review.binance_spot_pilot_events")
+    # expand-contract: contract-step 8926
+    op.execute("DROP FUNCTION review.binance_spot_pilot_lock_evidence()")
     # expand-contract: contract-step 8926
     op.execute("DROP FUNCTION review.reject_binance_spot_pilot_mutation()")

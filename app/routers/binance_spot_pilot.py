@@ -16,6 +16,7 @@ from app.core.config import settings
 from app.services.brokers.binance.spot_live_pilot import constants
 from app.services.brokers.binance.spot_live_pilot.admission import Admission
 from app.services.brokers.binance.spot_live_pilot.client import ClientError, SpotClient
+from app.services.brokers.binance.spot_live_pilot.evidence import effective_limit_price
 from app.services.brokers.binance.spot_live_pilot.filters import FilterError
 from app.services.brokers.binance.spot_live_pilot.guards import Refused
 from app.services.brokers.binance.spot_live_pilot.journal import (
@@ -97,7 +98,7 @@ def _limits() -> dict[str, Any]:
 
 
 @asynccontextmanager
-async def _runtime() -> AsyncGenerator[tuple[Journal, SpotClient]]:
+async def _runtime(*, lease: bool = True) -> AsyncGenerator[tuple[Journal, SpotClient]]:
     fingerprint = os.environ.get("BINANCE_SPOT_LIVE_PILOT_ACCOUNT_FINGERPRINT", "")
     client = SpotClient(
         os.environ.get("BINANCE_SPOT_LIVE_PILOT_API_KEY", ""),
@@ -107,7 +108,9 @@ async def _runtime() -> AsyncGenerator[tuple[Journal, SpotClient]]:
     try:
         # Key permissions and account identity are checked before DB access.
         await client.readiness()
-        async with open_journal(settings.DATABASE_URL, fingerprint) as journal:
+        async with open_journal(
+            settings.DATABASE_URL, fingerprint, lease=lease
+        ) as journal:
             yield journal, client
     finally:
         await client.aclose()
@@ -129,15 +132,23 @@ def _orders(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             for row in events
             if row.get("kind") == "outcome" and row.get("event_key") == key
         ]
+        dispatch = next(
+            (
+                row
+                for row in events
+                if row.get("kind") == "dispatch" and row.get("event_key") == key
+            ),
+            None,
+        )
         status = (
             observations[-1]["details"].get("status") if observations else "uncertain"
         )
         if (
             not observations
             and outcomes
-            and outcomes[-1]["details"].get("status") == "not_sent"
+            and outcomes[-1]["details"].get("status") in {"not_sent", "rejected"}
         ):
-            status = "not_sent"
+            status = outcomes[-1]["details"]["status"]
         rows.append(
             {
                 "client_order_id": key,
@@ -146,7 +157,7 @@ def _orders(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 "side": claim["side"],
                 "origin": claim["origin"],
                 "time_in_force": claim["time_in_force"],
-                "limit_price": str(claim["limit_price"]),
+                "limit_price": str(effective_limit_price(claim, dispatch)),
                 "qty": str(claim["quantity"]),
                 "rationale": claim["rationale"],
                 "line_ref": claim["line_ref"],
@@ -256,7 +267,7 @@ async def orders(request: Request, response: Response) -> dict[str, Any]:
     _no_store(response)
     _origin(request)
     try:
-        async with _runtime() as (journal, _client):
+        async with _runtime(lease=False) as (journal, _client):
             events = await journal.events()
             project(events, now=datetime.now(UTC))
             return {"orders": _orders(events)}
@@ -273,7 +284,7 @@ async def status(request: Request, response: Response) -> dict[str, Any]:
     _no_store(response)
     _origin(request)
     try:
-        async with _runtime() as (journal, _client):
+        async with _runtime(lease=False) as (journal, _client):
             snapshot = project(await journal.events(), now=datetime.now(UTC))
             return {
                 "ready": True,

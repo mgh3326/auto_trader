@@ -2508,12 +2508,17 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 
 The operator decision `decision/2026-11-30/at-unattended-pilots` and scope
 reply [r86642209ts] set a shared 1,000,000 KRW threshold on realized net
-P&L across P2, P4, P5, and P6 since each pilot began. Foreign-currency
+P&L across P2, P4, P5, P6, and P7 since each pilot began. Foreign-currency
 amounts are converted through the existing FX service. Unreadable journal
 or required FX evidence trips the shared kill. Each pilot retains its
 existing position and order limits for open exposure and its daily loss gate.
 
 Evidence reads, cancellations, and eligible exits can continue during a global kill.
+
+운영자 범위 확인(hk 8926)에 따라 모든 pilot이 사용하는 같은 공유 검사에 P7의 증명된 누적 순실현손익과
+저널 watermark를 포함한다. P7 주문이 열려 있거나 미해결이거나 기록된 BNB 수수료의 USDT 가치를
+입증하지 못하면 P7 손익은 미상이며 기존 공유 kill 규칙을 따른다. BNB 수수료 수량은 원문 그대로 기록한다.
+dispatch 뒤 outcome·증거가 기록되기 전의 미상도 포함하므로 다른 pilot이 이를 검사하면 공유 kill이 래치될 수 있다.
 
 The operator resumes with `python -m scripts.pilot_global_kill resume
 --confirm --actor operator:<name> --reason <reason>`. System and design
@@ -2606,19 +2611,26 @@ REST 수집기와 같은 귀속 함수 및 INSERT를 사용한다. 항목별 sav
   BNBUSDT는 고정 종목 목록에 남지만 BNB 수수료의 상한을 후속 작업에서 입증할 때까지 신규 매수와 매도 모두
   `bnb_fee_bound_unproven`으로 거부한다. 나머지 다섯 종목은 이 제한을 받지 않는다.
 - **가격·수량**: 매수 지정가는 최우선 매도호가 × 1.005 이하, 매도 지정가는 최우선 매수호가 × 0.995 이상.
-  fillwire 가격은 `max(best_bid × 0.998, line_price × 0.99)`다. Binance bookTicker에는 거래소 시각이
-  없으므로 로컬 단조시계에서 호가 요청 시작부터 사용까지 5초 이하여야 한다. claim 전과 송신 전에 다시
-  확인하고 교차·누락은 거부한다. 거래소 가격·수량 격자에 맞지 않는 값은 임의로 반올림하지 않는다. 매도 가능 수량은 이 파일럿의
+  fillwire IOC 가격 하한은 `max(best_bid × 0.998, line_price × 0.99)`이며 거래소 PRICE_FILTER tick에
+  올림한다. 송신 직전 새 bid로 하한을 다시 계산해 기존 가격이 하한 이상이면 유지하고, 아니면 새 하한을
+  tick에 올려 한 번 다시 정한다. 실제 송신 가격은 dispatch에 기록한다. Binance bookTicker에는 거래소 시각이
+  없으므로 로컬 단조시계에서 호가 요청 시작부터 사용까지 5초 이하여야 한다. claim 전과 송신 직전에 다시
+  확인하고 교차·누락은 거부한다. 보드 가격과 수량은 거래소 격자에 맞지 않으면 거부한다. 매도 가능 수량은 이 파일럿의
   브로커가 증명한 순체결에서 열린 매도 예약을 뺀 수량과 계좌 free 잔량 이하이며 기존 보유분을 팔지 않는다.
   평단 이하라는 이유만의 손실매도 가드는 적용하지 않는다.
 - **원장과 복구**: `review.binance_spot_pilot_events`는 추가 전용이다. claim 커밋 뒤 dispatch 마커를
   커밋한 승자만 claim key를 `clientOrderId`로 한 번 송신한다. 신규 주문의 모호한 전송은 재송신하지 않으며 해당
-  `origClientOrderId`의 GET으로만 해소하고 그 심볼의 새 주문을 막는다. 체결은 주문 GET과 해당 주문의
+  `origClientOrderId` 또는 검증된 ACK·GET이 결속한 거래소 order ID의 GET으로만 해소하고 그 심볼의 새 주문을
+  막는다. ACK의 order ID는 신원 증거로만 보존한다. 체결은 주문 GET과 해당 주문의
   완전한 `myTrades` 수량·금액 대조가 일치할 때만 수수료 원문과 함께 기록한다. 파일럿이 소유한 열린 주문만
-  별도 cancel claim으로 한 번 DELETE하며 kill 중에도 취소할 수 있다. BUY는 공유 pilot global kill도 따른다.
-  BUY 전 기존 P2·P4·P5·P6 실현손실을 다시 검사하고 claim·송신 직전 공유 락 아래 저널 watermark를
-  확인한다. 운영자 결정에 따라 공유 검사기는 P7 현물 클라이언트 밖에서 기존 FX 서비스와 공개·익명의 P4
-  funding 및 income 증거 조회를 그대로 사용하며 P7 키를 전달하지 않는다. 증거 미상은 P2/P4/P5/P6에 적용되는
+  별도 cancel claim으로 한 번 DELETE하며 kill 중에도 취소할 수 있다. kill은 즉시 새 claim을 막고 이미 dispatch한
+  주문이 미해결이면 `kill_pending`을 보고한다. dispatch 뒤와 실제 전송 직전에 저널 lease·kill·호가 신선도를
+  다시 확인한다. dispatch 뒤 outcome을 남기지 못한 경우 GET 대사로 체결 증거를 복구해도 송신자 종료의
+  증명은 아니므로 `kill_pending`을 유지한다. BUY는 공유 pilot global kill도 따른다.
+  BUY 전 P2·P4·P5·P6·P7의 누적 실현손익을 기존 공유 검사기로 다시 검사하고 claim·송신 직전 공유 락 아래
+  저널 watermark를 확인한다. P7이 열린 주문을 GET으로 갱신해도 미상이 남거나 수수료의 USDT 가치가
+  입증되지 않으면 기존 공유 kill 규칙을 따른다. 운영자 결정에 따라 공유 검사기는 P7 현물 클라이언트 밖에서 기존 FX 서비스, 공개·익명 P4
+  funding 조회와 기존 P4 저널의 income 증거를 그대로 사용하며 P7 키를 전달하지 않는다. 증거 미상은 P2/P4/P5/P6에 적용되는
   hk 7441의 기존 동작을 따르므로 공유 kill이 래치될 수 있다. P7은 별도 래치 규칙을 추가하거나 억제하지 않으며,
   공유 검사는 매도 청산을 막지 않는다.
   UPDATE·DELETE·TRUNCATE는 모든 역할에서 거부되고, 비어 있지 않은 저널의 downgrade는 거부된다.

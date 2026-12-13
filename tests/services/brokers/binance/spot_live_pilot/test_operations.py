@@ -6,6 +6,7 @@ import pytest
 
 from app.services.brokers.binance.spot_live_pilot.client import (
     ClientError,
+    ExchangeRejected,
     PreWireRefused,
 )
 from app.services.brokers.binance.spot_live_pilot.journal import claim_key
@@ -253,6 +254,45 @@ async def test_cancel_proven_pre_wire_refusal_replays_without_delete(enabled):
     )
 
 
+async def test_proven_cancel_rejection_requires_fresh_get_before_new_cancel(enabled):
+    class RejectOnce(FakeClient):
+        async def cancel(self, *, before_send, **kwargs):
+            assert await before_send() is True
+            self.calls.append("DELETE /order")
+            if self.calls.count("DELETE /order") == 1:
+                raise ExchangeRejected(
+                    {
+                        "status": "rejected",
+                        "proof": "binance_400",
+                        "http_status": 400,
+                        "binance_code": -1021,
+                        "reason": "cancel_timestamp_rejected",
+                    }
+                )
+            return {
+                "symbol": kwargs["symbol"],
+                "orderId": kwargs["order_id"],
+                "origClientOrderId": ORDER_KEY,
+                "clientOrderId": claim_key(kwargs["request_id"], cancel=True),
+                "status": "CANCELED",
+            }
+
+    journal, broker = FakeJournal(), RejectOnce()
+    service = PilotOperations(journal, broker)
+    first = Confirmation("cancel-1", "cancel-1")
+    assert (await service.cancel(ORDER_KEY, first))["status"] == "rejected"
+    assert (await service.cancel(ORDER_KEY, first))["status"] == "rejected"
+    assert broker.calls.count("DELETE /order") == 1
+    prior_gets = broker.calls.count("GET /order")
+    assert (await service.cancel(ORDER_KEY, Confirmation("cancel-2", "cancel-2")))[
+        "status"
+    ] == "accepted"
+    assert (
+        broker.calls.count("GET /order") > prior_gets
+        and broker.calls.count("DELETE /order") == 2
+    )
+
+
 async def test_pre_send_cancel_orphan_is_closed_before_a_new_claim(enabled):
     journal, broker = FakeJournal(), FakeClient()
     old = claim_key("cancel-old", cancel=True)
@@ -319,6 +359,21 @@ async def test_cancel_ack_without_terminal_status_stays_uncertain(enabled):
     assert broker.calls.count("DELETE /order") == 1
 
 
+async def test_cancel_ack_is_not_reported_accepted_without_durable_outcome(enabled):
+    journal, broker = FakeJournal(), FakeClient()
+
+    async def fail_outcome(*_args, **_kwargs):
+        return False
+
+    journal.outcome = fail_outcome
+    with pytest.raises(OperationRefused, match="cancel_outcome_conflict"):
+        await PilotOperations(journal, broker).cancel(
+            ORDER_KEY, Confirmation("cancel-1", "cancel-1")
+        )
+    assert broker.calls.count("DELETE /order") == 1
+    assert not any(row["kind"] == "cancel_outcome" for row in journal.rows)
+
+
 async def test_reconcile_records_only_matching_get_evidence(enabled):
     journal, broker = FakeJournal(), FakeClient()
     broker.order.update(status="FILLED", executedQty="1", cummulativeQuoteQty="100")
@@ -344,6 +399,52 @@ async def test_reconcile_records_only_matching_get_evidence(enabled):
         call.startswith("DELETE") or call.startswith("POST") for call in broker.calls
     )
     assert any(row["kind"] == "fill" for row in journal.rows)
+
+
+async def test_reconcile_external_cancel_with_bound_order_id_and_complete_fills(
+    enabled,
+):
+    journal, broker = FakeJournal(), FakeClient()
+    journal.append(
+        event_key=ORDER_KEY,
+        kind="observation",
+        symbol="BTCUSDT",
+        details={
+            "order_id": 101,
+            "order_time_ms": ORDER["time"],
+            "status": "NEW",
+            "executed_quantity": "0",
+            "quote_quantity": "0",
+        },
+    )
+    broker.order.update(
+        clientOrderId="external-cancel",
+        status="CANCELED",
+        executedQty="0.5",
+        cummulativeQuoteQty="50",
+    )
+    broker.trade_rows = [
+        {
+            "id": 9,
+            "orderId": 101,
+            "symbol": "BTCUSDT",
+            "price": "100",
+            "qty": "0.5",
+            "quoteQty": "50",
+            "commission": "0",
+            "commissionAsset": "BTC",
+            "time": 1798761600000,
+            "isBuyer": True,
+        }
+    ]
+    result = await PilotOperations(journal, broker).reconcile(
+        ORDER_KEY, Confirmation("order-1", "order-1")
+    )
+    assert result["status"] == "CANCELED" and result["fills"][0]["trade_id"] == "9"
+    assert any(
+        row["kind"] == "observation" and row["details"]["status"] == "CANCELED"
+        for row in journal.rows
+    )
 
 
 async def test_reconcile_rejects_incomplete_trades_without_recording(enabled):

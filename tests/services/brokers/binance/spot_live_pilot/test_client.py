@@ -56,6 +56,10 @@ async def yes():
     return client.SendPermit(time.monotonic(), client._kst_today())
 
 
+async def yes_wire():
+    return True
+
+
 async def no():
     return False
 
@@ -93,6 +97,7 @@ async def test_disabled_bnb_cannot_reach_transport(monkeypatch, side):
                 replace(claim(), symbol="BNBUSDT", side=side),
                 confirm="ticket-1",
                 before_send=yes,
+                before_wire=yes_wire,
             )
         assert requests == []
     finally:
@@ -109,7 +114,9 @@ async def test_order_gate_precedes_any_order_wire(monkeypatch, setting, confirm)
     monkeypatch.setattr(c, "readiness", ready)
     try:
         with pytest.raises(client.ClientError, match="order_gate_closed"):
-            await c.submit(claim(), confirm=confirm, before_send=yes)
+            await c.submit(
+                claim(), confirm=confirm, before_send=yes, before_wire=yes_wire
+            )
         assert requests == []
     finally:
         await c.aclose()
@@ -182,6 +189,56 @@ async def test_account_fingerprint_mismatch_refuses_readiness():
         await c.aclose()
 
 
+async def test_unrelated_unicode_asset_does_not_disable_readiness():
+    account = {
+        **ACCOUNT,
+        "balances": [
+            {"asset": "币安人生", "free": "0"},
+            {"asset": "BTC", "free": "1.25"},
+        ],
+    }
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json=PERMISSIONS
+            if request.url.path.endswith("apiRestrictions")
+            else account,
+        )
+
+    c = make_client(handler)
+    try:
+        assert (await c.readiness()).balances == {"BTC": Decimal("1.25")}
+    finally:
+        await c.aclose()
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"asset": "BTC", "free": "1"}, {"asset": "BTC", "free": "2"}],
+        [{"asset": "USDT", "free": "NaN"}],
+    ],
+)
+async def test_tracked_balances_still_reject_duplicates_and_invalid_decimals(rows):
+    account = {**ACCOUNT, "balances": rows}
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json=PERMISSIONS
+            if request.url.path.endswith("apiRestrictions")
+            else account,
+        )
+
+    c = make_client(handler)
+    try:
+        with pytest.raises(client.ClientError, match="account_balance_unknown"):
+            await c.readiness()
+    finally:
+        await c.aclose()
+
+
 async def test_trade_pagination_starts_at_oldest_id(monkeypatch):
     starts = []
 
@@ -227,11 +284,13 @@ async def test_send_fence_allows_only_one_post_and_scrubs_request(monkeypatch):
         return client.SendPermit(time.monotonic(), client._kst_today())
 
     try:
-        assert await c.submit(claim(), confirm="ticket-1", before_send=fence) == {
-            "orderId": 1
-        }
+        assert await c.submit(
+            claim(), confirm="ticket-1", before_send=fence, before_wire=yes_wire
+        ) == {"orderId": 1}
         with pytest.raises(client.ClientError, match="dispatch_fence_refused"):
-            await c.submit(claim(), confirm="ticket-1", before_send=fence)
+            await c.submit(
+                claim(), confirm="ticket-1", before_send=fence, before_wire=yes_wire
+            )
         assert len(requests) == 1
         assert "X-MBX-APIKEY" not in requests[0].headers
     finally:
@@ -250,7 +309,9 @@ async def test_gate_is_rechecked_after_the_fence(monkeypatch):
 
     try:
         with pytest.raises(client.ClientError, match="order_gate_closed"):
-            await c.submit(claim(), confirm="ticket-1", before_send=fence)
+            await c.submit(
+                claim(), confirm="ticket-1", before_send=fence, before_wire=yes_wire
+            )
         assert requests == []
     finally:
         await c.aclose()
@@ -267,7 +328,9 @@ async def test_book_can_expire_while_the_dispatch_marker_commits(monkeypatch):
 
     try:
         with pytest.raises(client.ClientError, match="dispatch_fence_refused"):
-            await c.submit(claim(), confirm="ticket-1", before_send=stale)
+            await c.submit(
+                claim(), confirm="ticket-1", before_send=stale, before_wire=yes_wire
+            )
         assert requests == []
     finally:
         await c.aclose()
@@ -285,7 +348,9 @@ async def test_kst_day_cannot_change_after_dispatch_fence(monkeypatch):
 
     try:
         with pytest.raises(client.ClientError, match="dispatch_fence_refused"):
-            await c.submit(claim(), confirm="ticket-1", before_send=prior_day)
+            await c.submit(
+                claim(), confirm="ticket-1", before_send=prior_day, before_wire=yes_wire
+            )
         assert requests == []
     finally:
         await c.aclose()
@@ -326,6 +391,43 @@ async def test_cancel_requires_one_committed_cancel_fence(monkeypatch):
         with pytest.raises(client.ClientError, match="dispatch_fence_refused"):
             await c.cancel(**args)
         assert len(requests) == 1
+    finally:
+        await c.aclose()
+
+
+async def test_cancel_direct_timestamp_rejection_is_proven_but_unknown_order_is_not(
+    monkeypatch,
+):
+    responses = iter(
+        [
+            httpx.Response(400, json={"code": -1021, "msg": "outside recvWindow"}),
+            httpx.Response(400, json={"code": -2011, "msg": "Unknown order sent."}),
+        ]
+    )
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return next(responses)
+
+    c = make_client(handler)
+    monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "true")
+    monkeypatch.setattr(c, "readiness", ready)
+    try:
+        args = {
+            "request_id": "cancel-1",
+            "confirm": "cancel-1",
+            "symbol": "BTCUSDT",
+            "order_id": 123,
+            "before_send": yes_wire,
+        }
+        with pytest.raises(client.ExchangeRejected) as rejected:
+            await c.cancel(**args)
+        assert rejected.value.proof["reason"] == "cancel_timestamp_rejected"
+        with pytest.raises(client.ClientError, match="send_uncertain") as uncertain:
+            await c.cancel(**(args | {"request_id": "cancel-2", "confirm": "cancel-2"}))
+        assert type(uncertain.value) is client.ClientError
+        assert [request.method for request in requests] == ["DELETE", "DELETE"]
     finally:
         await c.aclose()
 
@@ -402,10 +504,186 @@ async def test_ambiguous_send_never_retries(monkeypatch, failure):
     monkeypatch.setattr(c, "readiness", ready)
     try:
         with pytest.raises(client.ClientError, match="send_uncertain") as caught:
-            await c.submit(claim(), confirm="ticket-1", before_send=yes)
+            await c.submit(
+                claim(), confirm="ticket-1", before_send=yes, before_wire=yes_wire
+            )
         assert caught.value.__context__ is None
         with pytest.raises(client.ClientError, match="dispatch_fence_refused"):
-            await c.submit(claim(), confirm="ticket-1", before_send=no)
+            await c.submit(
+                claim(), confirm="ticket-1", before_send=no, before_wire=yes_wire
+            )
         assert len(requests) == 1
     finally:
         await c.aclose()
+
+
+@pytest.mark.parametrize(
+    "status,body,proven",
+    [
+        (400, b'{"code":-1013,"msg":"Filter failure"}', True),
+        (400, b'{"code":-1021,"msg":"outside recvWindow"}', True),
+        (
+            400,
+            b'{"code":-2010,"msg":"Account has insufficient balance for requested action."}',
+            True,
+        ),
+        (400, b'{"code":-2010,"msg":"Duplicate order sent."}', False),
+        (400, b'{"code":-1013,"code":-1007,"msg":"ambiguous"}', False),
+        (400, b'{"code":"-1013","msg":"bad type"}', False),
+        (400, b'{"code":-1007,"msg":"timeout"}', False),
+        (429, b'{"code":-1013,"msg":"rate limit"}', False),
+        (503, b'{"code":-1013,"msg":"server"}', False),
+        (400, b'{"code":-1013', False),
+    ],
+)
+async def test_only_narrow_direct_400_rejections_are_proven(
+    monkeypatch, status, body, proven
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(status, content=body)
+
+    c = make_client(handler)
+    monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "true")
+    monkeypatch.setattr(c, "readiness", ready)
+    try:
+        expected = client.ExchangeRejected if proven else client.ClientError
+        with pytest.raises(expected) as caught:
+            await c.submit(
+                claim(), confirm="ticket-1", before_send=yes, before_wire=yes_wire
+            )
+        if proven:
+            assert caught.value.proof["status"] == "rejected"
+        else:
+            assert (
+                type(caught.value) is client.ClientError
+                and str(caught.value) == "send_uncertain"
+            )
+        assert len(requests) == 1
+    finally:
+        await c.aclose()
+
+
+async def test_transport_rechecks_lease_after_dispatch_before_socket(monkeypatch):
+    requests = []
+    c = make_client(lambda request: requests.append(request))
+    monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "true")
+    monkeypatch.setattr(c, "readiness", ready)
+    checks = 0
+
+    async def lease_then_lost():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise RuntimeError("journal_lease_lost")
+        return True
+
+    try:
+        with pytest.raises(client.PreWireRefused, match="wire_fence_refused"):
+            await c.submit(
+                claim(),
+                confirm="ticket-1",
+                before_send=yes,
+                before_wire=lease_then_lost,
+            )
+        assert checks == 2 and requests == []
+    finally:
+        await c.aclose()
+
+
+def _assert_client_source_boundary(source):
+    import ast
+
+    tree = ast.parse(source)
+    assignments = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            assignments[node.targets[0].id] = node.value
+    assert ast.literal_eval(assignments["HOST"]) == "api.binance.com"
+    assert ast.literal_eval(assignments["ORDER"]) == "/api/v3/order"
+    endpoint_expr = assignments["ENDPOINTS"]
+    assert isinstance(endpoint_expr, ast.Call) and isinstance(
+        endpoint_expr.func, ast.Name
+    )
+    assert endpoint_expr.func.id == "frozenset" and len(endpoint_expr.args) == 1
+    endpoint_set = endpoint_expr.args[0]
+    assert isinstance(endpoint_set, ast.Set)
+
+    def value(node):
+        if isinstance(node, ast.Name) and node.id == "ORDER":
+            return "/api/v3/order"
+        return ast.literal_eval(node)
+
+    endpoints = {
+        (value(item.elts[0]), value(item.elts[1])) for item in endpoint_set.elts
+    }
+    expected = {
+        ("POST", "/api/v3/order"),
+        ("DELETE", "/api/v3/order"),
+        ("GET", "/api/v3/order"),
+        ("GET", "/api/v3/openOrders"),
+        ("GET", "/api/v3/account"),
+        ("GET", "/api/v3/myTrades"),
+        ("GET", "/api/v3/ticker/bookTicker"),
+        ("GET", "/api/v3/exchangeInfo"),
+        ("GET", "/sapi/v1/account/apiRestrictions"),
+    }
+    assert endpoints == expected
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    request_calls = [
+        node
+        for node in calls
+        if isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "self"
+        and node.func.attr == "_request"
+    ]
+    assert {
+        (value(node.args[0]), value(node.args[1])) for node in request_calls
+    } == expected
+    send_calls = [
+        node
+        for node in calls
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "send"
+    ]
+    assert len(send_calls) == 1 and ast.unparse(send_calls[0].func) == "self._http.send"
+    assert any(
+        kw.arg == "follow_redirects"
+        and isinstance(kw.value, ast.Constant)
+        and kw.value.value is False
+        for kw in send_calls[0].keywords
+    )
+    assert not any(
+        isinstance(node, (ast.Import, ast.ImportFrom))
+        and any(
+            name.name.split(".")[0] in {"requests", "aiohttp", "urllib3"}
+            for name in node.names
+        )
+        for node in ast.walk(tree)
+    )
+    assert all(
+        "fapi.binance" not in node.value
+        and "sapi/v1/asset/transfer" not in node.value
+        and "withdraw" not in node.value.lower()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.startswith(("http://", "https://", "/api/", "/sapi/", "/fapi/"))
+    )
+
+
+async def test_static_p7_transport_boundary_rejects_added_futures_path():
+    from pathlib import Path
+
+    source = Path(client.__file__).read_text(encoding="utf-8")
+    _assert_client_source_boundary(source)
+    with pytest.raises(AssertionError):
+        _assert_client_source_boundary(
+            source.replace("/api/v3/myTrades", "/fapi/v1/order")
+        )
