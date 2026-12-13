@@ -125,6 +125,16 @@ def test_order_checks_reject_a_mutated_envelope(monkeypatch):
         _check()
 
 
+@pytest.mark.parametrize("side", ["BUY", "SELL"])
+def test_bnb_is_closed_until_a_pilot_owned_exit_fee_bound_is_proven(side):
+    order = replace(BUY if side == "BUY" else SELL, symbol="BNBUSDT")
+    with pytest.raises(Refused, match="bnb_fee_bound_unproven"):
+        _check(
+            order,
+            position=replace(POSITION, held_base=D("1"), account_free_base=D("2")),
+        )
+
+
 def test_buy_expiry_does_not_block_exits():
     expiry = datetime(2027, 3, 31, 15, tzinfo=UTC)
     with pytest.raises(Refused, match="buy_pilot_expired"):

@@ -44,6 +44,66 @@ class OrderEvidence:
         }
 
 
+def validate_observation_progress(
+    previous: Mapping[str, Any], current: Mapping[str, Any]
+) -> None:
+    """A stale exchange read cannot reopen or reduce a proven order."""
+    old_status, new_status = previous.get("status"), current.get("status")
+    allowed = {
+        "NEW": {
+            "NEW",
+            "PARTIALLY_FILLED",
+            "PENDING_CANCEL",
+            "FILLED",
+            "CANCELED",
+            "REJECTED",
+            "EXPIRED",
+            "EXPIRED_IN_MATCH",
+        },
+        "PARTIALLY_FILLED": {
+            "PARTIALLY_FILLED",
+            "PENDING_CANCEL",
+            "FILLED",
+            "CANCELED",
+            "EXPIRED",
+            "EXPIRED_IN_MATCH",
+        },
+        "PENDING_CANCEL": {
+            "PENDING_CANCEL",
+            "PARTIALLY_FILLED",
+            "FILLED",
+            "CANCELED",
+            "EXPIRED",
+            "EXPIRED_IN_MATCH",
+        },
+    }
+    terminal = {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}
+    if not isinstance(old_status, str) or not isinstance(new_status, str):
+        raise EvidenceError("order_observation_regressed")
+    old_qty = _decimal(previous.get("executed_quantity"))
+    new_qty = _decimal(current.get("executed_quantity"))
+    old_quote = _decimal(previous.get("quote_quantity"))
+    new_quote = _decimal(current.get("quote_quantity"))
+    if (
+        type(previous.get("order_id")) is not int
+        or type(current.get("order_id")) is not int
+        or previous["order_id"] != current["order_id"]
+        or new_qty < old_qty
+        or new_quote < old_quote
+        or (
+            old_status in terminal
+            and (
+                new_status != old_status or new_qty != old_qty or new_quote != old_quote
+            )
+        )
+        or (
+            old_status not in terminal
+            and new_status not in allowed.get(old_status, set())
+        )
+    ):
+        raise EvidenceError("order_observation_regressed")
+
+
 def _decimal(value: object, *, positive: bool = False) -> Decimal:
     if (
         not isinstance(value, str)

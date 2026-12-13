@@ -178,6 +178,17 @@ def test_observation_without_dispatch_cannot_authorize_a_position():
         )
 
 
+def test_terminal_evidence_cannot_regress_to_open():
+    events = [
+        claim(1, "b"),
+        dispatch(2, "b"),
+        observation(3, "b", qty="0", quote="0", status="CANCELED"),
+        observation(4, "b", qty="0", quote="0", status="NEW"),
+    ]
+    with pytest.raises(ProjectionError, match="order_observation_regressed"):
+        project(events, now=NOW)
+
+
 def test_preexisting_account_holdings_do_not_create_pilot_inventory():
     with pytest.raises(ProjectionError, match="pilot_inventory_conflict"):
         project(

@@ -13,6 +13,7 @@ from .evidence import (
     EvidenceError,
     ExpectedOrder,
     OrderEvidence,
+    validate_observation_progress,
     validate_order_and_trades,
 )
 from .journal import Journal, claim_key
@@ -158,6 +159,35 @@ class PilotOperations:
         self.journal = journal
         self.client = client
 
+    async def _close_unsent_cancel_claims(
+        self, events: Sequence[Mapping[str, Any]], order_key: str
+    ) -> list[Mapping[str, Any]]:
+        """The exclusive journal lease proves a markerless claim never sent."""
+        changed = False
+        for row in events:
+            details = row.get("details")
+            if (
+                row.get("kind") != "cancel_claim"
+                or not isinstance(details, Mapping)
+                or details.get("order_key") != order_key
+            ):
+                continue
+            key = row.get("event_key")
+            if not isinstance(key, str):
+                raise OperationRefused("journal_evidence_invalid")
+            if any(
+                event.get("event_key") == key
+                and event.get("kind") in {"cancel_dispatch", "cancel_outcome"}
+                for event in events
+            ):
+                continue
+            if not await self.journal.not_sent(
+                key, reason="pre_send_orphan", cancel=True
+            ):
+                raise OperationRefused("cancel_unresolved")
+            changed = True
+        return await self.journal.events() if changed else list(events)
+
     async def _settle(
         self,
         claim: Mapping[str, Any],
@@ -191,15 +221,30 @@ class PilotOperations:
             )
         except EvidenceError:
             raise OperationRefused("order_evidence_incomplete") from None
+        observation = {
+            "order_id": evidence.order_id,
+            "status": evidence.status,
+            "executed_quantity": str(evidence.executed_quantity),
+            "quote_quantity": str(evidence.quote_quantity),
+        }
+        previous = [
+            row
+            for row in events
+            if row.get("kind") == "observation"
+            and row.get("event_key") == expected.client_order_id
+        ]
+        if previous:
+            details = previous[-1].get("details")
+            try:
+                if not isinstance(details, Mapping):
+                    raise EvidenceError("order_observation_regressed")
+                validate_observation_progress(details, observation)
+            except EvidenceError:
+                raise OperationRefused("order_observation_regressed") from None
         await self.journal.record_evidence(
             expected.client_order_id,
             expected.symbol,
-            {
-                "order_id": evidence.order_id,
-                "status": evidence.status,
-                "executed_quantity": str(evidence.executed_quantity),
-                "quote_quantity": str(evidence.quote_quantity),
-            },
+            observation,
             evidence.fills,
         )
         return evidence
@@ -215,6 +260,29 @@ class PilotOperations:
         # A reconcile confirmation authorizes this claim, not an arbitrary key.
         if claim.get("request_id") != confirmation.request_id:
             raise OperationRefused("confirm_order_mismatch")
+        events = await self._close_unsent_cancel_claims(events, order_key)
+        if not any(
+            row.get("kind") == "dispatch" and row.get("event_key") == order_key
+            for row in events
+        ):
+            outcome = next(
+                (
+                    row
+                    for row in events
+                    if row.get("kind") == "outcome"
+                    and row.get("event_key") == order_key
+                ),
+                None,
+            )
+            if outcome is None:
+                if not await self.journal.not_sent(order_key, reason="pre_send_orphan"):
+                    raise OperationRefused("order_unresolved")
+            elif (
+                not isinstance(outcome.get("details"), Mapping)
+                or outcome["details"].get("status") != "not_sent"
+            ):
+                raise OperationRefused("order_unresolved")
+            return {"client_order_id": order_key, "status": "not_sent", "fills": []}
         evidence = await self._settle(claim, events, confirmation)
         return {
             "client_order_id": order_key,
@@ -229,6 +297,7 @@ class PilotOperations:
         confirmation.check()
         await self.client.readiness()
         events = await self.journal.events()
+        events = await self._close_unsent_cancel_claims(events, order_key)
         prior = [
             row
             for row in events
@@ -308,6 +377,7 @@ class PilotOperations:
             and response.get("orderId") == evidence.order_id
             and response.get("origClientOrderId") == order_key
             and response.get("clientOrderId") == key
+            and response.get("status") == "CANCELED"
         )
         status = "accepted" if valid_ack else "uncertain"
         await self.journal.outcome(key, {"status": status}, cancel=True)

@@ -75,6 +75,10 @@ def check_order(
     constants.assert_limits_locked()
     if order.symbol not in constants.LOCKED_LIMITS.symbols:
         raise Refused("symbol_not_allowed")
+    # BNB may also be charged as the fee on a BNB sell. The allowed evidence
+    # sources do not yet prove a bound on that extra base-asset debit.
+    if order.symbol == "BNBUSDT":
+        raise Refused("bnb_fee_bound_unproven")
     if order.side not in {"BUY", "SELL"} or order.origin not in {"board", "fillwire"}:
         raise Refused("order_shape_invalid")
     if order.origin == "fillwire" and order.side != "SELL":

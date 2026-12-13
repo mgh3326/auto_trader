@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from . import constants
+from .evidence import EvidenceError, validate_observation_progress
 
 _BASES = {
     "BTCUSDT": "BTC",
@@ -157,6 +158,13 @@ def project(events: Sequence[Mapping[str, Any]], *, now: datetime) -> Snapshot:
                     raise ProjectionError("duplicate_outcome")
                 outcomes[key] = event
             elif kind == "observation":
+                if key in observations:
+                    try:
+                        validate_observation_progress(
+                            _details(observations[key]), _details(event)
+                        )
+                    except EvidenceError:
+                        raise ProjectionError("order_observation_regressed") from None
                 observations[key] = event
             else:
                 fills[key].append(event)

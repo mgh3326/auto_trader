@@ -94,14 +94,15 @@ class FakeJournal:
         return True
 
     async def not_sent(self, key, *, reason, cancel=False):
+        dispatch_kind = "cancel_dispatch" if cancel else "dispatch"
         if any(
-            row.get("kind") == "cancel_dispatch" and row.get("event_key") == key
+            row.get("kind") == dispatch_kind and row.get("event_key") == key
             for row in self.rows
         ):
             return False
         self.append(
             event_key=key,
-            kind="cancel_outcome",
+            kind="cancel_outcome" if cancel else "outcome",
             details={"status": "not_sent", "reason": reason},
         )
         return True
@@ -144,6 +145,7 @@ class FakeClient:
             "orderId": order_id,
             "origClientOrderId": ORDER_KEY,
             "clientOrderId": claim_key(request_id, cancel=True),
+            "status": "CANCELED",
         }
 
 
@@ -197,6 +199,26 @@ async def test_mismatched_exchange_identity_is_not_cancelled(enabled):
     assert "DELETE /order" not in broker.calls and len(journal.rows) == 2
 
 
+async def test_terminal_order_cannot_be_reopened_by_a_stale_get(enabled):
+    journal, broker = FakeJournal(), FakeClient()
+    journal.append(
+        event_key=ORDER_KEY,
+        kind="observation",
+        symbol="BTCUSDT",
+        details={
+            "status": "CANCELED",
+            "order_id": 101,
+            "executed_quantity": "0",
+            "quote_quantity": "0",
+        },
+    )
+    with pytest.raises(OperationRefused, match="order_observation_regressed"):
+        await PilotOperations(journal, broker).cancel(
+            ORDER_KEY, Confirmation("cancel-1", "cancel-1")
+        )
+    assert "DELETE /order" not in broker.calls
+
+
 async def test_ambiguous_cancel_is_not_resent(enabled):
     journal, broker = FakeJournal(), FakeClient(timeout=True)
     service = PilotOperations(journal, broker)
@@ -206,6 +228,54 @@ async def test_ambiguous_cancel_is_not_resent(enabled):
     assert broker.calls.count("DELETE /order") == 1
     with pytest.raises(OperationRefused, match="cancel_unresolved"):
         await service.cancel(ORDER_KEY, Confirmation("cancel-2", "cancel-2"))
+
+
+async def test_pre_send_cancel_orphan_is_closed_before_a_new_claim(enabled):
+    journal, broker = FakeJournal(), FakeClient()
+    old = claim_key("cancel-old", cancel=True)
+    journal.append(
+        event_key=old,
+        kind="cancel_claim",
+        request_id="cancel-old",
+        symbol="BTCUSDT",
+        details={"order_key": ORDER_KEY, "order_id": 101},
+    )
+    result = await PilotOperations(journal, broker).cancel(
+        ORDER_KEY, Confirmation("cancel-new", "cancel-new")
+    )
+    assert result["status"] == "accepted"
+    assert any(
+        row["kind"] == "cancel_outcome"
+        and row["event_key"] == old
+        and row["details"]["status"] == "not_sent"
+        for row in journal.rows
+    )
+    assert broker.calls.count("DELETE /order") == 1
+
+
+async def test_pre_send_order_orphan_is_closed_without_a_get_or_post(enabled):
+    journal, broker = FakeJournal(), FakeClient()
+    journal.rows = journal.rows[:1]
+    result = await PilotOperations(journal, broker).reconcile(
+        ORDER_KEY, Confirmation("order-1", "order-1")
+    )
+    assert result["status"] == "not_sent"
+    assert "GET /order" not in broker.calls and "DELETE /order" not in broker.calls
+
+
+async def test_cancel_ack_without_terminal_status_stays_uncertain(enabled):
+    class MissingStatus(FakeClient):
+        async def cancel(self, **kwargs):
+            result = await super().cancel(**kwargs)
+            result.pop("status")
+            return result
+
+    journal, broker = FakeJournal(), MissingStatus()
+    result = await PilotOperations(journal, broker).cancel(
+        ORDER_KEY, Confirmation("cancel-1", "cancel-1")
+    )
+    assert result["status"] == "uncertain"
+    assert broker.calls.count("DELETE /order") == 1
 
 
 async def test_reconcile_records_only_matching_get_evidence(enabled):
