@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 P4_ACCOUNT_FINGERPRINT_ENV = "BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT"
 P4_EVENTS_TABLE = "review.binance_usdm_pilot_events"
 P4_VENUE = "binance_usdm"
+UNIVERSE = frozenset({"BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"})
 INCOME_START = datetime(2026, 11, 30, tzinfo=UTC)
 
 
