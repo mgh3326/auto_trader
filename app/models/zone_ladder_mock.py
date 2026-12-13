@@ -1,4 +1,4 @@
-"""Candidate state for the Binance Spot Demo zone ladder."""
+"""Candidate state for the Spot Demo zone ladder."""
 
 from sqlalchemy import Boolean, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB

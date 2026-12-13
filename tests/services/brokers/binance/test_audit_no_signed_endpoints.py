@@ -367,12 +367,38 @@ _P4_PUBLIC_IMPORTS = {
 }
 
 
-def _has_broker_reference_beyond_p4_imports(source: str) -> bool:
+_ZONE_LADDER_IMPORTS = {
+    "app.services.brokers.binance.spot_demo.mcp_orders": {
+        "OrderRefused",
+        "SymbolRules",
+    },
+    "app.services.brokers.binance.spot_demo.zone_ladder": {
+        "ABORT",
+        "VENUE",
+        "CandleGap",
+        "Evidence",
+        "FillUnproven",
+        "MarketData",
+        "Orders",
+        "Trade",
+        "Unresolved",
+        "grid",
+        "make_leg",
+        "require_confirm",
+        "rules_for",
+    },
+}
+
+
+def _has_broker_reference_beyond_imports(
+    source: str,
+    allowed_imports: dict[str, set[str]],
+) -> bool:
     lines = source.splitlines(keepends=True)
     for node in ast.parse(source).body:
         if not isinstance(node, ast.ImportFrom) or node.level:
             continue
-        allowed = _P4_PUBLIC_IMPORTS.get(node.module or "", set())
+        allowed = allowed_imports.get(node.module or "", set())
         if not all(
             alias.name in allowed and alias.asname is None for alias in node.names
         ):
@@ -393,12 +419,14 @@ def test_p4_import_does_not_hide_other_broker_references() -> None:
         "from app.services.brokers.binance.usdm_live_pilot.funding "
         "import p4_funding_covered\n"
     )
-    assert not _has_broker_reference_beyond_p4_imports(public_import)
-    assert _has_broker_reference_beyond_p4_imports(
-        public_import + 'URL = "https://fapi.binance.com/fapi/v1/fundingRate"\n'
+    assert not _has_broker_reference_beyond_imports(public_import, _P4_PUBLIC_IMPORTS)
+    assert _has_broker_reference_beyond_imports(
+        public_import + 'URL = "https://fapi.binance.com/fapi/v1/fundingRate"\n',
+        _P4_PUBLIC_IMPORTS,
     )
-    assert _has_broker_reference_beyond_p4_imports(
-        "from app.services.brokers.binance.usdm_live_pilot.readiness import ReadyAccount\n"
+    assert _has_broker_reference_beyond_imports(
+        "from app.services.brokers.binance.usdm_live_pilot.readiness import ReadyAccount\n",
+        _P4_PUBLIC_IMPORTS,
     )
 
 
@@ -423,7 +451,14 @@ def test_only_one_binance_package_path_exists() -> None:
             continue
         if path in ALLOWED_LEGACY_FILES:
             continue
-        if _has_broker_reference_beyond_p4_imports((repo_root / path).read_text()):
+        allowed_imports = (
+            _ZONE_LADDER_IMPORTS
+            if path == "app/services/zone_ladder_mock/runner.py"
+            else _P4_PUBLIC_IMPORTS
+        )
+        if _has_broker_reference_beyond_imports(
+            (repo_root / path).read_text(), allowed_imports
+        ):
             unexpected.add(path)
     assert not unexpected, (
         f"Unexpected Binance code locations: {sorted(unexpected)}. "

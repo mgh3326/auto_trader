@@ -7,6 +7,21 @@ import httpx
 import numpy as np
 
 from app.services.brokers.binance.spot_demo.mcp_orders import OrderRefused, SymbolRules
+from app.services.brokers.binance.spot_demo.zone_ladder import (
+    ABORT,
+    VENUE,
+    CandleGap,
+    Evidence,
+    FillUnproven,
+    MarketData,
+    Orders,
+    Trade,
+    Unresolved,
+    grid,
+    make_leg,
+    require_confirm,
+    rules_for,
+)
 from research.fvg.detect import Box, contacts
 from research.order_block.config import T2_MULT
 from research.order_block.sim import rule_state, simulate
@@ -28,19 +43,6 @@ from .core import (
     modeled_price,
 )
 from .journal import Episode, Journal, Leg
-from .venue import (
-    ABORT,
-    CandleGap,
-    Evidence,
-    MarketData,
-    Orders,
-    Trade,
-    Unresolved,
-    grid,
-    make_leg,
-    require_confirm,
-    rules_for,
-)
 
 
 def ladder(zone: Zone, rules: SymbolRules) -> list[Leg]:
@@ -85,6 +87,8 @@ def _performance(episode: Episode, evidence: dict[str, Evidence | None]) -> None
     buys = [leg for leg in episode.legs if leg.side == "buy"]
     sells = _sold(episode.legs, evidence)
     received = sum((t.qty * t.price for t in sells), ZERO)
+    if episode.dust is not None and episode.dust_price is not None:
+        received += episode.dust * episode.dust_price
     bought = _bought(buys, evidence)
     spend = sum((t.qty * t.price for t in bought), ZERO)
     planned_risk = sum(
@@ -145,19 +149,37 @@ def _stage_t1(episode: Episode, evidence: dict[str, Evidence | None]) -> None:
     episode.first_exit_qty = sum((t.qty - t.base_fee for t in eligible), ZERO) / 2
 
 
-def _finish_t1(episode: Episode) -> None:
-    episode.t1_done = True
-    episode.trigger = None
+def _finish_t1(episode: Episode, fill_ms: int, *, signal_only: bool = False) -> None:
     assert episode.average is not None and episode.target is not None
     assert episode.t1_bar is not None and episode.trigger_minute is not None
-    low, high = episode.t1_bar
-    t2 = episode.average + Decimal(str(T2_MULT)) * (episode.target - episode.average)
-    if low <= episode.average:
-        episode.trigger, episode.trigger_price = "stop", episode.average
-    elif high >= t2:
-        episode.trigger, episode.trigger_price = "t2", t2
-    elif episode.trigger_minute + MINUTE == episode.zone.expiry:
-        episode.trigger, episode.trigger_price = "expiry", episode.expiry_close
+    signal_exit = None
+    # The closed signal is dispatched in the following minute. A fill after
+    # another candle closed must not retroactively promote the signal low.
+    if fill_ms < (episode.trigger_minute + 2 * MINUTE) * 1000:
+        low, high = episode.t1_bar
+        t2 = episode.average + Decimal(str(T2_MULT)) * (
+            episode.target - episode.average
+        )
+        if low <= episode.average:
+            signal_exit = ("stop", episode.average)
+        elif high >= t2:
+            signal_exit = ("t2", t2)
+    if signal_exit is None and signal_only:
+        return
+    episode.t1_done = True
+    episode.trigger, episode.trigger_price = signal_exit or (None, None)
+
+
+def _latest_target(legs: list[Leg], target: str) -> Leg | None:
+    return next(
+        (
+            leg
+            for leg in reversed(legs)
+            if leg.side == "sell"
+            and (leg.name == target or leg.name.startswith(f"{target}-"))
+        ),
+        None,
+    )
 
 
 class Runner:
@@ -184,7 +206,7 @@ class Runner:
         if not dry_run:
             require_confirm(confirm)
             async with self.orders.recorder.account_lock(
-                venue="binance_spot_demo",
+                venue=VENUE,
                 account_ref=self.account_ref,
             ):
                 return await self._pass(now, dry_run=False, confirm=confirm)
@@ -195,14 +217,12 @@ class Runner:
         episodes = await self.journal.list(self.account_ref, since=hour)
         failed = set()
         for episode in episodes:
-            try:
-                if episode.active:
+            if episode.active:
+                try:
                     await self.advance(episode, now, dry_run=dry_run, confirm=confirm)
-                if now >= episode.zone.expiry and not episode.contact_done:
-                    await self.record_contact(episode, dry_run=dry_run)
-            except Exception as exc:
-                self._error(episode.zone.key, exc)
-                failed.add(episode.zone.symbol)
+                except Exception as exc:
+                    self._error(episode.zone.key, exc)
+                    failed.add(episode.zone.symbol)
 
         seen = {episode.zone.key for episode in episodes}
         active = {episode.zone.symbol for episode in episodes if episode.active}
@@ -223,6 +243,13 @@ class Runner:
             except Exception as exc:
                 self._error(symbol, exc)
                 failed.add(symbol)
+        for episode in episodes:
+            if now >= episode.zone.expiry and episode.reporting_pending:
+                try:
+                    await self.record_contact(episode, dry_run=dry_run)
+                except Exception as exc:
+                    self._error(episode.zone.key, exc)
+
         return not failed
 
     def _error(self, key: str, exc: Exception) -> None:
@@ -293,7 +320,12 @@ class Runner:
         unresolved = []
         for leg in episode.legs:
             try:
-                evidence[leg.name] = await self.orders.read(zone, leg, dry_run=dry_run)
+                evidence[leg.name] = await self.orders.read(
+                    zone,
+                    leg,
+                    dry_run=dry_run,
+                    siblings=episode.legs,
+                )
             except (
                 Unresolved,
                 ValueError,
@@ -302,15 +334,11 @@ class Runner:
                 httpx.HTTPError,
             ) as exc:
                 self._error(f"{zone.key} {leg.name}", exc)
+                if isinstance(exc, FillUnproven):
+                    evidence[leg.name] = exc.order
                 unresolved.append(exc)
         if unresolved:
             if now >= zone.expiry:
-                if episode.trigger != "stop":
-                    episode.trigger, episode.trigger_price = (
-                        "expiry",
-                        episode.expiry_close,
-                    )
-                await self.save(episode, dry_run=dry_run)
                 # A known resting order can be cancelled independently. Even a
                 # successful cancel cannot prove unknown legs held no inventory.
                 await self._cancel_open(
@@ -336,17 +364,21 @@ class Runner:
             (t.time_ms // 60000 * MINUTE for t in _bought(episode.legs, evidence)),
             default=None,
         )
-        first_exit = next((leg for leg in episode.legs if leg.name == "t1"), None)
-        if first_exit and episode.trigger == "t1":
+        first_exit = _latest_target(episode.legs, "t1")
+        t1_fill_ms = None
+        if first_exit is not None:
             proof = evidence[first_exit.name]
-            if proof and proof.terminal and proof.qty == first_exit.qty:
-                _finish_t1(episode)
+            if proof is not None and proof.terminal and proof.qty == first_exit.qty:
+                t1_fill_ms = max(t.time_ms for t in proof.trades)
         if episode.trigger not in {"stop", "expiry"}:
             end = min(now - now % MINUTE, zone.expiry)
+            start = episode.cursor
+            if episode.trigger == "t1" and t1_fill_ms is not None:
+                fill_start = t1_fill_ms // (MINUTE * 1000) * MINUTE
+                # A late GET can prove a fill in a candle read under the old stop.
+                start = min(start, max(zone.formed, fill_start))
             try:
-                minutes = await self.market.bars(
-                    zone.symbol, MINUTE, episode.cursor, end
-                )
+                minutes = await self.market.bars(zone.symbol, MINUTE, start, end)
             except CandleGap:
                 if now < zone.expiry:
                     raise
@@ -354,11 +386,17 @@ class Runner:
                 episode.trigger, episode.trigger_price = "expiry", None
                 minutes = []
             for bar in minutes:
-                episode.cursor = bar.start + MINUTE
-                if episode.cursor == zone.expiry:
+                bar_end = bar.start + MINUTE
+                episode.cursor = max(episode.cursor, bar_end)
+                if bar_end == zone.expiry:
                     episode.expiry_close = bar.close
                 if (
-                    not any(view is not None for view in evidence.values())
+                    not any(
+                        leg.side == "buy"
+                        and (view := evidence[leg.name])
+                        and view.order_id
+                        for leg in episode.legs
+                    )
                     and not episode.t1_done
                     and bar.low <= zone.top
                 ):
@@ -366,6 +404,12 @@ class Runner:
                     await self.save(episode, dry_run=dry_run)
                     self.output(f"{zone.key} {episode.status}")
                     return
+                if (
+                    episode.trigger == "t1"
+                    and t1_fill_ms is not None
+                    and t1_fill_ms < bar_end * 1000
+                ):
+                    _finish_t1(episode, t1_fill_ms)
                 _trigger(episode, bar, first_fill)
                 if episode.trigger is not None:
                     # Dispatch at the first action; a working target may yield
@@ -376,6 +420,14 @@ class Runner:
                         leg.side == "sell" for leg in episode.legs
                     ):
                         break
+        if (
+            episode.trigger == "t1"
+            and t1_fill_ms is not None
+            and episode.trigger_minute is not None
+            and t1_fill_ms
+            < min(zone.expiry, episode.trigger_minute + 2 * MINUTE) * 1000
+        ):
+            _finish_t1(episode, t1_fill_ms, signal_only=True)
         if now >= zone.expiry and episode.trigger != "stop":
             episode.trigger, episode.trigger_price = "expiry", episode.expiry_close
         await self.save(episode, dry_run=dry_run)
@@ -389,13 +441,16 @@ class Runner:
             return
 
         keep = episode.trigger
+        target = _latest_target(episode.legs, keep) if keep in {"t1", "t2"} else None
         if not await self._cancel_open(
             episode,
             evidence,
-            keep=keep,
+            keep=target.name if target else None,
             dry_run=dry_run,
             confirm=confirm,
         ):
+            if not dry_run:
+                raise Unresolved("cancel_evidence_pending")
             return
 
         remaining = _remaining(episode, evidence)
@@ -409,11 +464,25 @@ class Runner:
         if remaining < rules.min_qty or grid(remaining, rules.step_size) == 0:
             episode.dust = remaining
             episode.dust_reason = "lot_size"
+            episode.dust_price = await self.market.bid(zone.symbol)
             await self._close(episode, evidence, keep, dry_run=dry_run)
             return
         if keep == "t1":
+            if episode.t1_refusal is not None:
+                return
             _stage_t1(episode, evidence)
-        name = keep if keep in {"t1", "t2"} else f"{keep}-{now // MINUTE}"
+        minute = now // MINUTE
+        name = keep if keep in {"t1", "t2"} else f"{keep}-{minute}"
+        if target is not None:
+            target_view = evidence[target.name]
+            if (
+                target_view is not None
+                and target_view.terminal
+                and not target_view.order_id
+            ):
+                name = f"{keep}-{minute}"
+            else:
+                name = target.name
         existing = next((leg for leg in episode.legs if leg.name == name), None)
         if existing:
             if evidence[name] is None:
@@ -425,7 +494,6 @@ class Runner:
                     inventory=remaining,
                 )
             elif evidence[name].terminal and keep == "t2":
-                # The same target must never be reissued after a terminal result.
                 self.output(f"{zone.key} t2 잔량 {remaining}")
             return
         price = episode.trigger_price
@@ -448,7 +516,15 @@ class Runner:
             episode.dust_price = price
             await self._close(episode, evidence, keep, dry_run=dry_run)
             return
-        leg = make_leg(rules, name, "sell", remaining, price, tif)
+        try:
+            leg = make_leg(rules, name, "sell", remaining, price, tif)
+        except OrderRefused as exc:
+            if keep != "t1" or exc.code not in {"qty_below_min", "below_min_notional"}:
+                raise
+            episode.t1_refusal = exc.code
+            self.output(f"{zone.key} t1 처리 보류 ({exc.code})")
+            await self.save(episode, dry_run=dry_run)
+            return
         episode.legs.append(leg)
         await self.save(episode, dry_run=dry_run)
         await self._send(
@@ -479,7 +555,12 @@ class Runner:
                 continue
             try:
                 await self.orders.cancel(episode.zone, leg, confirm=confirm)
-                proof = await self.orders.read(episode.zone, leg, dry_run=False)
+                proof = await self.orders.read(
+                    episode.zone,
+                    leg,
+                    dry_run=False,
+                    siblings=episode.legs,
+                )
             except (
                 Unresolved,
                 ValueError,
@@ -552,15 +633,16 @@ class Runner:
                 (sign * series.o, hi, lo, sign * series.c),
                 box,
             )
-        if episode.legs:
+        if episode.legs and not episode.research_done:
             try:
                 minutes = await self.market.bars(
                     zone.symbol, MINUTE, zone.formed, zone.expiry
                 )
             except CandleGap:
-                episode.data_issue = "gap_minutes"
+                pass
             else:
                 episode.research_r = _simulate_research(zone, hours, minutes)
+                episode.research_done = True
         episode.contact_done = True
         await self.save(episode, dry_run=dry_run)
 

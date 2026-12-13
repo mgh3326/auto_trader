@@ -9,17 +9,17 @@ from os import environ
 
 import httpx
 
-from app.services.level_plan_mock_executor.adapter import build_binance_spot_adapter
-from app.services.mock_strategy.recorder import MockStrategyRecorder
-from app.services.zone_ladder_mock.core import MINUTE
-from app.services.zone_ladder_mock.journal import Episode, Journal
-from app.services.zone_ladder_mock.runner import Runner
-from app.services.zone_ladder_mock.venue import (
+from app.services.brokers.binance.spot_demo.zone_ladder import (
     ABORT,
     MarketData,
     Orders,
     require_confirm,
 )
+from app.services.level_plan_mock_executor.adapter import build_binance_spot_adapter
+from app.services.mock_strategy.recorder import MockStrategyRecorder
+from app.services.zone_ladder_mock.core import MINUTE
+from app.services.zone_ladder_mock.journal import Episode, Journal
+from app.services.zone_ladder_mock.runner import Runner
 
 # Published test-window E arm, including unfilled candidates and both directions.
 BASELINES = {
@@ -40,11 +40,13 @@ def report(episodes: list[Episode]) -> None:
             numbers = [value for value in values if value is not None]
             return f"{sum(numbers) / len(numbers):.4f}" if numbers else "자료 없음"
 
-        a = average([e.net_r for e in completed])
-        b = average([e.research_r for e in rows])
+        matched = [e for e in completed if e.research_r is not None]
+        a = average([e.net_r for e in matched])
+        b = average([e.research_r for e in matched])
         print(
             f"{arm} | 1h | {len(completed)}/{sum(bool(e.legs) for e in rows)} | {a} | {b} | {h1} (hk {task})"
         )
+        print(f"  데모·연구 비교 표본 {len(matched)}개")
         print(f"{arm} | 4h | 수집 범위 밖 | — | — | {h4} (hk {task})")
         statuses = Counter(e.status for e in rows)
         contact = Counter(state for e in rows for state in e.contact)

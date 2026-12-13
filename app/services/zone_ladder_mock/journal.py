@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models.zone_ladder_mock import ZoneLadderCandidate
@@ -34,9 +34,11 @@ class Episode(BaseModel):
     average: Decimal | None = None
     first_exit_qty: Decimal | None = None
     t1_done: bool = False
+    t1_refusal: str | None = None
     t1_bar: tuple[Decimal, Decimal] | None = None
     expiry_close: Decimal | None = None
     contact_done: bool = False
+    research_done: bool = False
     ob_state: str | None = None
     contact: dict[str, int] = Field(default_factory=dict)
     data_issue: str | None = None
@@ -45,6 +47,10 @@ class Episode(BaseModel):
     dust_price: Decimal | None = None
     net_r: Decimal | None = None
     research_r: Decimal | None = None
+
+    @property
+    def reporting_pending(self) -> bool:
+        return not self.contact_done or bool(self.legs and not self.research_done)
 
     @property
     def active(self) -> bool:
@@ -68,7 +74,14 @@ class Journal:
                         ZoneLadderCandidate.active,
                         ZoneLadderCandidate.payload["contact_done"]
                         .as_boolean()
-                        .is_(False),
+                        .is_not(True),
+                        and_(
+                            func.jsonb_array_length(ZoneLadderCandidate.payload["legs"])
+                            > 0,
+                            ZoneLadderCandidate.payload["research_done"]
+                            .as_boolean()
+                            .is_not(True),
+                        ),
                         ZoneLadderCandidate.payload["zone"]["formed"].as_integer()
                         >= since,
                     )

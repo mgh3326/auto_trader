@@ -1,9 +1,11 @@
 """Demo-only broker evidence and the existing recorder's send fence."""
 
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from hashlib import sha256
 from os import environ
+from time import time
 from typing import Literal
 
 import httpx
@@ -32,9 +34,17 @@ from app.services.mock_strategy.crypto_brokers import BinanceCryptoDemo, require
 from app.services.mock_strategy.crypto_orders import positive
 from app.services.mock_strategy.recorder import MockStrategyRecorder
 from app.services.mock_strategy.recorder import OrderIntent as RecordedIntent
-
-from .core import BUDGET, HOUR, MINUTE, SYMBOLS, WEIGHTS, ZERO, Bar, Zone
-from .journal import Leg
+from app.services.zone_ladder_mock.core import (
+    BUDGET,
+    HOUR,
+    MINUTE,
+    SYMBOLS,
+    WEIGHTS,
+    ZERO,
+    Bar,
+    Zone,
+)
+from app.services.zone_ladder_mock.journal import Leg
 
 VENUE = "binance_spot_demo"
 GATE = "ZONE_LADDER_MOCK_ENABLED"
@@ -125,12 +135,20 @@ class MarketData:
                 endTime=stop * 1000 - 1,
                 limit=(stop - page) // step,
             )
-            if len(rows) != (stop - page) // step:
+            if not isinstance(rows, list) or len(rows) != (stop - page) // step:
                 raise CandleGap(f"gap_{'minutes' if step == MINUTE else 'hours'}")
             for stamp, row in zip(range(page, stop, step), rows, strict=True):
-                if row[0] != stamp * 1000 or row[6] != (stamp + step) * 1000 - 1:
+                if (
+                    not isinstance(row, list)
+                    or len(row) < 7
+                    or row[0] != stamp * 1000
+                    or row[6] != (stamp + step) * 1000 - 1
+                ):
                     raise CandleGap("invalid_candle_time")
-                bar = Bar(stamp, *(positive(item) for item in row[1:5]))
+                try:
+                    bar = Bar(stamp, *(positive(item) for item in row[1:5]))
+                except (ValueError, TypeError, ArithmeticError) as exc:
+                    raise CandleGap("invalid_candle_ohlc") from exc
                 if (
                     not bar.low
                     <= min(bar.open, bar.close)
@@ -164,6 +182,14 @@ class Evidence(BaseModel, frozen=True):
         return sum((t.qty for t in self.trades), ZERO)
 
 
+class FillUnproven(Unresolved):
+    """Matched order status is usable to cancel, never to size a trade."""
+
+    def __init__(self, order: Evidence):
+        super().__init__("fill_evidence_pending")
+        self.order = order
+
+
 class Orders:
     def __init__(
         self,
@@ -171,12 +197,14 @@ class Orders:
         recorder: MockStrategyRecorder,
         *,
         account_ref: str,
+        clock: Callable[[], float] = time,
     ):
         if demo is not None and (demo.futures or demo.account_ref != account_ref):
             raise ValueError("spot demo account mismatch")
         self.demo = demo
         self.account_ref = account_ref
         self.recorder = recorder
+        self.clock = clock
 
     @property
     def client(self):
@@ -188,7 +216,14 @@ class Orders:
         digest = sha256(f"{self.account_ref}:{zone.key}:{leg.name}".encode())
         return f"zl-{digest.hexdigest()[:30]}"
 
-    async def read(self, zone: Zone, leg: Leg, *, dry_run: bool) -> Evidence | None:
+    async def read(
+        self,
+        zone: Zone,
+        leg: Leg,
+        *,
+        dry_run: bool,
+        siblings: Sequence[Leg] = (),
+    ) -> Evidence | None:
         cid = self.cid(zone, leg)
         row = await self.recorder.get(cid, read_only=dry_run)
         if row is None or row.status == "planned":
@@ -224,7 +259,9 @@ class Orders:
                 now = datetime.now(UTC)
                 if (
                     (now - start).total_seconds() >= ABSENCE_MIN_AGE_SECONDS
-                    and await self._empty_trade_window(zone.symbol, start, now)
+                    and await self._has_no_attributable_trades(
+                        zone, leg, siblings, start, now
+                    )
                 ):
                     settled = await self.recorder.confirm_binance_spot_absence(
                         cid,
@@ -236,16 +273,55 @@ class Orders:
                     ):
                         return Evidence(order_id="", status="REJECTED")
             raise Unresolved("order_lookup_missing") from None
-        if (
-            row.broker_order_id
-            and str(body.get("orderId")) != row.broker_order_id
-            or body.get("timeInForce") != leg.tif
-        ):
-            raise Unresolved("order_identity_mismatch")
         if body.get("status") == "CANCELED" and row.broker_order_id is not None:
-            # Binance can replace the original client ID on cancellation. The
-            # previously proven exchange order ID is stable and scoped to symbol.
+            # Check the previously bound ID before accepting the replacement CID.
+            if str(body.get("orderId")) != row.broker_order_id:
+                raise Unresolved("order_identity_mismatch")
             body = {**body, "clientOrderId": cid}
+        order = _matched_order(body, zone, leg, cid)
+        if row.broker_order_id not in (None, order.order_id):
+            raise Unresolved("order_identity_mismatch")
+        if not row.broker_order_id:
+            await self.recorder.update(
+                cid,
+                status="accepted",
+                broker_order_id=order.order_id,
+            )
+        try:
+            trades = await self._fill_trades(zone, leg, body, cid)
+            if old is not None and any(t not in trades for t in old.trades):
+                raise Unresolved("trade_evidence_regressed")
+        except (
+            Unresolved,
+            ValueError,
+            TypeError,
+            KeyError,
+            ArithmeticError,
+            httpx.HTTPError,
+        ) as exc:
+            if (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code in ABORT
+            ):
+                raise
+            raise FillUnproven(order) from exc
+        proven = Evidence(order_id=order.order_id, status=order.status, trades=trades)
+        status = "accepted"
+        if proven.terminal:
+            status = "closed" if trades else "canceled"
+        elif trades:
+            status = "partially_filled"
+        await self.recorder.update(
+            cid,
+            status=status,
+            broker_order_id=proven.order_id,
+            meta={"zone_evidence": proven.model_dump(mode="json")},
+        )
+        return proven
+
+    async def _fill_trades(
+        self, zone: Zone, leg: Leg, body: dict, cid: str
+    ) -> tuple[Trade, ...]:
         order = _limit_evidence(
             body,
             symbol=zone.symbol,
@@ -254,8 +330,6 @@ class Orders:
             price=leg.price,
             cid=cid,
         )
-        if order.status not in OPEN | TERMINAL_STATUSES:
-            raise Unresolved("order_status_unknown")
         trades = ()
         if order.filled_qty:
             payload = _exact_trades(
@@ -276,37 +350,46 @@ class Orders:
                 (t.qty * t.price for t in trades), ZERO
             ) != Decimal(body["cummulativeQuoteQty"]):
                 raise Unresolved("trade_total_mismatch")
-        if old is not None and any(t not in trades for t in old.trades):
-            raise Unresolved("trade_evidence_regressed")
-        proven = Evidence(
-            order_id=order.broker_order_id, status=order.status, trades=trades
-        )
-        status = "accepted"
-        if proven.terminal:
-            status = "closed" if trades else "canceled"
-        elif trades:
-            status = "partially_filled"
-        await self.recorder.update(
-            cid,
-            status=status,
-            broker_order_id=proven.order_id,
-            meta={"zone_evidence": proven.model_dump(mode="json")},
-        )
-        return proven
+        return trades
 
-    async def _empty_trade_window(
-        self, symbol: str, start: datetime, end: datetime
+    async def _has_no_attributable_trades(
+        self,
+        zone: Zone,
+        leg: Leg,
+        siblings: Sequence[Leg],
+        start: datetime,
+        end: datetime,
     ) -> bool:
+        other_order_ids = set()
+        for sibling in siblings:
+            if sibling.name == leg.name:
+                continue
+            row = await self.recorder.get(self.cid(zone, sibling), read_only=False)
+            if row is not None and row.broker_order_id:
+                other_order_ids.add(row.broker_order_id)
         window_ms = 24 * HOUR * 1000
         first_ms, last_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
         for begin_ms in range(first_ms, last_ms + 1, window_ms):
             trades = await self.client.get_symbol_trades_since(
-                symbol=symbol,
+                symbol=zone.symbol,
                 start_time_ms=begin_ms,
                 end_time_ms=min(begin_ms + window_ms - 1, last_ms),
             )
-            if trades:
+            if len(trades) >= 1000:
                 return False
+            for trade in trades:
+                identity = str(trade.get("orderId", ""))
+                if (
+                    trade.get("symbol") != zone.symbol
+                    or not identity.isascii()
+                    or not identity.isdecimal()
+                    or type(trade.get("isBuyer")) is not bool
+                ):
+                    return False
+                if identity not in other_order_ids and trade["isBuyer"] is (
+                    leg.side == "buy"
+                ):
+                    return False
         return True
 
     async def preflight(self, zone: Zone, legs: list[Leg]) -> None:
@@ -352,6 +435,8 @@ class Orders:
                 or leg.qty * leg.price > BUDGET * weight
             ):
                 raise ValueError("invalid_ladder_rung")
+        if leg.tif == "GTC" and self.clock() >= zone.expiry:
+            raise Unresolved("gtc_window_expired")
         cid = self.cid(zone, leg)
         asset = "USDT" if leg.side == "buy" else zone.symbol.removesuffix("USDT")
         required = leg.qty * leg.price if leg.side == "buy" else leg.qty
@@ -386,8 +471,16 @@ class Orders:
             },
         ):
             raise Unresolved("order_already_claimed")
+        if leg.tif == "GTC" and self.clock() >= zone.expiry:
+            await self.recorder.update(
+                cid,
+                status="rejected",
+                meta={"no_order_proven": True},
+            )
+            raise Unresolved("gtc_window_expired")
+        ack = None
         try:
-            await self.client.submit_order(
+            result = await self.client.submit_order(
                 symbol=zone.symbol,
                 side=leg.side.upper(),
                 order_type="LIMIT",
@@ -396,6 +489,12 @@ class Orders:
                 time_in_force=leg.tif,
                 client_order_id=cid,
                 confirm=confirm,
+            )
+            ack = _matched_order(result.raw_response_redacted, zone, leg, cid)
+            await self.recorder.update(
+                cid,
+                status="accepted",
+                broker_order_id=ack.order_id,
             )
         except httpx.HTTPStatusError as exc:
             definite, code, _ = classify_http_failure(exc)
@@ -412,7 +511,11 @@ class Orders:
             await self.recorder.update(cid, status="uncertain")
             raise
         except Exception:
-            await self.recorder.update(cid, status="uncertain")
+            await self.recorder.update(
+                cid,
+                status="uncertain",
+                broker_order_id=ack.order_id if ack is not None else None,
+            )
             raise
 
     async def cancel(self, zone: Zone, leg: Leg, *, confirm: bool) -> None:
@@ -422,6 +525,29 @@ class Orders:
             client_order_id=self.cid(zone, leg),
             confirm=confirm,
         )
+
+
+def _matched_order(body: dict, zone: Zone, leg: Leg, cid: str) -> Evidence:
+    expected = {
+        "symbol": zone.symbol,
+        "side": leg.side.upper(),
+        "type": "LIMIT",
+        "clientOrderId": cid,
+        "timeInForce": leg.tif,
+    }
+    identity = str(body.get("orderId", ""))
+    status = body.get("status")
+    if (
+        any(body.get(key) != value for key, value in expected.items())
+        or positive(body.get("origQty")) != leg.qty
+        or positive(body.get("price")) != leg.price
+        or not identity.isascii()
+        or not identity.isdecimal()
+        or int(identity) <= 0
+        or status not in OPEN | TERMINAL_STATUSES
+    ):
+        raise Unresolved("order_identity_mismatch")
+    return Evidence(order_id=identity, status=status)
 
 
 def _trade(row: dict, base: str, buy: bool) -> Trade:

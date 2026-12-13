@@ -1,1 +1,1 @@
-"""The hk 8932 Binance Spot Demo forward runner."""
+"""The hk 8932 Spot Demo forward runner."""
