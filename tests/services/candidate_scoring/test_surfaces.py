@@ -598,3 +598,43 @@ async def test_kr_scoring_uses_auction_at_receipt_and_keeps_proven_turnover(
     assert late_factors["momentum"].first_observed_at == DECISION
     assert late_factors["momentum"].unavailable_reason(DECISION) is None
     assert late_factors["turnover"] == early_factors["turnover"]
+
+
+def test_run_page_from_rows_pages_without_board_payloads():
+    from app.services.candidate_scoring.runs import run_page_from_rows
+
+    cutoff = datetime(2026, 12, 1, tzinfo=UTC)
+
+    def row(index: int, buy: int | None) -> dict:
+        return {
+            "run_id": f"run-{index}",
+            "market": "upbit",
+            "venue": "UPBIT",
+            "session": "crypto_24h",
+            "cutoff_at": cutoff,
+            "stored_at": cutoff,
+            "policy_version": "fixture-v1",
+            "trigger": None,
+            "price_basis_at": None,
+            "price_basis": None,
+            "price_basis_reason": None,
+            "buy_count": buy,
+            "sell_count": 0,
+            "cash_raising_count": 0,
+            "futures_close_count": 0,
+            "futures_short_count": 0,
+        }
+
+    rows = [row(0, 3), row(1, None), row(2, 1)]
+
+    first = run_page_from_rows(rows, limit=2, offset=0)
+    assert [run["run_id"] for run in first["runs"]] == ["run-0", "run-1"]
+    assert first["next_offset"] == 2
+    assert first["runs"][0]["board_counts"]["buy"] == 3
+    assert first["runs"][1]["board_counts"]["buy"] is None
+    assert first["runs"][0]["price_basis_reason"] == "not_recorded"
+    assert "trigger" not in first["runs"][0]
+
+    last = run_page_from_rows(rows[2:], limit=2, offset=2)
+    assert [run["run_id"] for run in last["runs"]] == ["run-2"]
+    assert last["next_offset"] is None

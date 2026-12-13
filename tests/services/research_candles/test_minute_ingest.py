@@ -85,17 +85,56 @@ def test_us_bar_without_value_is_refused() -> None:
     )
 
 
+_US_OVERRIDES: dict[str, Any] = {
+    "market": "us",
+    "symbol": "NVDA",
+    "venue": "NASD",
+    "time_utc": datetime(2026, 11, 24, 14, 31, tzinfo=UTC),  # 09:31 ET
+    "received_at": datetime(2026, 11, 24, 14, 34, tzinfo=UTC),
+    "value": Decimal("1"),
+}
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
+@pytest.mark.parametrize("source", ["NH", "KB", "KIWOOM", "KIS", "UNKNOWN", "X" * 24])
+def test_format_valid_source_is_accepted_for_any_broker(
+    market: str, source: str
+) -> None:
+    # hk 8874: provenance only — a new broker label is not a closed-list miss.
+    overrides = _US_OVERRIDES if market == "us" else {}
+    decision = _decide(source=source, **overrides)
+    assert decision.reason is None
+    assert decision.bar is not None
+    assert decision.bar.source == source
+
+
+def test_source_is_trimmed_and_upper_cased_before_the_format_check() -> None:
+    # Existing normalisation: " nh " is the same label as "NH".
+    decision = _decide(source=" nh ")
+    assert decision.bar is not None
+    assert decision.bar.source == "NH"
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
 @pytest.mark.parametrize(
-    ("market", "source"),
-    [("kr", "UPBIT"), ("kr", "kis "), ("us", "KIWOOM"), ("us", "NH_MOCK")],
+    "source",
+    [
+        "UP-BIT",  # hyphen
+        "NH.X",  # dot
+        "KIS X",  # internal space survives strip/upper
+        "1NH",  # must start with a letter
+        "N",  # one character is below the minimum of two
+        "X" * 25,  # one character above the maximum of twenty-four
+        "",  # empty
+    ],
 )
-def test_unknown_source_is_refused(market: str, source: str) -> None:
-    decision = _decide(market=market, source=source)
-    # "kis " strips to KIS and is accepted; the rest are outside the closed set.
-    if source.strip().upper() in mi.SOURCES_BY_MARKET[market]:
-        assert decision.bar is not None
-    else:
-        assert decision.reason == mi.REASON_UNKNOWN_SOURCE
+def test_source_outside_the_format_is_refused(market: str, source: str) -> None:
+    assert _decide(market=market, source=source).reason == mi.REASON_UNKNOWN_SOURCE
+
+
+def test_format_matches_the_storage_check_pattern() -> None:
+    # The Python test and the migration's Postgres CHECK must stay the same rule.
+    assert mi.SOURCE_FORMAT.pattern == "[A-Z][A-Z0-9_]{1,23}"
 
 
 def test_venue_outside_the_market_vocabulary_is_refused() -> None:
@@ -174,7 +213,7 @@ def test_malformed_numbers_are_refused(overrides: dict[str, Any], reason: str) -
 
 def test_every_reason_is_in_the_closed_vocabulary() -> None:
     decisions = [
-        _decide(source="UPBIT"),
+        _decide(source="UP-BIT"),  # outside the source format (hk 8874)
         _decide(venue="NASDAQ"),
         _decide(symbol=""),
         _decide(time_utc=BAR + timedelta(seconds=1)),

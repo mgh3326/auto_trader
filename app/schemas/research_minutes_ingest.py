@@ -47,7 +47,8 @@ class ResearchMinuteBarItem(BaseModel):
     value: Decimal | None = None
     #: The collector's actual clock when it received the response.
     received_at: datetime
-    #: Closed vocabulary per market (see ``minute_ingest.SOURCES_BY_MARKET``).
+    #: Provenance label. KR/US: the format in ``minute_ingest.SOURCE_FORMAT``
+    #: (hk 8874, not a closed list). Futures: ``minute_ingest.FUTURES_SOURCES``.
     source: str
     #: Futures only, all optional. The server recomputes each from the symbol and
     #: the bar start; a sent value that disagrees is refused per item. KR/US

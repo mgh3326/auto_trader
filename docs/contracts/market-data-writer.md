@@ -227,9 +227,13 @@ insert. PostgreSQL enforces the storage constraints in the schema snapshot.
 The existing HTTP ingest still computes and validates its own fields when that
 endpoint is used.
 
-Use the source vocabularies from the table checks. KR uses
-`KIWOOM|KIS|TOSS|UNKNOWN`, US uses `KIS|TOSS|YAHOO|UNKNOWN`, and KR futures
-uses `KIS|UNKNOWN`. KIS KR cumulative value cannot stand in for an unproven
+KR and US minute `source` is provenance only, checked by format
+(`^[A-Z][A-Z0-9_]{1,23}$`, migration `20261213_hk8874_minute_source_format`,
+applied to `public` and `research`). It is not a closed broker list: a bar
+from NH, KB or another broker is the same exchange data and is stored with its
+own label. Writers upper-case and trim the label. Readers must not assume a
+closed source set. KR futures keeps its closed list `KIS|UNKNOWN`.
+KIS KR cumulative value cannot stand in for an unproven
 per-minute value. The integrated Toss US feed stores NULL for value. Futures
 has no value or open interest column. Resolve the KIS futures contract from the
 master and keep the canonical product and YYMM (for example, `MF200.2612`)
