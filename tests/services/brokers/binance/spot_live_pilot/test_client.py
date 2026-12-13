@@ -293,6 +293,37 @@ async def test_cancel_requires_one_committed_cancel_fence(monkeypatch):
         await c.aclose()
 
 
+async def test_cancel_is_signed_after_a_slow_pre_send_fence(monkeypatch):
+    clock_ns = [1_800_000_000_000_000_000]
+    observed = []
+
+    def handler(request):
+        body = parse_qs(request.content.decode())
+        observed.append((int(body["timestamp"][0]), clock_ns[0] // 1_000_000))
+        return httpx.Response(200, json={"orderId": 123})
+
+    c = make_client(handler)
+    monkeypatch.setenv("BINANCE_SPOT_LIVE_PILOT_ENABLED", "true")
+    monkeypatch.setattr(c, "readiness", ready)
+    monkeypatch.setattr(client.time, "time_ns", lambda: clock_ns[0])
+
+    async def fence():
+        clock_ns[0] += 6_000_000_000
+        return True
+
+    try:
+        await c.cancel(
+            request_id="cancel-1",
+            confirm="cancel-1",
+            symbol="BTCUSDT",
+            order_id=123,
+            before_send=fence,
+        )
+        assert observed == [(clock_ns[0] // 1_000_000, clock_ns[0] // 1_000_000)]
+    finally:
+        await c.aclose()
+
+
 @pytest.mark.parametrize("failure", ["timeout", "server", "unreadable"])
 async def test_ambiguous_send_never_retries(monkeypatch, failure):
     requests = []

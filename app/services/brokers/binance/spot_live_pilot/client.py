@@ -158,7 +158,21 @@ class SpotClient:
         if method in {"POST", "DELETE"} and before_send is None:
             raise ClientError("dispatch_fence_required")
 
-        params = dict(fields)
+        original_fields = dict(fields)
+        permit: bool | SendPermit = False
+        if before_send is not None:
+            try:
+                permit = await before_send()
+            except Exception:  # noqa: BLE001 - a failed fence never permits a send
+                pass
+            if (method == "POST" and type(permit) is not SendPermit) or (
+                method != "POST" and permit is not True
+            ):
+                raise ClientError("dispatch_fence_refused")
+
+        # Build and sign only after the potentially slow pre-send checks and
+        # durable marker. A stale recvWindow must not strand a sent marker.
+        params = original_fields
         signed = path not in _PUBLIC
         if signed:
             params.update(timestamp=str(time.time_ns() // 1_000_000), recvWindow="5000")
@@ -198,28 +212,18 @@ class SpotClient:
 
         if not valid_request():
             raise ClientError("unexpected_request")
-        if before_send is not None:
-            permit: bool | SendPermit = False
-            try:
-                permit = await before_send()
-            except Exception:  # noqa: BLE001 - a failed fence never permits a send
-                pass
-            if method == "POST":
-                fence_ok = type(permit) is SendPermit and (
-                    0
-                    <= time.monotonic() - permit.book_request_started
-                    <= constants.LOCKED_LIMITS.quote_max_age_seconds
-                )
-            else:
-                fence_ok = permit is True
-            if not fence_ok:
-                raise ClientError("dispatch_fence_refused")
-            if (
-                not valid_request()
-                or os.environ.get("BINANCE_SPOT_LIVE_PILOT_ENABLED") != "true"
-                or not _confirmed(request_id, confirm)
-            ):
-                raise ClientError("order_gate_closed")
+        if is_order and (
+            os.environ.get("BINANCE_SPOT_LIVE_PILOT_ENABLED") != "true"
+            or not _confirmed(request_id, confirm)
+        ):
+            raise ClientError("order_gate_closed")
+        if method == "POST" and (
+            type(permit) is not SendPermit
+            or not 0
+            <= time.monotonic() - permit.book_request_started
+            <= constants.LOCKED_LIMITS.quote_max_age_seconds
+        ):
+            raise ClientError("dispatch_fence_refused")
         failed = False
         body: object = None
         try:
