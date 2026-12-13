@@ -1,0 +1,139 @@
+{
+  "manifest_format": "experiment-manifest/v1",
+  "hypothesis_id": "HK-8922-regime",
+  "version": 1,
+  "title": "급락 후 횡보에서 FVG·오더블록의 성과",
+  "question": "Binance 현물 급락 후 횡보에서 FVG E 및 오더블록 E의 후보당 순R이 다른 구간보다 낮은가?",
+  "status": "sealed",
+  "markets": [
+    "crypto"
+  ],
+  "hashes": {
+    "evaluation_contract": "research/regime/PREREG.md",
+    "dataset_manifest": "research/fib_reaction/data_manifest.json",
+    "policy": "regime-v1",
+    "cost_table": "편도 0.1%",
+    "regime_thresholds": "{\"BNBUSDT\": {\"drop\": \"0.15799062988027066\", \"range\": \"0.07416640698036776\"}, \"BTCUSDT\": {\"drop\": \"0.13432835820895522\", \"range\": \"0.06431258919243445\"}, \"DOGEUSDT\": {\"drop\": \"0.22731397459165156\", \"range\": \"0.1010349288486418\"}, \"ETHUSDT\": {\"drop\": \"0.16509561001885267\", \"range\": \"0.0795994521854363\"}, \"SOLUSDT\": {\"drop\": \"0.2342857142857143\", \"range\": \"0.1296546338700706\"}, \"XRPUSDT\": {\"drop\": \"0.19441498762813714\", \"range\": \"0.09170487703209663\"}}",
+    "file:research/fvg/PREREG.md": "5e9a11875de2c54c28331639e5faa26273a7b00f34a376c72943a5497c5d13e2",
+    "file:research/fvg/__main__.py": "7980b342dbebfa8b3fbae82232db568bab3fa97d5ad4a29b6b77c4f9bd1c053e",
+    "file:research/fvg/detect.py": "539a53ffd02971c386937dca9510e7d42f42362746ef10ed348d5a28aa09d9a4",
+    "file:research/fvg/study.py": "bd6c70495e230f3852d22f791ec78e2af6d9d93d0e24a65dce652bbfb28f6df7",
+    "file:research/order_block/config.py": "02a5da1931fdc772abbf05f7ba7ec02499f494e67277bfa15f4b6d8dab818bd1",
+    "file:research/order_block/data.py": "110bbe65624003f9d420b3d0b69afe2d52c285a166cf6229758c115010708f8d",
+    "file:research/order_block/detect.py": "39277c2752d76670b632de805d8b6f43d1a791591b9916fa993a7edeb950fbae",
+    "file:research/order_block/sim.py": "c538c03e6de19ed0578a2bf284edd7006d9d0788615cf82e1e19348ea199b567",
+    "file:research/order_block/stats.py": "7ea13aa879b432a1db51c68a9a17f0c0e3aa267d9c2ff51bcbc04ecea11c588c",
+    "file:research/order_block/run.py": "02ffd245b511ab771146510cd33b02e7b36641ce7c1960b6dc49295fd17ecfe1",
+    "file:research/fib_reaction/config.py": "220eaab25ce47effb99d712b9ed5867fbf1ed6ea94cbe3559df335d4066c6032",
+    "file:research/fib_reaction/bars.py": "8f0e13fd675a0f562a0728e13d65c968c13a8d8509e7d7b7522155ef96d138dc",
+    "file:research/fib_reaction/legs.py": "51aac845345df3222a27178d53bc42ff0c3286bd59e60eb8228a46ae68289bc7",
+    "file:research/fib_reaction/run.py": "9d76d832f5bdaa4495920928a1cb143efe32c63c6d940e8f745ace3818348836",
+    "file:research/binance_archive/reader.py": "845e5ce04ef0130b4b4fc767e6cbfc84aeddf41231c0e6a34e34d122c2f94ae8",
+    "file:research/fib_reaction/data_manifest.json": "654d29b6b0b45caa889c09bf14558e7d6ba35da78dcaed0db7b28fd691789ad0",
+    "file:research/regime/PREREG.md": "240cbe9832ce580b0c242402e7e815008096b058f7fce9095de195ae85e46afb",
+    "file:research/regime/__init__.py": "65dd83f7610647d72a145af669888890464d6e4a71545d0e658d42d82b2821d7",
+    "file:research/regime/__main__.py": "f6a61a6f373146c8f81b56df47aacd4c6b1744d08857b02c61bff60e241c2f1b"
+  },
+  "features": [
+    {
+      "name": "regime-v1",
+      "available_at": "후보 확정 시각까지 마감한 1시간봉",
+      "source": "Binance 공개 1분 봉을 집계한 1시간봉 및 탐색 창 고정 백분위"
+    },
+    {
+      "name": "기존 FVG 및 오더블록의 후보·손절·목표",
+      "available_at": "hk 8916 및 hk 8862의 각 후보 확정 시각과 기존 T1 확정 규칙"
+    }
+  ],
+  "labels": [
+    {
+      "definition": "후보 하나의 순R: (총손익 − 0.1%×(체결 금액+청산 금액)) / (계획 평균가 − 손절), 계획 평균가=0.25·위+0.25·중간+0.5·아래. 미체결은 0. 청산 = 손절·T1 절반+T2/평균가 손절·만기 종가. 최악의 총 길이 = 4h 기준 48봉 = 8일.",
+      "horizon_sessions": 8,
+      "name": "net_R_per_candidate"
+    },
+    {
+      "definition": "재방문(어느 사다리 체결), 처음 손절, T1 도달 여부. 보조.",
+      "horizon_sessions": 8,
+      "name": "retest_stop_t1"
+    }
+  ],
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "splits": {
+    "folds": [
+      {
+        "train": [
+          "2021-01-01",
+          "2022-06-30"
+        ],
+        "validate": [
+          "2022-07-01",
+          "2023-12-31"
+        ]
+      }
+    ],
+    "gap_sessions": 91,
+    "purge_sessions": 8,
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "scheme": "2021-01-01부터 2024-01-01 직전까지의 탐색만으로 임계값을 추정한다. 2022-07-01은 기존 설계·반복 경계다. 별도의 탐색 손익 또는 분할 성과는 계산하지 않는다. 시험 전 91일 간격, 종목과 봉 주기 공통.",
+    "test": {
+      "exposure_audit": "hk 8846·8853·8862·8916은 같은 시험 이력을 각 한 번 다른 가설에 사용했다. 시험 국면 성과는 사전등록 전 계산하지 않았다.",
+      "kind": "sealed_period",
+      "period": [
+        "2024-04-01",
+        "2026-06-30"
+      ],
+      "seal_rule": "사전등록 및 k=1 예약 기록의 커밋을 검증하고 호스트 배타적 claim을 만든다. R 봉·후보 비율과 표본 판정을 저장한 뒤 같은 열람에서 손익을 계산한다."
+    }
+  },
+  "candidate_policies": [
+    {
+      "id": "FVG E",
+      "description": "hk 8916의 FVG 진입 팔"
+    },
+    {
+      "id": "FVG C",
+      "description": "hk 8916의 같은 폭·위험 거리 대조 팔"
+    },
+    {
+      "id": "OB E",
+      "description": "hk 8862의 오더블록 진입 팔"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "수수료 0.1%/편도(체결가 기준, 모든 체결·청산). 슬리피지·스프레드·대기열 모델 없음(낙관적 체결).",
+    "fill_models": [
+      "지정가 매수는 분봉 저가가 수준에 닿으면 min(수준, 그 분 시가)에 체결. 봉 안 순서는 1분봉으로 푼다.",
+      "한 분봉 안의 모르는 순서는 거래에 불리하게: 첫 체결 분의 목표 불인정, 손절·목표 동시 도달은 손절, 목표 분에 새 손절(평균가)도 닿으면 평균가 청산, 첫 체결과 손절 같은 분은 체결 뒤 손절. 각 개수를 보고한다."
+    ]
+  },
+  "tuning_budget": {
+    "max_configurations": 1,
+    "search": "단일 국면 규칙. 탐색 창에서 가격 통계의 백분위만 추정한다."
+  },
+  "seeds": [
+    8862
+  ],
+  "metrics": {
+    "primary": "1h 패턴별 순R(R)−순R(N). 공동 UTC 주 군집 2000회, 시드 8862, 97.5% 양측 구간.",
+    "secondary": [
+      "1h·4h 각 팔·국면의 후보당 체결·초기 손절·T1 도달 비율, 총·순R",
+      "1h·4h FVG E·C의 접촉 상태별 도달 비율"
+    ],
+    "family": [
+      "1h FVG E",
+      "1h OB E"
+    ],
+    "alpha": "0.025",
+    "delta_min": "0"
+  },
+  "stopping_rules": [
+    "시험 결과는 한 번만 계산한다. 시험 결과 전 R 후보가 300개 미만이면 INSUFFICIENT_SAMPLE.",
+    "97.5% 구간 상한이 0 미만이면 REGIME_WORSE, 하한이 0 초과면 REGIME_BETTER, 나머지는 INCONCLUSIVE."
+  ],
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  }
+}
