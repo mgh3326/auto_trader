@@ -15,8 +15,12 @@ The writer can `SELECT` and `INSERT` only `public.kr_signal_definitions`,
 `public.kr_signal_runs` and `public.kr_signal_events`, plus `USAGE, SELECT` on
 their identity sequences. Revision `20261214_hk9031_barlab_rating` adds
 `SELECT, INSERT` on `public.kr_market_temperature` and `public.technical_rating`
-(neither table has a sequence). The tables' insert-only triggers still reject
-UPDATE, DELETE and TRUNCATE for every role, so stored rows and
+(neither table has a sequence). Revision `20261214_hk9036_barlab_swing` adds
+`SELECT, INSERT` on `public.kr_swing_signals`, `public.kr_swing_outcomes`,
+`public.kr_swing_entries` and `public.kr_swing_sessions`, plus `USAGE, SELECT`
+on `public.kr_swing_signals_id_seq` and `public.kr_swing_outcomes_id_seq` (the
+other two tables have no sequence). The tables' insert-only triggers still
+reject UPDATE, DELETE and TRUNCATE for every role, so stored rows and
 `first_captured_at` cannot be rewritten through this login.
 `public.kr_signal_provisional` and every other table stay unwritable.
 
@@ -98,12 +102,15 @@ uv run alembic upgrade --sql 20261213_hk8716_research_public:20261214_hk8967_bar
 The rating-table revision `20261214_hk9031_barlab_rating` follows the same
 rule. If it ran while the group was absent, render and apply only its grant
 block for `20261214_hk9005_barlab_pub:20261214_hk9031_barlab_rating`.
+The KR swing revision `20261214_hk9036_barlab_swing` follows the same rule;
+render its grant block for
+`20261214_hk9031_barlab_rating:20261214_hk9036_barlab_swing`.
 
-Review the block before applying it. It grants schema `USAGE` on `public`,
-`SELECT, INSERT` on the approved tables (the three signal tables and, after
-`20261214_hk9031_barlab_rating`, the two rating tables) and `USAGE, SELECT` on
-the three identity sequences, with no update, delete, truncate, schema-wide or
-default privilege.
+Review the block before applying it. It grants schema `USAGE` on `public`
+(the `20261214_hk8967_barlab_writer` block only), `SELECT, INSERT` on the
+approved tables (the three signal tables, the two rating tables and the four
+KR swing tables) and `USAGE, SELECT` on the five identity sequences, with no
+update, delete, truncate, schema-wide or default privilege.
 
 ## 3. Bind the login
 
@@ -133,8 +140,8 @@ SELECT line_number, error FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT N
 
 ## 5. Verify before barlab uses it
 
-As the administrator, `\dp` on each approved table (the three signal tables and
-the two rating tables) must show `at_barlab_writer=ar/...` — `r` for SELECT, `a` for INSERT — and no
+As the administrator, `\dp` on each approved table (the three signal tables,
+the two rating tables and the four KR swing tables) must show `at_barlab_writer=ar/...` — `r` for SELECT, `a` for INSERT — and no
 `w`, `d` or other letter for that group. `\du barlab_writer_login` must show no
 special attribute.
 
@@ -178,7 +185,11 @@ WITH approved(name) AS (
         ('public.kr_signal_runs'),
         ('public.kr_signal_events'),
         ('public.kr_market_temperature'),
-        ('public.technical_rating')
+        ('public.technical_rating'),
+        ('public.kr_swing_signals'),
+        ('public.kr_swing_outcomes'),
+        ('public.kr_swing_entries'),
+        ('public.kr_swing_sessions')
 ),
 insertable AS (
     SELECT n.nspname || '.' || c.relname AS name
@@ -198,7 +209,7 @@ WHERE a.name IS NULL OR i.name IS NULL
 ORDER BY 1;
 ```
 
-The SELECT scope must stay inside the same three tables (plus anything
+The SELECT scope must stay inside the same nine tables (plus anything
 `PUBLIC` can already read — record any such exception):
 
 ```sql
@@ -208,7 +219,11 @@ WITH approved(name) AS (
         ('public.kr_signal_runs'),
         ('public.kr_signal_events'),
         ('public.kr_market_temperature'),
-        ('public.technical_rating')
+        ('public.technical_rating'),
+        ('public.kr_swing_signals'),
+        ('public.kr_swing_outcomes'),
+        ('public.kr_swing_entries'),
+        ('public.kr_swing_sessions')
 ),
 readable AS (
     SELECT n.nspname || '.' || c.relname AS name
@@ -229,10 +244,13 @@ ORDER BY 1;
 ```
 
 The next queries find update/delete/truncate/reference/trigger privileges,
-sequence privileges outside the three identity sequences, and schema-create
-privileges. The first must return no rows; the sequence audit must return
-exactly the three approved sequences with `can_use=true`, `can_read=true` and
-`can_update=false`; the schema check must return no rows:
+sequence privileges outside the five approved identity sequences
+(`public.kr_signal_definitions_id_seq`, `public.kr_signal_runs_id_seq`,
+`public.kr_signal_events_id_seq`, `public.kr_swing_signals_id_seq`,
+`public.kr_swing_outcomes_id_seq`), and schema-create privileges. The first
+must return no rows; the sequence audit must return exactly those five
+sequences with `can_use=true`, `can_read=true` and `can_update=false`; the
+schema check must return no rows:
 
 ```sql
 SELECT n.nspname AS schema_name, c.relname AS relation_name
