@@ -21,7 +21,7 @@ AS_OF = datetime(2026, 11, 25, 11, 0, tzinfo=KST)
 
 KR_BARS = "FROM public.kr_candles_1m_evidence AS b"
 US_BARS = "FROM public.us_candles_1m_evidence AS b"
-FUT_BARS = "FROM research.kr_futures_candles_1m AS b"
+FUT_BARS = "FROM public.kr_futures_candles_1m AS b"
 CONTRACTS = "SELECT DISTINCT symbol"
 MOVERS = "FROM public.invest_momentum_event_snapshots"
 KR_UNIVERSE = "FROM public.kr_symbol_universe"

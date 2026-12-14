@@ -746,7 +746,7 @@ collectors:
     run_host: "pi"
     relocation: "pi"
     relocation_evidence: null
-    output_location: {"tables": ["research.kr_futures_candles_1m"], "files": [], "reason": null}
+    output_location: {"tables": ["public.kr_futures_candles_1m"], "files": [], "reason": null}
     canonical: "db"
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -758,7 +758,7 @@ collectors:
     verdict: ON-DEMAND
     outputs: "research.kr_futures_candles_1m"
     tables:
-      - {"name": "research.kr_futures_candles_1m", "timestamp": "retrieved_at"}
+      - {"name": "public.kr_futures_candles_1m", "timestamp": "retrieved_at"}
     consumers:
       - {"kind": "retro", "evidence_path": "app/services/retro_v1/session_observation.py:172,189"}
       - {"kind": "retro", "evidence_path": "internal/kisfutures/lane.go:1"}
@@ -868,7 +868,7 @@ collectors:
     run_host: "desktop"
     relocation: "desktop"
     relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
-    output_location: {"tables": ["research.kr_swing_signals", "research.kr_swing_sessions", "research.kr_swing_entries", "research.kr_swing_outcomes"], "files": [], "reason": null}
+    output_location: {"tables": ["public.kr_swing_signals", "public.kr_swing_sessions", "public.kr_swing_entries", "public.kr_swing_outcomes"], "files": [], "reason": null}
     canonical: db
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -880,17 +880,17 @@ collectors:
     verdict: KEEP
     outputs: "research.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
     tables:
-      - {"name": "research.kr_swing_signals", "timestamp": "recorded_at"}
-      - {"name": "research.kr_swing_sessions", "timestamp": "recorded_at"}
-      - {"name": "research.kr_swing_entries", "timestamp": "decided_at"}
-      - {"name": "research.kr_swing_outcomes", "timestamp": "recorded_at"}
+      - {"name": "public.kr_swing_signals", "timestamp": "recorded_at"}
+      - {"name": "public.kr_swing_sessions", "timestamp": "recorded_at"}
+      - {"name": "public.kr_swing_entries", "timestamp": "decided_at"}
+      - {"name": "public.kr_swing_outcomes", "timestamp": "recorded_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/swing.go:58,92"}
   - job: at-kr-swing-record.yaml
     run_host: "desktop"
     relocation: "desktop"
     relocation_evidence: "hk:doc/decision/2026-12-04/at-desktop-jobs"
-    output_location: {"tables": ["research.kr_swing_signals", "research.kr_swing_sessions", "research.kr_swing_entries", "research.kr_swing_outcomes"], "files": [], "reason": null}
+    output_location: {"tables": ["public.kr_swing_signals", "public.kr_swing_sessions", "public.kr_swing_entries", "public.kr_swing_outcomes"], "files": [], "reason": null}
     canonical: db
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -902,10 +902,10 @@ collectors:
     verdict: KEEP
     outputs: "research.kr_swing_signals, kr_swing_sessions, kr_swing_entries, kr_swing_outcomes"
     tables:
-      - {"name": "research.kr_swing_signals", "timestamp": "recorded_at"}
-      - {"name": "research.kr_swing_sessions", "timestamp": "recorded_at"}
-      - {"name": "research.kr_swing_entries", "timestamp": "decided_at"}
-      - {"name": "research.kr_swing_outcomes", "timestamp": "recorded_at"}
+      - {"name": "public.kr_swing_signals", "timestamp": "recorded_at"}
+      - {"name": "public.kr_swing_sessions", "timestamp": "recorded_at"}
+      - {"name": "public.kr_swing_entries", "timestamp": "decided_at"}
+      - {"name": "public.kr_swing_outcomes", "timestamp": "recorded_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/swing.go:58,92"}
   - job: at-kr-trading-flags-daily.yaml
@@ -1696,7 +1696,7 @@ collectors:
     run_host: "pi"
     relocation: "pi"
     relocation_evidence: null
-    output_location: {"tables": ["public.kr_candles_1m", "research.kr_auction_observations"], "files": [], "reason": null}
+    output_location: {"tables": ["public.kr_candles_1m", "public.kr_auction_observations"], "files": [], "reason": null}
     canonical: "db"
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -1709,7 +1709,7 @@ collectors:
     outputs: "public.kr_candles_1m 및 경매 보충"
     tables:
       - {"name": "public.kr_candles_1m", "timestamp": "retrieved_at"}
-      - {"name": "research.kr_auction_observations", "timestamp": "first_received_at"}
+      - {"name": "public.kr_auction_observations", "timestamp": "first_received_at"}
     consumers:
       - {"kind": "board", "evidence_path": "internal/board/price_minutes.go:40"}
       - {"kind": "board", "evidence_path": "internal/board/minute_requests.go:103"}
@@ -1850,7 +1850,7 @@ collectors:
     run_host: "pi"
     relocation: "pi"
     relocation_evidence: null
-    output_location: {"tables": ["research.toss_investor_ranking_snapshots", "research.toss_investor_ranking_rows"], "files": [], "reason": null}
+    output_location: {"tables": ["public.toss_investor_ranking_snapshots", "public.toss_investor_ranking_rows"], "files": [], "reason": null}
     canonical: "db"
     daily_write_volume: {"value": null, "unit": "rows/day", "reason": "computed_from_table_receipts"}
     retention: {"days": null, "reason": "retention_unverified"}
@@ -1862,8 +1862,8 @@ collectors:
     verdict: KEEP
     outputs: "research.toss_investor_ranking_snapshots, toss_investor_ranking_rows"
     tables:
-      - {"name": "research.toss_investor_ranking_snapshots", "timestamp": "first_received_at"}
-      - {"name": "research.toss_investor_ranking_rows", "timestamp": null}
+      - {"name": "public.toss_investor_ranking_snapshots", "timestamp": "first_received_at"}
+      - {"name": "public.toss_investor_ranking_rows", "timestamp": null}
     consumers:
       - {"kind": "strategy", "evidence_path": "app/services/candidate_scoring/investor_flow.py:15,36"}
     usage_keys: {"strategy": ["toss_investor_ranking_snapshots"]}

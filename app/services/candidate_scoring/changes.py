@@ -81,12 +81,12 @@ _REVISIONS = Source(
 """,
 )
 _KR_AUCTION = Source(
-    "research.kr_auction_minute_revisions",
+    "public.kr_auction_minute_revisions",
     """
-    SELECT symbol, revised_at AS received_at FROM research.kr_auction_minute_revisions
+    SELECT symbol, revised_at AS received_at FROM public.kr_auction_minute_revisions
     WHERE symbol IN :symbols AND revised_at >= :floor AND revised_at < :cutoff
 """,
-    ("research.kr_auction_minute_revisions",),
+    ("public.kr_auction_minute_revisions",),
 )
 _NEWS = Source(
     "public.symbol_news_relevance",
@@ -98,35 +98,35 @@ _NEWS = Source(
 """,
 )
 _TOSS_INVESTOR = Source(
-    "research.toss_investor_ranking_snapshots",
+    "public.toss_investor_ranking_snapshots",
     """
     SELECT r.symbol, s.first_received_at AS received_at
-    FROM research.toss_investor_ranking_snapshots s
-    JOIN research.toss_investor_ranking_rows r ON r.snapshot_id = s.id
+    FROM public.toss_investor_ranking_snapshots s
+    JOIN public.toss_investor_ranking_rows r ON r.snapshot_id = s.id
     WHERE r.symbol IN :symbols AND s.first_received_at >= :floor
       AND s.first_received_at < :cutoff
 """,
-    ("research.toss_investor_ranking_snapshots", "research.toss_investor_ranking_rows"),
+    ("public.toss_investor_ranking_snapshots", "public.toss_investor_ranking_rows"),
 )
 _TOSS_SECTOR = Source(
-    "research.toss_sector_ranking_snapshots",
+    "public.toss_sector_ranking_snapshots",
     """
     SELECT m.symbol, s.first_received_at AS received_at
-    FROM research.toss_sector_ranking_snapshots s
-    JOIN research.toss_sector_ranking_rows r ON r.snapshot_id = s.id
-    JOIN research.toss_sector_members m ON m.sector_id = r.sector_id
+    FROM public.toss_sector_ranking_snapshots s
+    JOIN public.toss_sector_ranking_rows r ON r.snapshot_id = s.id
+    JOIN public.toss_sector_members m ON m.sector_id = r.sector_id
     WHERE s.market = :toss_market AND m.symbol IN :symbols
       AND s.first_received_at >= :floor AND s.first_received_at < :cutoff
       AND m.version_id = (
-          SELECT id FROM research.toss_sector_tree_versions
+          SELECT id FROM public.toss_sector_tree_versions
           WHERE fetched_at < :cutoff ORDER BY fetched_at DESC, id DESC LIMIT 1
       )
 """,
     (
-        "research.toss_sector_ranking_snapshots",
-        "research.toss_sector_ranking_rows",
-        "research.toss_sector_members",
-        "research.toss_sector_tree_versions",
+        "public.toss_sector_ranking_snapshots",
+        "public.toss_sector_ranking_rows",
+        "public.toss_sector_members",
+        "public.toss_sector_tree_versions",
     ),
 )
 _MARKET_SOURCES = {
@@ -136,11 +136,11 @@ _MARKET_SOURCES = {
     "binance": (_CRYPTO,),
 }
 _READER_COLLECTIONS = {
-    "research.toss_investor_ranking_snapshots": (
+    "public.toss_investor_ranking_snapshots": (
         "toss_investor_ranking_snapshots",
         "toss_investor_ranking_rows",
     ),
-    "research.toss_sector_ranking_snapshots": (
+    "public.toss_sector_ranking_snapshots": (
         "toss_sector_ranking_snapshots",
         "toss_sector_ranking_rows",
         "toss_sector_members",

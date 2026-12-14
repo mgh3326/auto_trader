@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 _SIGNAL_INSERT = text(
     """
-    INSERT INTO research.us_premarket_forward_signals
+    INSERT INTO public.us_premarket_forward_signals
         (signal_id, strategy_version, rule_sha256, session_date, decision_slot,
          decision_at, session_segment, arm, symbol, score_pct, score_source,
          score_observed_at, threshold_pct, entered, decision_reason,
@@ -40,7 +40,7 @@ _SIGNAL_INSERT = text(
 
 _LABEL_INSERT = text(
     """
-    INSERT INTO research.us_premarket_forward_labels
+    INSERT INTO public.us_premarket_forward_labels
         (signal_id, horizon, status, reason, exit_bar_at, exit_price, return_rate)
     VALUES
         (:signal_id, :horizon, :status, :reason, :exit_bar_at, :exit_price,

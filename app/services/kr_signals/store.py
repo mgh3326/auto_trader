@@ -1,7 +1,7 @@
 """The only writer of the KR signal tables (hk 8600).
 
-``research.kr_signal_definitions``, ``research.kr_signal_runs`` and
-``research.kr_signal_events`` are insert-only: UPDATE, DELETE and TRUNCATE are
+``public.kr_signal_definitions``, ``public.kr_signal_runs`` and
+``public.kr_signal_events`` are insert-only: UPDATE, DELETE and TRUNCATE are
 refused by triggers for every role. Definitions and events are written with
 ``ON CONFLICT DO NOTHING`` on their natural keys, so a re-run never rewrites a
 first capture. A definition whose stored content hash differs from the code's
@@ -25,7 +25,7 @@ from app.services.kr_signals.rules import Event
 
 _INSERT_DEFINITION = text(
     """
-    INSERT INTO research.kr_signal_definitions
+    INSERT INTO public.kr_signal_definitions
         (name, version, params, params_sha256, basis, inference)
     VALUES
         (:name, :version, CAST(:params AS jsonb), :params_sha256, :basis,
@@ -36,14 +36,14 @@ _INSERT_DEFINITION = text(
 
 _LOAD_DEFINITION = text(
     """
-    SELECT params_sha256 FROM research.kr_signal_definitions
+    SELECT params_sha256 FROM public.kr_signal_definitions
     WHERE name = :name AND version = :version
     """
 )
 
 _INSERT_RUN = text(
     """
-    INSERT INTO research.kr_signal_runs (
+    INSERT INTO public.kr_signal_runs (
         session_date, computed_at, input_basis_at, last_good_receipt_at,
         definition_versions, backfilled, universe_basis, counts, undeterminable
     ) VALUES (
@@ -57,7 +57,7 @@ _INSERT_RUN = text(
 
 _INSERT_EVENT = text(
     """
-    INSERT INTO research.kr_signal_events (
+    INSERT INTO public.kr_signal_events (
         run_id, session_date, symbol, signal, stage, definition_version,
         signal_values, first_captured_at
     ) VALUES (
@@ -74,7 +74,7 @@ SignalMarket = Literal["kr", "coin"]
 
 
 def table_prefix(market: SignalMarket) -> str:
-    return "research.coin_signal_" if market == "coin" else "research.kr_signal_"
+    return "research.coin_signal_" if market == "coin" else "public.kr_signal_"
 
 
 def signal_statement(statement: TextClause, market: SignalMarket) -> TextClause:
@@ -204,7 +204,7 @@ async def insert_provisional(
     result = await session.execute(
         text("""
             WITH inserted AS (
-                INSERT INTO research.kr_signal_provisional (
+                INSERT INTO public.kr_signal_provisional (
                     session_date, evaluated_minute, symbol, venue, basis, signal,
                     definition_version, bar_minute, first_received_at, status, stage, reason,
                     baseline_exclusions

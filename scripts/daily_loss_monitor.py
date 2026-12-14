@@ -49,7 +49,7 @@ _BAR_SQL = {
         "SELECT DISTINCT ON (b.symbol) b.symbol, "
         "COALESCE(r.close, b.close) AS close, b.time AS time_utc "
         "FROM public.kr_candles_1m_evidence b "
-        "LEFT JOIN research.kr_auction_minute_revisions r "
+        "LEFT JOIN public.kr_auction_minute_revisions r "
         "ON r.time_utc = b.time AND r.symbol = b.symbol AND r.venue = b.venue AND r.revised_at <= :observed_at "
         "WHERE b.symbol = ANY(:symbols) AND b.venue IN ('KRX', 'NTX') "
         "AND COALESCE(r.volume, b.volume) > 0 "

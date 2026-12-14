@@ -15,6 +15,7 @@ from app.services.candidate_scoring import provisional
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.ranking import Candidate, Observation
 from app.services.candidate_scoring.runs import append_run, read_run
+from tests._research_public import drop_relation, move_to_public
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -141,7 +142,7 @@ async def test_toss_rank_sql_selects_latest_known_same_session(db_session):
 
     def install_toss(conn):
         if conn.execute(
-            text("SELECT to_regclass('research.toss_investor_ranking_snapshots')")
+            text("SELECT to_regclass('public.toss_investor_ranking_snapshots')")
         ).scalar():
             return
         path = _MIGRATION.with_name("20261201_hk7826_toss_flow_tables.py")
@@ -149,13 +150,26 @@ async def test_toss_rank_sql_selects_latest_known_same_session(db_session):
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        names = (
+            "toss_investor_ranking_snapshots",
+            "toss_investor_ranking_rows",
+            "toss_sector_tree_versions",
+            "toss_sectors",
+            "toss_sector_members",
+            "toss_sector_ranking_snapshots",
+            "toss_sector_ranking_rows",
+        )
+        for name in names:
+            drop_relation(conn, f"research.{name}")
         with Operations.context(MigrationContext.configure(conn)):
             module.upgrade()
+        # hk 8716: the migration still creates the tables in research.
+        move_to_public(conn, *names)
 
     async def snapshot(investor, side, ranked, received, rows=()):
         snapshot_id = await db_session.scalar(
             text("""
-                INSERT INTO research.toss_investor_ranking_snapshots
+                INSERT INTO public.toss_investor_ranking_snapshots
                     (investor, side, ranked_at, first_received_at, provisional, row_count)
                 VALUES (:investor, :side, :ranked, :received, true, :size)
                 RETURNING id
@@ -171,7 +185,7 @@ async def test_toss_rank_sql_selects_latest_known_same_session(db_session):
         for rank, (symbol, amount) in enumerate(rows, 1):
             await db_session.execute(
                 text("""
-                    INSERT INTO research.toss_investor_ranking_rows
+                    INSERT INTO public.toss_investor_ranking_rows
                         (snapshot_id, rank, symbol, amount_krw, currency)
                     VALUES (:id, :rank, :symbol, :amount, 'KRW')
                 """),

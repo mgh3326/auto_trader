@@ -81,7 +81,7 @@ SELECT b.symbol, b.time_utc AS bar_start, b.time_utc = :close AS auction,
        COALESCE(r.open, b.open) AS open, COALESCE(r.close, b.close) AS close,
        COALESCE(r.low, b.low) AS low, COALESCE(r.high, b.high) AS high
   FROM research.kr_candles_1m b
-  LEFT JOIN research.kr_auction_minute_revisions r USING (symbol, venue, time_utc)
+  LEFT JOIN public.kr_auction_minute_revisions r USING (symbol, venue, time_utc)
  WHERE b.venue = 'KRX' AND b.symbol = ANY(:symbols)
    AND b.time_utc >= :open AND b.time_utc <= :close
    AND (

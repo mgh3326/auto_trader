@@ -21,7 +21,12 @@ AUCTION_REVISION = "20261130_hk7543_auction_obs"
 AUCTION_TABLE = "research.kr_auction_observations"
 MARKET_EVENTS_TABLE = "public.market_events"
 PUBLIC_MINUTES_REVISION = "20261211_hk8715_public_minutes"
-REVIEWED_HEAD = PUBLIC_MINUTES_REVISION
+# hk 8716 moved the research tables below to public and left a same-name compat
+# view behind, so the snapshot keeps naming them as research.<table>. The
+# snapshot regeneration under public names needs the Fillwire writer to switch
+# first and stays a separate change.
+RESEARCH_PUBLIC_REVISION = "20261213_hk8716_research_public"
+REVIEWED_HEAD = RESEARCH_PUBLIC_REVISION
 
 # These migrations contain the raw SQL definitions and column changes. Crypto
 # uses its final ORM shape after the original daily-table rewrite.

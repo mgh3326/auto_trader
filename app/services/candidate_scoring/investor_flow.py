@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.candidate_scoring.ranking import Observation
 from app.services.collection_usage import record_collection_reader_hits
 
-SOURCE = "research.toss_investor_ranking_snapshots"
+SOURCE = "public.toss_investor_ranking_snapshots"
 _SNAPSHOTS = text(f"""
     WITH classified AS (
         SELECT id, investor, side, ranked_at, first_received_at, provisional,
@@ -33,7 +33,7 @@ _SNAPSHOTS = text(f"""
     )
     SELECT s.*, r.symbol, r.amount_krw
     FROM latest s
-    LEFT JOIN research.toss_investor_ranking_rows r
+    LEFT JOIN public.toss_investor_ranking_rows r
       ON r.snapshot_id = s.id AND r.symbol IN :symbols
 """).bindparams(bindparam("symbols", expanding=True))
 _FIRST = text(f"""

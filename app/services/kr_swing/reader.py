@@ -21,8 +21,8 @@ _SIGNALS_SQL = text(
            o.kind, o.horizon, o.fill_status, o.entry_session, o.entry_price,
            o.exit_session, o.net_return, o.mfe, o.mae, o.touch_result,
            o.touch_session
-    FROM research.kr_swing_signals s
-    LEFT JOIN research.kr_swing_outcomes o ON o.signal_id = s.id
+    FROM public.kr_swing_signals s
+    LEFT JOIN public.kr_swing_outcomes o ON o.signal_id = s.id
     WHERE s.session_date = :session_date
     ORDER BY s.symbol, s.grp, s.id, o.kind, o.horizon
     """

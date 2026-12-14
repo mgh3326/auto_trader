@@ -139,17 +139,17 @@ _OFFICIAL_EVIDENCE_SQL = text(
 
 _SIGNALS_SQL = text(
     """
-    SELECT id, session_date, symbol, close, capture_time FROM research.kr_swing_signals
+    SELECT id, session_date, symbol, close, capture_time FROM public.kr_swing_signals
     WHERE session_date < :run_day
     ORDER BY id
     """
 )
 
 _ENTRIES_SQL = text(
-    "SELECT signal_id, fill_status, entry_price FROM research.kr_swing_entries"
+    "SELECT signal_id, fill_status, entry_price FROM public.kr_swing_entries"
 )
 
-_WRITTEN_SQL = text("SELECT signal_id, kind, horizon FROM research.kr_swing_outcomes")
+_WRITTEN_SQL = text("SELECT signal_id, kind, horizon FROM public.kr_swing_outcomes")
 
 
 def next_open_is_enterable(capture_time: datetime, entry_session: date) -> bool:

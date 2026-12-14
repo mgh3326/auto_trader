@@ -407,7 +407,7 @@ _KR_BARS = """
            coalesce(r.low, c.low) AS low, coalesce(r.high, c.high) AS high,
            coalesce(r.close, c.close) AS close, coalesce(r.volume, c.volume) AS volume
     FROM public.kr_candles_1m_evidence c
-    LEFT JOIN research.kr_auction_minute_revisions r
+    LEFT JOIN public.kr_auction_minute_revisions r
       ON (r.symbol, r.venue, r.time_utc) = (c.symbol, c.venue, c.time)
      AND r.revised_at <= :evaluated_at
     WHERE c.symbol = p.symbol AND c.venue = :venue

@@ -159,7 +159,7 @@ async def test_reader_keeps_disclosure_receipts_without_assuming_partition_compl
             )
             assert "AND e.updated_at < s.capture_time" not in sql
             return SimpleNamespace(all=lambda: events)
-        if "FROM research.kr_swing_signals" in sql and "WITH cohort" not in sql:
+        if "FROM public.kr_swing_signals" in sql and "WITH cohort" not in sql:
             return SimpleNamespace(all=lambda: rows)
         return SimpleNamespace(all=list)
 
