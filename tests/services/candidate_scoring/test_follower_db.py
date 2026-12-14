@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.candidate_scoring.changes import detect_changes
-from tests._research_public import amove_to_public
+from tests._research_public import adrop_relation, amove_to_public
 from tests.services.candidate_scoring.test_runs_db import _migrate
 from tests.test_hk6145_session_minutes_migration_db import _run_step, conn  # noqa: F401
 
@@ -105,6 +105,7 @@ async def test_legacy_event_symbol_and_auction_correction_trigger(conn, monkeypa
     if not await conn.scalar(
         text("SELECT to_regclass('public.kr_auction_minute_revisions')")
     ):
+        await adrop_relation(conn, "research.kr_auction_minute_revisions")
         await conn.run_sync(
             _migrate,
             path=_REGISTRY_MIGRATION.with_name(

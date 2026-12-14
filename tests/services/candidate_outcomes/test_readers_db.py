@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.services.candidate_outcomes import readers, records, report
 from app.services.retro_v1.envelope import read_snapshot
-from tests._research_public import amove_to_public
+from tests._research_public import adrop_relation, amove_to_public
 from tests.services.retro_v1.test_session_observation_db import (
     _create_table_sql,
     _upgrade,
@@ -50,6 +50,7 @@ async def test_every_candidate_read_runs_against_the_schema(db_session):
         await db_session.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
         for table, migration in FROM_CREATE_STATEMENT:
             if await _absent(db_session, MOVED.get(table, table)):
+                await adrop_relation(await db_session.connection(), table)
                 await db_session.execute(text(_create_table_sql(migration, table)))
                 if table in MOVED:
                     await amove_to_public(

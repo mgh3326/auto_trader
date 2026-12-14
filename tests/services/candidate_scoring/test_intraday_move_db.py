@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.candidate_scoring import provisional
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.market_events.session_calendar import regular_session_bounds
-from tests._research_public import amove_to_public
+from tests._research_public import adrop_relation, amove_to_public
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -77,9 +77,11 @@ async def db():
                 "research.kr_candles_1m",
                 "research.kr_auction_minute_revisions",
                 "public.kr_auction_minute_revisions",
-                "public.krx_official_daily",
             ):
-                await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+                await adrop_relation(connection, table)
+            await connection.execute(
+                text("DROP TABLE IF EXISTS public.krx_official_daily CASCADE")
+            )
             for path, name in MIGRATIONS:
                 await connection.run_sync(_run, path, name)
             await amove_to_public(connection, "kr_auction_minute_revisions")

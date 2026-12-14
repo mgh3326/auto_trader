@@ -25,7 +25,7 @@ from sqlalchemy.exc import DBAPIError
 from app.services.kr_signals import reader, store
 from app.services.kr_signals.definitions import DEFINITIONS_V1, Definition
 from app.services.kr_signals.rules import Event
-from tests._research_public import amove_to_public
+from tests._research_public import adrop_relation, amove_to_public
 
 _MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -43,26 +43,33 @@ async def signal_tables(db_session):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     await db_session.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
-    present = (
-        await db_session.execute(
-            text("SELECT to_regclass('public.kr_signal_events') IS NOT NULL")
-        )
-    ).scalar_one()
-    if not present:
-        connection = await db_session.connection()
-        for statement in (
-            module._CREATE_DEFINITIONS,
-            module._CREATE_RUNS,
-            module._CREATE_EVENTS,
-            module._CREATE_INDEX,
-            module._CREATE_RUN_INDEX,
-            *module.GUARD_DDL,
-        ):
-            await connection.exec_driver_sql(statement)
+    connection = await db_session.connection()
+    ddl = {
+        "kr_signal_definitions": (module._CREATE_DEFINITIONS, ()),
+        "kr_signal_runs": (module._CREATE_RUNS, (module._CREATE_RUN_INDEX,)),
+        "kr_signal_events": (module._CREATE_EVENTS, (module._CREATE_INDEX,)),
+    }
+    rebuilt: list[str] = []
+    for name, (statement, extras) in ddl.items():
+        present = (
+            await db_session.execute(
+                text("SELECT to_regclass(:ref) IS NOT NULL"),
+                {"ref": f"public.{name}"},
+            )
+        ).scalar_one()
+        if present:
+            continue
+        await adrop_relation(connection, f"research.{name}")
+        await connection.exec_driver_sql(statement)
+        for extra in extras:
+            await connection.exec_driver_sql(extra)
         # hk 8716: the migration DDL still creates the tables in research.
-        await amove_to_public(
-            connection, "kr_signal_definitions", "kr_signal_runs", "kr_signal_events"
-        )
+        await amove_to_public(connection, name)
+        rebuilt.append(name)
+    for statement in module.GUARD_DDL:
+        target = next((name for name in ddl if f"research.{name}" in statement), None)
+        if target is None or target in rebuilt:
+            await connection.exec_driver_sql(statement)
     await db_session.commit()
     return module
 

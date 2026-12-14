@@ -21,7 +21,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.services.level_plans import continuity, outcomes, rules, service, store
 from app.services.level_plans.producer import MarketPlans
-from tests._research_public import amove_to_public
+from tests._research_public import adrop_relation, amove_to_public
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -342,6 +342,7 @@ async def test_outcome_snapshot_uses_venue_receipts_and_reference_session(
             )
             is None
         ):
+            await adrop_relation(await db_session.connection(), table)
             await db_session.execute(text(_create_table_sql(migration, table)))
             if present != table:
                 await amove_to_public(

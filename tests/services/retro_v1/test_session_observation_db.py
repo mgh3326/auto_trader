@@ -23,7 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.retro_v1 import session_observation as so
-from tests._research_public import amove_to_public
+from tests._research_public import adrop_relation, amove_to_public
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -92,7 +92,7 @@ async def db():
         try:
             await connection.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
             for table in TABLES:
-                await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+                await adrop_relation(connection, table)
             for migration, table in (
                 ("20260803_research_kr_candles.py", "research.kr_candles_1m"),
                 ("bad6e17e4115_add_kr_candles_1d.py", "public.kr_candles_1d"),

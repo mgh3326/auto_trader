@@ -482,15 +482,21 @@ async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa
     from app.services.daily_loss_monitor.accounts import ACCOUNTS
     from app.services.daily_loss_monitor.marks import marks_at
     from scripts.daily_loss_monitor import bars_until
-    from tests._research_public import amove_to_public
+    from tests._research_public import adrop_relation, amove_to_public
     from tests.services.retro_v1.test_session_observation_db import _upgrade
 
-    if (
-        await conn.scalar(
-            text("SELECT to_regclass('research.kr_auction_minute_revisions')")
+    kind = (
+        await conn.execute(
+            text(
+                "SELECT c.relkind FROM pg_catalog.pg_class c "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'research' "
+                "AND c.relname = 'kr_auction_minute_revisions'"
+            )
         )
-        is None
-    ):
+    ).scalar()
+    if kind not in ("r", "p"):
+        await adrop_relation(conn, "research.kr_auction_minute_revisions")
         await conn.run_sync(_upgrade, "20261126_hk6757_kr_auction_revisions.py")
     await amove_to_public(conn, "kr_auction_minute_revisions", replace=True)
     auction = T1.replace(hour=6, minute=30)

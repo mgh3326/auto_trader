@@ -27,7 +27,7 @@ from app.services.kr_swing.store import (
     insert_signals,
     store_entry,
 )
-from tests._research_public import amove_to_public
+from tests._research_public import adrop_relation, amove_to_public
 
 _MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -44,29 +44,32 @@ async def swing_tables(db_session):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     await db_session.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
-    present = (
-        await db_session.execute(
-            text("SELECT to_regclass('public.kr_swing_signals') IS NOT NULL")
-        )
-    ).scalar_one()
-    if not present:
-        for statement in (
-            module._CREATE_SIGNALS,
-            module._CREATE_OUTCOMES,
-            module._CREATE_SESSIONS,
-            module._CREATE_ENTRIES,
-            *module.GUARD_DDL,
-        ):
-            connection = await db_session.connection()
-            await connection.exec_driver_sql(statement)
+    connection = await db_session.connection()
+    ddl = {
+        "kr_swing_signals": module._CREATE_SIGNALS,
+        "kr_swing_outcomes": module._CREATE_OUTCOMES,
+        "kr_swing_sessions": module._CREATE_SESSIONS,
+        "kr_swing_entries": module._CREATE_ENTRIES,
+    }
+    rebuilt: list[str] = []
+    for name, statement in ddl.items():
+        present = (
+            await db_session.execute(
+                text("SELECT to_regclass(:ref) IS NOT NULL"),
+                {"ref": f"public.{name}"},
+            )
+        ).scalar_one()
+        if present:
+            continue
+        await adrop_relation(connection, f"research.{name}")
+        await connection.exec_driver_sql(statement)
         # hk 8716: the migration DDL still creates the tables in research.
-        await amove_to_public(
-            await db_session.connection(),
-            "kr_swing_signals",
-            "kr_swing_outcomes",
-            "kr_swing_sessions",
-            "kr_swing_entries",
-        )
+        await amove_to_public(connection, name)
+        rebuilt.append(name)
+    for statement in module.GUARD_DDL:
+        target = next((name for name in ddl if f"research.{name}" in statement), None)
+        if target is None or target in rebuilt:
+            await connection.exec_driver_sql(statement)
     await db_session.commit()
     return module
 
