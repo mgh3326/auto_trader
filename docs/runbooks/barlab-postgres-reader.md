@@ -76,7 +76,7 @@ Do not grant the group to the login yet.
 
 ## 2. Apply the migration
 
-Apply `20261213_hk8897_barlab_reader` through the normal migration step.
+Apply `20261213_hk8897_barlab_reader` and then `20261214_hk9005_barlab_pub` through the normal migration step.
 
 If the revision already ran while the group or login was absent, it warned
 `barlab reader grants skipped` and Alembic will not run it again. Render its
@@ -88,8 +88,24 @@ uv run alembic upgrade --sql 20261213_hk8874_minute_src:20261213_hk8897_barlab_r
 ```
 
 Review the block before applying it. It grants schema `USAGE` on `public`,
-`research` and `review` and `SELECT` on the 41 approved relations (39 tables and
-the two minute evidence views), with no write, sequence or future-table grant.
+`research` and `review` and `SELECT` on the 41 relations approved by hk 8897 (39
+tables and the two minute evidence views), with no write, sequence or future-table
+grant.
+
+`20261214_hk9005_barlab_pub` adds `SELECT` on seven public relations and no
+schema `USAGE`: the Toss investor and sector ranking tables (`public`, moved by
+hk 8716) and the KR signal tables `public.kr_signal_definitions`,
+`public.kr_signal_runs` and `public.kr_signal_events`. The research views of the
+ranking tables are security-invoker, so a reader of those views needs these base
+grants too. If that revision was also skipped, render and apply its block the
+same way:
+
+```sh
+uv run alembic upgrade --sql 20261214_hk8998_cov_grant:20261214_hk9005_barlab_pub > /tmp/barlab-public-grants.sql
+```
+
+In total the reader holds `SELECT` on 48 approved relations (46 tables and the two
+minute evidence views).
 
 ## 3. Bind the login
 
@@ -198,7 +214,14 @@ WITH approved(name) AS (
         ('research.toss_investor_ranking_snapshots'),
         ('research.toss_investor_ranking_rows'),
         ('research.toss_sector_ranking_snapshots'),
-        ('research.toss_sector_ranking_rows')
+        ('research.toss_sector_ranking_rows'),
+        ('public.toss_investor_ranking_snapshots'),
+        ('public.toss_investor_ranking_rows'),
+        ('public.toss_sector_ranking_snapshots'),
+        ('public.toss_sector_ranking_rows'),
+        ('public.kr_signal_definitions'),
+        ('public.kr_signal_runs'),
+        ('public.kr_signal_events')
 ),
 readable AS (
     SELECT n.nspname || '.' || c.relname AS name
