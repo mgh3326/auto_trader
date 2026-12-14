@@ -3450,8 +3450,14 @@ security-invoker, so reading them also needs these base grants:
 `public.toss_investor_ranking_snapshots`, `public.toss_investor_ranking_rows`,
 `public.toss_sector_ranking_snapshots`, `public.toss_sector_ranking_rows`,
 `public.kr_signal_definitions`, `public.kr_signal_runs` and
-`public.kr_signal_events`. Downgrade revokes exactly these seven. The reader holds
-48 relations in total (46 tables and the two minute evidence views).
+`public.kr_signal_events`. Downgrade revokes exactly these seven.
+
+hk 9039 (`20261214_hk9039_barlab_swing_read`) adds `SELECT` only, under the same
+conditional rule, on the four KR swing tables barlab reads for `--compare` and
+label (hk 8971): `public.kr_swing_signals`, `public.kr_swing_outcomes`,
+`public.kr_swing_entries` and `public.kr_swing_sessions`. Downgrade revokes
+exactly these four. The reader holds 52 relations in total (50 tables and the
+two minute evidence views).
 
 No ledger, order, proposal, account, journal, secret-bearing or user table is
 granted. Two listed tables still carry account-level data inside their JSON:
