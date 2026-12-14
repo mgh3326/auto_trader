@@ -3452,7 +3452,7 @@ security-invoker, so reading them also needs these base grants:
 `public.kr_signal_definitions`, `public.kr_signal_runs` and
 `public.kr_signal_events`. Downgrade revokes exactly these seven.
 
-hk 9039 (`20261214_hk9039_barlab_swing_read`) adds `SELECT` only, under the same
+hk 9039 (`20261214_hk9039_barlab_swingread`) adds `SELECT` only, under the same
 conditional rule, on the four KR swing tables barlab reads for `--compare` and
 label (hk 8971): `public.kr_swing_signals`, `public.kr_swing_outcomes`,
 `public.kr_swing_entries` and `public.kr_swing_sessions`. Downgrade revokes

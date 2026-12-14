@@ -77,7 +77,7 @@ Do not grant the group to the login yet.
 ## 2. Apply the migration
 
 Apply `20261213_hk8897_barlab_reader`, `20261214_hk9005_barlab_pub` and
-`20261214_hk9039_barlab_swing_read` through the normal migration step.
+`20261214_hk9039_barlab_swingread` through the normal migration step.
 
 If the revision already ran while the group or login was absent, it warned
 `barlab reader grants skipped` and Alembic will not run it again. Render its
@@ -105,14 +105,14 @@ same way:
 uv run alembic upgrade --sql 20261214_hk8998_cov_grant:20261214_hk9005_barlab_pub > /tmp/barlab-public-grants.sql
 ```
 
-`20261214_hk9039_barlab_swing_read` adds `SELECT` on the four KR swing tables
+`20261214_hk9039_barlab_swingread` adds `SELECT` on the four KR swing tables
 `public.kr_swing_signals`, `public.kr_swing_outcomes`, `public.kr_swing_entries`
 and `public.kr_swing_sessions`, which barlab reads for `--compare` and label
 (hk 8971). If that revision was also skipped, render and apply its block the
 same way:
 
 ```sh
-uv run alembic upgrade --sql 20261214_hk9036_barlab_swing:20261214_hk9039_barlab_swing_read > /tmp/barlab-swing-grants.sql
+uv run alembic upgrade --sql 20261214_hk9036_barlab_swing:20261214_hk9039_barlab_swingread > /tmp/barlab-swing-grants.sql
 ```
 
 In total the reader holds `SELECT` on 52 approved relations (50 tables and the two

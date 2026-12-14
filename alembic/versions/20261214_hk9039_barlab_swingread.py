@@ -21,7 +21,7 @@ Downgrade revokes exactly these four grants.
 # expand-contract: contract-step 9039
 from alembic import op
 
-revision = "20261214_hk9039_barlab_swing_read"
+revision = "20261214_hk9039_barlab_swingread"
 down_revision = "20261214_hk9036_barlab_swing"
 branch_labels = None
 depends_on = None

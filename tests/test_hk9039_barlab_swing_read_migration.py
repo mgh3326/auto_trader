@@ -7,7 +7,7 @@ from alembic.script import ScriptDirectory
 
 from scripts.export_market_data_schema import ROOT, offline_sql
 
-REVISION = "20261214_hk9039_barlab_swing_read"
+REVISION = "20261214_hk9039_barlab_swingread"
 PREVIOUS = "20261214_hk9036_barlab_swing"
 ROLE = "at_barlab_reader"
 LOGIN_ROLE = "barlab_reader_login"
