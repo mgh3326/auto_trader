@@ -170,10 +170,10 @@ def upgrade() -> None:
             BEGIN
                 INSERT INTO public.{name}
                     (signal_id, strategy, strategy_version, symbol, timeframe,
-                     bar_close, side, price, alert_fired_at)
+                     bar_close, side, price, alert_fired_at, received_at)
                 VALUES (NEW.signal_id, NEW.strategy, NEW.strategy_version,
                         NEW.symbol, NEW.timeframe, NEW.bar_close, NEW.side,
-                        NEW.price, NEW.alert_fired_at)
+                        NEW.price, NEW.alert_fired_at, NEW.received_at)
                 ON CONFLICT (signal_id) DO NOTHING
                 RETURNING signal_id INTO forwarded;
                 IF forwarded IS NULL THEN
@@ -187,6 +187,16 @@ def upgrade() -> None:
             f"CREATE TRIGGER bridge_{name}_to_public BEFORE INSERT "
             f"ON research.{name} FOR EACH ROW "
             f"EXECUTE FUNCTION research.bridge_{name}_to_public()"
+        )
+        op.execute(
+            f"CREATE TRIGGER trg_{name}_insert_only BEFORE UPDATE OR DELETE "
+            f"ON research.{name} FOR EACH ROW "
+            "EXECUTE FUNCTION public.tradingview_alerts_reject_mutation()"
+        )
+        op.execute(
+            f"CREATE TRIGGER trg_{name}_no_truncate BEFORE TRUNCATE "
+            f"ON research.{name} FOR EACH STATEMENT "
+            "EXECUTE FUNCTION public.tradingview_alerts_reject_mutation()"
         )
         op.execute(_copy_acl(name))
 

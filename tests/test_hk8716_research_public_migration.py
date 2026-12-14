@@ -135,6 +135,19 @@ def test_bridged_compat_table_keeps_the_named_constraint(upgrade_sql) -> None:
     )
     assert "ON CONFLICT (signal_id) DO NOTHING" in upgrade_sql
     assert "RETURN NULL" in upgrade_sql  # duplicate: outer insert reports 0 rows
+    # The forwarded row mirrors everything the caller supplied.
+    assert "NEW.received_at" in upgrade_sql
+    # The compat table keeps the moved table's insert-only surface.
+    assert (
+        "CREATE TRIGGER trg_tradingview_alerts_insert_only BEFORE UPDATE OR DELETE "
+        "ON research.tradingview_alerts FOR EACH ROW "
+        "EXECUTE FUNCTION public.tradingview_alerts_reject_mutation()" in upgrade_sql
+    )
+    assert (
+        "CREATE TRIGGER trg_tradingview_alerts_no_truncate BEFORE TRUNCATE "
+        "ON research.tradingview_alerts FOR EACH STATEMENT "
+        "EXECUTE FUNCTION public.tradingview_alerts_reject_mutation()" in upgrade_sql
+    )
 
 
 def test_grants_are_copied_from_the_table_never_named(upgrade_sql) -> None:
