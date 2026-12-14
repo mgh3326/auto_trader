@@ -1,0 +1,282 @@
+# barlab PostgreSQL writer provisioning (hk 8967)
+
+barlab (a public research repository that runs on the desktop) computes the
+memory-heavy batch KR signals itself and writes the results to pi PostgreSQL.
+It reads through `at_barlab_reader` / `barlab_reader_login` (see
+`barlab-postgres-reader.md`) and writes through the NOLOGIN group
+`at_barlab_writer` and the dedicated login `barlab_writer_login`. barlab uses
+two DSNs — `AT_PI_READ_DSN` for the reader login and `AT_PI_WRITE_DSN` for the
+writer login — and each login inherits exactly one group: the writer login must
+be a member of `at_barlab_writer` only, never `at_barlab_reader`, and the
+reader login stays a member of `at_barlab_reader` only. The password lives in
+Infisical, never in this repository, a command line or a chat.
+
+The writer can `SELECT` and `INSERT` only `public.kr_signal_definitions`,
+`public.kr_signal_runs` and `public.kr_signal_events`, plus `USAGE, SELECT` on
+their identity sequences. The tables' insert-only triggers still reject
+UPDATE, DELETE and TRUNCATE for every role, so stored rows and
+`first_captured_at` cannot be rewritten through this login.
+`public.kr_signal_provisional` and every other table stay unwritable.
+
+Connect for the administrator steps (PostgreSQL runs in the `at-pg` container
+on pi, port 25432):
+
+```sh
+ssh pi
+sudo docker exec -it -u postgres at-pg psql -p 25432 -d auto_trader
+```
+
+## 1. Create the group and login
+
+Do this before the migration. The migration creates no role: the production
+runner `at_migration_owner` has `NOCREATEROLE`. The block is idempotent and
+refuses a role-name collision with unsafe attributes:
+
+```sql
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'at_barlab_writer'
+    ) THEN
+        CREATE ROLE at_barlab_writer NOLOGIN NOINHERIT NOSUPERUSER
+            NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    ELSIF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'at_barlab_writer'
+          AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb OR rolcreaterole
+               OR rolreplication OR rolbypassrls)
+    ) THEN
+        RAISE EXCEPTION 'at_barlab_writer has unsafe role attributes';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'barlab_writer_login'
+    ) THEN
+        CREATE ROLE barlab_writer_login LOGIN INHERIT NOSUPERUSER NOCREATEDB
+            NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    ELSIF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname = 'barlab_writer_login'
+          AND (NOT rolcanlogin OR NOT rolinherit OR rolsuper OR rolcreatedb
+               OR rolcreaterole OR rolreplication OR rolbypassrls)
+    ) THEN
+        RAISE EXCEPTION 'barlab_writer_login has unsafe role attributes';
+    END IF;
+END $$;
+
+GRANT CONNECT ON DATABASE auto_trader TO barlab_writer_login;
+```
+
+Set the password from Infisical at the psql prompt. `\password` hashes it on the
+client, so the plaintext reaches neither the server log nor shell history:
+
+```text
+SHOW password_encryption;
+\password barlab_writer_login
+```
+
+`SHOW` must return `scram-sha-256` before the password is set; an md5 verifier
+fails against the `scram-sha-256` `pg_hba` line below.
+
+Do not grant the group to the login yet.
+
+## 2. Apply the migration
+
+Apply `20261214_hk8967_barlab_writer` through the normal migration step.
+
+If the revision already ran while the group was absent, it warned
+`barlab writer grants skipped` and Alembic will not run it again. Render its
+range and have an authorized object owner apply only the generated grant DO
+block; keep the Alembic version record intact:
+
+```sh
+uv run alembic upgrade --sql 20261213_hk8716_research_public:20261214_hk8967_barlab_writer > /tmp/barlab-writer-grants.sql
+```
+
+Review the block before applying it. It grants schema `USAGE` on `public`,
+`SELECT, INSERT` on the three approved tables and `USAGE, SELECT` on their
+three identity sequences, with no update, delete, truncate, schema-wide or
+default privilege.
+
+## 3. Bind the login
+
+After the grants exist:
+
+```sql
+GRANT at_barlab_writer TO barlab_writer_login
+    WITH ADMIN FALSE, INHERIT TRUE, SET FALSE;
+```
+
+## 4. Allow the desktop address in pg_hba
+
+Find the file with `SHOW hba_file;`. Add one line for this login only, with the
+desktop's tailnet IPv4 address as a `/32`. Keep it above any broader line that
+would match the same connection:
+
+```text
+host    auto_trader    barlab_writer_login    <desktop-tailnet-ipv4>/32    scram-sha-256
+```
+
+Then reload and confirm the file parsed. The second query must return no rows:
+
+```sql
+SELECT pg_reload_conf();
+SELECT line_number, error FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT NULL;
+```
+
+## 5. Verify before barlab uses it
+
+As the administrator, `\dp public.kr_signal_runs` (and the other two tables)
+must show `at_barlab_writer=ar/...` — `r` for SELECT, `a` for INSERT — and no
+`w`, `d` or other letter for that group. `\du barlab_writer_login` must show no
+special attribute.
+
+Then connect from the desktop as `barlab_writer_login` (psql prompts for the
+password):
+
+```sh
+psql "host=<pi-tailnet-address> port=25432 dbname=auto_trader user=barlab_writer_login"
+```
+
+UPDATE and DELETE must be refused even though INSERT is allowed. Both
+statements match no row, so they change nothing even if a grant is wrong, and
+both must fail with `permission denied`:
+
+```sql
+UPDATE public.kr_signal_runs SET counts = counts WHERE false;
+DELETE FROM public.kr_signal_events WHERE false;
+```
+
+Check membership. It must return only `at_barlab_writer` with
+`admin_option=false`, `inherit_option=true` and `set_option=false`:
+
+```sql
+SELECT parent.rolname AS granted_role, m.admin_option, m.inherit_option, m.set_option
+FROM pg_catalog.pg_auth_members m
+JOIN pg_catalog.pg_roles parent ON parent.oid = m.roleid
+JOIN pg_catalog.pg_roles member ON member.oid = m.member
+WHERE member.rolname = session_user;
+```
+
+The queries below leave out the PostgreSQL and TimescaleDB system schemas,
+because `PUBLIC` holds grants there. The first compares what the login can
+write with the approved list. It must return no rows. The one accepted
+exception is a relation that `PUBLIC` can already write (record it before
+going on):
+
+```sql
+WITH approved(name) AS (
+    VALUES
+        ('public.kr_signal_definitions'),
+        ('public.kr_signal_runs'),
+        ('public.kr_signal_events')
+),
+insertable AS (
+    SELECT n.nspname || '.' || c.relname AS name
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND n.nspname !~ '^(pg_|information_schema$|_?timescaledb_)'
+      AND (has_table_privilege(session_user, c.oid, 'INSERT')
+           OR has_any_column_privilege(session_user, c.oid, 'INSERT'))
+)
+SELECT COALESCE(a.name, i.name) AS relation,
+       CASE WHEN i.name IS NULL THEN 'approved but not insertable'
+            ELSE 'insertable but not approved' END AS problem
+FROM approved a
+FULL JOIN insertable i ON i.name = a.name
+WHERE a.name IS NULL OR i.name IS NULL
+ORDER BY 1;
+```
+
+The SELECT scope must stay inside the same three tables (plus anything
+`PUBLIC` can already read — record any such exception):
+
+```sql
+WITH approved(name) AS (
+    VALUES
+        ('public.kr_signal_definitions'),
+        ('public.kr_signal_runs'),
+        ('public.kr_signal_events')
+),
+readable AS (
+    SELECT n.nspname || '.' || c.relname AS name
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND n.nspname !~ '^(pg_|information_schema$|_?timescaledb_)'
+      AND (has_table_privilege(session_user, c.oid, 'SELECT')
+           OR has_any_column_privilege(session_user, c.oid, 'SELECT'))
+)
+SELECT COALESCE(a.name, r.name) AS relation,
+       CASE WHEN r.name IS NULL THEN 'approved but not readable'
+            ELSE 'readable but not approved' END AS problem
+FROM approved a
+FULL JOIN readable r ON r.name = a.name
+WHERE a.name IS NULL OR r.name IS NULL
+ORDER BY 1;
+```
+
+The next queries find update/delete/truncate/reference/trigger privileges,
+sequence privileges outside the three identity sequences, and schema-create
+privileges. The first must return no rows; the sequence audit must return
+exactly the three approved sequences with `can_use=true`, `can_read=true` and
+`can_update=false`; the schema check must return no rows:
+
+```sql
+SELECT n.nspname AS schema_name, c.relname AS relation_name
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND n.nspname !~ '^(pg_|information_schema$|_?timescaledb_)'
+  AND (
+      has_table_privilege(session_user, c.oid, 'UPDATE')
+      OR has_any_column_privilege(session_user, c.oid, 'UPDATE')
+      OR has_table_privilege(session_user, c.oid, 'DELETE')
+      OR has_table_privilege(session_user, c.oid, 'TRUNCATE')
+      OR has_table_privilege(session_user, c.oid, 'REFERENCES')
+      OR has_any_column_privilege(session_user, c.oid, 'REFERENCES')
+      OR has_table_privilege(session_user, c.oid, 'TRIGGER')
+  );
+
+SELECT n.nspname || '.' || c.relname AS sequence_name,
+       has_sequence_privilege(session_user, c.oid, 'USAGE') AS can_use,
+       has_sequence_privilege(session_user, c.oid, 'SELECT') AS can_read,
+       has_sequence_privilege(session_user, c.oid, 'UPDATE') AS can_update
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'S'
+  AND n.nspname !~ '^(pg_|information_schema$|_?timescaledb_)'
+  AND (has_sequence_privilege(session_user, c.oid, 'USAGE')
+       OR has_sequence_privilege(session_user, c.oid, 'SELECT')
+       OR has_sequence_privilege(session_user, c.oid, 'UPDATE'))
+ORDER BY 1;
+
+SELECT n.nspname AS schema_with_create
+FROM pg_catalog.pg_namespace n
+WHERE n.nspname !~ '^pg_temp'
+  AND has_schema_privilege(session_user, n.oid, 'CREATE');
+```
+
+If any membership or privilege is unexpected, do not give barlab the password;
+remove the excess grant through its owning migration or database administrator
+and repeat the verification.
+
+## Adding a table
+
+Add it in a new additive migration with an explicit table list, and update this
+runbook. Do not grant on a whole schema and do not set default privileges.
+
+## Removal
+
+Remove the `pg_hba` line and reload, run this revision's downgrade first (it
+revokes the table, sequence and schema grants), then revoke the membership.
+The migration never drops the group — the production runner cannot — so a
+database administrator drops it after the membership and CONNECT are gone and
+no dependent privileges remain:
+
+```sql
+REVOKE at_barlab_writer FROM barlab_writer_login;
+REVOKE CONNECT ON DATABASE auto_trader FROM barlab_writer_login;
+DROP ROLE at_barlab_writer;
+```
