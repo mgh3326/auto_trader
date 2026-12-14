@@ -16,7 +16,7 @@ caller's own privileges, so the writer role keeps exactly the grants it had.
 from alembic import op
 
 revision = "20261213_hk8716_research_public"
-down_revision = "20261213_hk8847_ft_market_grants"
+down_revision = "20261214_hk8926_spot_pilot"
 branch_labels = None
 depends_on = None
 

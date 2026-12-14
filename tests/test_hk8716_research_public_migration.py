@@ -85,7 +85,7 @@ def test_revision_chain_and_single_head() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
     assert directory.get_heads() == [REVISION]
     assert directory.get_revision(REVISION).down_revision == (
-        "20261213_hk8847_ft_market_grants"
+        "20261214_hk8926_spot_pilot"
     )
     assert len(REVISION) <= 32
     assert REVIEWED_HEAD == REVISION  # the schema snapshot guard knows this move
