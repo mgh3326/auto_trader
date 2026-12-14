@@ -84,7 +84,9 @@ def test_grants_require_the_group_and_warn_when_missing() -> None:
     assert group_gate
     skip = "RAISE WARNING 'barlab rating writer grants skipped: group is absent';"
     assert skip in upgrade
-    assert group_gate.end() < upgrade.index("GRANT SELECT, INSERT") < upgrade.index(skip)
+    assert (
+        group_gate.end() < upgrade.index("GRANT SELECT, INSERT") < upgrade.index(skip)
+    )
     assert "must be a NOLOGIN NOINHERIT unprivileged group" in upgrade
     assert "current_user = 'at_migration_owner'" in upgrade
     for name in TABLES:
