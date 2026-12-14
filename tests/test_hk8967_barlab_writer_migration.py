@@ -77,10 +77,11 @@ def test_downgrade_revokes_exactly_what_upgrade_grants() -> None:
 
     assert set(re.findall(rf"REVOKE (.+?) FROM {ROLE};", downgrade)) == EXPECTED_GRANTS
     assert not re.search(r"\bGRANT\b", downgrade)
-    # The admin-created group is dropped only when it has no members.
-    assert "pg_catalog.pg_auth_members" in downgrade
-    assert f"DROP ROLE {ROLE};" in downgrade
-    assert "still has members" in downgrade
+    # The migration never creates or drops the admin-owned group: the
+    # production runner is NOCREATEROLE and holds no ADMIN OPTION on it, so a
+    # DROP ROLE here would fail in production. Role removal is a runbook step.
+    assert "DROP ROLE" not in downgrade
+    assert "pg_auth_members" not in downgrade
 
 
 def test_grants_require_the_group_and_warn_when_missing() -> None:

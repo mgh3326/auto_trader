@@ -269,9 +269,14 @@ runbook. Do not grant on a whole schema and do not set default privileges.
 
 ## Removal
 
-Remove the `pg_hba` line and reload, then revoke the membership:
+Remove the `pg_hba` line and reload, run this revision's downgrade first (it
+revokes the table, sequence and schema grants), then revoke the membership.
+The migration never drops the group — the production runner cannot — so a
+database administrator drops it after the membership and CONNECT are gone and
+no dependent privileges remain:
 
 ```sql
 REVOKE at_barlab_writer FROM barlab_writer_login;
 REVOKE CONNECT ON DATABASE auto_trader FROM barlab_writer_login;
+DROP ROLE at_barlab_writer;
 ```

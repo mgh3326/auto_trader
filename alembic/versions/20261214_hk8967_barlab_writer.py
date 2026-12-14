@@ -10,8 +10,10 @@ DELETE, TRUNCATE, schema-wide or default privilege. The tables' insert-only
 triggers still reject UPDATE/DELETE/TRUNCATE for every role.
 
 Grants apply only when the ``at_barlab_writer`` group exists, otherwise a
-warning and nothing is granted. The migration creates no role: the production
-runner ``at_migration_owner`` has ``NOCREATEROLE``. See
+warning and nothing is granted. The migration creates no role and never drops
+one: the production runner ``at_migration_owner`` has ``NOCREATEROLE`` and does
+not own the admin-created group, so the downgrade only revokes the grants and
+role removal stays a database-administrator step in
 ``docs/runbooks/barlab-postgres-writer.md``.
 """
 
@@ -82,15 +84,6 @@ def _acl(*, grant: bool) -> None:
             ) THEN
                 {_statements("REVOKE", "FROM", False)}
                 REVOKE USAGE ON SCHEMA public FROM {ROLE};
-                IF EXISTS (
-                    SELECT 1
-                    FROM pg_catalog.pg_auth_members m
-                    JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
-                    WHERE g.rolname = '{ROLE}'
-                ) THEN
-                    RAISE EXCEPTION '{ROLE} still has members; revoke them before downgrade';
-                END IF;
-                DROP ROLE {ROLE};
             END IF;
         """
     op.execute(f"""
