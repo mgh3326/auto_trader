@@ -98,6 +98,11 @@ def _build_legacy(sync_connection) -> None:
             "value numeric, retrieved_at timestamptz, batch_id text)"
         )
     )
+    # Anything that re-materialised a public.<name> copy after the first pass —
+    # the bootstrap's Base.metadata.create_all owns public.tradingview_* under
+    # the new model shape — must go before the move's preflight check.
+    for name in NAMES:
+        sync_connection.execute(text(f"DROP TABLE IF EXISTS public.{name} CASCADE"))
 
 
 @pytest_asyncio.fixture
@@ -139,6 +144,10 @@ async def _relkind(connection, schema: str, name: str) -> str | None:
 async def test_tables_moved_and_views_left_behind(moved) -> None:
     for name in NAMES:
         assert await _relkind(moved, "public", name) == "r", name
+        if name in MOVE.BRIDGED:
+            # The named-constraint insert shape needs a real compat table.
+            assert await _relkind(moved, "research", name) == "r", name
+            continue
         assert await _relkind(moved, "research", name) == "v", name
         options = (
             await moved.execute(
@@ -454,6 +463,73 @@ async def test_futures_ingest_shape(moved) -> None:
     assert kept == T0
 
 
+async def test_previous_image_named_conflict_insert(moved) -> None:
+    # The pre-move image writes research.tradingview_alerts with ON CONFLICT
+    # ON CONSTRAINT; the bridged compat table must keep that shape working.
+    alert = (
+        "INSERT INTO research.tradingview_alerts "
+        "(signal_id, strategy, strategy_version, symbol, timeframe, bar_close, "
+        "side, price, alert_fired_at) "
+        "VALUES (:sig, 'x', 'v1', 'BTCUSDT', '4h', :t, 'buy', 1, :t) "
+        "ON CONFLICT ON CONSTRAINT uq_tradingview_alerts_signal_id "
+        "DO NOTHING RETURNING received_at"
+    )
+    first = (
+        await moved.execute(text(alert), {"sig": "s-prev", "t": T0})
+    ).scalar_one_or_none()
+    assert first is not None
+    # The bridge forwarded it: public holds the row, research kept its own copy
+    # so the old image's dedup and rollback reads still see it.
+    assert (
+        await moved.execute(text("SELECT count(*) FROM public.tradingview_alerts"))
+    ).scalar_one() == 1
+    assert (
+        await moved.execute(text("SELECT count(*) FROM research.tradingview_alerts"))
+    ).scalar_one() == 1
+    # A duplicate delivery reports zero inserted rows — the writer's
+    # inserted/duplicate branch keeps working.
+    assert (
+        await moved.execute(text(alert), {"sig": "s-prev", "t": T0})
+    ).scalar_one_or_none() is None
+    # A signal the new image already recorded reports as duplicate too: the
+    # bridge hits the public conflict and the row is not stored in research.
+    await moved.execute(
+        text(
+            "INSERT INTO public.tradingview_alerts (signal_id, strategy, "
+            "strategy_version, symbol, timeframe, bar_close, side, price, "
+            "alert_fired_at) VALUES ('s-new', 'x', 'v1', 'BTCUSDT', '4h', :t, "
+            "'buy', 1, :t)"
+        ),
+        {"t": T0},
+    )
+    assert (
+        await moved.execute(text(alert), {"sig": "s-new", "t": T0})
+    ).scalar_one_or_none() is None
+    assert (
+        await moved.execute(
+            text(
+                "SELECT count(*) FROM research.tradingview_alerts "
+                "WHERE signal_id = 's-new'"
+            )
+        )
+    ).scalar_one() == 0
+    # The receipt insert the writer issues on the duplicate path still lands.
+    await moved.execute(
+        text(
+            "INSERT INTO research.tradingview_alert_duplicates (signal_id) "
+            "VALUES ('s-prev')"
+        )
+    )
+    assert (
+        await moved.execute(
+            text(
+                "SELECT count(*) FROM public.tradingview_alert_duplicates "
+                "WHERE signal_id = 's-prev'"
+            )
+        )
+    ).scalar_one() == 1
+
+
 async def test_reader_and_app_views_read_the_moved_rows(moved) -> None:
     await moved.execute(
         text(
@@ -464,8 +540,12 @@ async def test_reader_and_app_views_read_the_moved_rows(moved) -> None:
         {"t": T0},
     )
     assert (
-        await moved.execute(text("SELECT count(*) FROM research.tradingview_alerts"))
+        await moved.execute(text("SELECT count(*) FROM public.tradingview_alerts"))
     ).scalar_one() == 1
+    # Its compat object is the bridged table, not a view over public.
+    assert (
+        await moved.execute(text("SELECT count(*) FROM research.tradingview_alerts"))
+    ).scalar_one() == 0
     # The reader names stay selectable even with no rows.
     for name in (
         "kr_signal_definitions",

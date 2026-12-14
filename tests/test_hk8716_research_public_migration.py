@@ -106,13 +106,35 @@ def test_every_table_moves_and_leaves_a_security_invoker_view(upgrade_sql) -> No
         r"AS SELECT \* FROM public\.(\w+);",
         upgrade_sql,
     )
-    assert sorted(name for name, _ in views) == sorted(ALL)
+    assert sorted(name for name, _ in views) == sorted(set(ALL) - MODULE.BRIDGED)
     assert all(left == right for left, right in views)
-    # No data copy: the move is metadata only.
-    assert "INSERT INTO" not in upgrade_sql
+    # No data copy: the move is metadata only. The single INSERT lives inside
+    # the bridge trigger function and runs only when the old image writes.
+    assert upgrade_sql.count("INSERT INTO") == 1
+    assert "INSERT INTO public.tradingview_alerts" in upgrade_sql
     assert "COPY " not in upgrade_sql
     # The moves come before the views (a view cannot be created over a moved name).
     assert upgrade_sql.rindex("SET SCHEMA public") < upgrade_sql.index("CREATE VIEW")
+
+
+def test_bridged_compat_table_keeps_the_named_constraint(upgrade_sql) -> None:
+    # research.tradingview_alerts must stay a real table: the previous image
+    # inserts through ON CONFLICT ON CONSTRAINT and a view cannot carry one.
+    assert (
+        "CREATE TABLE research.tradingview_alerts "
+        "(LIKE public.tradingview_alerts INCLUDING DEFAULTS)" in upgrade_sql
+    )
+    assert (
+        "ADD CONSTRAINT uq_tradingview_alerts_signal_id UNIQUE (signal_id)"
+        in upgrade_sql
+    )
+    assert (
+        "CREATE TRIGGER bridge_tradingview_alerts_to_public BEFORE INSERT "
+        "ON research.tradingview_alerts FOR EACH ROW "
+        "EXECUTE FUNCTION research.bridge_tradingview_alerts_to_public()" in upgrade_sql
+    )
+    assert "ON CONFLICT (signal_id) DO NOTHING" in upgrade_sql
+    assert "RETURN NULL" in upgrade_sql  # duplicate: outer insert reports 0 rows
 
 
 def test_grants_are_copied_from_the_table_never_named(upgrade_sql) -> None:
@@ -164,11 +186,16 @@ def test_no_percent_so_the_offline_render_is_the_text_that_runs(upgrade_sql) -> 
 def test_downgrade_drops_views_then_moves_tables_back(downgrade_sql) -> None:
     drops = re.findall(r"DROP VIEW research\.(\w+);", downgrade_sql)
     moves = re.findall(r"ALTER TABLE public\.(\w+) SET SCHEMA research;", downgrade_sql)
-    assert sorted(drops) == sorted(moves) == sorted(ALL)
+    assert sorted(drops) == sorted(set(ALL) - MODULE.BRIDGED)
+    assert sorted(moves) == sorted(ALL)
     assert downgrade_sql.rindex("DROP VIEW") < downgrade_sql.index(
         "SET SCHEMA research"
     )
-    assert "DROP TABLE" not in downgrade_sql
+    # The bridged compat table is dropped by name, not as a view.
+    assert "DROP TABLE research.tradingview_alerts" in downgrade_sql
+    assert (
+        "DROP FUNCTION research.bridge_tradingview_alerts_to_public()" in downgrade_sql
+    )
     assert "is not the compatibility view" in downgrade_sql
 
 

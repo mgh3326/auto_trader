@@ -9,6 +9,13 @@ so that readers and writers that still use the old name keep working.
 The view is automatically updatable and ``security_invoker``: INSERT ... ON
 CONFLICT ... RETURNING and INSERT ... SELECT run against the base table with the
 caller's own privileges, so the writer role keeps exactly the grants it had.
+
+``research.tradingview_alerts`` is the one exception: the previous application
+image inserts through ``ON CONFLICT ON CONSTRAINT uq_tradingview_alerts_signal_id``
+and a view cannot carry a named constraint, so its compat object is a real table
+with that constraint plus a BEFORE INSERT trigger that forwards each unseen
+``signal_id`` into ``public.tradingview_alerts``. Every stored row is already in
+public, so dropping the compat table on removal loses nothing.
 """
 
 # expand-contract: contract-step 8716
@@ -49,6 +56,11 @@ TABLES = (
     ("us_premarket_forward_signals", "app"),
     ("us_premarket_forward_labels", "app"),
 )
+
+# Compat objects that must be a real table, not a view: the previous image's
+# ``INSERT INTO research.tradingview_alerts ... ON CONFLICT ON CONSTRAINT
+# uq_tradingview_alerts_signal_id`` needs the constraint to exist on the target.
+BRIDGED = {"tradingview_alerts"}
 
 
 def _names_pattern() -> str:
@@ -134,22 +146,63 @@ def upgrade() -> None:
     for name, _kind in TABLES:
         op.execute(f"ALTER TABLE research.{name} SET SCHEMA public")
     for name, _kind in TABLES:
+        if name in BRIDGED:
+            continue
         op.execute(
             f"CREATE VIEW research.{name} WITH (security_invoker = true) "
             f"AS SELECT * FROM public.{name}"
         )
         op.execute(_copy_acl(name))
+    for name in sorted(BRIDGED):
+        # A real table keeps the old image's ON CONFLICT ON CONSTRAINT insert
+        # shape working; the trigger forwards unseen signal_ids into public.
+        op.execute(
+            f"CREATE TABLE research.{name} (LIKE public.{name} INCLUDING DEFAULTS)"
+        )
+        op.execute(
+            f"ALTER TABLE research.{name} "
+            "ADD CONSTRAINT uq_tradingview_alerts_signal_id UNIQUE (signal_id)"
+        )
+        op.execute(f"""
+            CREATE FUNCTION research.bridge_{name}_to_public()
+            RETURNS trigger LANGUAGE plpgsql AS $bridge$
+            DECLARE forwarded text;
+            BEGIN
+                INSERT INTO public.{name}
+                    (signal_id, strategy, strategy_version, symbol, timeframe,
+                     bar_close, side, price, alert_fired_at)
+                VALUES (NEW.signal_id, NEW.strategy, NEW.strategy_version,
+                        NEW.symbol, NEW.timeframe, NEW.bar_close, NEW.side,
+                        NEW.price, NEW.alert_fired_at)
+                ON CONFLICT (signal_id) DO NOTHING
+                RETURNING signal_id INTO forwarded;
+                IF forwarded IS NULL THEN
+                    RETURN NULL;
+                END IF;
+                RETURN NEW;
+            END
+            $bridge$
+        """)
+        op.execute(
+            f"CREATE TRIGGER bridge_{name}_to_public BEFORE INSERT "
+            f"ON research.{name} FOR EACH ROW "
+            f"EXECUTE FUNCTION research.bridge_{name}_to_public()"
+        )
+        op.execute(_copy_acl(name))
 
 
 def downgrade() -> None:
-    names = ", ".join(f"'{name}'" for name, _ in TABLES)
-    # Only a compat view over the moved table may be dropped.
+    view_names = ", ".join(f"'{name}'" for name, _ in TABLES if name not in BRIDGED)
+    all_names = ", ".join(f"'{name}'" for name, _ in TABLES)
+    # Only a compat view over the moved table may be dropped; the bridged
+    # compat table is dropped by name below — every row it holds is already in
+    # public (the bridge inserted it before the row was stored).
     op.execute(f"""
         DO $check$
         DECLARE
             tbl text;
         BEGIN
-            FOREACH tbl IN ARRAY ARRAY[{names}] LOOP
+            FOREACH tbl IN ARRAY ARRAY[{view_names}] LOOP
                 IF NOT EXISTS (
                     SELECT 1 FROM pg_catalog.pg_class c
                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -158,6 +211,8 @@ def downgrade() -> None:
                 ) THEN
                     RAISE EXCEPTION USING MESSAGE = 'research.' || tbl || ' is not the compatibility view';
                 END IF;
+            END LOOP;
+            FOREACH tbl IN ARRAY ARRAY[{all_names}] LOOP
                 IF NOT EXISTS (
                     SELECT 1 FROM pg_catalog.pg_class c
                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -170,7 +225,12 @@ def downgrade() -> None:
         END
         $check$
     """)
+    for name in sorted(BRIDGED):
+        op.execute(f"DROP TABLE research.{name}")
+        op.execute(f"DROP FUNCTION research.bridge_{name}_to_public()")
     for name, _kind in reversed(TABLES):
+        if name in BRIDGED:
+            continue
         op.execute(f"DROP VIEW research.{name}")
     for name, _kind in reversed(TABLES):
         op.execute(f"ALTER TABLE public.{name} SET SCHEMA research")

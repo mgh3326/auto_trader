@@ -132,8 +132,8 @@ async def test_legacy_event_symbol_and_auction_correction_trigger(conn, monkeypa
             since + timedelta(minutes=5),
         )
     assert trigger["sources"] == [
-        "public.market_events",
         "public.kr_auction_minute_revisions",
+        "public.market_events",
     ]
     assert trigger["symbols"] == 1
 
