@@ -49,26 +49,29 @@ async def signal_tables(db_session):
         "kr_signal_runs": (module._CREATE_RUNS, (module._CREATE_RUN_INDEX,)),
         "kr_signal_events": (module._CREATE_EVENTS, (module._CREATE_INDEX,)),
     }
-    for name, (statement, extras) in ddl.items():
-        present = (
+    present = [
+        (
             await db_session.execute(
                 text("SELECT to_regclass(:ref) IS NOT NULL"),
                 {"ref": f"public.{name}"},
             )
         ).scalar_one()
-        if present:
-            continue
-        await adrop_relation(connection, f"research.{name}")
-        await connection.exec_driver_sql(statement)
-        for extra in extras:
-            await connection.exec_driver_sql(extra)
+        for name in ddl
+    ]
+    if not all(present):
+        for name in ddl:
+            await adrop_relation(connection, f"public.{name}")
+            await adrop_relation(connection, f"research.{name}")
+        for statement, extras in ddl.values():
+            await connection.exec_driver_sql(statement)
+            for extra in extras:
+                await connection.exec_driver_sql(extra)
         # Guards fire on the research table; they travel with it on the move.
         for guard in module.GUARD_DDL:
-            target = next((n for n in ddl if f"research.{n}" in guard), None)
-            if target is None or target == name:
-                await connection.exec_driver_sql(guard)
-        # hk 8716: the migration DDL still creates the tables in research.
-        await amove_to_public(connection, name)
+            await connection.exec_driver_sql(guard)
+        # hk 8716: the migration DDL still creates the tables in research. Move
+        # only after every child table has bound its research.* references.
+        await amove_to_public(connection, *ddl)
     await db_session.commit()
     return module
 

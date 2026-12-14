@@ -73,7 +73,7 @@ def _build_legacy(sync_connection) -> None:
         for schema in ("research", "public"):
             kind = sync_connection.execute(
                 text(
-                    "SELECT c.relkind FROM pg_class c JOIN pg_namespace n "
+                    "SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n "
                     "ON n.oid = c.relnamespace "
                     "WHERE n.nspname = :s AND c.relname = :n"
                 ),

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
+# ``relkind`` is the "char" type, which asyncpg returns as bytes: cast to text.
 _KIND_QUERY = text(
-    "SELECT c.relkind FROM pg_catalog.pg_class c "
+    "SELECT c.relkind::text FROM pg_catalog.pg_class c "
     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = 'research' AND c.relname = :name"
 )
@@ -40,7 +41,7 @@ def move_to_public(sync_connection, *names: str, replace: bool = False) -> None:
 
 
 _RELKIND_QUERY = text(
-    "SELECT c.relkind FROM pg_catalog.pg_class c "
+    "SELECT c.relkind::text FROM pg_catalog.pg_class c "
     "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = :schema AND c.relname = :name"
 )

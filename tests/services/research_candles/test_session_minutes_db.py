@@ -488,7 +488,7 @@ async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa
     kind = (
         await conn.execute(
             text(
-                "SELECT c.relkind FROM pg_catalog.pg_class c "
+                "SELECT c.relkind::text FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname = 'research' "
                 "AND c.relname = 'kr_auction_minute_revisions'"
