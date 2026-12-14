@@ -125,7 +125,7 @@ jobs:
         UPBIT_SECRET_KEY: DUMMY_UPBIT_SECRET_KEY
       run: |
         set -euo pipefail
-        if git diff --quiet FETCH_HEAD HEAD -- alembic/ scripts/ci/check_minute_storage.py .github/workflows/test.yml; then
+        if git diff --quiet FETCH_HEAD HEAD -- alembic/ tests/ci/check_minute_storage.py .github/workflows/test.yml; then
           exit 0
         fi
         container=$(docker run -d -p 127.0.0.1:5432:5432 \
@@ -134,7 +134,7 @@ jobs:
         trap 'docker rm -f "$container" >/dev/null' EXIT
         for attempt in {1..30}; do
           if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d minute_storage; then
-            uv run --frozen python -m scripts.ci.check_minute_storage
+            uv run --frozen python -m tests.ci.check_minute_storage
             exit 0
           fi
           sleep 1

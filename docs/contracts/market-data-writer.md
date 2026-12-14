@@ -103,17 +103,47 @@ Install the cutover in a maintenance window because the copy holds source
 writer locks until commit. The temporary bridges relay new research inserts
 with the same receipt rules. The bridge functions run with their migration
 owner and fixed search path. Their only writes are the two public bases.
-Once hk 8719 switches Fillwire and both markets have verified public receipts,
-remove the two research AFTER INSERT triggers and their bridge functions.
-The direct writer must preserve the one-time receipt enrichment on cache
-collisions. Factortrail reads move separately in hk 8720.
+Migration hk 8723 retires the bridges after Fillwire switches to direct public
+writes. It renames the research minute hypertables and their existing 5m, 15m,
+30m and 1h continuous aggregates with the suffix `_retired_8723` and preserves
+their data. It revokes INSERT on the research minute tables from
+`at_marketdata_writer`. Both public guard triggers continue to enforce
+closed-minute cache inserts and first-receipt enrichment. The guard's
+research-dependent rollback exception is removed.
+
+For this retirement, the design session first applies
+`alembic upgrade 20261214_hk8865_ft_minute_grants` to install the public
+writer and reader grants (hk 8857 and hk 8865). It confirms Fillwire hk 8719
+is deployed and obtains successful execution evidence from each deployed KR
+and US minute writer showing that it writes directly to the corresponding
+public minute table. New public receipts alone are insufficient because
+the research bridge can produce them. It then confirms the Factortrail
+hk 8720 reader is deployed and verifies that the deployed board
+can read both KR and US minutes through the public stores as
+`factortrail_board_login`. The board check must run against the deployed
+reader because a reader using the old research names can pass a grant check.
+
+After both checks, the design session runs
+`alembic upgrade 20261214_hk8723_retire_bridge` during active KR or US minute
+collection. Use these explicit revision targets for this rollout so the two
+checks happen between the grants and retirement. The general
+[migration step in the pi deploy runbook](../runbooks/pi-shiftgate-deploy.md)
+targets head.
+
+The migration locks each existing research minute table before checking its
+receipt timestamps. It refuses if either table has a receipt newer than
+30 minutes. Writers can supply older receipt timestamps, so the deployment
+and public-read/write checks remain required. Rows committed while the
+migration waits for the lock remain in the renamed table. When the migration
+commits, revoking INSERT blocks subsequent writes through
+`at_marketdata_writer`.
 
 Migration hk 8857 grants `at_marketdata_writer` column-only `UPDATE` on
 `public.kr_candles_1m` (`session_date_kst`, `session_segment`, `source`,
 `retrieved_at`, `batch_id`, `receipt_ohlcv`) and `public.us_candles_1m`
 (`session_date` in place of `session_date_kst`, plus the same five columns).
 These are the columns the hk 8715 bridge's `ON CONFLICT (...) DO UPDATE`
-rewrites; the guard triggers are unchanged. The grant has no table-wide
+rewrites; hk 8723 keeps the guard triggers in place. The grant has no table-wide
 `UPDATE` and no grant on the OHLCV or `value` columns, so the writer cannot
 `UPDATE` those columns directly. A `receipt_ohlcv` upgrade does pass through the
 hk 8715 guard trigger, which can overwrite the OHLCV and `value` of an unproven
@@ -131,47 +161,10 @@ When first receipts arrive for unproven rows dated November 17, 2026 UTC or
 later, the fence copies the proven prices into the chart base to repair any
 legacy forming bar. Earlier chart values remain intact.
 
-Before stopping services for application rollback, open the authorized
-migration connection in psql with `ON_ERROR_STOP=1`. Check who owns both
-minute guards and which role the session is using.
-
-```sql
-SELECT p.oid::regprocedure AS guard,
-       pg_catalog.pg_get_userbyid(p.proowner) AS guard_owner,
-       session_user AS login_role,
-       current_user AS effective_role
-FROM pg_catalog.pg_proc AS p
-WHERE p.oid IN (
-    'public.guard_kr_candles_1m_update()'::regprocedure,
-    'public.guard_us_candles_1m_update()'::regprocedure
-);
-```
-
-Both guards must have the same owner. If the cutover used the pre-Stage 4
-migration login, connect as that login and use its own role. If the cutover
-used the split Stage 4 migration runner and the guards are owned by
-`at_migration_owner`, connect as the authorized migration runner and run
-`SET ROLE at_migration_owner`. Repeat the check and require `effective_role`
-to match both owners before stopping services. If the owners differ or the
-authorized connection cannot use their role, leave services running and have
-the operator resolve the ownership or access issue.
-
-Stop both app images and the minute writers, then run
-`\i scripts/sql/hk8715_rollback_minutes.sql` in that same psql session from
-the repository root. The transaction checks ownership again under lock. With
-hk 8937 compression, the owner updates can decompress historical batches. The rollback transaction
-sets the TimescaleDB DML decompression limit to unlimited for its own duration.
-Allow time and free disk for the batches touched while services are stopped.
-The earliest genuine receipt wins when OHLCV agrees and any two known trade
-values agree. Research
-wins a timestamp tie. The transaction copies the winning receipt to both
-stores, including its original trade value when unknown. The guard owner can
-reconcile public evidence to a matching research receipt while preserving the
-chart values. A public first receipt replaces a synthetic research row
-regardless of price or timestamp. Distinct OHLCV or conflicting known trade
-values between genuine receipts abort the transaction before copying. Keep the public-reading image until that
-conflict is reconciled. Resume the old image and Fillwire after a successful
-commit. Keep the expanded schema and bridge installed. Schema downgrade refuses once receipt-bearing data exists.
+Downgrading hk 8723 restores the research names, the writer's INSERT grants,
+the original bridge definitions and the old guard exception. The former
+hk 8715 application rollback SQL is retired from operational scripts. Its
+historical SQL remains a test fixture for the hk 8715 rollback behavior.
 
 All eight public continuous aggregates keep their definitions and refresh policies.
 After the backfill commits, refresh the copied windows before serving
