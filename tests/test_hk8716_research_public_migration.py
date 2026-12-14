@@ -84,8 +84,12 @@ def downgrade_sql() -> str:
 def test_revision_chain_and_single_head() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
     heads = directory.get_heads()
+    # hk 8967 and later migrations extend the chain; it must stay one line
+    # through this revision.
     assert len(heads) == 1
-    assert REVISION in {item.revision for item in directory.walk_revisions()}
+    assert REVISION in {
+        step.revision for step in directory.iterate_revisions(heads[0], None)
+    }
     assert directory.get_revision(REVISION).down_revision == (
         "20261214_hk8926_spot_pilot"
     )
