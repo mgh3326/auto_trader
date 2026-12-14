@@ -9,12 +9,18 @@ This grants the ``at_barlab_writer`` group schema ``USAGE`` on ``public``,
 DELETE, TRUNCATE, schema-wide or default privilege. The tables' insert-only
 triggers still reject UPDATE/DELETE/TRUNCATE for every role.
 
-Grants apply only when the ``at_barlab_writer`` group exists, otherwise a
-warning and nothing is granted. The migration creates no role and never drops
-one: the production runner ``at_migration_owner`` has ``NOCREATEROLE`` and does
-not own the admin-created group, so the downgrade only revokes the grants and
-role removal stays a database-administrator step in
-``docs/runbooks/barlab-postgres-writer.md``.
+The same revision also grants ``at_barlab_reader`` ``SELECT`` on the three
+tables (hk 8966 scope addition): barlab's ``--compare`` check runs on the read
+connection and needs them. The reader grant follows the hk 8897 pattern —
+applied only when both the group and ``barlab_reader_login`` exist.
+
+Grants apply only when their roles exist, otherwise a warning and nothing is
+granted for that role. The migration creates no role and never drops one: the
+production runner ``at_migration_owner`` has ``NOCREATEROLE`` and does not own
+the admin-created groups, so the downgrade only revokes the grants and role
+removal stays a database-administrator step in
+``docs/runbooks/barlab-postgres-writer.md`` and
+``docs/runbooks/barlab-postgres-reader.md``.
 """
 
 # expand-contract: contract-step 8967
@@ -26,6 +32,8 @@ branch_labels = None
 depends_on = None
 
 ROLE = "at_barlab_writer"
+READER_ROLE = "at_barlab_reader"
+READER_LOGIN = "barlab_reader_login"
 
 TABLES = (
     "public.kr_signal_definitions",
@@ -40,41 +48,65 @@ SEQUENCES = (
 )
 
 
-def _statements(verb: str, direction: str, grant: bool) -> str:
-    entries = (
-        *(("TABLE", "SELECT, INSERT", name) for name in TABLES),
-        *(("SEQUENCE", "USAGE, SELECT", name) for name in SEQUENCES),
-    )
+def _object_blocks(
+    verb: str,
+    direction: str,
+    grant: bool,
+    role: str,
+    label: str,
+    entries: tuple[tuple[str, str, str], ...],
+) -> str:
     return "\n".join(
         f"""
         IF pg_catalog.to_regclass('{name}') IS NOT NULL THEN
-            {verb} {privileges} ON {kind} {name} {direction} {ROLE};
+            {verb} {privileges} ON {kind} {name} {direction} {role};
         ELSIF current_user = 'at_migration_owner' AND {str(grant).lower()} THEN
-            RAISE EXCEPTION 'Missing barlab writer object {name}';
+            RAISE EXCEPTION 'Missing {label} object {name}';
         END IF;
         """
         for kind, privileges, name in entries
     )
 
 
+def _unsafe_group_check(role: str) -> str:
+    return f"""
+        IF EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles
+            WHERE rolname = '{role}'
+              AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb
+                   OR rolcreaterole OR rolreplication OR rolbypassrls)
+        ) THEN
+            RAISE EXCEPTION '{role} must be a NOLOGIN NOINHERIT unprivileged group';
+        END IF;
+    """
+
+
 def _acl(*, grant: bool) -> None:
+    writer_entries = (
+        *(("TABLE", "SELECT, INSERT", name) for name in TABLES),
+        *(("SEQUENCE", "USAGE, SELECT", name) for name in SEQUENCES),
+    )
+    reader_entries = tuple(("TABLE", "SELECT", name) for name in TABLES)
     if grant:
         body = f"""
-            IF EXISTS (
-                SELECT 1 FROM pg_catalog.pg_roles
-                WHERE rolname = '{ROLE}'
-                  AND (rolcanlogin OR rolinherit OR rolsuper OR rolcreatedb
-                       OR rolcreaterole OR rolreplication OR rolbypassrls)
-            ) THEN
-                RAISE EXCEPTION '{ROLE} must be a NOLOGIN NOINHERIT unprivileged group';
-            END IF;
+            {_unsafe_group_check(ROLE)}
             IF EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}'
             ) THEN
                 GRANT USAGE ON SCHEMA public TO {ROLE};
-                {_statements("GRANT", "TO", True)}
+                {_object_blocks("GRANT", "TO", True, ROLE, "barlab writer", writer_entries)}
             ELSE
                 RAISE WARNING 'barlab writer grants skipped: group is absent';
+            END IF;
+            {_unsafe_group_check(READER_ROLE)}
+            IF EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{READER_ROLE}'
+            ) AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{READER_LOGIN}'
+            ) THEN
+                {_object_blocks("GRANT", "TO", True, READER_ROLE, "barlab reader", reader_entries)}
+            ELSE
+                RAISE WARNING 'barlab reader kr_signal grants skipped: group or login is absent';
             END IF;
         """
     else:
@@ -82,8 +114,13 @@ def _acl(*, grant: bool) -> None:
             IF EXISTS (
                 SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{ROLE}'
             ) THEN
-                {_statements("REVOKE", "FROM", False)}
+                {_object_blocks("REVOKE", "FROM", False, ROLE, "barlab writer", writer_entries)}
                 REVOKE USAGE ON SCHEMA public FROM {ROLE};
+            END IF;
+            IF EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{READER_ROLE}'
+            ) THEN
+                {_object_blocks("REVOKE", "FROM", False, READER_ROLE, "barlab reader", reader_entries)}
             END IF;
         """
     op.execute(f"""

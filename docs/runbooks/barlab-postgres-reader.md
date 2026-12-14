@@ -91,6 +91,16 @@ Review the block before applying it. It grants schema `USAGE` on `public`,
 `research` and `review` and `SELECT` on the 41 approved relations (39 tables and
 the two minute evidence views), with no write, sequence or future-table grant.
 
+hk 8967 extends this login with `SELECT` on `public.kr_signal_definitions`,
+`public.kr_signal_runs` and `public.kr_signal_events` so barlab's `--compare`
+check can read them on the read connection. The approved list below therefore
+holds the 44 approved relations (42 tables and the two minute evidence views).
+That grant
+lives in `20261214_hk8967_barlab_writer`, applied only when both
+`at_barlab_reader` and `barlab_reader_login` exist; if it warned
+`barlab reader kr_signal grants skipped`, replay the same range shown in
+`barlab-postgres-writer.md` §2 — the rendered SQL carries both grant blocks.
+
 ## 3. Bind the login
 
 After the grants exist:
@@ -191,6 +201,9 @@ WITH approved(name) AS (
         ('public.daily_indicators'),
         ('public.kr_market_temperature'),
         ('public.technical_rating'),
+        ('public.kr_signal_definitions'),
+        ('public.kr_signal_runs'),
+        ('public.kr_signal_events'),
         ('review.candidate_scoring_runs'),
         ('public.level_plan_batches'),
         ('public.level_plans'),
