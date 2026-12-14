@@ -259,15 +259,14 @@ def test_news_ordering_uses_the_reported_move_direction():
 def test_minute_query_keeps_krx_auction_and_excludes_other_boundary_bars():
     with sqlite3.connect(":memory:") as db:
         db.executescript("""
-            ATTACH DATABASE ':memory:' AS research;
             ATTACH DATABASE ':memory:' AS public;
-            CREATE TABLE research.kr_candles_1m (
-                symbol, time_utc, venue, session_segment, source, open, high, low, close, volume
+            CREATE TABLE public.kr_candles_1m_evidence (
+                symbol, time, venue, session_segment, source, open, high, low, close, volume
             );
             CREATE TABLE public.kr_auction_minute_revisions (
                 symbol, time_utc, venue, open, high, low, close, volume, revised_at
             );
-            INSERT INTO research.kr_candles_1m VALUES
+            INSERT INTO public.kr_candles_1m_evidence VALUES
                 ('000001', '15:29', 'KRX', 'KRX_REGULAR', 'KIS', 100, 100, 100, 100, 1),
                 ('000001', '15:30', 'KRX', 'UNKNOWN', 'KIS', 100, 100, 100, 100, 0),
                 ('000002', '15:30', 'KRX', 'UNKNOWN', 'TOSS', 100, 100, 100, 100, 1),
@@ -275,11 +274,8 @@ def test_minute_query_keeps_krx_auction_and_excludes_other_boundary_bars():
             INSERT INTO public.kr_auction_minute_revisions
                 VALUES ('000001', '15:30', 'KRX', 110, 110, 110, 110, 1, '15:35');
         """)
-        # Adapt the PostgreSQL array bind and interval syntax for the fixture.
+        # Adapt the PostgreSQL array bind for the fixture.
         query = MINUTES.replace("= ANY(:symbols)", "IN ('000001', '000002')")
-        query = query.replace(
-            "b.time_utc + interval '1 minute' AS bar_end", "b.time_utc AS bar_end"
-        )
         db.row_factory = sqlite3.Row
         rows = db.execute(query, {"open": "09:00", "close": "15:30"}).fetchall()
     assert [(row["symbol"], row["close"]) for row in rows] == [
