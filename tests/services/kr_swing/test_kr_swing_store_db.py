@@ -51,7 +51,6 @@ async def swing_tables(db_session):
         "kr_swing_sessions": module._CREATE_SESSIONS,
         "kr_swing_entries": module._CREATE_ENTRIES,
     }
-    rebuilt: list[str] = []
     for name, statement in ddl.items():
         present = (
             await db_session.execute(
@@ -63,13 +62,13 @@ async def swing_tables(db_session):
             continue
         await adrop_relation(connection, f"research.{name}")
         await connection.exec_driver_sql(statement)
+        # Guards fire on the research table; they travel with it on the move.
+        for guard in module.GUARD_DDL:
+            target = next((n for n in ddl if f"research.{n}" in guard), None)
+            if target is None or target == name:
+                await connection.exec_driver_sql(guard)
         # hk 8716: the migration DDL still creates the tables in research.
         await amove_to_public(connection, name)
-        rebuilt.append(name)
-    for statement in module.GUARD_DDL:
-        target = next((name for name in ddl if f"research.{name}" in statement), None)
-        if target is None or target in rebuilt:
-            await connection.exec_driver_sql(statement)
     await db_session.commit()
     return module
 
