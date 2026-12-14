@@ -95,6 +95,9 @@ async def test_scheduled_refresh_commits_each_symbol_batch(monkeypatch):
 
     monkeypatch.setattr(module, "session_symbols", symbols)
     monkeypatch.setattr(module, "pause_between_batches", pause)
+    # refresh_session re-reads the live clock between batches; pin it outside
+    # the KR/US regular sessions so the test does not depend on when it runs.
+    monkeypatch.setattr(module, "outside_regular_sessions", lambda _now: True)
     monkeypatch.setattr(daily_indicators, "build_daily_indicators", build)
     result = await module.refresh_session(
         FakeDB(), date(2026, 12, 11), datetime(2026, 12, 12, tzinfo=UTC)
