@@ -331,9 +331,9 @@ async def test_missing_optional_relations_are_skipped(monkeypatch):
         for call in db.execute.await_args_list
     )
     assert {call.args[1]["name"] for call in db.scalar.await_args_list} == {
-        "research.kr_auction_minute_revisions",
-        "research.toss_investor_ranking_snapshots",
-        "research.toss_sector_ranking_snapshots",
+        "public.kr_auction_minute_revisions",
+        "public.toss_investor_ranking_snapshots",
+        "public.toss_sector_ranking_snapshots",
     }
 
 

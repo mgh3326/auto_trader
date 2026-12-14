@@ -276,7 +276,7 @@ async def test_get_bars_prefers_kis_closing_auction_revision() -> None:
     def route(sql: str) -> list[Any]:
         if "MIN(time)" in sql:
             return [{"earliest": EARLIEST}]
-        assert "LEFT JOIN research.kr_auction_minute_revisions" in sql
+        assert "LEFT JOIN public.kr_auction_minute_revisions" in sql
         assert "(r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)" in sql
         assert "COALESCE(r.close, b.close)" in sql
         assert "COALESCE(r.volume, b.volume)" in sql

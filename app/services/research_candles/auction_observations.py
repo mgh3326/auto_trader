@@ -54,7 +54,7 @@ async def read_auction_observations(
                    provider_time_raw, provider_time_utc, first_received_at,
                    expected_price, expected_qty, expected_change_pct, best_bid_price,
                    best_bid_qty, best_ask_price, best_ask_qty, batch_id, field_reasons
-            FROM research.kr_auction_observations
+            FROM public.kr_auction_observations
             WHERE symbol = :symbol AND session_date = :session_date AND phase = :phase
             ORDER BY first_received_at, provider_time_utc NULLS FIRST,
                      venue, tr_id, frame_sha256

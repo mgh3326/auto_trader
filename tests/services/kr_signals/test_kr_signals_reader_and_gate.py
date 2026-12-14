@@ -92,7 +92,7 @@ class _FakeDB:
         if sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY":
             self.pinned = len(self.statements) == 1
             return _Rows()
-        if "FROM research.kr_signal_provisional" in sql:
+        if "FROM public.kr_signal_provisional" in sql:
             return _Rows(
                 [
                     SimpleNamespace(
@@ -109,7 +109,7 @@ class _FakeDB:
                     )
                 ]
             )
-        if "FROM research.kr_signal_runs" in sql:
+        if "FROM public.kr_signal_runs" in sql:
             if not self.run:
                 return _Rows()
             if self.old_version:
@@ -147,9 +147,9 @@ class _FakeDB:
                     SimpleNamespace(signal="vol", stage="surge", n=1),
                 ]
             )
-        if "SELECT count(*) FROM research.kr_signal_events" in sql:
+        if "SELECT count(*) FROM public.kr_signal_events" in sql:
             return _Rows(scalar=4 if self.concurrent_rerun and not self.pinned else 3)
-        if "FROM research.kr_signal_events e" in sql:
+        if "FROM public.kr_signal_events e" in sql:
             return _Rows(
                 [
                     _event_row("000100", "high52", "near"),

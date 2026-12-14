@@ -145,7 +145,7 @@ async def test_collection_status_partial_response(monkeypatch):
             if params is None:
                 assert "statement_timeout" in sql
                 return None
-            if "research.kr_auction_observations" in sql:
+            if "public.kr_auction_observations" in sql:
                 raise TimeoutError
             if "public.kr_candles_1m" in sql:
                 latest = observed

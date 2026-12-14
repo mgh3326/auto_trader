@@ -32,7 +32,6 @@ class TradingViewAlert(Base):
             "bar_close",
         ),
         UniqueConstraint("signal_id", name="uq_tradingview_alerts_signal_id"),
-        {"schema": "research"},
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -60,13 +59,12 @@ class TradingViewAlertDuplicate(Base):
     __tablename__ = "tradingview_alert_duplicates"
     __table_args__ = (
         Index("ix_tradingview_alert_duplicates_received_at", "received_at"),
-        {"schema": "research"},
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     signal_id: Mapped[str] = mapped_column(
         Text,
-        ForeignKey("research.tradingview_alerts.signal_id", ondelete="RESTRICT"),
+        ForeignKey("tradingview_alerts.signal_id", ondelete="RESTRICT"),
         nullable=False,
     )
     received_at: Mapped[datetime] = mapped_column(

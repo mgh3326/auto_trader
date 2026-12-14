@@ -35,7 +35,7 @@ from research.nautilus_scalping.rob974_features import FOUR_HOUR_MS, MINUTE_MS
 _ALERTS = text(
     """SELECT signal_id, strategy, strategy_version, symbol, timeframe,
               bar_close, side, price, alert_fired_at, received_at
-       FROM research.tradingview_alerts
+       FROM public.tradingview_alerts
        WHERE bar_close >= :start_at AND bar_close < :end_at
          AND strategy = 'TREND-TSMOM' AND strategy_version = 'v1'
          AND symbol = 'BINANCE:BTCUSDT.P'
@@ -44,8 +44,8 @@ _ALERTS = text(
 )
 _DUPLICATES = text(
     """SELECT d.signal_id, d.received_at
-       FROM research.tradingview_alert_duplicates AS d
-       JOIN research.tradingview_alerts AS a ON a.signal_id = d.signal_id
+       FROM public.tradingview_alert_duplicates AS d
+       JOIN public.tradingview_alerts AS a ON a.signal_id = d.signal_id
        WHERE a.bar_close >= :start_at AND a.bar_close < :end_at
          AND a.strategy = 'TREND-TSMOM' AND a.strategy_version = 'v1'
          AND a.symbol = 'BINANCE:BTCUSDT.P'

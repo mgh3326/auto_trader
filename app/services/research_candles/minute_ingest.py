@@ -70,7 +70,7 @@ from app.services.research_candles.session_segment import (
 #: Stock markets (``public.kr_candles_1m`` / ``public.us_candles_1m``).
 StockMarket = Literal["kr", "us"]
 #: Every market the ingest surface accepts. ``futures`` lands in
-#: ``research.kr_futures_candles_1m`` (hk 6148 contract, hk 6424 POST).
+#: ``public.kr_futures_candles_1m`` (hk 6148 contract, hk 6424 POST).
 Market = Literal["kr", "us", "futures"]
 
 _KR = ZoneInfo("Asia/Seoul")
@@ -96,7 +96,7 @@ MIN_BAR_START = datetime(2000, 1, 1, tzinfo=UTC)
 #: upper-cases first (existing normalisation) and then applies this full match.
 SOURCE_FORMAT = re.compile(r"[A-Z][A-Z0-9_]{1,23}")
 
-#: Closed ``source`` set for KR futures minutes — ``research.kr_futures_candles_1m``
+#: Closed ``source`` set for KR futures minutes — ``public.kr_futures_candles_1m``
 #: CHECK (hk 6148 migration). Not affected by hk 8874.
 FUTURES_SOURCES: frozenset[str] = frozenset({"KIS", "UNKNOWN"})
 

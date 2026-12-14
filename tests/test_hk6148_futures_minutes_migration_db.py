@@ -22,6 +22,8 @@ from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from tests._research_public import adrop_relation
+
 REPO = Path(__file__).resolve().parents[1]
 MIGRATION_PATH = REPO / "alembic" / "versions" / "20261124_hk6148_futures_minutes.py"
 TABLE = "research.kr_futures_candles_1m"
@@ -147,7 +149,7 @@ async def conn():
     async with engine.connect() as connection:
         try:
             await connection.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
-            await connection.execute(text(f"DROP TABLE IF EXISTS {TABLE} CASCADE"))
+            await adrop_relation(connection, TABLE)
             yield connection
         finally:
             await connection.rollback()

@@ -25,7 +25,7 @@ _KR_MINUTES = """
            CASE WHEN r.revised_at IS NULL THEN b.value ELSE r.value END AS value,
            r.revised_at
     FROM public.kr_candles_1m_evidence b
-    LEFT JOIN research.kr_auction_minute_revisions r
+    LEFT JOIN public.kr_auction_minute_revisions r
         ON (b.time, b.symbol, b.venue) = (r.time_utc, r.symbol, r.venue)
         AND r.revised_at <= :as_of
     WHERE b.symbol IN :symbols AND b.venue = 'KRX'

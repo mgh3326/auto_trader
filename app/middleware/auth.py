@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette._utils import get_route_path
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.auth.web_router import get_current_user_from_session
@@ -342,6 +343,30 @@ class AuthMiddleware:
         route_path = get_route_path(scope)
         # These routes use machine auth even when a deployment's root path
         # overlaps a public or deprecated web prefix.
+        if route_path.rstrip("/") == "/trading/api/binance-live-fills/ingest":
+            if settings.BINANCE_LIVE_FILLS_INGEST_ENABLED != "true":
+                return JSONResponse(status_code=404, content={"detail": "Not Found"})
+            expected = settings.BINANCE_LIVE_FILLS_INGEST_TOKEN
+            if not expected:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Binance fills ingest token not configured"},
+                )
+            raw_headers = scope["headers"]
+            header = b"x-binance-fills-ingest-token"
+            supplied = Headers(raw=raw_headers).get(header.decode(), "")
+            # Consume the credential at this boundary so downstream exception
+            # frames and Sentry's request context cannot retain it in the scope.
+            raw_headers[:] = [
+                (key, value) for key, value in raw_headers if key.lower() != header
+            ]
+            if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid Binance fills ingest token"},
+                )
+            return None
+
         if route_path.startswith(self.ORDER_APPROVAL_BOARD_PATH_PREFIX):
             return self._refuse_order_approval_board(request)
         if route_path.startswith(self.ORDER_REQUESTS_PATH_PREFIX):

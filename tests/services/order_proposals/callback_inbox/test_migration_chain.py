@@ -293,9 +293,9 @@ async def scratch_database() -> AsyncIterator[str]:
                 )
                 # The new alert ORM tables belong to a later migration boundary.
                 await connection.execute(
-                    text("DROP TABLE research.tradingview_alert_duplicates")
+                    text("DROP TABLE public.tradingview_alert_duplicates")
                 )
-                await connection.execute(text("DROP TABLE research.tradingview_alerts"))
+                await connection.execute(text("DROP TABLE public.tradingview_alerts"))
                 # hk 7857 tables are migration-owned but current metadata creates
                 # them here; drop them so the upgrade chain exercises their DDL.
                 await connection.execute(text("DROP TABLE public.toss_ai_signal_news"))

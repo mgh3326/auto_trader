@@ -691,7 +691,7 @@ async def test_flow_payload_counts_and_other_factors_golden():
     }
     assert payload["factor_validation"]["intraday_investor_flow"] == {
         "validation_state": "provisional",
-        "source": "research.toss_investor_ranking_snapshots",
+        "source": "public.toss_investor_ranking_snapshots",
         "source_state": "wired",
         "first_stored_session": DAY.isoformat(),
         "first_stored_session_reason": None,

@@ -24,7 +24,7 @@ _RUN_SQL = text(
         SELECT id, session_date, computed_at, input_basis_at, last_good_receipt_at,
                definition_versions, backfilled, universe_basis, counts,
                count(*) OVER () AS run_count
-        FROM research.kr_signal_runs
+        FROM public.kr_signal_runs
         WHERE session_date = :session_date
     )
     SELECT *
@@ -297,12 +297,12 @@ async def read_signals(
 _PROVISIONAL = text("""
     WITH latest AS (
         SELECT max(evaluated_minute) AS minute
-        FROM research.kr_signal_provisional
+        FROM public.kr_signal_provisional
         WHERE session_date = :day
           AND (CAST(:version AS text) IS NULL OR definition_version = :version)
     ), matches AS (
         SELECT p.*
-        FROM research.kr_signal_provisional p, latest
+        FROM public.kr_signal_provisional p, latest
         WHERE p.session_date = :day AND p.evaluated_minute = latest.minute
           AND (CAST(:version AS text) IS NULL OR p.definition_version = :version)
           AND (CAST(:signal AS text) IS NULL OR p.signal = :signal)

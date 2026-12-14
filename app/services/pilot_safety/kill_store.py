@@ -27,6 +27,7 @@ _JOURNALS = (
     P4_EVENTS_TABLE,
     "review.bithumb_pilot_events",
     "review.kis_us_daymarket_pilot_events",
+    "review.binance_spot_pilot_events",
 )
 _entry_proof: ContextVar[tuple[int, ...] | None] = ContextVar(
     "pilot_entry_proof", default=None
@@ -37,8 +38,13 @@ def set_entry_proof(value: tuple[int, ...] | None) -> None:
     _entry_proof.set(value)
 
 
+def get_entry_proof() -> tuple[int, ...] | None:
+    """Read the proof that the normal shared checker most recently prepared."""
+    return _entry_proof.get()
+
+
 async def journal_watermark(session) -> tuple[int, ...]:
-    """One statement snapshot across all four append-only journals."""
+    """One statement snapshot across all pilot append-only journals."""
     statement = text(
         "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in _JOURNALS)
     )
@@ -75,6 +81,9 @@ async def _lock(session) -> None:
 
 async def entry_blocked_at_fence(session) -> bool:
     """Hold the global lock until the caller commits or rolls back its claim."""
+    # A proof is single-use, including when a kill or a failed read blocks it.
+    proof = _entry_proof.get()
+    set_entry_proof(None)
     if session is None:
         return False
     await _lock(session)
@@ -82,8 +91,6 @@ async def entry_blocked_at_fence(session) -> bool:
         return True
     if not isinstance(session, (AsyncConnection, AsyncSession)):
         return False
-    proof = _entry_proof.get()
-    set_entry_proof(None)
     return proof is None or proof != await journal_watermark(session)
 
 

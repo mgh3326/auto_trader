@@ -100,7 +100,7 @@ def _revised(table: str, column: str) -> tuple[str, str]:
         return f"b.{column}", ""
     return (
         f"COALESCE(r.{column}, b.{column})",
-        " LEFT JOIN research.kr_auction_minute_revisions AS r"
+        " LEFT JOIN public.kr_auction_minute_revisions AS r"
         " ON r.time_utc = b.time AND r.symbol = b.symbol AND r.venue = b.venue",
     )
 

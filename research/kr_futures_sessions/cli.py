@@ -23,7 +23,7 @@ EARLIEST_SAFE_CUTOFF = date(2024, 12, 31)
 _COVERAGE_SQL = text(
     "SELECT session_segment, roll_state, count(*) AS bars, "
     "min(time_utc) AS first_bar_utc, max(time_utc) AS last_bar_utc "
-    "FROM research.kr_futures_candles_1m "
+    "FROM public.kr_futures_candles_1m "
     "WHERE symbol LIKE 'MF200.%' AND "
     "((session_date <= :through AND session_segment <> 'UNKNOWN') "
     "OR (session_segment = 'UNKNOWN' AND time_utc < :before_utc)) "
@@ -33,7 +33,7 @@ _COVERAGE_SQL = text(
 _BARS_SQL = text(
     "SELECT time_utc, symbol, session_date, session_segment, roll_state, "
     "open, high, low, close "
-    "FROM research.kr_futures_candles_1m "
+    "FROM public.kr_futures_candles_1m "
     "WHERE session_date >= :from_date AND session_date <= :through "
     "AND symbol = ANY(CAST(:symbols AS text[])) "
     "ORDER BY session_date, symbol, session_segment, time_utc"
@@ -148,7 +148,7 @@ async def coverage(through: date) -> dict[str, object]:
         )
     return {
         "through": through.isoformat(),
-        "source": "research.kr_futures_candles_1m",
+        "source": "public.kr_futures_candles_1m",
         "sessions": result,
     }
 

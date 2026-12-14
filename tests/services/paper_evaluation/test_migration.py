@@ -178,9 +178,9 @@ async def test_real_postgresql_upgrade_downgrade_upgrade_single_head() -> None:
             # hk 7406 tables are migration-owned but current metadata creates
             # them here; drop them so the upgrade chain exercises their DDL.
             await connection.execute(
-                text("DROP TABLE research.tradingview_alert_duplicates")
+                text("DROP TABLE public.tradingview_alert_duplicates")
             )
-            await connection.execute(text("DROP TABLE research.tradingview_alerts"))
+            await connection.execute(text("DROP TABLE public.tradingview_alerts"))
             # hk 7857 tables are migration-owned but current metadata creates
             # them here; drop them so the upgrade chain exercises their DDL.
             await connection.execute(text("DROP TABLE public.toss_ai_signal_news"))

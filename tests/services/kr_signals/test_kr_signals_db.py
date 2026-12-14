@@ -25,6 +25,7 @@ from sqlalchemy.exc import DBAPIError
 from app.services.kr_signals import reader, store
 from app.services.kr_signals.definitions import DEFINITIONS_V1, Definition
 from app.services.kr_signals.rules import Event
+from tests._research_public import adrop_relation, amove_to_public
 
 _MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -42,22 +43,35 @@ async def signal_tables(db_session):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     await db_session.execute(text("CREATE SCHEMA IF NOT EXISTS research"))
-    present = (
-        await db_session.execute(
-            text("SELECT to_regclass('research.kr_signal_events') IS NOT NULL")
-        )
-    ).scalar_one()
-    if not present:
-        connection = await db_session.connection()
-        for statement in (
-            module._CREATE_DEFINITIONS,
-            module._CREATE_RUNS,
-            module._CREATE_EVENTS,
-            module._CREATE_INDEX,
-            module._CREATE_RUN_INDEX,
-            *module.GUARD_DDL,
-        ):
+    connection = await db_session.connection()
+    ddl = {
+        "kr_signal_definitions": (module._CREATE_DEFINITIONS, ()),
+        "kr_signal_runs": (module._CREATE_RUNS, (module._CREATE_RUN_INDEX,)),
+        "kr_signal_events": (module._CREATE_EVENTS, (module._CREATE_INDEX,)),
+    }
+    present = [
+        (
+            await db_session.execute(
+                text("SELECT to_regclass(:ref) IS NOT NULL"),
+                {"ref": f"public.{name}"},
+            )
+        ).scalar_one()
+        for name in ddl
+    ]
+    if not all(present):
+        for name in ddl:
+            await adrop_relation(connection, f"public.{name}")
+            await adrop_relation(connection, f"research.{name}")
+        for statement, extras in ddl.values():
             await connection.exec_driver_sql(statement)
+            for extra in extras:
+                await connection.exec_driver_sql(extra)
+        # Guards fire on the research table; they travel with it on the move.
+        for guard in module.GUARD_DDL:
+            await connection.exec_driver_sql(guard)
+        # hk 8716: the migration DDL still creates the tables in research. Move
+        # only after every child table has bound its research.* references.
+        await amove_to_public(connection, *ddl)
     await db_session.commit()
     return module
 
@@ -129,7 +143,7 @@ async def test_definitions_are_idempotent_and_drift_is_refused(
     count = (
         await db_session.execute(
             text(
-                "SELECT count(*) FROM research.kr_signal_definitions WHERE version = :v"
+                "SELECT count(*) FROM public.kr_signal_definitions WHERE version = :v"
             ),
             {"v": version},
         )
@@ -174,7 +188,7 @@ async def test_a_rerun_keeps_the_first_capture_and_inserts_zero_events(
     row = (
         await db_session.execute(
             text(
-                "SELECT run_id, first_captured_at FROM research.kr_signal_events "
+                "SELECT run_id, first_captured_at FROM public.kr_signal_events "
                 "WHERE definition_version = :v"
             ),
             {"v": version},
@@ -201,17 +215,17 @@ async def test_update_delete_and_truncate_are_refused_on_every_table(
     )
     await db_session.commit()
     attempts = (
-        "UPDATE research.kr_signal_definitions SET basis = 'specified' "
+        "UPDATE public.kr_signal_definitions SET basis = 'specified' "
         "WHERE version = :v",
-        "DELETE FROM research.kr_signal_definitions WHERE version = :v",
-        "UPDATE research.kr_signal_runs SET backfilled = false WHERE id = :r",
-        "DELETE FROM research.kr_signal_runs WHERE id = :r",
-        "UPDATE research.kr_signal_events SET stage = 'breakout' "
+        "DELETE FROM public.kr_signal_definitions WHERE version = :v",
+        "UPDATE public.kr_signal_runs SET backfilled = false WHERE id = :r",
+        "DELETE FROM public.kr_signal_runs WHERE id = :r",
+        "UPDATE public.kr_signal_events SET stage = 'breakout' "
         "WHERE definition_version = :v",
-        "DELETE FROM research.kr_signal_events WHERE definition_version = :v",
-        "TRUNCATE research.kr_signal_events",
-        "TRUNCATE research.kr_signal_runs CASCADE",
-        "TRUNCATE research.kr_signal_definitions CASCADE",
+        "DELETE FROM public.kr_signal_events WHERE definition_version = :v",
+        "TRUNCATE public.kr_signal_events",
+        "TRUNCATE public.kr_signal_runs CASCADE",
+        "TRUNCATE public.kr_signal_definitions CASCADE",
     )
     for statement in attempts:
         with pytest.raises(DBAPIError, match="insert-only") as refused:
@@ -221,7 +235,7 @@ async def test_update_delete_and_truncate_are_refused_on_every_table(
     remaining = (
         await db_session.execute(
             text(
-                "SELECT count(*) FROM research.kr_signal_events "
+                "SELECT count(*) FROM public.kr_signal_events "
                 "WHERE definition_version = :v"
             ),
             {"v": version},

@@ -528,7 +528,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
 - **파티션**: 심볼 필터 읽기는 파티션을 `succeeded`로 만들지 않는다(기존 hk 6513 규칙). 그래서 이 카테고리는 항상
   `pending`이며 커버리지의 `requires_symbols` 제외가 그대로 적용된다.
 - **기존 행**: hk 6513의 short_interest 행은 키가 `symbol:recordDate`였다. 이 변경은 그 행을 다시 쓰지 않는다. 같은
-  심볼·같은 결제일의 옛 키 행은 공존할 수 있으며, 정리 여부는 운영자가 결정한다(프로덕션 행 존재 여부는 이 변경에서 확인하지 않았다).
+  심볼·같은 결제일의 옛 키 행은 공존할 수 있으며, 정리 여부는 설계 세션이 결정한다(프로덕션 행 존재 여부는 이 변경에서 확인하지 않았다).
 - **테스트**: `tests/services/benzinga_calendars/test_short_interest_collector.py`(정규화 키·PIT·값·심볼·배치·배치 격리·
   revision), `tests/scripts/test_collect_benzinga_short_interest_cli.py`(게이트·드라이런 DB 무접근·키 실패·exit 코드·정적 경계),
   `tests/scripts/test_dagu_benzinga_short_interest_dag.py`. 픽스처 `tests/fixtures/benzinga_short_interest/synthetic_rows.json`은 합성이다.
@@ -690,11 +690,18 @@ US `consecutive_gainers` 스크리너는 `invest_screener_snapshots`를 통해 �
 
 ### Screener pick log (prospective bakeoff)
 
+13. **screener pick log**: `buy_candidate_fanout` 안에서 쓰지 마라 (no-write
+    계약). 관측 레코더는 바깥, `SCREENER_PICK_LOG_ENABLED` 기본 false,
+    fail-open, 스케줄러 금지. 가격은 exact decimal 문자열. #884부터
+    `collection_version="funnel-a1"` 아래 A-record는 채택 여부와 무관하게
+    고려된 소스 후보 전수를 기록하고(admission+reason 포함) 과거 행은
+    소급 채우지 않는다.
+
 `discover_buy_candidates_fanout` itself still performs no writes. When
 `SCREENER_PICK_LOG_ENABLED=true` (default false), an outer observer in
 `buy_candidate_fanout_registration` records to `review.screener_pick_log`.
 Fail-open. Prices are exact decimal text, never
-float. Additive migration only — operator runs `alembic upgrade head`.
+float. Additive migration only — the design session runs `alembic upgrade head`.
 No scheduler. Not a policy/weight input.
 
 The outer wrapper creates one `call_id` per fanout invocation and passes it to
@@ -864,6 +871,8 @@ import하거나 건드리지 않습니다(halted_suspect 판정은 `screen_stock
   0-변동 구간. analyze/정책표는 이력을 무조건 읽으므로 그쪽에서 잡힌다.
 
 ### analyze quick fast projection (ROB-1311)
+
+Quick에서 제거된 필드는 다음과 같다. `nxt_tradable`, `price_source`, `session_state`, `krx_prev_close`, `change_pct`, `venue`, `quote_asof`, `delayed`, `price_data_state`, `fresh_artifact_exists`. 현재 호가는 `get_quote`로 조회한다.
 
 `analyze_stock_batch(quick=True)` 는 full analyzer의 formatter-only 변형이 아니다.
 MCP registration → `analysis_tool_handlers.analyze_stock_batch_impl` →
@@ -1189,7 +1198,7 @@ Internet Archive 캡처(2008→) + 자체 일별 스냅샷으로 상장 구간 �
   기록을 거부하고 아무것도 쓰지 않는다(exit 2). 기록은 파티션을 만들지 않으며 파티션을 열거하는 모든 리더
   (`collect` 의 `recorded_dates`·`read_partition`·store 의 `manifest_records`)는 기록된 파티션만 보므로 그 날짜를
   채우지도 세지도 않는다. 기한은 health 기본 grace(3시간)로 계산한다.
-- **Dagu**: `deploy/dagu/data-plane/*.yaml` — data-plane-kr/-us/-crypto 는 OCI Dagu coordinator 에 **등록되어 있고** pi worker 에서 실행된다(hk:doc `report/2026-11-10/ncp-schedule-inventory` §4; 등록 시점은 그 인벤토리에 날짜 없음). DAG 등록·수정은 운영자만 호스트에서 하며, 레포의 YAML 은 사본이라 어떤 deploy 단계도 적용하지 않는다. 새 명령만 참조.
+- **Dagu**: `deploy/dagu/data-plane/*.yaml` — data-plane-kr/-us/-crypto 는 OCI Dagu coordinator 에 **등록되어 있고** pi worker 에서 실행된다(hk:doc `report/2026-11-10/ncp-schedule-inventory` §4; 등록 시점은 그 인벤토리에 날짜 없음). 설계 세션이 R6에 따라 호스트에서 DAG를 등록·수정·삭제하며, 레포의 YAML 은 사본이라 어떤 deploy 단계도 적용하지 않는다. 새 명령만 참조.
 - **venue 라벨 relabel (hk 3847)**: US 유니버스의 `otherlisted` 거래소 코드 `F`=Texas Stock Exchange, `M`=NYSE Texas 는 NASDAQ Trader 정의 페이지에 없어(A/N/P/Z/V 만 기재) 실제 파일 행에서 매핑했다. 축소 가드는 이전 파티션 카운트에 `symdir.LEGACY_VENUE_ALIASES`(검토된 옛 라벨→새 라벨, 현재 `UNKNOWN:TXSE`→Texas Stock Exchange)만 접어 비교한다 — 임계값·slack 불변, 알려진 venue 의 실제 감소는 그대로 거부한다. 미매핑 코드는 `UNKNOWN:<code>` 로 남고 universe manifest 의 `unmapped_venues` 로 보고된다.
 - **Dagu 제안 (배치 1, hk 3848)**: `deploy/dagu/at-batch/*.yaml` 11개 — Prefect 배치 11개의 이전 후보. 🔴 **등록 안 됨**: 등록·Prefect pause 는 `docs/runbooks/dagu-batch1-cutover.md` 를 잡별로 따를 때만, 8·10·11번은 hk 3846/3845 수정 배포 후. 정적 검사 `tests/scripts/test_dagu_at_batch_dags.py`.
 - **Dagu 배치 2 (hk 4896)**: `deploy/dagu/at-batch2/*.yaml` 4개 — at-scheduler(TaskIQ) 은퇴로 체결 원장 대사(`scripts.reconcile_execution_ledger`, KIS·Upbit 독립 두 단계, 한쪽이 실패하면 run 실패, 30분마다, `EXECUTION_LEDGER_COMMIT_ENABLED` 가 참일 때만 `--commit`)와 종목 목록 3종(`scripts.sync_{kr,us,upbit}_symbol_universe`, 태스크와 같은 시각)을 옮긴 것. 운영자 승인(2026-11-17 채팅 "새로 만들 Dagu 잡의 스케줄 등록 승인", hk:doc consult/2026-11-17/at-go-1117-fable52)으로 OCI Dagu 에 **등록됨**. 레포 파일은 사본이며 어떤 배포 단계도 적용하지 않는다. 명령 안에서 셸 변수를 쓰지 않는다(Dagu 가 `${VAR}` 를 먼저 펼칠 수 있다). `docker run --init` 으로 시간 초과 시 컨테이너도 멈춘다.
@@ -2172,8 +2181,8 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   출처·시각을 남기며(`fx_converted_budget`), 환율을 얻지 못하면 `watch`(`fx_unavailable`)다.
   🔴 **라이브 자격은 운영자가 그 종목을 워치리스트에 올렸을 때만이다**: 행이 없는 종목(그리고
   `operator_watchlist_current` 뷰 자체가 없는 경우의 모든 종목)은 `mock_only=true`다 — fillwire 는
-  그 계획으로 실주문을 내지 않는다. `binance` 는 라이브 경로가 없어 행이 있어도 항상
-  `mock_only=true`(`mock_venue`)다. 뷰 부재는 `watchlist_state="absent"` 로 보고되지만 계획은 만들어진다.
+  그 계획으로 실주문을 내지 않는다. `binance` 레벨 플랜에는 라이브 실행 경로가 없으므로 행이 있어도 항상
+  `mock_only=true`(`mock_venue`)다. 수동 P7과 armed-line 청산은 이 레벨 플랜과 별개다. 뷰 부재는 `watchlist_state="absent"` 로 보고되지만 계획은 만들어진다.
   **`us`(정규장, hk 8354)**: 워치리스트 행이 있고 **그 계획의 전략**(발급기가 읽는
   `level_plan.<row.rule_version>`)이 전략 레지스트리에서 시장 `us` 에 `live` 일 때만
   `mock_only=false`·`account_type=live` 다. 레지스트리를 읽지 못하면 fail-closed(행이 있어도 mock)다.

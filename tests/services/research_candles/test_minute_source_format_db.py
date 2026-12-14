@@ -106,8 +106,18 @@ async def conn():
     validate_run_owned_database_url(engine.url)
     async with engine.connect() as connection:
         try:
+            from tests._research_public import adrop_relation
+
+            for qualified in (
+                "public.kr_candles_1m",
+                "public.us_candles_1m",
+                "research.kr_candles_1m",
+                "research.us_candles_1m",
+            ):
+                await adrop_relation(connection, qualified)
             for statement in _OLD_SHAPE:
-                await connection.execute(text(statement))
+                if not statement.startswith("DROP TABLE IF EXISTS"):
+                    await connection.execute(text(statement))
             yield connection
         finally:
             await connection.rollback()

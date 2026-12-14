@@ -110,6 +110,7 @@ tests/research/upbit_virtual_fill/test_decisions.py
 tests/research/upbit_virtual_fill/test_model.py
 tests/research/upbit_virtual_fill/test_retro.py
 tests/research/upbit_virtual_fill/test_static_guard.py
+tests/routers/test_binance_spot_pilot_scope.py
 tests/routers/test_dependencies.py
 tests/routers/test_execution_ledger_ingest.py
 tests/routers/test_invest_buy_plan_router.py
@@ -132,6 +133,7 @@ tests/scripts/b0x/test_owner_release_observation.py
 tests/scripts/b0x/us/test_alpaca_lab_mutation_seam.py
 tests/scripts/b0x/us/test_cycle.py
 tests/scripts/test_binance_demo_strategy_loop.py
+tests/scripts/test_binance_spot_live_pilot_cli.py
 tests/scripts/test_binance_trend_income.py
 tests/scripts/test_binance_trend_ncp_playbook.py
 tests/scripts/test_binance_trend_tick_export.py
@@ -202,6 +204,16 @@ tests/services/brokers/binance/spot_demo/test_d2_remediation_single.py
 tests/services/brokers/binance/spot_demo/test_d2_root_reconcile_mutants.py
 tests/services/brokers/binance/spot_demo/test_d2_root_reconcile_unit.py
 tests/services/brokers/binance/spot_demo/test_transport.py
+tests/services/brokers/binance/spot_live_pilot/test_client.py
+tests/services/brokers/binance/spot_live_pilot/test_constants.py
+tests/services/brokers/binance/spot_live_pilot/test_evidence.py
+tests/services/brokers/binance/spot_live_pilot/test_global_safety.py
+tests/services/brokers/binance/spot_live_pilot/test_journal.py
+tests/services/brokers/binance/spot_live_pilot/test_migration_db.py
+tests/services/brokers/binance/spot_live_pilot/test_migration_shape.py
+tests/services/brokers/binance/spot_live_pilot/test_operations.py
+tests/services/brokers/binance/spot_live_pilot/test_projection.py
+tests/services/brokers/binance/spot_live_pilot/test_rejections.py
 tests/services/brokers/binance/test_broker_ack_scope_migration.py
 tests/services/brokers/binance/test_gap_detection.py
 tests/services/brokers/binance/test_live_fill_db.py
@@ -524,6 +536,7 @@ tests/services/watch_trigger_repricing/test_invariants.py
 tests/services/watch_trigger_repricing/test_lifecycle_completion.py
 tests/services/watch_trigger_repricing/test_migration_render.py
 tests/services/watch_trigger_repricing/test_real_server_surface.py
+tests/services/zone_ladder_mock/test_runner.py
 tests/tasks/test_toss_live_reconcile_tasks.py
 tests/test_agent_callback_auth.py
 tests/test_alembic_revision_ids.py
@@ -582,6 +595,9 @@ tests/test_hk8221_strategy_approval_migration.py
 tests/test_hk8664_news_url_c_index_migration.py
 tests/test_hk8667_news_idx_drop_migration.py
 tests/test_hk8674_receipt_indexes_migration.py
+tests/test_hk8716_no_research_names_in_app.py
+tests/test_hk8716_research_public_db.py
+tests/test_hk8716_research_public_migration.py
 tests/test_hk8910_ft_chart_grants_migration.py
 tests/test_invest_action_readiness.py
 tests/test_invest_benchmark_gap.py

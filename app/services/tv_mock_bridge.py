@@ -1,6 +1,6 @@
 """hk 7442 TradingView alert -> mock order bridge.
 
-A recorded TradingView alert (hk 7406, ``research.tradingview_alerts``) whose
+A recorded TradingView alert (hk 7406, ``public.tradingview_alerts``) whose
 ``(strategy, strategy_version)`` and TradingView ``symbol`` are registered in
 ``config/tv_mock_bridge_registry.yaml`` can produce at most one mock order on
 Binance spot/futures demo or Alpaca paper through the existing

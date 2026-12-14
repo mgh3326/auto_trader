@@ -62,7 +62,7 @@ _KR_MINUTE: Final = """
            CASE WHEN (b.time AT TIME ZONE 'Asia/Seoul')::time = TIME '15:30'
                 THEN r.close END AS krx_official_close
     FROM public.kr_candles_1m_evidence AS b
-    LEFT JOIN research.kr_auction_minute_revisions AS r ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
+    LEFT JOIN public.kr_auction_minute_revisions AS r ON (r.time_utc, r.symbol, r.venue) = (b.time, b.symbol, b.venue)
     WHERE b.symbol IN :symbols AND b.time >= :lo AND b.time < :hi
     ORDER BY b.symbol, b.time, b.venue
     LIMIT :cap

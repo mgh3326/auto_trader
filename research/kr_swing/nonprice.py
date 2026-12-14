@@ -111,7 +111,7 @@ _COHORT = """
     SELECT id, session_date, symbol, grp, capture_time,
            session_date::timestamp AT TIME ZONE 'Asia/Seoul' AS day_start,
            (session_date + 1)::timestamp AT TIME ZONE 'Asia/Seoul' AS day_end
-    FROM research.kr_swing_signals
+    FROM public.kr_swing_signals
     WHERE session_date BETWEEN :start AND :end AND recorded_at < :data_cutoff
       AND rule_version = :version AND grp IN ('A', 'B') AND NOT display_only
 """
@@ -120,7 +120,7 @@ _OUTCOMES = text(f"""
     WITH cohort AS ({_COHORT})
     SELECT o.signal_id, o.kind, o.horizon, o.fill_status, o.net_return,
            o.touch_result, o.mfe, o.mae
-    FROM research.kr_swing_outcomes o JOIN cohort s ON s.id = o.signal_id
+    FROM public.kr_swing_outcomes o JOIN cohort s ON s.id = o.signal_id
     WHERE o.recorded_at < :data_cutoff AND o.evidence_at < :data_cutoff
 """)
 # DART symbol repair can preserve updated_at. Toss rows do not identify whether

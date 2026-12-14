@@ -381,7 +381,7 @@ _SIGNALS_FOR_DAY_SQL = text(
     """
     SELECT signal_id, decision_at, session_segment, symbol, entry_venue,
            entry_bar_at, entry_price
-      FROM research.us_premarket_forward_signals
+      FROM public.us_premarket_forward_signals
      WHERE session_date = :day
        AND strategy_version = :version
      ORDER BY decision_at, symbol, arm
@@ -391,8 +391,8 @@ _SIGNALS_FOR_DAY_SQL = text(
 _LABELED_SQL = text(
     """
     SELECT l.signal_id, l.horizon
-      FROM research.us_premarket_forward_labels l
-      JOIN research.us_premarket_forward_signals s USING (signal_id)
+      FROM public.us_premarket_forward_labels l
+      JOIN public.us_premarket_forward_signals s USING (signal_id)
      WHERE s.session_date = :day
        AND s.strategy_version = :version
     """

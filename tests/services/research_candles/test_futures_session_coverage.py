@@ -76,7 +76,7 @@ def test_diagnose_cli_accepts_the_futures_market_and_selects_the_futures_table()
 
     args = cli._parse_args(["--market", "futures", "--date", "2026-11-24"])
     assert args.market == "futures"
-    assert "research.kr_futures_candles_1m" in str(cli._SELECT_FUTURES)
+    assert "public.kr_futures_candles_1m" in str(cli._SELECT_FUTURES)
     assert "session_date = :session_date" in str(cli._SELECT_FUTURES)
     with pytest.raises(SystemExit):
         cli._parse_args(["--market", "options", "--date", "2026-11-24"])

@@ -1,7 +1,7 @@
 """The only writer of the KR swing tables (hk 8231).
 
-``research.kr_swing_signals``, ``research.kr_swing_sessions``,
-``research.kr_swing_entries`` and ``research.kr_swing_outcomes`` are insert-only:
+``public.kr_swing_signals``, ``public.kr_swing_sessions``,
+``public.kr_swing_entries`` and ``public.kr_swing_outcomes`` are insert-only:
 UPDATE, DELETE and TRUNCATE are refused by triggers for every role. Every insert
 is ``ON CONFLICT DO NOTHING`` on the natural key, so a re-run writes zero rows and
 the first stored value is never overwritten.
@@ -22,7 +22,7 @@ from app.services.kr_swing.rules import OutcomeRow
 
 _INSERT_SIGNAL = text(
     """
-    INSERT INTO research.kr_swing_signals (
+    INSERT INTO public.kr_swing_signals (
         rule_version, session_date, symbol, grp, display_only, close,
         conditions, capture_time, capture_source, first_enterable_at,
         universe_basis
@@ -37,7 +37,7 @@ _INSERT_SIGNAL = text(
 
 _CLAIM_SESSION = text(
     """
-    INSERT INTO research.kr_swing_sessions (rule_version, session_date, group_counts)
+    INSERT INTO public.kr_swing_sessions (rule_version, session_date, group_counts)
     VALUES (:rule_version, :session_date, CAST(:group_counts AS jsonb))
     ON CONFLICT (rule_version, session_date) DO NOTHING
     RETURNING session_date
@@ -46,7 +46,7 @@ _CLAIM_SESSION = text(
 
 _INSERT_ENTRY = text(
     """
-    INSERT INTO research.kr_swing_entries (
+    INSERT INTO public.kr_swing_entries (
         signal_id, fill_status, entry_session, entry_price, evidence_at
     ) VALUES (
         :signal_id, :fill_status, :entry_session, :entry_price, :evidence_at
@@ -57,14 +57,14 @@ _INSERT_ENTRY = text(
 
 _LOAD_ENTRY = text(
     """
-    SELECT fill_status, entry_price FROM research.kr_swing_entries
+    SELECT fill_status, entry_price FROM public.kr_swing_entries
     WHERE signal_id = :signal_id
     """
 )
 
 _INSERT_OUTCOME = text(
     """
-    INSERT INTO research.kr_swing_outcomes (
+    INSERT INTO public.kr_swing_outcomes (
         signal_id, kind, horizon, fill_status, entry_session, entry_price,
         exit_session, net_return, mfe, mae, touch_result, touch_session,
         evidence_at
