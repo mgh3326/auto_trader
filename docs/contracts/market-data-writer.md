@@ -42,6 +42,13 @@ uses this existing group for the latest Upbit account snapshot. Schema USAGE
 does not grant access to other tables, but the table SELECT does expose all
 rows described above. This does not add access to other tables, orders,
 approvals, journals or execution ledgers.
+For Fillwire `upbit-minute` coverage receipts, migration hk 8998 grants
+SELECT and INSERT on `public.upbit_minute_collection_coverage`. The grant is
+conditional on the group: when `at_marketdata_writer` is absent the migration
+warns `Market-data grants skipped` and grants nothing, and the DBA replays the
+hk 8998 DO block as described above. Downgrade revokes exactly these two
+privileges. The table's UPDATE/DELETE/TRUNCATE rejection triggers are
+unchanged and the role receives no UPDATE or DELETE grant.
 The role has SELECT and INSERT on `public.crypto_instruments` and USAGE on its
 ID sequence for the seed path below. The hk 7715 revision grants SELECT and
 INSERT on `public.market_events` and USAGE on its ID sequence. If the role is
@@ -64,6 +71,7 @@ the login with no other application memberships or inherited write grants.
 | `research.kr_futures_candles_1m`, `research.kr_candles_1m_toss` | `(time_utc, symbol)` |
 | `research.kr_auction_observations` | `(symbol, session_date, phase, venue, tr_id, frame_sha256)` |
 | `public.{kr,us,crypto}_candles_1d_revisions` | Generated `id` only. See daily revisions below. |
+| `public.upbit_minute_collection_coverage` | `(market, covered_from, covered_until)` |
 
 Insert base bars with `ON CONFLICT (<target>) DO NOTHING` under the listed
 key. The equity minute receipt enrichment below attaches evidence to an existing key. A retry, provider overlap or historical catch-up preserves the first
