@@ -114,8 +114,11 @@ research-dependent rollback exception is removed.
 For this retirement, the design session first applies
 `alembic upgrade 20261214_hk8865_ft_minute_grants` to install the public
 writer and reader grants (hk 8857 and hk 8865). It confirms Fillwire hk 8719
-is deployed and new public receipts are arriving. It then confirms the
-Factortrail hk 8720 reader is deployed and verifies that the deployed board
+is deployed and obtains successful execution evidence from each deployed KR
+and US minute writer showing that it writes directly to the corresponding
+public minute table. New public receipts alone are insufficient because
+the research bridge can produce them. It then confirms the Factortrail
+hk 8720 reader is deployed and verifies that the deployed board
 can read both KR and US minutes through the public stores as
 `factortrail_board_login`. The board check must run against the deployed
 reader because a reader using the old research names can pass a grant check.
