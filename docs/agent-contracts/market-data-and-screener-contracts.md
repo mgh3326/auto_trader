@@ -3444,6 +3444,15 @@ role. Downgrade revokes exactly the same set.
   `research.toss_sector_ranking_snapshots`,
   `research.toss_sector_ranking_rows`
 
+hk 9005 (`20261214_hk9005_barlab_pub`) adds `SELECT` only, under the same
+conditional rule, on seven public base relations. The research ranking views are
+security-invoker, so reading them also needs these base grants:
+`public.toss_investor_ranking_snapshots`, `public.toss_investor_ranking_rows`,
+`public.toss_sector_ranking_snapshots`, `public.toss_sector_ranking_rows`,
+`public.kr_signal_definitions`, `public.kr_signal_runs` and
+`public.kr_signal_events`. Downgrade revokes exactly these seven. The reader holds
+48 relations in total (46 tables and the two minute evidence views).
+
 No ledger, order, proposal, account, journal, secret-bearing or user table is
 granted. Two listed tables still carry account-level data inside their JSON:
 `review.candidate_scoring_runs.payload` and `public.level_plans.inputs` hold
