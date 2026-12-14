@@ -572,9 +572,9 @@ tests/test_hk8865_ft_minute_grants_migration.py
 tests/test_hk8874_minute_source_format_migration.py
 tests/test_hk8897_barlab_reader_migration.py
 tests/test_hk8967_barlab_writer_migration.py
-tests/test_hk9031_barlab_rating_migration.py
 tests/test_hk8998_cov_grant_migration.py
 tests/test_hk9005_barlab_pub_migration.py
+tests/test_hk9031_barlab_rating_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py
