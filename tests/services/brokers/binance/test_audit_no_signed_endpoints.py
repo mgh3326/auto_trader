@@ -43,6 +43,11 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
+        # hk 8940 — inbound Fillwire route mounting and machine-token gate.
+        # Binance exchange clients and all fill ingest handling stay in the
+        # Binance package. These files do not connect to Binance or sign calls.
+        "app/main.py",
+        "app/middleware/auth.py",
         # hk 8793 — the E1 gateway's ``binance_spot_demo`` account. These files
         # name Binance as an account/venue label and hold decisions, ids, store
         # reads and the closed child shapes. None defines an HTTP/WS client,
@@ -367,12 +372,38 @@ _P4_PUBLIC_IMPORTS = {
 }
 
 
-def _has_broker_reference_beyond_p4_imports(source: str) -> bool:
+_ZONE_LADDER_IMPORTS = {
+    "app.services.brokers.binance.spot_demo.mcp_orders": {
+        "OrderRefused",
+        "SymbolRules",
+    },
+    "app.services.brokers.binance.spot_demo.zone_ladder": {
+        "ABORT",
+        "VENUE",
+        "CandleGap",
+        "Evidence",
+        "FillUnproven",
+        "MarketData",
+        "Orders",
+        "Trade",
+        "Unresolved",
+        "grid",
+        "make_leg",
+        "require_confirm",
+        "rules_for",
+    },
+}
+
+
+def _has_broker_reference_beyond_imports(
+    source: str,
+    allowed_imports: dict[str, set[str]],
+) -> bool:
     lines = source.splitlines(keepends=True)
     for node in ast.parse(source).body:
         if not isinstance(node, ast.ImportFrom) or node.level:
             continue
-        allowed = _P4_PUBLIC_IMPORTS.get(node.module or "", set())
+        allowed = allowed_imports.get(node.module or "", set())
         if not all(
             alias.name in allowed and alias.asname is None for alias in node.names
         ):
@@ -388,17 +419,43 @@ def _has_broker_reference_beyond_p4_imports(source: str) -> bool:
     return "binance" in "".join(lines).lower()
 
 
+def _p7_shared_safety_is_only_projection(path: str, source: str) -> bool:
+    if path not in {
+        "app/services/pilot_safety/journal_pnl.py",
+        "app/services/pilot_safety/kill_store.py",
+    }:
+        return False
+    allowed = {
+        **_P4_PUBLIC_IMPORTS,
+        "app.services.brokers.binance.spot_live_pilot.projection": {"project"},
+    }
+    source = source.replace("review.binance_spot_pilot_events", "review.p7_events")
+    return not _has_broker_reference_beyond_imports(source, allowed)
+
+
+def test_p7_shared_safety_does_not_hide_other_broker_references() -> None:
+    safety = "app/services/pilot_safety/journal_pnl.py"
+    assert _p7_shared_safety_is_only_projection(
+        safety, 'TABLE = "review.binance_spot_pilot_events"'
+    )
+    assert not _p7_shared_safety_is_only_projection(
+        safety, 'URL = "https://fapi.binance.com/fapi/v1/order"'
+    )
+
+
 def test_p4_import_does_not_hide_other_broker_references() -> None:
     public_import = (
         "from app.services.brokers.binance.usdm_live_pilot.funding "
         "import p4_funding_covered\n"
     )
-    assert not _has_broker_reference_beyond_p4_imports(public_import)
-    assert _has_broker_reference_beyond_p4_imports(
-        public_import + 'URL = "https://fapi.binance.com/fapi/v1/fundingRate"\n'
+    assert not _has_broker_reference_beyond_imports(public_import, _P4_PUBLIC_IMPORTS)
+    assert _has_broker_reference_beyond_imports(
+        public_import + 'URL = "https://fapi.binance.com/fapi/v1/fundingRate"\n',
+        _P4_PUBLIC_IMPORTS,
     )
-    assert _has_broker_reference_beyond_p4_imports(
-        "from app.services.brokers.binance.usdm_live_pilot.readiness import ReadyAccount\n"
+    assert _has_broker_reference_beyond_imports(
+        "from app.services.brokers.binance.usdm_live_pilot.readiness import ReadyAccount\n",
+        _P4_PUBLIC_IMPORTS,
     )
 
 
@@ -423,7 +480,16 @@ def test_only_one_binance_package_path_exists() -> None:
             continue
         if path in ALLOWED_LEGACY_FILES:
             continue
-        if _has_broker_reference_beyond_p4_imports((repo_root / path).read_text()):
+        if _p7_shared_safety_is_only_projection(path, (repo_root / path).read_text()):
+            continue
+        allowed_imports = (
+            _ZONE_LADDER_IMPORTS
+            if path == "app/services/zone_ladder_mock/runner.py"
+            else _P4_PUBLIC_IMPORTS
+        )
+        if _has_broker_reference_beyond_imports(
+            (repo_root / path).read_text(), allowed_imports
+        ):
             unexpected.add(path)
     assert not unexpected, (
         f"Unexpected Binance code locations: {sorted(unexpected)}. "
@@ -498,7 +564,7 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
       * ``app/services/brokers/binance/testnet/`` (ROB-286 — Spot Testnet, deleted in ROB-298)
       * ``app/services/brokers/binance/spot_demo/`` (ROB-296 — Spot Demo)
       * ``app/services/brokers/binance/futures_demo/`` (ROB-298 PR 2 — Futures Demo)
-      * ``usdm_live_pilot/readiness.py`` (hk 7393 — P4 signed transport)
+      * ``usdm_live_pilot/signing.py`` (hk 7393 and hk 8924 — shared live signer)
     Anywhere else under ``app/services/brokers/binance/`` is the
     read-only public adapter and must not reference this header.
     """
@@ -509,9 +575,10 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
     isolated_signed_pkgs = (pkg / "testnet", pkg / "spot_demo", pkg / "futures_demo")
     forbidden = "X-MBX-APIKEY"
     offenders: list[str] = []
-    pilot_transport = pkg / "usdm_live_pilot" / "readiness.py"
+    live_signer = pkg / "usdm_live_pilot" / "signing.py"
+    p7_client = pkg / "spot_live_pilot" / "client.py"
     for py_file in pkg.rglob("*.py"):
-        if py_file == pilot_transport:
+        if py_file in {live_signer, p7_client}:
             continue
         # ROB-286 + ROB-296 + ROB-298 PR 2: signed transports may legitimately
         # reference the header.
@@ -532,7 +599,7 @@ def test_no_api_key_header_constants_in_binance_public_package() -> None:
         "Public adapter must never construct API-key headers. The header "
         "is permitted only inside app/services/brokers/binance/testnet/, "
         "app/services/brokers/binance/spot_demo/, or "
-        "app/services/brokers/binance/futures_demo/, or the hk 7393 P4 signed transport. The transport event hook "
+        "app/services/brokers/binance/futures_demo/, or the shared Binance live signer. The transport event hook "
         "checks for this header at request time as defense in depth; the "
         "source itself must not reference it."
     )

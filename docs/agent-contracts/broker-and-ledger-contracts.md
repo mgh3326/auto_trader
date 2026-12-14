@@ -4,6 +4,7 @@
 
 ## 목차
 
+- R4 공통 적용 및 대사 예외
 - 지정가 매수 가격 검증 (hk 8071)
 - Alpaca Paper 실행 레저 (ROB-84)
 - Binance Demo Order Ledger (ROB-298)
@@ -42,6 +43,29 @@
 - 토스증권 Open API (ROB-529)
 
 ## 기준 원문 계약
+
+### R4 공통 적용 및 대사 예외
+
+주문 시작 주체는 [AGENTS.md의 R4 표](../../AGENTS.md#최소-하드룰--절대-위반-금지),
+운영 권한은 R6을 따른다(`decision/2026-12-14/at-hardrule-cleanup`).
+
+   이 표는 누가 시작하는지만 정한다. 각 경로의 게이트·상한·저널·미확정 주문 재송신 금지는 아래 문장과 계약 그대로다.
+   아래 문장과 `docs/agent-contracts/broker-and-ledger-contracts.md` 의 pilot 절에 있는 "수동"·"수동 실행만"은 운영자 본인
+   실행을 뜻하지 않는다.
+   ROB-1474의 명시 운영자 결정(2026-11-02 mock-trading-all-venues-no-caps)은
+   Alpaca paper 크기 상한 제거만 예외다. endpoint·예상 계정·이중 게이트는 유지한다.
+   ROB-1474 전략 CLI도 기본 off 이중 게이트와 예상 계좌 검증을 유지하며,
+   `mock_strategy_orders`의 sending/uncertain을 재전송하거나 journal을 지우지 않는다.
+   `decision/2026-11-20/at-mock-uncertain-and-data-gaps` 항목 1 예외는 Alpaca paper의 해당 client_order_id 조회 HTTP 404에서만 미체결 sending/uncertain leg를 종결하고 잔량을 새 ID로 보낼 수 있게 한다.
+   `decision/2026-11-21/at-binance-demo-not-found`는 같은 규칙을 `binance_spot_demo`에만 준다: 해당 client_order_id 조회가 응답 본문의 Binance 코드 -2013("order does not exist")이고 그 심볼의 완전한 `myTrades` 읽기에 이 주문으로 볼 수 있는 체결이 없을 때만 미체결 sending/uncertain leg를 `rejected`(0 fill)로 종결하고 잔량을 새 ID로 보낼 수 있다. 빈 본문·다른 코드·5xx·타임아웃·예외·잘린 `myTrades`·체결 발견은 상태와 예약을 유지하며, futures demo·Alpaca·live는 바뀌지 않는다.
+   hk 4177의 명시 운영자 결정(2026-11-12, `decision/2026-11-12/at-b02-reconcile-and-3792`)은
+   KIS live KR 주문 원장 대사의 무인 실행을 expiry/cancel 전이(terminal_only)로 한정해
+   `KIS_LIVE_AUTO_RECONCILE_ENABLED` 하나로 허용하는 것만 예외다. fill booking(체결·저널·실현손익)은
+   `KIS_LIVE_AUTO_RECONCILE_SAFETY_REVIEW_PASSED`를 포함한 두 플래그 게이트를 유지하며,
+   브로커 주문·정정·취소 경로는 바뀌지 않는다.
+   같은 결정 항목 2는 KIS US와 Toss 주문 원장의 무인 대사를 terminal_only로 한정해
+   각각 `KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED`와 `TOSS_TERMINAL_AUTO_RECONCILE_ENABLED`
+   하나로 허용한다. 체결·저널·실현손익은 기존 게이트 뒤에 남는다.
 
 ### 지정가 매수 가격 검증 (hk 8071)
 
@@ -288,7 +312,7 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **열린 루트 상한은 범위별로 분리 (hk 8707)**: `reserve_root_planned`의 전역 상한은 메타데이터 `source` 기준 서로소 세 범위에서 따로 센다 — hk 7405 라운드트립(`hk7405-demo-roundtrip`), 스팟 데모 MCP(`hk8701-binance-demo-mcp`), 그 밖의 모든 루트(TREND·스모크 등, 레거시). 한 범위의 루트는 다른 범위의 상한에 들어가지 않는다. 종목당 1 열린 루트 거부와 advisory lock은 범위와 무관하게 전체 원장에 적용된다.
 - **선물 path**: PR 2에서 별도 `futures_demo/` backend로 추가 (아래 참고)
 - **스케줄러 활성화 없음**: TaskIQ/cron/Prefect 연결 없음. CLI에서만 호출
-- **프로덕션 cutover gate**: alembic 마이그레이션은 PR에 포함되지만 operator가 별도로 `alembic upgrade head` 실행
+- **프로덕션 cutover gate**: alembic 마이그레이션은 PR에 포함되지만 설계 세션이 별도로 `alembic upgrade head` 실행
 - **D2 remediation root reconcile (#1268)**: `scripts/binance_spot_demo_d2_root_reconcile.py`
   (`app/services/brokers/binance/spot_demo/d2_root_reconcile.py`) — `filled` 인
   `d2_remediation_single` SPOT 루트만 서비스의 `record_closed` → `record_reconciled` 로
@@ -297,7 +321,7 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
   `FILLED`+심볼·사이드·타입·수량·지정가·TIF·주문번호 일치를 보여야 하며, 하나라도 부적격·증거
   불일치·조회 실패면 배치 전체 거부·무변경. 이미 이 도구로 종결된 배치는 no-op. 감사 기록은
   `extra_metadata["d2_root_reconcile"]`(마이그레이션 0). 🔴 직접 SQL·삭제·주문 경로 없음,
-  실행은 운영자 전용(런북 §8)
+  실행은 설계 세션이 맡는다(런북 §8)
 
 **Spot Demo 주문 MCP 도구 (hk 8701, 운영자 2026-12-11 hk 8699)**: DEFAULT 프로필에만 `binance_demo_preview_order`·`binance_demo_submit_order`·`binance_demo_cancel_order`·`binance_demo_get_order`·`binance_demo_list_orders`·`binance_demo_get_balances`·`binance_demo_reconcile_orders` 일곱 개가 등록된다(`app/mcp_server/tooling/binance_demo_orders.py`, 서비스 `app/services/brokers/binance/spot_demo/mcp_orders.py`, crypto 레인 basis `spec:binance-demo-orders`). 🔴 새 env 플래그는 없다: 기존 `BINANCE_SPOT_DEMO_ENABLED`가 정확히 `"true"`일 때만 등록되고(`settings.BINANCE_SPOT_DEMO_ENABLED`는 그 env의 거울이며 `1`/`yes`/`TRUE`는 열지 않는다), 호출마다 실행 클라이언트 `from_env()`가 게이트·자격증명·호스트 allowlist를 다시 fail-closed로 검사한다. URL·호스트 인자는 없고 `demo-api.binance.com` 외에는 닿지 않는다. USD-M 선물 demo·live Binance·스케줄러는 범위 밖이다.
 - **preview**는 읽기 전용이다(원장·POST 0): LOT_SIZE 내림 정렬(올림 금지, `suggested_qty` 제시)·PRICE tick·MIN_NOTIONAL·잠금 상수 주문당 명목 상한(1,000 USDT, 인자로 올릴 수 없음)·무료 잔고를 확인하고 정확한 symbol/side/type/qty/price에 묶인 `approval_hash`(5분)를 낸다. LIMIT(GTC/IOC/FOK)과 MARKET(수량 기준)을 받는다.
@@ -414,6 +438,58 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
 - **journal과 한 번 송신**: 모든 주문은 `MockStrategyRecorder`(유일한 writer)로 `planned` 기록 → 커밋된 `planned→sending` CAS 승자만 POST → 증거를 `update`로 기록한다. 송신 직전 거래소 잔고 확인(typed no-POST 거부)은 CAS 전에 하며, 거부된 leg는 `planned`로 남아 같은 id로 재개된다. CAS 뒤의 모든 예외는 `uncertain`이고 **재송신하지 않는다**: 다음 실행이 `client_order_id` 조회로만 풀고, 주문이 없으면(`-2013`) 같은 심볼 `myTrades`가 완전하고 이 주문으로 볼 체결이 없을 때만 recorder의 Binance 부재 규칙(`confirm_binance_spot_absence`)이 `rejected`(0 체결)로 종결한다. 401·403·418·429는 leg를 `uncertain`으로 남기고 실행 전체를 중단한다. 재생·재시작은 결정적 id·recorder CAS 때문에 두 번 보내지 않으며 실행 전체는 계좌별 advisory lock 아래 직렬화된다.
 - **범위 밖**: 실계좌, Upbit live, 점수·플랜 규칙 변경, 스케줄러 등록, 감축(`reduce`) 플랜 실행, 실현 손익 기록(체결 증거는 leg meta에 있다).
 - **테스트**: `tests/services/level_plan_mock_executor/`(`test_core.py` 결정표 · `test_runner.py` 가짜 베뉴·저널 · `test_adapter.py` · `test_gates_and_boundary.py`), `tests/scripts/test_dagu_level_plan_mock_dag.py`.
+
+### Binance 현물 데모 오더블록·FVG 사다리 (hk 8932)
+
+- `python -m scripts.zone_ladder_mock --once|--loop --dry-run|--confirm`은
+  `demo-api.binance.com`의 BTCUSDT·ETHUSDT·SOLUSDT·XRPUSDT·BNBUSDT·DOGEUSDT 닫힌
+  UTC 1시간 봉에서 `ob-v1`과 `fvg-v1` 매수 후보를 찾는다. 하락 박스는
+  `skipped_spot_long_only`로 기록한다. 오더블록은 연구 detector의 확정 스윙 고점과
+  ATR 위험 제외를 사용한다. FVG는 확인 봉부터 첫 가격 접촉이 있는 시간봉 직전까지
+  닫힌 시간봉의 최고가를 T1로 고정한다(hk 8916). 목표 없음과 박스 윗변 이하 목표는
+  `no_target`·`target_not_above_box`로 기록한다. 늦게 시작해 가격이 이미 닿은 후보는
+  `contact_before_dispatch`다.
+- 계좌별 최대 6개, 종목별 1개 후보를 선점한다. 동시 확인이면 오더블록부터 평가한다.
+  초기 명목 300 USDT를 75/75/150 USDT로 박스 위/중간/아래 지정가 GTC 매수에 배분한다.
+  가격은 아래 틱, 수량은 아래 LOT_SIZE 격자를 사용하고 주문별 기존 1,000 USDT 상한을
+  적용한다. 전체 사다리의 USDT 잔고와 세 주문의 필터를 첫 송신 전에 확인한다.
+  BNB는 수수료 자산이기도 하므로 진입 전에 다른 BNB 잔고가 있거나 청산 직전 계좌
+  잔고가 후보의 증명된 보유량보다 많으면 해당 송신을 보류한다.
+- 손절과 목표의 판정은 닫힌 1분 봉을 시간순으로 읽는다. 매수 첫 체결 분의 T1은
+  건너뛰고 초기 손절과 T1이 같은 분에 닿으면 손절을 우선한다. T1에 닿으면
+  사다리 취소를 확인하고 그 분 전에 체결한 수량의 절반을 T1 지정가로 낸다.
+  절반의 증명된 매도 체결 시각을 기준으로 손절을 매수 평균가로 옮긴다. 그 사이에
+  닫힌 분봉은 초기 손절을 사용한다. 체결 증거가 늦게 도착하면 체결 분부터 다시 읽는다.
+  절반 수량이 거래소 최소 기준에 못 미치면 사유를 기록하고 초기 손절과 만기를 유지한다.
+  T1 신호 분이나 바로 다음 송신 분에 절반 체결이 증명되면 신호 분의 평균가와 T2가
+  같이 닿았을 때 평균가 손절을 우선한다. T2는 `평균 + 2 × (T1 − 평균)`이다.
+  48시간 만기에 남은 주문을 취소한 뒤 증명된 수량을 정리한다. 손절·만기는
+  발화 가격과 최신 최우선 매수호가 중 낮은 가격으로 내림한 IOC 지정가를 쓴다.
+  IOC 잔량은 앞 주문의 종결을 확인한 뒤 다음 분에 새 ID로 평가한다.
+  마지막 분의 초기 손절을 우선하고, 만기 시 남은 수량에 새 GTC 목표를 내지 않는다.
+  청산가와 LOT_SIZE로 계산한 명목이 거래소 최소 주문 금액에 못 미치면 해당 수량과
+  가격을 dust 증거로 기록해 후보를 종결한다. 만기까지 분봉이 빠지면
+  `gap_minutes`를 남기고 현재 매수호가로 만기 청산을 평가한다.
+- 송신은 `ZONE_LADDER_MOCK_ENABLED`가 정확히 `true`이고 기존
+  `BINANCE_SPOT_DEMO_ENABLED`, `MOCK_STRATEGY_ENABLED`, 데모 호스트와 예상 fingerprint,
+  실행별 `--confirm`이 모두 필요하다. `--dry-run`(기본)은 공개 시세와 마지막 저널 증거를
+  읽고 결정을 출력한다. `review.zone_ladder_mock_candidates`는 후보·결정·결과를,
+  `MockStrategyRecorder`는 계좌 advisory lock과 주문별 CAS 선점을 담당한다.
+  POST 전에 선점을 커밋하며 송신 결과가 불명확하면 주문 조회로만 대사한다.
+  일치하는 POST 응답의 주문번호를 기록한다. `-2013` 단독으로는 예약을 풀지 않는다.
+  선점 후 300초가 지났고 `myTrades` 전 구간에 해당 주문으로 볼 수 있는 체결이
+  없을 때만 미접수로 종결한다. 같은 후보의 입증된 다른 주문과 반대 방향 체결은 이
+  판정에서 제외한다. T1/T2 미접수는 같은 ID를 재사용하지 않는다. 만기에 주문 식별이
+  입증된 미체결 주문은 체결 수량이 미확정이어도 취소하고, 미확정 예약을 유지한다.
+  체결과 매수·매도 기초자산 수수료는
+  주문 조회와 해당 주문의 완전한 `myTrades`로 확인한다. 401/403/418/429는 실행을 중단한다.
+- `--report`는 1h 전진 결과와 hk 8862·8916의 1h/4h 시험 수치를 팔별로 출력한다.
+  데모 순R은 실제 매수·매도 명목에 연구의 편도 0.1% 비용을 적용하고 계획된 사다리의
+  손절 위험으로 나눈다. 거래소 최소 미달 잔량은 기록한 가격과 모형 비용으로 평가한다.
+  연구 재현 순R은 후보의 48시간 분봉을 기존 연구 시뮬레이터에 넣어 계산한다.
+  두 순R을 모두 구한 후보만 비교 평균에 포함하며, 빠진 분봉의 연구 재생은 이후 다시 평가한다. 데모의 시간 우선순위·호가·부분 체결은 연구의 분봉 가정 체결가와 다를 수 있다.
+  후보의 48시간 봉 접촉은 연구 상태 함수로 기록한다. Dagu 매분 사본은
+  `deploy/dagu/at-zone-ladder-mock/`에 있다.
 
 ### E1 미국 레벨 플랜 — Alpaca paper (hk 8795)
 
@@ -570,9 +646,9 @@ due 에피소드별 증거 실패는 다른 청산을 막지 않고, 프로세�
 - **스케줄러 등록 없음** — CLI 수동 가동만, `--loop`도 operator 소유 foreground 프로세스
 - **틱 사유 투영·알림 (hk 6785)**: `TickOutcome.symbol_decisions`는 심볼·결정 시각별 닫힌 사유를 출력한다 — `signal_none`(완전한 입력, 진입 신호 없음), `data_missing_bars`(현재 완료 4h bucket 누락, `missing_buckets`에 epoch ms), `data_fetch_failed`(이력 조회 예외 클래스), `signal_entry`(신호 있음). 어느 데이터 사유도 주문을 만들지 않고 기존 complete-only 집계·공통 bucket 검증을 유지한다. CLI JSON은 이 투영을 `symbol_decisions`로 낸다. foreground `--loop`는 TREND와 같은 Discord ops episode 알림을 공유하며 심볼별 데이터 실패가 2 tick 연속일 때만 발화하고, 기존 `BINANCE_TREND_ALERT_ENABLED` gate·6시간 reminder를 따른다. 이 레인에는 no-signal 영속 관측 행이 없으므로 테이블·마이그레이션은 추가하지 않는다.
 
-### H5-LS-ENV-v1 Futures Demo 수동 어댑터 (847) — 은퇴 (hk 6457, 데이터 보존)
+### H5-LS-ENV-v1 Futures Demo 수동 어댑터 (847) — 은퇴 (hk 6457, hk 8717 정리)
 
-운영자 결정 `decision/2026-11-25/at-ncp-retire-unused`에 따라 H5 러너 코드(`app/services/brokers/binance/h5/`, `scripts/binance_h5_*`, `app/models/binance_h5.py`, H5 전용 런북과 테스트)를 제거했다. 🔴 `review.binance_h5_{signals,intents,lane_state,opportunities,nav_samples}` 테이블과 그 마이그레이션(`20260928_task847_h5_state`)은 **그대로 둔다 — 드롭하지 않았고 이 PR은 마이그레이션을 쓰지 않는다**. ORM 모델이 없으므로 이후 autogenerate 가 이 테이블들의 DROP 을 제안할 수 있다 — 새 리비전을 만들 때 생성된 drop 을 반드시 검토한다. 병합 전 H5 보유 포지션 0 확인은 PR 본문의 설계 세션 전제다. 같은 PR 의 TREND-TSMOM·ROB-993 공유 코드(`research/nautilus_scalping/rob974_features`, 데모 원장 서비스, 알림 패턴)는 유지했다.
+운영자 결정 `decision/2026-11-25/at-ncp-retire-unused`에 따라 H5 러너 코드(`app/services/brokers/binance/h5/`, `scripts/binance_h5_*`, `app/models/binance_h5.py`, H5 전용 런북과 테스트)를 제거했다. hk 8717의 전체 DB 인벤토리에서 `review.binance_h5_{signals,intents,lane_state,opportunities,nav_samples}`에 활성 writer/reader가 없음을 확인했고, 운영자 지시에 따라 적용 전에 표와 데이터를 `pg_dump`로 보존한 뒤 마이그레이션 `20261214_hk8717_table_cleanup`에서 삭제한다. 적용 전 확인에서 H5 보유 포지션이 0이어야 하며, 마이그레이션도 `entry_reserved`·`holding`·`uncertain` 신호와 `reserved`·`sending`·`acknowledged`·`evidenced`·`uncertain` intent가 있으면 거부한다. 해당 과거 생성 마이그레이션 `20260928_task847_h5_state`는 Alembic 이력으로 유지한다. downgrade는 이전 리비전과 같은 빈 H5 표·색인·권한만 재생성하며 데이터 행은 복구하지 않는다. 기존 데이터 복원은 사전 덤프에서만 수행한다. 같은 PR 의 TREND-TSMOM·ROB-993 공유 코드(`research/nautilus_scalping/rob974_features`, 데모 원장 서비스, 알림 패턴)는 유지했다.
 
 ### TREND-TSMOM-v1 Futures Demo 추세추종 패키지 — 상태 코어·실행기·CLI (hk 4702 CT-3, hk 4719 CT-4, hk 4753 CT-5a)
 
@@ -894,6 +970,8 @@ KRX 정규장은 기존 국내 주문 경로로 보내며 선택된 KRX/SOR 경�
 
 **upbit_live 계좌 (hk 5441, 설계 `docs/design/5438-go-execution-path.md` §2~§4·§8.2, 운영자 결정 `decision/2026-11-20/at-5438-d1-d19`)**:
 
+   hk 5441의 명시 운영자 결정(2026-11-20, `decision/2026-11-20/at-5438-d1-d19` D3)은 의도 게이트웨이의 `upbit_live` v2 위임장 경로를 허용한다 — `EXECUTION_INTENT_GATEWAY_UPBIT_LIVE_ENABLED`(기본 false) AND 위임장 AND 계좌 kill 행 `ACTIVE` AND 호출별 confirm 헤더가 모두 필요하다. hk 8500의 v3 레벨 플랜 경로는 위 표의 승인된 전략이 권한이며 두 경로의 기존 게이트·`LOCKED_ENVELOPE`·손실매도 가드·쿨다운·loss_cut 상수는 바뀌지 않는다.
+
 실계좌다. v2 위임장 경로는 D3 조건을, 승인 전략의 v3 레벨 플랜 경로는 위 hk 8500 조건을 따른다. 이 절은 무엇이 주문을 막는지의 정본이고, 세부 wire 는 `docs/design/1440-intent-gateway-contract.md` 의 "upbit_live" 절이다.
 
 **Upbit 수동 주문 조건 확인 (hk 6789)**: `scripts/upbit_order_check.py`는 signed `GET /v1/orders/chance`와 로컬 호가 단위·최소 금액·잔고 검사를 제공한다. `--confirm-test`와 정확히 `UPBIT_ORDER_TEST_ENABLED=true`가 모두 있을 때만 `POST /v1/orders/test`를 호출한다. 이 검증 endpoint는 입력 주문을 검증하지만 주문을 생성하지 않으며, 통과는 주문 수락이나 체결을 뜻하지 않는다. 출력은 요청 마켓의 두 통화 잔고만 포함한다. 주문 생성 경로·게이트·상수에는 연결하지 않는다.
@@ -908,6 +986,12 @@ KRX 정규장은 기존 국내 주문 경로로 보내며 선택된 KRX/SOR 경�
 현재 잔고에 목표 수량을 추가 매수한다. 실주문에는 정확히 `UPBIT_FUNDING_BUY_ENABLED=true`와
 실행별 `--confirm`이 모두 필요하다. 최대 정책 지출은 수수료 포함 1,000,000 KRW,
 마켓은 KRW-USDT/BTC/ETH, 가격은 시작 최우선 매도호가 × 1.005 이하, 마감은 24시간 이하다.
+
+   hk 7378의 명시 운영자 결정(`decision/2026-11-29/at-funding-buy-runner`)은 수동 Upbit funding buy CLI만 예외로 허용한다.
+   `UPBIT_FUNDING_BUY_ENABLED` 정확히 `true` AND 실행별 `--confirm`, 계좌 지문, kill 파일,
+   단일 송신 저널을 요구한다. 정책 예산 1,000,000 KRW 이하, KRW-USDT/BTC/ETH 지정가 매수만,
+   시작 매도호가 × 1.005 이하, 마감 24시간 이하다. 목표 수량과 `mode`는 필수이며
+   예산은 수수료를 포함한다. 기존 매수 검증과 손실매도 가드를 유지한다.
 
 러너는 같은 호스트와 OS 사용자에서 하나만 실행한다. 상태는
 `~/.local/state/auto_trader/upbit_funding_buy`에 보존한다. `status`는 최근 저널을 읽고,
@@ -949,7 +1033,7 @@ claim은 신규 실주문을 막고, 동일 정책은 다시 시작할 수 없�
 체결 수집 Go 데몬 `fillwire` 로의 이관을 위한 **P0 계약**. Go 는 DB 에 직접 쓰지 않고
 auto_trader 의 토큰 인증 HTTP 표면으로 원장에 넣는다. 이 단계는 계약 + Python 모니터
 sink 스위치까지이며 **Go 0줄 · Redis Streams 0줄 · 스케줄러 0건 · 마이그레이션 0건**이다.
-- hk 4186 운영자 결정(2026-11-12, `decision/2026-11-12/at-operator-merge-rule16-q22`)은 `execution_ledger`의 `filled_at_basis`·`fee_basis`·`tax_amount` 추가형 마이그레이션과 writer 값 채우기만 예외로 허용한다. 멱등키·외부 ingest `source=websocket` 강제·항목별 savepoint·원장 커밋 권한·기존 재전송 갱신 동작은 유지한다.
+- hk 4186 운영자 결정(2026-11-12, `decision/2026-11-12/at-operator-merge-rule16-q22`)은 `execution_ledger`의 `filled_at_basis`·`fee_basis`·`tax_amount` 추가형 마이그레이션과 writer 값 채우기만 예외로 허용한다. 멱등키·항목별 savepoint·원장 커밋 권한·기존 재전송 갱신 동작은 유지한다.
   새 행은 `fee_basis`로 실측 수수료와 미제공을 구분하며 Toss 수수료와 세금을 분리한다. `filled_at_basis`는 확인된 체결·주문·관측 시각을 구분하고 fillwire는 서버에서 프레임 시각 일치 시에만 체결 시각으로 기록한다. 과거 행은 `fee_basis IS NULL`로 식별하며 같은 키 재전송 시 수수료·통화와 세 새 열을 보존하되 다른 열의 기존 갱신 동작은 유지한다.
 
 - **엔드포인트**: `POST /trading/api/execution-ledger/fills/ingest` (배치 1..200),
@@ -1014,7 +1098,7 @@ sink 스위치까지이며 **Go 0줄 · Redis Streams 0줄 · 스케줄러 0건 
   기준가이기 때문이다(`average_price_changed_without_fill`). 상세·status 두 행의 terminal
   marker class 가 서로 다르면(취소 vs 만료 등) 분류는 `unknown`
   (`conflicting_terminal_markers`)이다. 이 행들은 외부 HTTP
-  ingest 대상이 아니며(`source` 는 항상 `websocket` 강제) 이 예외는 위 멱등키·savepoint·
+  ingest 대상이 아니며 이 예외는 위 멱등키·savepoint·
   원장 커밋 권한 규칙을 바꾸지 않는다.
 - **라우터/스키마**: `app/routers/execution_ledger_ingest.py`,
   `app/schemas/execution_ledger_ingest.py`
@@ -1032,10 +1116,14 @@ sink 스위치까지이며 **Go 0줄 · Redis Streams 0줄 · 스케줄러 0건 
   같은 `row_id` 라 **부분 재전송이 안전**하다.
 - 항목별 savepoint — 한 fill 의 검증/DB 실패가 배치의 다른 fill 을 롤백하지 않는다.
   응답 항목은 정확히 `{status, row_id, reason}` 이며 요청 순서와 대응한다.
-- 🔴 **행의 `source` 는 항상 `websocket` 으로 강제**된다. producer 가 항목에
-  `reconciler`/`manual_import` 를 넣어도 무시 — 이 transport 자체가 websocket tap 이다.
-  envelope `source`(`fillwire`/`websocket_monitor`)는 transport provenance 이고 행에 쓰이지
-  않는다. **outer `source_run_id` 가 transport run authority**이며 item 값을 이긴다.
+- 🔴 **현재 ingest의 행 출처는 `websocket`**이다. 항목 검증에서 `fillwire_rest`를 거부하고
+  수락한 행의 출처는 라우터가 `websocket`으로 고정한다. envelope `source`(`fillwire`/
+  `websocket_monitor`)는 transport provenance이며 행 출처로 쓰지 않는다.
+- **hk 8943 F0 배포 후** 토큰 ingest는 Fillwire의 REST 복구 체결을 수락하고 행 출처
+  `websocket` 또는 `fillwire_rest`를 기록한다(`decision/2026-12-14/at-hardrule-cleanup`).
+  R16의 F0 마이그레이션 예외는 `execution_ledger.source` CHECK에 `fillwire_rest`를
+  추가하는 범위다. 해당 스키마와 라우터가 모두 배포되기 전에는 이 출처를 보내지 않는다.
+  **outer `source_run_id` 가 transport run authority**이며 item 값을 이긴다.
 - `raw_payload_json` 은 optional. 없으면 canonical 필드로 `FillOrder` 를 재구성해
   **알림은 그대로 나간다**. raw frame 은 Upbit 누적 `executed_volume` 같은 추가 문맥용이며
   없다는 이유로 알림을 생략하지 않는다.
@@ -1106,14 +1194,14 @@ websocket 탭이 KIS H0STCNI0 **접수** 통지(`CNTG_YN=1`)를 체결로 기록
   필터 또는 예외 선언이 없는 새 리더를 red 로 만든다
 - **시드 주의**: 격리 전 phantom 이 있는 상태로 깎인 opening seed 는 격리로 고쳐지지 않는다
   (seed 스크립트 preview 재실행 필요)
-- **런북**: `docs/runbooks/execution-ledger-quarantine.md`. 실DB 실행은 운영자 전용
+- **런북**: `docs/runbooks/execution-ledger-quarantine.md`. 실DB 실행은 설계 세션이 맡는다
 
 ### Execution Ledger 교차 소스 중복 체결 (ROB-1379)
 
 fillwire(H0STCNI0 프레임 해시)·in-app 모니터(자체 seed 해시)·reconciler(`ord_dt|ord_tmd|…`
 해시)가 같은 체결에 서로 다른 `fill_seq` 를 만들어 `uq_execution_ledger_fill` 을 통과하던
 물리 중복을 막는다. 🔴 **멱등키는 그대로**다 — 키 축소·`venue`/`account_mode` 제거 없음,
-외부 ingest `source=websocket` 강제·항목별 savepoint·원장 커밋 권한자 불변, 마이그레이션 0.
+외부 ingest 출처 규칙·항목별 savepoint·원장 커밋 권한자 불변, 마이그레이션 0.
 
 - **정본 모듈**: `app/services/execution_ledger/supersede.py` — 주문 identity
   `(broker, account_mode, instrument_type, symbol 키, side, currency, 선행0 정규화 주문번호,
@@ -1216,6 +1304,14 @@ ROB-1439 의 정규화 체결·주문·포지션·현금 하한을 그대로 재
 
 ### 기계식 손절과 lot exit plan (ROB-1460)
 
+19. **기계식 손절 (ROB-1460)**: `LOT_EXIT_PLAN_WRITE_ENABLED`·
+   `MECHANICAL_LOSS_CUT_SHADOW_ENABLED`·`MECHANICAL_LOSS_CUT_LIVE_ENABLED`·시장/계정
+   allowlist 는 기본 off 유지. 스케줄 등록 금지. shadow 경로(`job`·`store`·`positions`·
+   `rules`·`gate`·`plans`)는 브로커·주문 모듈을 import 하지 않는다. `loss_cut` 자동승인은
+   이 제안에 묶인 결정 행과 스위치 AND 시장 AND 계정, `thresholds_confirmed` 뒤에서만
+   풀리며, per-order·daily 캡을 올리거나 건너뛰지 마라. 평단 아래라는 이유만으로
+   자르지 말고, 기록된 손절가 이탈·상승 중 제외·stale 가격 불발을 완화하지 마라.
+
 매수 시점에 lot(account_mode + market + symbol)별 손절가를 기록하고, 가격이 실제로 그 손절가 아래로 떨어질 때만 파는 새 자동 매도 부류. 단계는 shadow(기록만)와 live(코드에 있으나 기본 off)다. 🔴 스케줄 등록 없음, 스위치 전부 기본 false.
 
 - **패키지**: `app/services/mechanical_loss_cut/` — `rules`(순수) · `store`(두 테이블의 유일한 writer) · `positions`(DB 전용 읽기) · `plans`(매수 경로 기록) · `job`(평가) · `gate`(live 게이트) · `live`(제안 생성, 주문 경로에 닿는 유일한 모듈)
@@ -1314,7 +1410,9 @@ allowlist change exists because `get_holdings` is already live-kr core.
 
 ### KIS 국내 선물 모의 주문 경로 (hk 5946, 선물 T3)
 
-설계 `docs/design/5939-futures-model.md`, 운영자 결정 `decision-request/2026-11-21/at-futures-expansion`(Q1–Q12)·`decision-request/2026-11-21/at-futures-t3-values`. 하드룰 4 예외는 AGENTS.md 에 있다: **KIS 모의(주간) 미니 KOSPI200 선물의 place/cancel 만**. 🔴 MCP 도구·스케줄러·옵션·야간·실계좌·일반 KOSPI200 선물·자동 롤오버·시장가는 없다. 런북 `docs/runbooks/kis-futures-mock-order.md`.
+   hk 5946의 명시 운영자 결정(2026-11-21, `decision-request/2026-11-21/at-futures-expansion` Q1–Q12 및 `decision-request/2026-11-21/at-futures-t3-values`)은 KIS 국내 선물 **모의(주간)** 주문의 place/cancel 경로만 예외로 허용한다 — 미니 KOSPI200 선물 한정, 지정가·1계약·동시 1포지션, 기본 off `KIS_FUTURES_MOCK_ENABLED`(정확히 `"true"`) AND 호출별 confirm 이중 게이트, 어떤 CLI·env 로도 올릴 수 없는 잠금 상수(계약 명목 50,000,000 KRW·일일 손실 한도 1,000,000 KRW·방향 인식 가드 0.02)다. 기존 상한과 기존 손실매도 가드는 바뀌지 않고, 옵션·야간 세션·실계좌·일반 KOSPI200 선물·자동 롤오버·스케줄러는 허용되지 않는다(실계좌는 새 결정이 필요하다).
+
+설계 `docs/design/5939-futures-model.md`, 운영자 결정 `decision-request/2026-11-21/at-futures-expansion`(Q1–Q12)·`decision-request/2026-11-21/at-futures-t3-values`. 하드룰 4 예외는 이 절에 있다. **KIS 모의(주간) 미니 KOSPI200 선물의 place/cancel 만**. 🔴 MCP 도구·스케줄러·옵션·야간·실계좌·일반 KOSPI200 선물·자동 롤오버·시장가는 없다. 런북 `docs/runbooks/kis-futures-mock-order.md`.
 
 - **표면**: `app/services/kis_futures_mock/`(`constants`·`session_calendar`·`rules`(순수)·`attribution`·`ledger_service`·`place`) + 전송기 `app/services/brokers/kis/futures_orders.py`(`KISClient` 를 감싼다 — `KISClient` 에 `futures_*` 메서드를 더하지 않으므로 T1 읽기 view 의 허용 목록·메서드 집합 대조 테스트가 그대로다) + 수동 CLI `scripts/kis_futures_mock_order.py`(`place`/`cancel`, 미리보기 기본, `--confirm` 이 한 건을 보낸다, 수량·상한 인자 없음). `futures_orders`/`FuturesOrders` 를 부르는 곳은 이 레인뿐이다(`tests/services/kis_futures_mock/test_futures_mock_boundary.py`).
 - **게이트**: `KIS_FUTURES_MOCK_ENABLED` 정확히 `"true"`(기본 off) AND 호출별 `--confirm`. 읽기(마스터·잔고)는 T1 의 `KIS_FUTURES_READ_ENABLED` 와 `KIS_FUTURES_MOCK_ACCOUNT_NO`(선물옵션 계좌 8자리, 상품코드 `03` 고정)를 쓴다. 호스트는 정확히 `https://openapivts.koreainvestment.com:29443`·모의 클라이언트·8자리 숫자 계좌일 때만 진행하고, 어긋나면 예약 전에 거부한다. TR 은 모의 주간 `VTTO1101U`(주문)·`VTTO1103U`(취소)뿐이다.
@@ -1376,7 +1474,7 @@ KR 전용 place에도 선택적 `rung`이 있다. 서로 다른 `rung`은 서로
 
 KR mock only: `kis_mock_runner/evidence_store.py` provides durable lineage,
 dispatch evidence and restart uncertainty ports in two new append-only tables
-(migration `20261102_rob1263_kis_evidence`, operator-applied). All seven native
+(migration `20261102_rob1263_kis_evidence`, design-session-applied). All seven native
 kinds use `(lineage, kind, broker evidence key)` idempotency. Recovery binds only
 exact attributed ODNO; missing/unknown evidence retains claims. Release requires
 committed terminal reconciliation plus the existing common AND gate and exact
@@ -1388,15 +1486,15 @@ E3 policy/cap/owner/canary bindings and writer/auto flags, preserving every
 existing guard. It is configuration only: one share, strict KRW 100,000 bound,
 at most 30-minute expiry, one working order per intent and one intent per E3 run,
 gateway writer and operator-present foreground route owner. No recurrence is
-authorized; the operator must store the matching bounded E1 intent. No production provider installation, scheduler or broker call is
-part of this amendment. The unscoped, operator-run KIS mock reconciler now reads
+authorized; the design session must store the matching bounded E1 intent. No production provider installation, scheduler or broker call is
+part of this amendment. The unscoped, design-session-run KIS mock reconciler now reads
 exact attributed ODNOs on the claim's KST dispatch day. A separate per-call
 `record_dispatch_evidence=True` opt-in, default false, is required in addition
 to confirmed non-dry-run execution to append native evidence; every surviving
 claim blocks the account. No current source proves `account_position_reconciled`, so even a
 terminal full fill is reported as `retained: position proof unavailable` with
 its claim ID unless a position proof exists. hk 2690 (`position_proof.py`,
-append-only `review.kis_mock_position_baseline`, operator-applied migration
+append-only `review.kis_mock_position_baseline`, design-session-applied migration
 `20261109_hk2690_kis_pos_base`) releases a claim only on terminal order
 evidence for the exact ODNO and KST day (full fill, confirmed cancel, DAY expiry
 past the accept-session deadline with a positive reject read, zero-fill reject)
@@ -1498,7 +1596,7 @@ KISMockLifecycleService만 수행하며 별도 expired 상태와 제한된 감�
   호출하지 않는다(#789 Stage 4 함수 ACL — 호출하면 at_app 의 일반 kis_mock 쓰기가 전부 실패). 게이트가 쓰는
   `review.kis_mock_q46_detail_has_fill` 은 at_app 에 EXECUTE 조건부 GRANT. 이 잠금·트리거를
   제거·약화하지 마라. 마이그레이션 `20261016_rob1378_q46_lock`
-- **런북**: `docs/runbooks/kis-mock-expired-inference-q46.md`. 실DB 실행은 운영자 전용
+- **런북**: `docs/runbooks/kis-mock-expired-inference-q46.md`. 실DB 실행은 설계 세션이 맡는다
 
 ### KIS Live Order Fill-Evidence Gate (ROB-395)
 
@@ -1604,6 +1702,15 @@ terminal-only는 기존 분류·전처리·scan과 같은 `limit` 상한을 쓰�
 
 ### Kiwoom Mock Account Lifecycle (ROB-97 / ROB-319)
 
+> 하드룰에서 은퇴 (retired from hard rules 2026-12-14). 기존 계약을 아래에 보존한다.
+
+15. **Kiwoom ACCEPTANCE authority cessation (ROB-1340)**: confirmed BUY·cancel·reconcile은
+    하나의 PostgreSQL coordination scope에서만 수행한다. cancel 직전 ownership 상실 시
+    취소를 보내지 말고 cycle JSON live-order-risk를 먼저 append한 뒤 기존 Telegram
+    notifier로 알린다. authority attempt/terminal DB 행은 append-only이며 current-cycle
+    완전 열거 + exact committed receipt coverage + active-hold 0일 때만
+    `RELEASE_VERIFIED`다. 빈 lock, pool close, PID 부재만으로 승격 금지.
+
 Kiwoom **모의투자** 전용 MCP order/account lifecycle. KR 8개 도구는 `account_mode="kiwoom_mock"`(KRX). US는 `kiwoom_mock_us_*` 변형(account_mode="kiwoom_mock_us", US 전용 앱키 4종 env, order-id 9자리 — 07-20 full 스모크 실측 확정; hk 4754에서 원장·제안·대사까지 연결).
 
 - **ROB-1340 ACCEPTANCE authority cessation**: confirmed ACCEPTANCE의 BUY→즉시
@@ -1706,6 +1813,20 @@ Kiwoom **모의투자** 전용 MCP order/account lifecycle. KR 8개 도구는 `a
 
 ### NHPLUG Mock Dispatch State Machine (Stage 2)
 
+14. **NHPLUG 모의 Stage 2 (#711)**: 데이터·주문은 moapi.nhplug.com:8443의 고정 경로만,
+    계좌는 /n2/acctinfo의 acct_type=03 검증을 거친 같은 클라이언트의 모의 계좌만 사용한다.
+    build 후 scheme·host·port·path·act_no·본문을 send 직전에 재검증하고 redirect·자동 재시도는 금지한다.
+    운영 OAuth 호스트는 nhplug/auth.py의 token/revoke 2 path 예외뿐이다. 송신 게이트는 NHPLUG_MOCK_ENABLED(정확히 "true", 기본 false)
+    하나이며(운영자 결정 `decision/2026-12-02/at-nh-mock-gates-simplified`로 KEY/TIME/DB/HOST/VENDOR 확인 플래그는 폐지, 설정해도 효과 없음) 꺼져 있으면 주문 의도와 송신을 막는다.
+    지정가·KRX·비SOR 모의 주문만 허용하고 시장가·실계좌·vendor SDK·호스트 override·스케줄러 추가는 금지한다.
+    같은 키는 기존 행만 반환하며, claim·fence 뒤 결과가 불명확하면 uncertain으로 남겨 날짜와 무관한 예약을 유지한다.
+    성공·무주문 증명 코드 표는 기본 비어 있고, 번호만 있는 응답으로 accepted/rejected 하지 않는다.
+    uncertain 해소와 T14 운영자 위험 인수는 docs/design/711-nhplug-dispatch-state-machine.md의 양성 증거와
+    승인 행 조건을 따른다. 모의 주문 스모크는 운영자 또는 AT 설계 세션이 수행한다(운영자 결정 2026-11-29, `decision/2026-11-29/at-nh-mock-smoke-design-session`); 스폰된 워커는 주문하지 않는다.
+    MCP 표면(#849)은 DEFAULT 프로필의 `nh_mock_*` 뿐이고 `NH_MOCK_MCP_ENABLED` 기본 false이며 호출별 `dry_run=False`와 `confirm=True`가 필요하다.
+    operations 계층은 #711 dispatcher 호출 한 곳으로만 보내며, `order_type` 은 정확히 "limit" 외 전부
+    네트워크 전에 거부하고, 정정·취소는 이 레저가 보내 번호가 결속된 주문만 허용한다. live 프로필·레인 등록 금지.
+
 The Stage 1 account, balance, and quote reads remain on the pinned mock data host. Stage 2 adds a single order send owner in app/services/brokers/nhplug/client.py, a service-owned review.nhplug_mock_order_ledger, and manual order-list reconciliation. The full transition and evidence specification is docs/design/711-nhplug-dispatch-state-machine.md.
 
 - **Host and account**: all data and order requests use only HTTPS moapi.nhplug.com:8443. The same client must read /n2/acctinfo and establish an acct_type=03 allowlist before dispatch. A caller-supplied allowlist enables reads only. The built request is checked again for scheme, host, port, exact order path, account number, and body before the T5 fence and send. OAuth token/revoke remain the only api.nhplug.com:8443 exception in nhplug/auth.py. Redirects and lower-layer retries are disabled.
@@ -1744,7 +1865,7 @@ terminal-only는 기존 분류·전처리·scan과 같은 `limit` 상한과 취�
 - `TOSS_LIVE_ORDER_MUTATIONS_ENABLED` — 실주문(place/modify/cancel) **및** 보유 routable/orderable/isTradeable 표면(ROB-549)을 함께 arm. live-smoke 클리어 전까지 false
 - **KR 주문은 계좌 "투자자지시 거래소 = 통합(SOR)" 설정 필수** (아니면 422 `investor-exchange-not-integrated`)
 - ⚠️ `opposite-pending-order-exists`: 동일 종목 반대방향 대기주문 거부 → 매수+매도 래더 동시 거치 불가
-- warnings TaskIQ task(`warnings.toss.sync`)는 **scheduleless** 출고(operator/Prefect 등록); disabled 시 graceful skip
+- warnings TaskIQ task(`warnings.toss.sync`)는 **scheduleless** 출고(설계 세션이 Prefect 등록); disabled 시 graceful skip
 
 
 ## 유지 규약
@@ -1819,7 +1940,7 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 
 `scripts/expire_kis_us_rows_by_inference.py`는 기본 preview이며 브로커에 접속하지 않는다. `kis`/`kis_live`/`us`의 open 주문만 대상으로 한다. 조건 (a) open 소유 상태, (b) 저장된 `order_kind`가 limit/market이고 KIS US 송신이 `ORD_DVSN` 00/01만 사용하며 ROB-671 이력 범주가 `us_day_order`, (c) 접수 시각과 미국 거래일 종료 상한 판독 및 경과, (d) 그 종료 후 90일 초과, (e) 같은 미국 거래일의 동일 주문 체결 0, (f) 접수~종료의 KIS live US 동일 종목 체결 0, (g) 해당 구간을 덮고 종료 이후 끝난 성공·커밋 KIS execution-ledger 대사 실행 모두 통과해야 한다. 격리된 체결은 제외하며 판독 불가는 실패다. (d) 통과는 (c) 통과를 함의하며 둘은 각각 보고한다.
 
-종료 상한은 `us_trading_day_window`의 종료(뉴욕 20:00, DST 반영)다. 입증된 DAY 주문의 보수적 상한이며 브로커 만료 계약이 아니다. 정확한 decision ref, actor, reason, preview 적격 집합과 같은 최대 45개 ID가 있어야 커밋한다. 주문 행 잠금 뒤 커밋 직전에 모든 조건을 다시 읽고 적격 집합이 달라지면 전체 롤백한다. 체결 원장 쓰기는 잠그지 않는다. 마지막 재검사부터 커밋까지 도착한 체결은 수용된 경합 위험이며, 90일이 지난 DAY 주문의 이런 체결은 모순 증거다. preview의 `inference_checks`는 추론 감사에 연결된 주문의 이후 in-effect 모순 체결을 읽기 전용으로 표시한다(판독 불가는 unknown). #1112 선례처럼 원본 체결 기록과 추론 마커를 보존한다. 레저의 상세와 불변 감사 행에 `expiry_basis=inference`, `expiry_caveat=no_broker_original`, 결정·규칙·조건 사실을 남긴다. fill·journal·PnL 쓰기와 스케줄 연결은 없다. 마이그레이션 배포 및 운영 레버 실행은 운영자 승인 사항이다. 절차: `docs/runbooks/kis-us-inference-expiry.md`.
+종료 상한은 `us_trading_day_window`의 종료(뉴욕 20:00, DST 반영)다. 입증된 DAY 주문의 보수적 상한이며 브로커 만료 계약이 아니다. 정확한 decision ref, actor, reason, preview 적격 집합과 같은 최대 45개 ID가 있어야 커밋한다. 주문 행 잠금 뒤 커밋 직전에 모든 조건을 다시 읽고 적격 집합이 달라지면 전체 롤백한다. 체결 원장 쓰기는 잠그지 않는다. 마지막 재검사부터 커밋까지 도착한 체결은 수용된 경합 위험이며, 90일이 지난 DAY 주문의 이런 체결은 모순 증거다. preview의 `inference_checks`는 추론 감사에 연결된 주문의 이후 in-effect 모순 체결을 읽기 전용으로 표시한다(판독 불가는 unknown). #1112 선례처럼 원본 체결 기록과 추론 마커를 보존한다. 레저의 상세와 불변 감사 행에 `expiry_basis=inference`, `expiry_caveat=no_broker_original`, 결정·규칙·조건 사실을 남긴다. fill·journal·PnL 쓰기와 스케줄 연결은 없다. 마이그레이션 배포와 운영 레버 실행은 설계 세션이 맡는다. 기존 decision ref와 증거 조건을 적용한다. 절차: `docs/runbooks/kis-us-inference-expiry.md`.
 
 ### KIS 국내 선물 읽기 (hk 5938)
 
@@ -1854,6 +1975,15 @@ retro/v1 `retro_scoreboard` 읽기(hk 3817): `app/services/account_value/retro_s
 모의 계좌 실조회는 배포 뒤 운영자가 수행한다.
 
 ### Binance USD-M TREND-TSMOM live pilot P4 (hk 7393)
+
+   hk 7393 P4 예외는 `decision/2026-11-29/at-live-pilots-approved` 및
+   `decision/2026-11-29/at-live-pilot-p4-build-before-ready`에 따른 별도 Binance USD-M
+   러너에 한정한다. 구현과 병합은 계정 준비 전에 가능하며, 실행은 USD-M 계정 및 키 권한·
+   readiness 통과와 기본 off `BINANCE_USDM_LIVE_PILOT_ENABLED`(정확히 `"true"`) 및
+   실행별 `--confirm`을 요구한다. 주문은 `fapi.binance.com`에만 보내며
+   `api.binance.com`은 키 권한 조회와 hk 8924 체결 수집기의 서명 GET
+   `/api/v3/account`·`/api/v3/myTrades`만 허용한다.
+   P4 잠금 상수는 진입 목표 120 USDT(체결 확인 중단선 126 USDT)·UTC일 순손실 중단 100 USDT·잠금 최대 포지션 4(기본 실행 포지션 한도 2)이고 one-way·isolated·1x·LIMIT IOC·종료일은 그대로다(운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`, 이전 60/63/50 USDT·기본 1포지션에서 상향).
 
 `scripts/binance_p4_reconcile_report.py`는 P4 BTCUSDT 진입 저널, Binance 조회 증거, 비용 및 평가 공백을 Markdown과 JSON으로 보고한다.
 `scripts/binance_p4_reconcile_report.py`는 과거 봉으로 계산한 가정 청산과 Upbit 보유분을 합산한 BTC 노출도 표시하며, 거래소 요청은 GET만 사용한다.
@@ -1962,7 +2092,7 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   또는 alpaca_paper의 `MOCK_STRATEGY_US_ENABLED` +
   `ALPACA_PAPER_AUTOMATED_SUBMIT_ENABLED`)가 전부 필요하다. 브리지 게이트는
   DB·네트워크 접근 전에 거부한다.
-- **레지스트리**: `config/tv_mock_bridge_registry.yaml`은 operator PR로만 편집하는
+- **레지스트리**: `config/tv_mock_bridge_registry.yaml`은 설계 세션이 PR로 편집하는
   명시적 strategy→venue/symbol/side/size 매핑이며 `extra="forbid"` pydantic 검증을
   거친다. 미등록 strategy 또는 symbol은 기록만 한다(`unregistered`). 전략별
   `max_orders`·주문 크기는 `app/services/tv_mock_bridge.py`의 `LOCKED_LIMITS`
@@ -1992,6 +2122,20 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
   없다. 테스트: `tests/services/tv_mock_bridge/`.
 
 ### KIS live NXT 파일럿 P2 (hk 7373, hk 7466)
+
+   hk 7373 운영자 결정(`decision/2026-11-29/at-live-pilots-approved`)은 KIS live P2의
+   NXT 프리·애프터 지정가 pilot runner만 허용한다. `KIS_LIVE_P2_NXT_ENABLED="true"`와
+   호출별 `--confirm`, 기존 승인 해시·send intent·손실매도 가드를 모두 적용한다.
+   hk 7466 운영자 결정(`decision/2026-11-30/at-p2-symbols-and-cap`)에 따라 고정 종목은
+   005930·000270·000660·005380·012450·035420·042700·068270·105560·373220, 주당
+   1,500,000원이다. 실행 시점 `nxt_eligible` 검사에서 부적격 종목은 계속 거부한다.
+   운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`(hk 8217)에 따라 주문 수량은
+   floor(1,000,000원 / 지정가) 정수 주이고 주당 1,500,000원 이하이면 최소 1주다(000660도 매수 가능).
+   KST 일 20주문·일 실현손실 200,000원·2026-12-31 종료를
+   공유 append-only 저널로 통제한다. 비용 예약과 손실 투영은 체결 수량에 비례한다.
+   매도 청산은 매수 체결이 입증한 수량 그대로이다.
+   미확정 주문은 재송신하지 않고 새 주문을 막는다.
+   hk 8213: 선택 `--level-plan-id <id>`는 `kr_nxt` 레벨 플랜에서 진입 종목만 고르고 매수 claim에 플랜 출처를 남기며, 활성·매수·미만료·고정 종목이 아니면 쓰기 전에 거부하고 가격·상한·게이트는 바꾸지 않는다.
 
 운영자 결정 `decision/2026-11-29/at-live-pilots-approved`의 첫 증분은
 `EXCG_ID_DVSN_CD=NXT`로만 주문·취소한다. KRX 애프터마켓은
@@ -2056,6 +2200,10 @@ alert(hk 7406의 record-only ingest)가 mock 등록 전략이면 기존 mock 실
 
 ### P2 NXT 파일럿 Toss 주문 경로 (hk 7435)
 
+   hk 7435의 Toss 경로(`--broker toss`)는 같은 pilot·같은 저널·같은 상한이며 추가로
+   기본 off `KIS_LIVE_P2_NXT_TOSS_ENABLED="true"`가 필요하고 `nxt_pre`만 허용한다
+   (Toss 통합 애프터마켓은 KRX·NXT 합집합이라 NXT 체결을 보장할 수 없다).
+
 `python -m scripts.kis_live_p2_nxt run-once --broker toss --session nxt_pre --symbol 005930`은
 같은 pilot의 주문만 Toss로 보내 KIS 주문 예산을 공유하지 않게 한다. `--broker`를 생략하면
 KIS 경로이며 KIS 동작·claim payload는 바뀌지 않는다. 구현은
@@ -2102,6 +2250,15 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 
 ## Bithumb P5 라이브 주문 파일럿 (hk 7392)
 
+   hk 7392의 운영자 결정(`decision/2026-11-29/at-bithumb-pilot`)은 2026-12-31 KST까지 수동
+   Bithumb P5만 허용한다. `BITHUMB_LIVE_PILOT_ENABLED`의 정확한 `"true"`와 호출별
+   `--confirm`이 필요하며 주문당 10,000 KRW, KST 일일 20건·실현손실 10,000 KRW 상한을
+   고정한다. `small-exec`은 일반 지정가 또는 `post_only` 지정가를 허용하며 매도는 보유 수량
+   이내다. 라이브 프로브는 최우선 매수호가보다 5% 이상 낮은 `post_only` 지정가 매수만 허용하며,
+   최초 계좌 검증과 ACK 및 주문 식별자가 일치하는 조회를 근거로 취소한다. 취소 전에
+   체결되면 증거로 기록하고 동일 상한에 반영한다. 영속 claim 없이 송신하지 않으며 불명확한
+   주문·취소는 조회만 한다.
+
 - 권한은 `decision/2026-11-29/at-bithumb-pilot`과 hk 7392의 프로브 체결 허용 후속 결정에
   따른다. 2026-12-31 KST까지 `python -m scripts.bithumb_live_pilot` 수동 실행만 허용한다.
   기본 드라이런이며 주문은 `BITHUMB_LIVE_PILOT_ENABLED=true`와 `--confirm`이 모두 필요하다.
@@ -2133,6 +2290,27 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   선행 머지되면 중복 인증·조회 코드를 통합한다.
 
 ## KIS US 주간거래 라이브 파일럿 P6 (hk 7422)
+
+   hk 7422의 운영자 결정(`decision/2026-11-30/at-p6-us-daymarket`)은 수동 KIS US 주간거래
+   P6 러너(`scripts/kis_us_daymarket_pilot.py`)만 2026-12-31 KST까지 허용한다.
+   `KIS_US_DAYMARKET_PILOT_ENABLED`의 정확한 `"true"`와 실행별 `--confirm`이 필요하다.
+   운영자 결정 `decision/2026-11-30/at-p6-symbols-and-cap`에 따른 종목 NVDA·SPLG·QQQ·SMH·AMD·AAPL·MSFT·TSLA·META·AVGO에
+   대해, 운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`(hk 8217)은 매수 지정가 수량을
+   floor(1,500 USD / 지정가) 정수 주(주당 1,500 USD 이하이면 최소 1주), KST 일 20주문,
+   수수료 포함 일 실현손실 200 USD로 잠금 상수를 정한다. Toss dayMarket 창과 KST 10:00–17:30의 교집합 안에서만 주문하고 미체결은
+   창 종료 전 취소한다. 송신 전 append-only claim을 커밋하며 결과 불명 주문은 재송신하지 않는다.
+   매도 청산은 진입 가격 상한보다 높은 지정가도 허용하되 기존 손실매도 가드를 그대로 통과한다.
+   계좌가 이미 해당 종목을 보유해도 추가 매수 진입은 허용한다(보유 조회 실패는 계속 거부). 파일럿은
+   자기 저널이 입증한 수량만 청산하고 계좌의 기존 보유분은 팔지 않으며, 진입가 아래로 팔지 않는 규칙과
+   계좌 평단 기준 기존 손실매도 가드는 그대로 적용한다. 가드가 청산을 막으면 강행하지 않고
+   `position_report`에 사유·청산가·계좌 평단·수량을 남긴다.
+   실행은 요청 종목의 주문·포지션만 관리하고 다른 종목의 이월 포지션은 요청 종목의 진입 평가를
+   막지 않는다(hk 7561, 종목당 포지션 하나, 열린 포지션마다 청산 슬롯과 비용을 예약, 다른 종목의
+   미결 주문은 취소하지 않고 그 종목 실행에 넘긴다). 둘째 종목의 포지션은 기본 off
+   `KIS_US_DAYMARKET_PILOT_MULTI_POSITION_ENABLED`가 필요하다. 진입을 막은 상한은
+   `review.kis_us_daymarket_pilot_entry_blocks`와 출력에 남긴다.
+   hk 8213: 선택 `--level-plan-id <id>`는 `us_day` 레벨 플랜에서 진입 종목만 고르고 매수 claim에 플랜 출처를 남기며, 활성·매수·미만료·고정 종목이 아니면 창 조회 전에 거부하고 플랜의 가격은 쓰지 않는다.
+   기존 live 원장 writer·KIS live 호스트는 바뀌지 않는다.
 
 운영자 결정 `decision/2026-11-30/at-p6-us-daymarket`(파일럿 규칙은
 `decision/2026-11-29/at-live-pilots-approved`; 종목·가격 상한 확대는
@@ -2244,6 +2422,9 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 
 ## Upbit P1 실거래 실행 품질 파일럿 (hk 7372)
 
+   hk 7372의 명시 운영자 결정(2026-11-29, `decision/2026-11-29/at-live-pilots-approved`)은 Upbit P1 실행 품질 파일럿만 허용한다. `UPBIT_EXECUTION_PILOT_ENABLED`가 정확히 `true`이고 호출별 `--confirm`이 있어야 한다. KRW-BTC·KRW-ETH, 주문당 200,000 KRW, KST 하루 40건·실현손실 100,000 KRW, 총 노출 2,000,000 KRW, 종료일 2026-12-31 KST를 고정한다(운영자 결정 `decision/2026-12-03/at-live-pilot-caps-stage1`, 이전 50,000/40건/50,000/1,000,000 KRW에서 상향). 기존 실주문 가드에 계좌 지문, 킬 스위치, 추가 전용 선점 기록을 더한다. 송신 결과가 불명확하면 예약을 유지하고 재송신하지 않는다. 손실매도는 운영자 카드 경로로 남긴다.
+   hk 8442: 선택 `run-once --level-plan-id <id>`는 `upbit` 라이브 레벨 플랜에서 진입 마켓(KRW-BTC·KRW-ETH만)을 고르고 매수 claim에 플랜 출처를 남기며, 최우선 매도호가가 플랜 매수 지정가 이하이면서 플랜 무효화가보다 위이고, 최우선 매수호가가 플랜 손절가보다 엄격히 위일 때만 새 진입을 보낸다. 활성·매수·라이브·미만료·고정 마켓이 아니면 새 진입만 쓰기 없이 거부하고(미해결 주문 복구·열린 매수 청산은 그대로 진행), 가격 방식·상한·게이트는 바꾸지 않는다.
+
 운영자 결정 `decision/2026-11-29/at-live-pilots-approved`에 따라 hk 6024의
 호가 리플레이 추정치를 실제 주문·체결 증거로 비교한다. KRW-BTC와 KRW-ETH를
 각각 세 라운드씩 번갈아 선택한다. 각 시장에서 `taker_now`(반대편 최우선호가의
@@ -2327,12 +2508,17 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
 
 The operator decision `decision/2026-11-30/at-unattended-pilots` and scope
 reply [r86642209ts] set a shared 1,000,000 KRW threshold on realized net
-P&L across P2, P4, P5, and P6 since each pilot began. Foreign-currency
+P&L across P2, P4, P5, P6, and P7 since each pilot began. Foreign-currency
 amounts are converted through the existing FX service. Unreadable journal
 or required FX evidence trips the shared kill. Each pilot retains its
 existing position and order limits for open exposure and its daily loss gate.
 
 Evidence reads, cancellations, and eligible exits can continue during a global kill.
+
+운영자 범위 확인(hk 8926)에 따라 모든 pilot이 사용하는 같은 공유 검사에 P7의 증명된 누적 순실현손익과
+저널 watermark를 포함한다. P7 주문이 열려 있거나 미해결이거나 기록된 BNB 수수료의 USDT 가치를
+입증하지 못하면 P7 손익은 미상이며 기존 공유 kill 규칙을 따른다. BNB 수수료 수량은 원문 그대로 기록한다.
+dispatch 뒤 outcome·증거가 기록되기 전의 미상도 포함하므로 다른 pilot이 이를 검사하면 공유 kill이 래치될 수 있다.
 
 The operator resumes with `python -m scripts.pilot_global_kill resume
 --confirm --actor operator:<name> --reason <reason>`. System and design
@@ -2360,3 +2546,100 @@ when it is unset or empty do the P4 journal's distinct fingerprints
 decide: exactly one is used, two or more are unknown (`p4_account_ambiguous`).
 An empty P4 journal is zero realized either way. Unknown still latches the
 shared kill; thresholds and exits are unchanged.
+
+## Binance 실계좌 체결 수집 (hk 8924)
+
+운영자 결정 `decision/2026-12-14/at-binance-live-fill-reads`에 따라
+`python -m scripts.collect_binance_live_fills`가 계좌 지문을 확인하고 체결 증거를 수집한다.
+`BINANCE_LIVE_FILLS_ENABLED`가 정확히 `true`여야 한다. 기본 실행은 DB 세션을 열지 않고
+종목별 건수를 출력한다. `--commit`은 완전한 종목별 결과를 단일 writer로 저장한다.
+`--product` 기본값은 `all`, `--since` 기본값은 실행 24시간 전이다. 시각에는 UTC 오프셋을 명시한다.
+반환 코드는 성공 0, 읽기 또는 저장이 실패한 종목이나 탐색 단계가 있으면 1, 실행 거부는 2다.
+Dagu 사본은 15분 간격이며 미등록이다.
+
+서명 GET은 현물 계좌와 체결, USD-M 잔액·포지션·손익 내역·체결 경로를 사용한다.
+현물은 현재 잔액의 기초 자산을 USDT 및 보유 중인 지원 호가 자산과 조합한다.
+USDT 잔액은 보유 중인 EUR·MXN·TRY 마켓의 기초 자산으로도 사용한다.
+자동 후보에서 Binance가 잘못된 심볼 코드(-1121)를 반환하면 건너뛰고, 명시 종목의 같은 응답은 실패로 보고한다.
+잔액이나 이 조합으로 발견할 수 없는 종목은 `--symbols`로 지정한다.
+USD-M은 명시 종목, 포지션과 손익 내역의 종목, P4 네 종목을 사용한다.
+현물과 최근 USD-M 체결은 시간 범위로 첫 페이지를 읽고 필요하면 `fromId`로 이어 읽는다.
+이때 페이지 한도는 각 시간 범위에 적용한다.
+과거 USD-M 체결과 손익 내역은 날짜 범위로 조회하며, 가득 찬 응답은 범위를 나눠 다시 읽는다.
+USD-M 체결의 조회 범위는 Binance가 제공하는 최근 3개월이다. 페이지 한도 또는 1ms 범위의 포화로
+완전한 조회를 증명할 수 없으면 해당 결과를 실패 처리한다.
+
+`review.binance_live_fills`는 계좌 지문·상품·종목·체결 ID로 중복을 제거하고 첫 관측을 보존한다.
+거래소 숫자 문자열은 정확한 decimal로 저장한다. USD-M 체결의 주문 ID는 같은 계좌·종목의
+P4 종결 증거를 통해 claim key로 연결한다. 저널을 읽지 못했거나 미해결 claim이 있을 때
+P4 주문 ID로 확인되지 않은 체결이 있는 종목은 저장 전에 실패 처리한다. 문제가 해소되면 해당 체결 시각을
+포함하는 `--since`로 재수집할 수 있다.
+`live_fills.reader.list_fills`는 상품·종목·거래소 체결 시각 하한·출처로 조회한다.
+
+### Fillwire HTTP 체결 수집 (hk 8940)
+
+`POST /trading/api/binance-live-fills/ingest`는
+`BINANCE_LIVE_FILLS_INGEST_ENABLED`가 정확히 `true`일 때만 열린다(그 외 DB 접근 전 404).
+`X-Binance-Fills-Ingest-Token`을 `BINANCE_LIVE_FILLS_INGEST_TOKEN`으로 검증한다.
+토큰 미설정은 403, 누락·불일치는 401이며 세션 쿠키는 토큰을 대체할 수 없다.
+
+요청의 `source_run_id`는 전송 식별자이며 `fills`는 1~200개다. 가격·수량·수수료·손익은
+정확한 decimal 문자열이고 `trade_time`과 `received_at`은 RFC3339다.
+종목은 Binance의 대문자 표기를 사용하고 체결가와 체결 수량은 0보다 커야 한다.
+현물과 USD-M 모두 `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`와 일치해야 한다.
+REST 수집기와 같은 귀속 함수 및 INSERT를 사용한다. 항목별 savepoint로 처리하며 응답의
+`results`는 요청 순서대로 `status`(`inserted`, `unchanged`, `rejected`)와
+`reason`(문자열 또는 null)을 담는다. 자연키가 이미 저장됐으면 `unchanged`다.
+미해결 P4 claim으로 귀속을 판단할 수 없으면 `attribution_pending`으로 거부하며 저장하지 않는다.
+이후 재전송 또는 REST 대사에서 다시 판단한다.
+
+### Binance spot manual pilot P7 core (hk 8926)
+
+설계 세션이 `consult-8926-root3` §3.1의 범위 축소를 승인했다(hk 8926 댓글 50870).
+이 단계는 추가 전용 저널, 증거 검증·투영, DB 전용 kill, 읽기 전용 대사, readiness와
+P7을 포함한 공유 손실 리더·watermark만 제공한다. P7 주문 API·인증 미들웨어·실제 주문/취소
+송신·IOC 라인 경로는 없다. 실주문 전체 수명주기는 운영자 답변을 선행하는 hk 8927,
+fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주문 완성으로 기록하지 않는다.
+
+- **읽기 전용 경계**: P7 클라이언트는 `https://api.binance.com`의 `GET /api/v3/order`,
+  `/api/v3/openOrders`, `/api/v3/account`, `/api/v3/myTrades`, `/api/v3/exchangeInfo`,
+  `/sapi/v1/account/apiRestrictions`만 허용한다. 서명 POST·DELETE, 선물·이체·출금 경로는
+  transport 전에도 거부한다. readiness는 `enableSpotAndMarginTrading=true`를 요구하고
+  `enableFutures`와 `permitsUniversalTransfer`는 불리언이면 true도 허용한다. 반면
+  `enableWithdrawals`, `enableMargin`, `enablePortfolioMarginTrading`, `enableInternalTransfer`는
+  모두 false여야 하며 일곱 필드 중 하나라도 없으면 거부한다. 계좌 지문 불일치도 거부한다.
+- **저널과 대사**: `review.binance_spot_pilot_events`는 claim·dispatch·outcome, 주문 관측과
+  체결, kill을 추가 전용으로 저장한다. UPDATE·DELETE·TRUNCATE와 비어 있지 않은 저널의
+  downgrade는 거부한다. 대사는 P7 claim에 결속된 주문 GET과 완전한 `myTrades`만 사용하며,
+  주문 식별자·조건·수량·금액 합계와 종전 체결 ID·불변 내용을 검증한다. 각 체결의 `quoteQty`는
+  입증된 `price × qty`와 정확히 같아야 한다. 거래소의 해당 과거 체결에 적용된 반올림 규칙을
+  입증하지 못했으므로 실제 반올림 체결도 보수적으로 보류될 수 있다. 수수료 수량 원문은 저장한다.
+  이전에 저장된 `0E-8` 등 유한하고 제한된 decimal은 저널에서 읽되 거래소 wire 파서는 엄격히 유지한다.
+- **kill과 공유 검사**: `kill`은 거래 gate나 브로커 연결 없이 DB에 기록한다. dispatch 뒤 outcome이
+  없거나, `uncertain`/`accepted` 주문이 증명된 terminal GET까지 도달하지 않으면 `kill_pending`이다.
+  새 claim과 kill은 같은 P7 트랜잭션 잠금으로 순서를 정한다. kill이 먼저 기록되면 claim은 거부된다.
+  outcome 자체가 없을 때는 terminal GET만으로 발신자 종료를 추정하지 않는다. 직접 거절과
+  `client_pre_wire`는 검증된 증거가 있을 때만 종결한다. BUY dispatch의 저널 전용 검사는 승인된 공유
+  watermark에 자신의 dispatch 한 건을 더해 저장하고, 이후 lease·local/global kill과 watermark를
+  짧은 잠금 아래 재검사한다. 이 코어는 실제 HTTP 전송을 하지 않는다. 다른 pilot의 증거 변경 또는
+  미상 watermark는 닫힌다. P2·P4·P5·P6·P7 누적 순실현손익과 기존 1,000,000 KRW 공유 kill을
+  사용하며 열린 P7 주문이나 BNB 수수료 가치 미상은 기존 미상 래치를 따른다. FX와 공개 P4 funding,
+  P4 저널 income 증거는 P7 키 없이 기존 경로로 읽는다.
+- **수동 도구**: `python -m scripts.binance_spot_live_pilot {readiness,status,kill,reconcile}`.
+  reconcile은 기존 주문 GET만 수행하며 기존 기본 off gate와 request_id별 확인을 유지한다.
+  kill은 gate 없이 독립 DB 연결로 동작한다. API 키·secret·계좌 지문 설정은 기존 P7 이름을 사용한다.
+  스케줄러 연결은 없다.
+- **향후 실주문 계약**: BNBUSDT는 고정 목록에 남되 수수료 상한이 증명되기 전 신규 매수와 매도를
+  `bnb_fee_bound_unproven`으로 막는다. 이 코어는 양쪽 신규 claim을 같은 사유로 DB 접근 전에 거부하고
+  status의 고정 목록에 비활성 사유를 표시한다. 나머지 다섯 종목과 200 USDT·KST 하루 20건·600 USDT·
+  일 실현손실 50 USDT·신규 매수 종료일 상수는 변경하지 않는다. hk 8927은 공용 계좌의 소유 수량과
+  외부 차감 경쟁, 제3자산 수수료 가치, 송신·취소·복구의 완전한 수명주기를 해결해야 한다.
+  hk 8929가 IOC를 도입할 때 line_ref·line_price·rationale과 SELL-only를 보존하고,
+  `max(bid×0.998, line_price×0.99)` 하한을 tick에 올림한다. 송신 직전 새 bid의 하한을 충족하면
+  기존 가격을 유지하고 아니면 한 번 재가격한다. bookTicker의 5초는 로컬 요청 시작 시각부터 잰다.
+- **배포 순서와 롤백 증거**: 이 코어는 실 P7 체결을 생성할 경로가 없으며 정적 검사와 가짜 transport로
+  그 범위를 검증한다. 이는 현재 운영 이미지가 P7-aware라는 배포 증거가 아니다. hk 8927에서 실전 송신을
+  허용하기 전에 schema와 P7-aware 공유 리더를 먼저 배포하고, 모든 동시 BUY 실행 이미지와 허용 롤백
+  이미지가 P7 손익·watermark를 읽는다는 실제 환경 증거를 기록해야 한다. P7 증거가 있는 DB에서
+  구 리더로 되돌리기 전에는 기존 공유 kill로 모든 신규 진입을 차단하고, P7-aware 호환 리더 없이
+  resume할 수 없음을 운영 절차로 입증해야 한다. 이 PR은 배포나 구 이미지의 안전성을 주장하지 않는다.

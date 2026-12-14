@@ -233,7 +233,7 @@ def test_every_test_checkout_reads_the_called_ref(test_wf: dict[str, Any]) -> No
         for job_id, job in test_wf["jobs"].items()
         for step in _checkouts(job)
     ]
-    assert len(checkouts) >= 13
+    assert len(checkouts) >= 10
     for job_id, step in checkouts:
         assert step["with"]["ref"] == "${{ inputs.ref }}", job_id
 

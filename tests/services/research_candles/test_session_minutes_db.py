@@ -74,11 +74,21 @@ async def test_rerun_inserts_zero_and_keeps_first_retrieved_at(
         assert await writer.insert(bars, batch_id="b1", retrieved_at=T1) == (2, 0)
         assert await writer.insert(bars, batch_id="b2", retrieved_at=T2) == (0, 2)
 
+        venue_column = "venue" if market == "kr" else "exchange"
         rows = (
             await conn.execute(
-                text(
-                    f"SELECT retrieved_at, batch_id, source FROM {table} ORDER BY time"
-                )
+                text(f"""
+                    SELECT retrieved_at, batch_id, source
+                    FROM {table}
+                    WHERE symbol = :symbol AND {venue_column} = :venue
+                      AND time = ANY(:bar_times)
+                    ORDER BY time
+                """),
+                {
+                    "symbol": symbol,
+                    "venue": venue,
+                    "bar_times": [bar.time_utc for bar in bars],
+                },
             )
         ).all()
         assert [(r.retrieved_at, r.batch_id, r.source) for r in rows] == [
@@ -438,8 +448,11 @@ async def test_rsi_reader_excludes_cache_even_if_it_has_a_clock(conn):  # noqa: 
         {"live": T1, "cache": T1 + timedelta(minutes=1), "day": day, "clock": T2},
     )
     async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
-        minutes = await read_minutes(db, day, ["RSI-8715"], T2)
+        # The cutoff precedes the live minute's receipt (T2): hk 8713 keeps a
+        # late-received minute visible so its bucket reads as unproven.
+        minutes = await read_minutes(db, day, ["RSI-8715"], T1 + timedelta(minutes=2))
     assert [minute.time_utc for minute in minutes] == [T1]
+    assert [minute.retrieved_at for minute in minutes] == [T2]
 
 
 async def test_newer_cache_cannot_displace_a_collected_us_mark(conn):  # noqa: F811
@@ -469,11 +482,15 @@ async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa
     from app.services.daily_loss_monitor.accounts import ACCOUNTS
     from app.services.daily_loss_monitor.marks import marks_at
     from scripts.daily_loss_monitor import bars_until
-    from tests._research_public import amove_to_public
     from tests.services.retro_v1.test_session_observation_db import _upgrade
 
-    await conn.run_sync(_upgrade, "20261126_hk6757_kr_auction_revisions.py")
-    await amove_to_public(conn, "kr_auction_minute_revisions", replace=True)
+    if (
+        await conn.scalar(
+            text("SELECT to_regclass('research.kr_auction_minute_revisions')")
+        )
+        is None
+    ):
+        await conn.run_sync(_upgrade, "20261126_hk6757_kr_auction_revisions.py")
     auction = T1.replace(hour=6, minute=30)
     await conn.execute(
         text("""
@@ -496,7 +513,7 @@ async def test_kr_gap_mark_uses_closing_auction_as_of_observation(conn):  # noqa
     )
     await conn.execute(
         text("""
-            INSERT INTO public.kr_auction_minute_revisions
+            INSERT INTO research.kr_auction_minute_revisions
                 (time_utc, symbol, venue, open, high, low, close, volume, value, revised_at)
             VALUES (:auction, 'MARK-AUCTION', 'KRX', 8, 8, 8, 8, 1, 8, :revision)
         """),

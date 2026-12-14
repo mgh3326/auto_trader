@@ -81,14 +81,8 @@ tests/research/orb_replay/test_cli.py
 tests/research/orb_replay/test_fetch.py
 tests/research/orb_replay/test_rules.py
 tests/research/orb_replay/test_sessions.py
-tests/research/rob1391_us_resubmit_shadow/test_calendar_and_costs.py
-tests/research/rob1391_us_resubmit_shadow/test_cli.py
-tests/research/rob1391_us_resubmit_shadow/test_engine.py
-tests/research/rob1391_us_resubmit_shadow/test_parents.py
-tests/research/rob1391_us_resubmit_shadow/test_r1_regressions.py
 tests/research/strategy_evidence/test_report_public.py
 tests/research/test_experiment_heartbeat.py
-tests/research/test_kr_backfill_cursor_overlap.py
 tests/research/test_quantus_kr_event_study.py
 tests/research/test_screener_bakeoff_parity.py
 tests/research/trade_retro/test_audit_sensitivity.py
@@ -119,8 +113,6 @@ tests/research/us_earnings_gap/test_corpus_reader.py
 tests/research/us_earnings_gap/test_guards_cli.py
 tests/research/us_earnings_gap/test_sessions_events.py
 tests/research/us_earnings_gap/test_stats_providers_study.py
-tests/research/us_stage_b/test_cli.py
-tests/research/us_stage_b/test_verdict.py
 tests/research/us_universe/test_us_universe_pit.py
 tests/research/us_universe/test_us_universe_snapshot.py
 tests/research_contracts/test_dfc_2c_4h_v22.py
@@ -299,6 +291,7 @@ tests/services/candidate_scoring/test_provisional_factors.py
 tests/services/candidate_scoring/test_provisional_factors_db.py
 tests/services/candidate_scoring/test_provisional_reasons.py
 tests/services/candidate_scoring/test_ranking.py
+tests/services/candidate_scoring/test_rsi_5m_on_read.py
 tests/services/candidate_scoring/test_runs_db.py
 tests/services/candidate_scoring/test_surfaces.py
 tests/services/candidate_scoring/test_usdm_daily.py

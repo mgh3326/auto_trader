@@ -37,53 +37,44 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
         "bar_time": "time",
         "partition": "exchange",
     },
-    "research.kr_rsi_5m": {
-        "day": "(bucket_start AT TIME ZONE 'Asia/Seoul')::date",
-        "symbol": "symbol",
-        "late": "late",
-        "bar_time": "bucket_start",
-        "partition": "venue",
-        "gap_interval": "5 minutes",
-        "where": "bucket_start >= (CAST(:start_day AS timestamp) AT TIME ZONE 'Asia/Seoul') AND bucket_start < (CAST(:end_day AS timestamp) AT TIME ZONE 'Asia/Seoul')",
-    },
-    "public.toss_investor_ranking_snapshots": {
+    "research.toss_investor_ranking_snapshots": {
         "day": "(ranked_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
         "late": "CASE WHEN ranked_at IS NOT NULL AND first_received_at IS NOT NULL THEN first_received_at > ranked_at END",
     },
-    "public.toss_investor_ranking_rows": {
+    "research.toss_investor_ranking_rows": {
         "day": "(s.ranked_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": "r.symbol",
         "late": None,
-        "from": "public.toss_investor_ranking_rows r JOIN public.toss_investor_ranking_snapshots s ON s.id = r.snapshot_id",
+        "from": "research.toss_investor_ranking_rows r JOIN research.toss_investor_ranking_snapshots s ON s.id = r.snapshot_id",
     },
-    "public.toss_sector_tree_versions": {
+    "research.toss_sector_tree_versions": {
         "day": "(fetched_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
         "late": None,
     },
-    "public.toss_sectors": {
+    "research.toss_sectors": {
         "day": "(v.fetched_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
         "late": None,
-        "from": "public.toss_sectors s JOIN public.toss_sector_tree_versions v ON v.id = s.version_id",
+        "from": "research.toss_sectors s JOIN research.toss_sector_tree_versions v ON v.id = s.version_id",
     },
-    "public.toss_sector_members": {
+    "research.toss_sector_members": {
         "day": "(v.fetched_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": "m.symbol",
         "late": None,
-        "from": "public.toss_sector_members m JOIN public.toss_sector_tree_versions v ON v.id = m.version_id",
+        "from": "research.toss_sector_members m JOIN research.toss_sector_tree_versions v ON v.id = m.version_id",
     },
-    "public.toss_sector_ranking_snapshots": {
+    "research.toss_sector_ranking_snapshots": {
         "day": "(first_received_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
         "late": "CASE WHEN provider_time IS NOT NULL AND first_received_at IS NOT NULL THEN first_received_at > provider_time END",
     },
-    "public.toss_sector_ranking_rows": {
+    "research.toss_sector_ranking_rows": {
         "day": "(s.first_received_at AT TIME ZONE 'Asia/Seoul')::date",
         "symbol": None,
         "late": None,
-        "from": "public.toss_sector_ranking_rows r JOIN public.toss_sector_ranking_snapshots s ON s.id = r.snapshot_id",
+        "from": "research.toss_sector_ranking_rows r JOIN research.toss_sector_ranking_snapshots s ON s.id = r.snapshot_id",
     },
     "public.market_events": {
         "day": "event_date",
@@ -107,7 +98,7 @@ _COLLECTIONS: dict[str, dict[str, str | None]] = {
         "from": "public.crypto_candles_1m c JOIN public.crypto_instruments ci ON ci.id = c.instrument_id",
         "where": "c.time >= (CAST(:start_day AS timestamp) AT TIME ZONE 'UTC') AND c.time < (CAST(:end_day AS timestamp) AT TIME ZONE 'UTC')",
     },
-    "public.kr_auction_observations": {
+    "research.kr_auction_observations": {
         "day": "session_date",
         "symbol": "symbol",
         "late": "CASE WHEN provider_time_utc IS NOT NULL AND first_received_at IS NOT NULL THEN first_received_at > provider_time_utc END",

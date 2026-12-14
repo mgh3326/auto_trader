@@ -370,6 +370,7 @@ components:
             - no_minute_bars
             - pending
             - not_touched
+            - target_before_touch
             - expired_open
             - stopped
             - target_hit
@@ -426,7 +427,26 @@ components:
       - mean_mae_pct
       title: OutcomeGroup
       type: object
-    OutcomeRow:
+    NetReturn:
+      properties:
+        cost_10bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Cost 10Bp
+        cost_25bp:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Cost 25Bp
+      required:
+      - cost_10bp
+      - cost_25bp
+      title: NetReturn
+      type: object
+    NoCancelResult:
       properties:
         outcome:
           enum:
@@ -442,6 +462,126 @@ components:
           - invalidated
           title: Outcome
           type: string
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        touched_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Touched At
+        exit_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          title: Exit At
+        gross_return:
+          anyOf:
+          - pattern: ^-?[0-9]+(\.[0-9]+)?$
+            type: string
+          - type: 'null'
+          title: Gross Return
+        net_return:
+          $ref: '#/components/schemas/NetReturn'
+      required:
+      - outcome
+      - reason
+      - touched_at
+      - exit_at
+      - gross_return
+      - net_return
+      title: NoCancelResult
+      type: object
+    TargetFirstComparison:
+      properties:
+        market:
+          enum:
+          - kr
+          - kr_nxt
+          - us
+          - upbit
+          title: Market
+          type: string
+        board:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Board
+        target_before_touch_count:
+          title: Target Before Touch Count
+          type: integer
+        later_touched_count:
+          title: Later Touched Count
+          type: integer
+        late_touch_outcomes:
+          additionalProperties:
+            type: integer
+          propertyNames:
+            enum:
+            - not_evaluated
+            - excluded_unreconciled_close
+            - no_minute_bars
+            - pending
+            - not_touched
+            - expired_open
+            - stopped
+            - target_hit
+            - ambiguous_same_bar
+            - invalidated
+          title: Late Touch Outcomes
+          type: object
+        mean_net_return:
+          $ref: '#/components/schemas/NetReturn'
+        median_net_return:
+          $ref: '#/components/schemas/NetReturn'
+        cancelled_net_return:
+          pattern: ^-?[0-9]+(\.[0-9]+)?$
+          title: Cancelled Net Return
+          type: string
+      required:
+      - market
+      - board
+      - target_before_touch_count
+      - later_touched_count
+      - late_touch_outcomes
+      - mean_net_return
+      - median_net_return
+      - cancelled_net_return
+      title: TargetFirstComparison
+      type: object
+    OutcomeRow:
+      properties:
+        outcome:
+          enum:
+          - not_evaluated
+          - excluded_unreconciled_close
+          - no_minute_bars
+          - pending
+          - not_touched
+          - target_before_touch
+          - expired_open
+          - stopped
+          - target_hit
+          - ambiguous_same_bar
+          - invalidated
+          title: Outcome
+          type: string
+        target_first_at:
+          anyOf:
+          - format: date-time
+            type: string
+          - type: 'null'
+          default: null
+          title: Target First At
+        if_not_cancelled:
+          anyOf:
+          - $ref: '#/components/schemas/NoCancelResult'
+          - type: 'null'
+          default: null
         reason:
           anyOf:
           - type: string
@@ -606,6 +746,11 @@ components:
             $ref: '#/components/schemas/OutcomeGroup'
           title: Aggregate
           type: array
+        target_first_comparison:
+          items:
+            $ref: '#/components/schemas/TargetFirstComparison'
+          title: Target First Comparison
+          type: array
         candidates:
           anyOf:
           - items:
@@ -658,6 +803,7 @@ components:
       - total
       - next_offset
       - aggregate
+      - target_first_comparison
       - candidates
       - candidate_total
       - candidate_next_offset
@@ -738,6 +884,7 @@ components:
           - hold_decision
           - window_open
           - window_expired
+          - target_reached_before_entry
           - touched_without_order
           - order_working
           - order_closed_unfilled

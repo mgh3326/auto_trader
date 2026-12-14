@@ -402,3 +402,122 @@ def test_the_outcome_cohort_leaves_reduce_rows_alone() -> None:
     """hk 8024: a held position's reduce row has no buy zone to touch."""
     cohort = " ".join(str(outcomes._COHORT).split())
     assert "p.side IS DISTINCT FROM 'reduce'" in cohort
+
+
+def test_target_before_touch_keeps_first_target_when_no_entry_follows():
+    result = _evaluate([bar(0, low=101, high=110), bar(1, low=102, high=120)])
+    assert (result.outcome, result.target_first_at, result.touched_at) == (
+        "target_before_touch",
+        START,
+        None,
+    )
+    assert result.if_not_cancelled.outcome == "not_touched"
+    assert result.if_not_cancelled.touched_at is None
+    assert result.if_not_cancelled.exit_at is None
+    assert result.if_not_cancelled.gross_return is None
+
+
+@pytest.mark.parametrize(
+    ("exit_bar", "outcome", "gross", "net_10", "net_25"),
+    [
+        (bar(2, low=90), "stopped", "-0.1", "-0.101", "-0.1025"),
+        (bar(2, high=110), "target_hit", "0.1", "0.099", "0.0975"),
+    ],
+)
+def test_target_before_touch_keeps_the_late_entry_counterfactual(
+    exit_bar, outcome, gross, net_10, net_25
+):
+    result = _evaluate(iter([bar(0, low=101, high=110), bar(1), exit_bar]))
+    assert result.outcome == "target_before_touch"
+    assert result.touched_at is result.exit_at is result.gross_return is None
+    assert result.if_not_cancelled.model_dump(mode="json") == {
+        "outcome": outcome,
+        "reason": None,
+        "touched_at": "2026-12-01T00:01:00Z",
+        "exit_at": "2026-12-01T00:02:00Z",
+        "gross_return": gross,
+        "net_return": {"cost_10bp": net_10, "cost_25bp": net_25},
+    }
+
+
+def test_same_bar_entry_and_target_starts_with_entry():
+    result = _evaluate([bar(0, low=100, high=110), bar(1, low=90)])
+    assert (result.outcome, result.touched_at) == ("stopped", START)
+    assert result.target_first_at is result.if_not_cancelled is None
+
+
+@pytest.mark.parametrize(
+    ("covered_until", "reason"),
+    [(None, COVERAGE_UNPROVEN), (START + MINUTE, COVERAGE_GAP)],
+)
+def test_target_before_entry_requires_coverage_to_that_bar(covered_until, reason):
+    result = _evaluate(
+        [bar(0, low=102), bar(2, low=103, high=110)], covered_until=covered_until
+    )
+    assert (result.outcome, result.reason) == ("pending", reason)
+    assert result.target_first_at is result.if_not_cancelled is None
+
+
+def test_gap_after_proven_target_only_limits_the_counterfactual():
+    result = _evaluate(
+        [bar(0, low=101, high=110), bar(3)], covered_until=START + MINUTE
+    )
+    assert result.outcome == "target_before_touch"
+    counterfactual = result.if_not_cancelled
+    assert (counterfactual.outcome, counterfactual.reason) == ("pending", COVERAGE_GAP)
+    assert counterfactual.touched_at is None
+
+
+def test_non_buy_does_not_classify_target_before_touch():
+    result = evaluate(
+        LEVELS,
+        [bar(0, low=101, high=110)],
+        cutoff_at=START,
+        evaluated_at=EXPIRY,
+        covered_until=EXPIRY,
+        buy_plan=False,
+    )
+    assert result.outcome == "not_touched"
+
+
+def test_target_first_comparison_uses_the_cohort_and_separate_denominator():
+    target_first = bar(0, low=101, high=110)
+    samples = [
+        [target_first, bar(1), bar(2, low=90)],
+        [target_first, bar(1), bar(2, high=110)],
+        [target_first],
+        [bar(0), bar(1, high=110)],
+    ]
+    rows = [
+        OutcomeRow(
+            **_evaluate(bars).model_dump(),
+            plan_id=index,
+            market="kr",
+            board="buy",
+            rank=1 if index < 3 else 6,
+            symbol="123456",
+            valid_until=EXPIRY,
+            cutoff_at=START,
+            mock_only=True,
+            scoring_run_id=None,
+        )
+        for index, bars in enumerate(samples)
+    ]
+    report = outcomes.cohort_report(
+        outcomes.Cohort(rows, {1}), EXPIRY, limit=1, offset=3
+    )
+    target_group, touched_group = report.aggregate
+    assert target_group.counts == {"target_before_touch": 3}
+    assert target_group.touch_rate is target_group.target_first_rate is None
+    assert touched_group.touch_rate == 1
+    [comparison] = report.model_dump(mode="json")["target_first_comparison"]
+    assert comparison == {
+        "market": "kr",
+        "board": "buy",
+        "target_before_touch_count": 3,
+        "later_touched_count": 2,
+        "late_touch_outcomes": {"stopped": 1, "target_hit": 1},
+        "mean_net_return": {"cost_10bp": "-0.001", "cost_25bp": "-0.0025"},
+        "median_net_return": {"cost_10bp": "-0.001", "cost_25bp": "-0.0025"},
+        "cancelled_net_return": "0",
+    }

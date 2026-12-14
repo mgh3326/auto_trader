@@ -1,0 +1,141 @@
+{
+  "calendar": {
+    "crypto": "24/7"
+  },
+  "candidate_policies": [
+    {
+      "description": "T 닿자마자(지정가): 수준에 걸린 지정가가 터치 봉에서 수준 가격에 체결, 손절 수준 −1 ATR. 체결 봉에서는 손절만 인정(보수).",
+      "id": "Tc"
+    },
+    {
+      "description": "T 닿자마자, 낙관 모형: Tc 와 같으나 체결 봉에서 고가가 목표에 닿으면 목표 인정.",
+      "id": "To"
+    },
+    {
+      "description": "K 마감 확인: 터치 봉이 수준 위로 마감하면 다음 봉 시가에 진입, 손절 터치 봉 저가 −0.1 ATR. 수준을 뚫고 마감하면 그 수준의 K 는 영구 취소.",
+      "id": "K"
+    }
+  ],
+  "costs_fills": {
+    "cost_table": "수수료 0.1%/편도(체결가 기준). 슬리피지·스프레드·대기열 모델 없음.",
+    "fill_models": [
+      "T: 낙관적 터치 체결(저가가 수준에 닿으면 수준 가격에 체결, 대기열 없음). 체결 봉의 목표 인정 여부로 브래킷(Tc 보수, To 낙관). K−T 는 K 에 불리한 방향의 추정이다.",
+      "K: 확인한 봉의 다음 봉 시가 체결(슬리피지 없음). 시가가 손절 이하면 진입하지 않는다.",
+      "한 봉이 손절과 목표를 모두 건드리면 손절. 봉 안의 순서는 모른다."
+    ]
+  },
+  "cumulative_k": {
+    "prior_k": 0,
+    "source": "registry"
+  },
+  "features": [
+    {
+      "available_at": "봉 마감 시각(UTC 경계) 이하. 빠진 분이 있는 봉은 미상이며 채우지 않는다.",
+      "name": "닫힌 1h·4h 봉 OHLC (1분봉에서 UTC 정렬 집계; 60/240개 분이 모두 있을 때만 완전)",
+      "source": "Binance spot 아카이브 1분봉 (research.binance_archive 리더, hk 8846 데이터 pin 과 같은 파일)"
+    },
+    {
+      "available_at": "레그 끝 피벗의 두 번째 오른쪽 봉 마감 시각(hk 8846 규칙). 수준과 ATR 은 그 시각 이후에만 존재하고 이전 봉은 진입에 쓰이지 않는다.",
+      "name": "Wilder ATR(14), 확정 피벗과 레그, 피보나치·대조 수준"
+    },
+    {
+      "available_at": "터치 봉 마감 시각. 진입은 그 다음 봉 시가이며 마감 전 값은 쓰지 않는다(미래 값 변경 단위 시험).",
+      "name": "K 확인 신호(터치 봉의 종가)"
+    }
+  ],
+  "hashes": {
+    "code_config_sha256": "4a771f4e932b466e012d19b43c7acffa01ca6ec2a9cead11ea61383e5d324a37",
+    "code_entries_sha256": "1668dddfc027b4b05d3da0fa566979e8731df2056fe79081ab64a15db70e0af5",
+    "code_run_sha256": "fa931364012170a4838d96c314b09aa49295c5a0b09a1b8ad3da3ac25efa6514",
+    "code_stats_sha256": "b2b233096bcf5ed71fd767f0c9e76d5e708b86652992712c8d8200de21f432c2",
+    "cost_table": "fee 0.1% of the traded price on entry and again on exit; no slippage, no spread, no queue model (see fill_models)",
+    "dataset_manifest": "research/fib_reaction/data_manifest.json (hk 8846; per-symbol, per-month sha256 of the Binance spot 1m archive files; verified against the artifact manifest before the test look)",
+    "dataset_manifest_file_sha256": "654d29b6b0b45caa889c09bf14558e7d6ba35da78dcaed0db7b28fd691789ad0",
+    "dep_binance_archive_reader_sha256": "845e5ce04ef0130b4b4fc767e6cbfc84aeddf41231c0e6a34e34d122c2f94ae8",
+    "dep_fib_reaction_bars_sha256": "8f0e13fd675a0f562a0728e13d65c968c13a8d8509e7d7b7522155ef96d138dc",
+    "dep_fib_reaction_config_sha256": "220eaab25ce47effb99d712b9ed5867fbf1ed6ea94cbe3559df335d4066c6032",
+    "dep_fib_reaction_events_sha256": "65978f783362befcc1d56f375ccffc495bc04d95dc29075544f50c029fba44ae",
+    "dep_fib_reaction_legs_sha256": "51aac845345df3222a27178d53bc42ff0c3286bd59e60eb8228a46ae68289bc7",
+    "evaluation_contract": "research/entry_confirm/PREREG.md sections 3-5",
+    "policy": "none: no trading_policy.yaml key is read or written",
+    "preregistration_sha256": "145bd59d7f69b04566333a1093004c719127e034bc6dd7511d977c974e8cda67",
+    "preregistration_text": "research/entry_confirm/PREREG.md",
+    "rule_constants": "SYMBOLS=BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT TIMEFRAMES=1h=60,4h=240 FIB=0.382,0.5,0.618,0.786,0.886 CONTROL=0.33,0.45,0.55,0.7,0.83 LEVEL_WINDOW_BARS=24 HOLD_AFTER_WINDOW_BARS=12 EXPIRY_BARS=36 T_STOP_ATR=1 K_STOP_PAD_ATR=0.1 K_ENTRY=next_bar_open TARGETS_R=1,2 FEE_PER_SIDE=0.001 LEVEL=exact_level_no_band EXPLORE=2021-01-01..2024-01-01 DESIGN_END=2022-07-01 TEST=2024-04-01..2026-07-01 WARMUP_DAYS=30 BOOTSTRAP_SEED=8853 BOOTSTRAP_DRAWS=2000 ALPHA=0.025 EQUIVALENCE_MARGIN_R=0.05 MIN_CLUSTERS=300",
+    "rule_constants_sha256": "73df455390c1d8a5e0e3745c46fd8c591e3c0d8e9d087167f6bcbb1ab668b12c"
+  },
+  "hypothesis_id": "HK-8853-entry-confirm",
+  "labels": [
+    {
+      "definition": "신호 하나의 순R: 체결되면 (청산가 − 진입가 − 0.1%×(진입가+청산가)) / (진입가 − 손절), 체결이 없으면 0. 청산 = 손절·목표(1R 또는 2R)·확정 봉+36봉 종가 중 먼저. 최악의 총 길이 = 4h 기준 36봉 = 6일.",
+      "horizon_sessions": 6,
+      "name": "net_R_per_signal"
+    },
+    {
+      "definition": "체결된 거래의 최대 불리 이동을 위험 R 로 나눈 값(0~1, 손절이면 1). 보조, 서술용.",
+      "horizon_sessions": 6,
+      "name": "mae_R"
+    }
+  ],
+  "manifest_format": "experiment-manifest/v1",
+  "markets": [
+    "crypto"
+  ],
+  "metrics": {
+    "alpha": "0.025",
+    "delta_min": "0.05",
+    "family": [
+      "HK-8853: 두 봉(1h, 4h)의 K−T 비교 2개 (Bonferroni 2; 1R·2R 은 같은 판정의 조건이며 둘 다 충족해야 한다). 대조 집합 C 와 나머지는 판정에 쓰지 않는다."
+    ],
+    "primary": "봉(1h, 4h)마다 독립, 수준 집합 F 기준. D_o = 신호당 기대값(K) − 기대값(To), D_c = 기대값(K) − 기대값(Tc), 같은 신호끼리 짝, 군집 = 레그, 군집 부트스트랩 2000회(시드 8853) 97.5% 양쪽 구간. K_BETTER = 레그 300개 이상이고 1R·2R 모두 D_o 하한 > 0. T_BETTER = 1R·2R 모두 D_c 상한 < 0. NO_DIFFERENCE = 1R·2R 모두 D_o·D_c 구간이 (−0.05R, +0.05R) 안. 그 밖은 INCONCLUSIVE, 레그 300개 미만은 INSUFFICIENT_SAMPLE.",
+    "secondary": [
+      "체결률, 승률, 평균 R, MAE, 평균 손절 거리(ATR) 팔별",
+      "대조 집합 C 의 같은 지표와 판정 (피보나치 전용 결과인지 확인)",
+      "청산 구성(목표·손절·만기)",
+      "설계 구간·반복 구간별 탐색 표"
+    ]
+  },
+  "question": "같은 확정 레그의 되돌림 수준에서, 수준에 닿는 즉시 지정가로 사는 방식(T)과 닿은 봉이 수준 위로 마감한 것을 확인한 뒤 다음 봉 시가에 사는 방식(K) 중 신호당 순기대값(R, 수수료 포함)이 더 높은 쪽은?",
+  "seeds": [
+    8853
+  ],
+  "splits": {
+    "folds": [
+      {
+        "train": [
+          "2021-01-01",
+          "2022-06-30"
+        ],
+        "validate": [
+          "2022-07-01",
+          "2023-12-31"
+        ]
+      }
+    ],
+    "gap_sessions": 91,
+    "purge_sessions": 7,
+    "rules_doc": "docs/research/experiment-split-leakage-rules.md",
+    "scheme": "적합하는 모델이 없는 측정 연구. 탐색 2021-01-01..2023-12-31 은 설계 구간(2021-01..2022-06)과 반복 구간(2022-07..2023-12)으로 나눠 같은 결과가 반복되는지만 본다. 간격 2024-01..2024-03 뒤 시험 2024-04-01..2026-06-30. 모든 심볼이 같은 날짜 경계를 쓴다. 규칙·파라미터는 어떤 구간의 진입 결과도 읽기 전에 정했고 이후 바꾸지 않았다.",
+    "test": {
+      "exposure_audit": "시험 창은 hk 8846(HK-8846-fib-reaction)이 같은 구간으로 이미 한 번(k=1) 열람했다. 그때 읽은 것은 수준 반응률(F 대 C)의 집계이며 진입 방식·R·체결·수수료는 읽지 않았다. 같은 레그와 수준이므로 두 연구의 표본은 독립이 아니다. 이 가설(HK-8853)에 대해서는 이 창의 진입 결과를 한 번도 보지 않았고 탐색 구간의 진입 결과도 규칙 고정 뒤에 처음 계산한다. 2026-07 이후 자료는 약 5개월이라 4h 레그가 300개에 못 미쳐 이 구간을 골랐다. 다른 등록 연구(추세, 지지 사다리 등)가 겹치는 기간의 코인 가격을 다른 질문으로 읽었다. 아카이브 파일은 체크섬 검증 외에는 읽지 않았다.",
+      "kind": "sealed_period",
+      "period": [
+        "2024-04-01",
+        "2026-06-30"
+      ],
+      "seal_rule": "시험 창은 test 명령이 호스트에서 매니페스트 해시별 claim 파일을 배타적으로 만든 뒤 한 번만 읽는다. 등록된 코드·상수·데이터·hk 8846 의존 파일 pin 이 어긋나면 실행을 거부하며 claim 은 실패해도 지우지 않는다."
+    }
+  },
+  "status": "sealed",
+  "stopping_rules": [
+    "시험 창은 한 번만 연다. 규칙·임계값·창은 열람 뒤 바꾸지 않는다.",
+    "한 봉의 시험 레그가 300개 미만이면 그 봉은 INSUFFICIENT_SAMPLE 로 끝내고 시험 값을 판정에 쓰지 않는다.",
+    "판정이 K_BETTER 여도 거래 규칙이 아니다. 판정이 어떻든 이 결과를 주문·모의 주문 근거로 쓰지 않는다."
+  ],
+  "title": "닿자마자 진입 vs 봉 마감 확인 후 진입 (되돌림 수준, Binance 현물 1h·4h, 사전등록)",
+  "tuning_budget": {
+    "max_configurations": 1,
+    "notes": "손절 1 ATR, 패드 0.1 ATR, 창 24봉, 보유 12봉, 목표 1R·2R, 수수료 0.1% 는 brief 와 hk 8846 값으로 정했고 어느 구간의 진입 결과도 보기 전에 고정했다.",
+    "search": "없음."
+  },
+  "version": 1
+}

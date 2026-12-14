@@ -322,3 +322,73 @@ async def test_upbit_move_reads_the_crypto_minute_rows(db):
     observation = values["KRW-HK7912"]["intraday_move"]
     assert observation.value == Decimal("0.02")
     assert observation.source == "intraday_move:upbit"
+
+
+RSI_MINUTE = text("""
+    INSERT INTO public.kr_candles_1m
+        (time, session_date_kst, symbol, venue, session_segment, source,
+         open, high, low, close, volume, value, retrieved_at, batch_id)
+    VALUES (:time, :day, :symbol, :venue, 'KRX_REGULAR', 'KIS',
+            :close, :close, :close, :close, 100, NULL, :received, :batch)
+""")
+
+
+async def _insert_rsi_minutes(db, minutes, *, day=DAY, batch="session-x"):
+    for minute in minutes:
+        await db.execute(
+            RSI_MINUTE,
+            {
+                "time": minute.time_utc,
+                "day": day,
+                "symbol": minute.symbol,
+                "venue": minute.venue,
+                "close": minute.close,
+                "received": minute.retrieved_at,
+                "batch": batch,
+            },
+        )
+
+
+async def test_rsi_5m_is_computed_from_the_minute_rows_at_the_cutoff(db):
+    from datetime import timedelta as td
+
+    from app.services.research_candles.rsi_5m import observe_day
+    from tests.services.candidate_scoring.rsi_5m_fixture import (
+        WAVE,
+        bucket_minutes,
+        session_minutes,
+    )
+
+    # 14:00 KST: the latest closed bucket starts 13:50; seventeen buckets end there.
+    answered = session_minutes("000660", DAY, WAVE, open_at=(12, 30))
+    # The deciding bucket's last minute is received after the cutoff.
+    unproven = session_minutes("000100", DAY, WAVE[:16], open_at=(12, 30))
+    unproven += bucket_minutes(
+        "000100",
+        datetime(2026, 11, 30, 13, 50, tzinfo=KST),
+        WAVE[16],
+        late={4: td(minutes=30)},
+    )
+    previous_day = session_minutes("000200", PREVIOUS, WAVE, open_at=(12, 30))
+    # A promoted row is not a first receipt and never counts.
+    promoted = bucket_minutes("000300", datetime(2026, 11, 30, 13, 50, tzinfo=KST), 100)
+    await _insert_rsi_minutes(db, answered + unproven)
+    await _insert_rsi_minutes(db, previous_day, day=PREVIOUS)
+    await _insert_rsi_minutes(db, promoted, batch="promote-x")
+    values = {symbol: {} for symbol in ("000660", "000100", "000200", "000300")}
+
+    evidence = await provisional._add_rsi_5m(db, KR_CUTOFF, values)
+
+    expected = next(
+        row
+        for row in observe_day(answered, as_of=KR_CUTOFF - td(seconds=1))
+        if row.bucket_start == datetime(2026, 11, 30, 13, 50, tzinfo=KST)
+    )
+    assert values["000660"]["rsi_5m"].value == Decimal(str(expected.rsi))
+    assert evidence["symbols"] == {
+        "000660": {"reason": None, "source": "rsi_5m:KRX"},
+        "000100": {"reason": "time_unproven", "source": None},
+        "000200": {"reason": "stale", "source": None},
+        "000300": {"reason": "not_collected", "source": None},
+    }
+    assert evidence["first_stored_session"] == PREVIOUS

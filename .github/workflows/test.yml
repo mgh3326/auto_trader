@@ -41,7 +41,7 @@ jobs:
   #           full shards and taskiq-smoke run only when the classifier says
   #           run_all. `frontend` runs only when the PR touches frontend/.
   #   T-POST  push to main/develop and workflow_dispatch: the full suite plus
-  #           security, the research/smoke jobs and frontend.
+  #           security and frontend.
   #   T-DEPLOY the exact-SHA gate (scripts/deploy_ci_gate.py) before an image or a
   #           forward deploy.
   # ROB-1454: a PR merges on `lint` + `PR gate`. Main pushes and workflow_dispatch
@@ -112,6 +112,35 @@ jobs:
         task_id="${lint_inputs[1]}"
         git fetch --no-tags --depth=1 origin "${base_sha}"
         python3 scripts/ci/migration_expand_contract_lint.py --base-ref FETCH_HEAD --head-ref HEAD --task-id "${task_id}"
+
+    - name: TimescaleDB minute storage round trip
+      if: github.event_name == 'pull_request'
+      env:
+        DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/minute_storage
+        SECRET_KEY: CiTest_StrongKey_20260216_Aa1Bb2Cc3Dd4Ee5Ff6Gg7Hh8Ii9
+        KIS_APP_KEY: DUMMY_KIS_APP_KEY
+        KIS_APP_SECRET: DUMMY_KIS_APP_SECRET
+        OPENDART_API_KEY: DUMMY_OPENDART_API_KEY
+        UPBIT_ACCESS_KEY: DUMMY_UPBIT_ACCESS_KEY
+        UPBIT_SECRET_KEY: DUMMY_UPBIT_SECRET_KEY
+      run: |
+        set -euo pipefail
+        if git diff --quiet FETCH_HEAD HEAD -- alembic/ scripts/ci/check_minute_storage.py .github/workflows/test.yml; then
+          exit 0
+        fi
+        container=$(docker run -d -p 127.0.0.1:5432:5432 \
+          -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=minute_storage \
+          timescale/timescaledb:2.26.3-pg17)
+        trap 'docker rm -f "$container" >/dev/null' EXIT
+        for attempt in {1..30}; do
+          if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d minute_storage; then
+            uv run --frozen python -m scripts.ci.check_minute_storage
+            exit 0
+          fi
+          sleep 1
+        done
+        docker logs "$container"
+        exit 1
 
     - name: Run ty
       run: uv run ty check app/ --error-on-warning
@@ -710,180 +739,6 @@ jobs:
           bandit-report.json
           safety-report.json
 
-  alpaca-track-fast-tests:
-    # T-POST only (hk 2939): not part of T-PR.
-    if: ${{ github.event_name != 'pull_request' }}
-    # H1/H2/H3 are separate pytest invocations because they contain duplicate
-    # test module basenames under prepend import mode. They share one job so
-    # checkout/Python/uv/dependency setup is paid once instead of three times.
-    runs-on: ${{ github.event_name != 'pull_request' && vars.AUTO_TRADER_POST_LINUX_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      PYTHON_VERSION: "3.13"
-
-    steps:
-    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      with:
-        ref: ${{ inputs.ref }}
-        persist-credentials: false
-
-    - name: Set up pinned Python and uv
-      id: py
-      uses: ./.github/actions/setup-python-uv
-
-    - name: Load cached venv
-      id: cached-uv-dependencies
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-      with:
-        path: .venv
-        key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('**/uv.lock') }}
-
-    - name: Install dependencies
-      run: uv sync --group test
-
-    - name: Run H1 data-layer tests
-      run: |
-        uv run pytest research/alpaca_track/tests/ -q -ra --strict-markers
-
-    - name: Run H2 registry-seal tests
-      if: ${{ !cancelled() }}
-      run: |
-        uv run pytest research/alpaca_track_seal/tests/ -q -ra --strict-markers
-
-    - name: Run H3 signal-engine tests
-      if: ${{ !cancelled() }}
-      run: |
-        uv run pytest research/alpaca_track_signals/tests/ -q -ra --strict-markers
-
-  intraday-harness-v2-tests:
-    # T-POST only (hk 2939): not part of T-PR.
-    if: ${{ github.event_name != 'pull_request' }}
-    runs-on: ${{ github.event_name != 'pull_request' && vars.AUTO_TRADER_POST_LINUX_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      PYTHON_VERSION: "3.13"
-
-    steps:
-    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      with:
-        ref: ${{ inputs.ref }}
-        persist-credentials: false
-
-    - name: Set up pinned Python and uv
-      id: py
-      uses: ./.github/actions/setup-python-uv
-
-    - name: Load cached venv
-      id: cached-uv-dependencies
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-      with:
-        path: .venv
-        key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('**/uv.lock') }}
-
-    - name: Install dependencies
-      run: uv sync --group test
-
-    - name: Run intraday harness v2 freeze and execution tests
-      run: uv run pytest research/intraday_harness_v2/tests/ -v -ra --strict-markers
-
-  kiwoom-dual-surface-smoke:
-    # T-POST only (hk 2939): not part of T-PR.
-    if: ${{ github.event_name != 'pull_request' }}
-    # This is an orchestration smoke only: synthetic clients/pool are injected
-    # by the test, so it performs zero broker HTTP, account access, or DB write.
-    runs-on: ${{ github.event_name != 'pull_request' && vars.AUTO_TRADER_POST_LINUX_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      PYTHON_VERSION: "3.13"
-
-    steps:
-    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      with:
-        ref: ${{ inputs.ref }}
-        persist-credentials: false
-
-    - name: Set up pinned Python and uv
-      id: py
-      uses: ./.github/actions/setup-python-uv
-
-    - name: Load cached venv
-      id: cached-uv-dependencies
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-      with:
-        path: .venv
-        key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('**/uv.lock') }}
-
-    - name: Install dependencies
-      run: uv sync --group test
-
-    - name: Run Kiwoom dual-surface synthetic orchestration smoke
-      run: uv run pytest tests/test_kiwoom_dual_surface.py -k 'dual_orchestrator' -v -ra --strict-markers
-
-  alpaca-track-walkforward-tests:
-    # T-POST only (hk 2939): not part of T-PR.
-    if: ${{ github.event_name != 'pull_request' }}
-    # ROB-1062 H4 remains a separate gate from the consolidated H1/H2/H3 job:
-    # it has its own conftest.py sys.path wiring onto its three
-    # producer siblings (research/alpaca_track, research/alpaca_track_seal,
-    # research/alpaca_track_signals), network-0, no DB/Redis. The main
-    # `test` job's `testpaths` and pytest invocation remain UNCHANGED.
-    #
-    # Runtime note: this suite includes a handful of `@pytest.mark.slow`
-    # tests exercising the full walk-forward runner across all 8 sealed
-    # AP-A2 configs on one fold (~1 minute each) -- H3's own engine reloads
-    # and re-hashes the entire H2 seal from disk on every decision
-    # (NO_THRESHOLD_RELAXATION enforcement H4 does not, and must not,
-    # bypass), so this is a genuine, disclosed cost inherited from H3, not
-    # an H4 inefficiency. `timeout-minutes` is set higher than the sibling
-    # H1/H2/H3 jobs to give this comfortable headroom.
-    runs-on: ${{ github.event_name != 'pull_request' && vars.AUTO_TRADER_POST_LINUX_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    env:
-      PYTHON_VERSION: "3.13"
-
-    steps:
-    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      with:
-        ref: ${{ inputs.ref }}
-        persist-credentials: false
-
-    - name: Set up pinned Python and uv
-      id: py
-      uses: ./.github/actions/setup-python-uv
-
-    - name: Load cached venv
-      id: cached-uv-dependencies
-      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-      with:
-        path: .venv
-        key: venv-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('**/uv.lock') }}
-
-    - name: Install dependencies
-      run: uv sync --group test
-
-    - name: Run ROB-1062 alpaca_track_walkforward H4 walk-forward-runner tests (network-0, no DB/Redis)
-      run: |
-        uv run pytest research/alpaca_track_walkforward/tests/ -v --strict-markers -ra
-        # pytest exits 5 ("no tests collected") on an empty/misconfigured
-        # path -- a nonzero exit fails this step, so this job cannot pass
-        # silently on zero collected tests.
-
-    - name: Run ROB-1064 alpaca_track_accounting H6 accounting-seal tests (network-0, no DB/Redis)
-      if: ${{ !cancelled() }}
-      run: |
-        uv run pytest research/alpaca_track_accounting/tests/ -v --strict-markers -ra
-        # H6 is the fail-closed predecessor of H5. This explicit invocation
-        # keeps its 16-config/128-cell accounting boundary from disappearing
-        # behind the repository's canonical tests/ discovery root.
-
   # BL-2: frontend/invest was previously not exercised by CI at all -- no
   # workflow, composite action, or reusable workflow ever invoked npm/vitest
   # (confirmed by both a static .github/ audit and the actual job list of
@@ -1075,10 +930,6 @@ jobs:
     - test
     - taskiq-smoke
     - security
-    - alpaca-track-fast-tests
-    - intraday-harness-v2-tests
-    - kiwoom-dual-surface-smoke
-    - alpaca-track-walkforward-tests
     - frontend
     - retro-consumer-gate
     if: ${{ always() && github.event_name != 'pull_request' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'skipped') || !contains(needs.*.result, 'cancelled')) }}

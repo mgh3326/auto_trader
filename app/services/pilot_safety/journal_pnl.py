@@ -1,6 +1,6 @@
 """Per-pilot journal P&L readers (hk 7441).
 
-Read-only views over the four pilot journals. Each reader mirrors the pilot's
+Read-only views over the pilot journals. Each reader mirrors the pilot's
 own accounting semantics so the numbers mean the same thing the pilot's own
 loss gates mean:
 
@@ -15,6 +15,8 @@ loss gates mean:
 * P4 USD-M journal — ``claim:``/``outcome:`` pairs like
   the runner's ``holdings()``; realized on the closed portion of each exit in
   USDT (treated as USD).
+* P7 Spot journal — lifetime net from its evidence-first projection in USDT;
+  open orders and fees with no proven USDT value remain unknown.
 
 A pilot whose journal cannot be read or parsed produces a ledger with
 ``realized=None`` — unknown, never zero — so callers fail closed.
@@ -27,11 +29,12 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from sqlalchemy import text
 
+from app.services.brokers.binance.spot_live_pilot.projection import project
 from app.services.brokers.binance.usdm_live_pilot.config import (
     INCOME_START,
     P4_EVENTS_TABLE,
@@ -510,13 +513,42 @@ async def p4_ledger(session, *, fingerprint: str | None = None) -> PilotLedger:
         return _unknown("p4", "USD", f"p4_ledger_failed:{type(exc).__name__}")
 
 
-_READERS = {"p2": p2_ledger, "p5": p5_ledger, "p6": p6_ledger}
+async def p7_ledger(session) -> PilotLedger:
+    """Aggregate all P7 accounts from its own verified fill evidence."""
+    try:
+        result = await _read_rows(
+            session,
+            text("SELECT * FROM review.binance_spot_pilot_events ORDER BY id"),
+        )
+        groups: dict[str, list[Any]] = defaultdict(list)
+        for row in result.mappings().all():
+            fingerprint = row.get("fingerprint")
+            if not isinstance(fingerprint, str) or not re.fullmatch(
+                r"[a-f0-9]{64}", fingerprint
+            ):
+                return _unknown("p7", "USDT", "p7_account_identity_unknown")
+            groups[fingerprint].append(row)
+        with localcontext() as context:
+            context.prec = 100
+            total = Decimal(0)
+            now = datetime.now(UTC)
+            for rows in groups.values():
+                value = project(rows, now=now).realized_pnl_lifetime_usdt
+                if value is None:
+                    return _unknown("p7", "USDT", "p7_realized_unknown")
+                total += value
+        return PilotLedger(pilot="p7", realized=total, currency="USDT")
+    except Exception as exc:  # noqa: BLE001 - unreadable evidence is unknown
+        return _unknown("p7", "USDT", f"p7_journal_unreadable:{type(exc).__name__}")
+
+
+_READERS = {"p2": p2_ledger, "p5": p5_ledger, "p6": p6_ledger, "p7": p7_ledger}
 
 
 async def read_ledgers(
     session,
     *,
-    pilots: tuple[str, ...] = ("p2", "p4", "p5", "p6"),
+    pilots: tuple[str, ...] = ("p2", "p4", "p5", "p6", "p7"),
     p4_fingerprint: str | None = None,
 ) -> tuple[PilotLedger, ...]:
     """Read every requested pilot journal into a ledger (SELECTs only)."""

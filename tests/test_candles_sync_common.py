@@ -1,88 +1,8 @@
 # tests/test_candles_sync_common.py
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
-
-import pytest
-
-
-class TestNormalizeMode:
-    def test_returns_incremental(self) -> None:
-        from app.services.candles_sync_common import normalize_mode
-
-        assert normalize_mode("incremental") == "incremental"
-
-    def test_returns_backfill(self) -> None:
-        from app.services.candles_sync_common import normalize_mode
-
-        assert normalize_mode("BACKFILL") == "backfill"
-
-    def test_strips_whitespace(self) -> None:
-        from app.services.candles_sync_common import normalize_mode
-
-        assert normalize_mode("  Incremental  ") == "incremental"
-
-    def test_rejects_invalid(self) -> None:
-        from app.services.candles_sync_common import normalize_mode
-
-        with pytest.raises(ValueError, match="mode must be"):
-            normalize_mode("unknown")
-
-    def test_rejects_empty(self) -> None:
-        from app.services.candles_sync_common import normalize_mode
-
-        with pytest.raises(ValueError, match="mode must be"):
-            normalize_mode("")
-
-
-class TestParseFloat:
-    def test_parses_string_number(self) -> None:
-        from app.services.candles_sync_common import parse_float
-
-        assert parse_float("3.14") == pytest.approx(3.14)
-
-    def test_parses_int(self) -> None:
-        from app.services.candles_sync_common import parse_float
-
-        assert parse_float(42) == pytest.approx(42.0)
-
-    def test_returns_none_for_none(self) -> None:
-        from app.services.candles_sync_common import parse_float
-
-        assert parse_float(None) is None
-
-    def test_returns_none_for_garbage(self) -> None:
-        from app.services.candles_sync_common import parse_float
-
-        assert parse_float("abc") is None
-
-    def test_returns_none_for_empty_string(self) -> None:
-        from app.services.candles_sync_common import parse_float
-
-        assert parse_float("") is None
-
-
-class TestBuildCursorSql:
-    def test_kr_cursor_sql_contains_table_and_partition(self) -> None:
-        from app.services.candles_sync_common import SyncTableConfig, build_cursor_sql
-
-        cfg = SyncTableConfig(table_name="kr_candles_1m", partition_col="venue")
-        sql_text = build_cursor_sql(cfg).text
-
-        assert "kr_candles_1m" in sql_text
-        assert "venue = :venue" in sql_text
-        assert "MAX(time)" in sql_text
-
-    def test_us_cursor_sql_uses_exchange(self) -> None:
-        from app.services.candles_sync_common import SyncTableConfig, build_cursor_sql
-
-        cfg = SyncTableConfig(table_name="us_candles_1m", partition_col="exchange")
-        sql_text = build_cursor_sql(cfg).text
-
-        assert "us_candles_1m" in sql_text
-        assert "exchange = :exchange" in sql_text
 
 
 class TestBuildInsertSql:
@@ -193,52 +113,40 @@ class TestBuildSymbolUnion:
         assert result == {"005930"}
 
 
-class TestReadCursorUtc:
-    @pytest.mark.asyncio
-    async def test_returns_datetime_when_present(self) -> None:
-        from app.services.candles_sync_common import read_cursor_utc
+class TestLegacyCacheFill:
+    """The read paths stamp cache fills with non-receipt metadata."""
 
-        expected = datetime(2026, 1, 15, 10, 30, tzinfo=UTC)
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = expected
-
-        mock_session = AsyncMock()
-        mock_session.execute.return_value = mock_result
-
-        sql = MagicMock()
-        result = await read_cursor_utc(
-            mock_session, sql, {"symbol": "005930", "venue": "KRX"}
+    def test_metadata_marks_fill_as_backfill_without_receipt(self) -> None:
+        from app.services.minute_candles.equity_cache import (
+            legacy_batch,
+            legacy_metadata,
         )
 
-        assert result == expected
-        mock_session.execute.assert_awaited_once_with(
-            sql, {"symbol": "005930", "venue": "KRX"}
+        batch = legacy_batch()
+        assert batch[1].startswith("backfill-legacy-minute-")
+
+        us = legacy_metadata(
+            datetime(2026, 3, 9, 13, 30, tzinfo=UTC), "us", "NASD", "KIS", batch
+        )
+        assert us == {
+            "session_date": date(2026, 3, 9),
+            "session_segment": "US_REGULAR",
+            "source": "KIS",
+            "retrieved_at": None,
+            "batch_id": batch[1],
+        }
+        toss = legacy_metadata(
+            datetime(2026, 3, 9, 0, 0, tzinfo=UTC), "kr", "KRX", "TOSS", batch
+        )
+        assert toss["session_date_kst"] == date(2026, 3, 9)
+        assert toss["session_segment"] == "UNKNOWN"
+
+    def test_forming_bar_is_not_closed_for_write(self) -> None:
+        from app.services.minute_candles.equity_cache import (
+            is_closed_for_legacy_write,
         )
 
-    @pytest.mark.asyncio
-    async def test_returns_none_when_no_rows(self) -> None:
-        from app.services.candles_sync_common import read_cursor_utc
+        bar = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
 
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = None
-
-        mock_session = AsyncMock()
-        mock_session.execute.return_value = mock_result
-
-        result = await read_cursor_utc(mock_session, MagicMock(), {"symbol": "X"})
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_non_datetime(self) -> None:
-        from app.services.candles_sync_common import read_cursor_utc
-
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = "not-a-datetime"
-
-        mock_session = AsyncMock()
-        mock_session.execute.return_value = mock_result
-
-        result = await read_cursor_utc(mock_session, MagicMock(), {"symbol": "X"})
-
-        assert result is None
+        assert not is_closed_for_legacy_write(bar, bar + timedelta(seconds=65))
+        assert is_closed_for_legacy_write(bar, bar + timedelta(seconds=70))

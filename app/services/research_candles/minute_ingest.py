@@ -70,7 +70,7 @@ from app.services.research_candles.session_segment import (
 #: Stock markets (``public.kr_candles_1m`` / ``public.us_candles_1m``).
 StockMarket = Literal["kr", "us"]
 #: Every market the ingest surface accepts. ``futures`` lands in
-#: ``public.kr_futures_candles_1m`` (hk 6148 contract, hk 6424 POST).
+#: ``research.kr_futures_candles_1m`` (hk 6148 contract, hk 6424 POST).
 Market = Literal["kr", "us", "futures"]
 
 _KR = ZoneInfo("Asia/Seoul")
@@ -87,16 +87,18 @@ MAX_CLOCK_SKEW = timedelta(seconds=5)
 #: year-1 first bar that suppresses later missing-data diagnostics.
 MIN_BAR_START = datetime(2000, 1, 1, tzinfo=UTC)
 
-#: Closed ``source`` vocabulary per market — exactly what the storage CHECKs of
-#: ``public.kr_candles_1m`` / ``public.us_candles_1m`` admit. Extending this
-#: to a new source (KIWOOM US, NH_MOCK, UPBIT, …) needs its own additive
-#: migration, so this surface never accepts a value the table would reject.
-SOURCES_BY_MARKET: dict[str, frozenset[str]] = {
-    "kr": frozenset({"KIWOOM", "KIS", "TOSS", "UNKNOWN"}),
-    "us": frozenset({"KIS", "TOSS", "YAHOO", "UNKNOWN"}),
-    # public.kr_futures_candles_1m CHECK (hk 6148 migration).
-    "futures": frozenset({"KIS", "UNKNOWN"}),
-}
+#: Format of a kr/us minute ``source`` (hk 8874). ``source`` is provenance
+#: only: the same exchange bar from a different broker is the same data, so a
+#: closed list would refuse a valid bar and fail a whole batch. The storage
+#: CHECK of the minute tables is this same pattern (migration
+#: ``20261213_hk8874_minute_src``); the surface uses the same test
+#: so it never accepts a value the table would reject. ``decide_bar`` trims and
+#: upper-cases first (existing normalisation) and then applies this full match.
+SOURCE_FORMAT = re.compile(r"[A-Z][A-Z0-9_]{1,23}")
+
+#: Closed ``source`` set for KR futures minutes — ``research.kr_futures_candles_1m``
+#: CHECK (hk 6148 migration). Not affected by hk 8874.
+FUTURES_SOURCES: frozenset[str] = frozenset({"KIS", "UNKNOWN"})
 
 #: Closed ``venue`` vocabulary per market (table CHECKs). Futures has no venue
 #: column: its one KRX derivatives venue is the only value it accepts.
@@ -325,7 +327,7 @@ def decide_bar(
     the label would otherwise be a guess, and rows are insert-only.
     """
     label = str(source or "").strip().upper()
-    if label not in SOURCES_BY_MARKET[market]:
+    if SOURCE_FORMAT.fullmatch(label) is None:
         return BarDecision(reason=REASON_UNKNOWN_SOURCE)
 
     venue_code = str(venue or "").strip().upper()
@@ -429,7 +431,7 @@ def decide_futures_bar(
     guessed state.
     """
     label = str(source or "").strip().upper()
-    if label not in SOURCES_BY_MARKET["futures"]:
+    if label not in FUTURES_SOURCES:
         return BarDecision(reason=REASON_UNKNOWN_SOURCE)
 
     venue_code = str(venue or "").strip().upper()
@@ -615,8 +617,9 @@ __all__ = [
     "BarDecision",
     "MAX_CLOCK_SKEW",
     "MIN_BAR_START",
+    "FUTURES_SOURCES",
     "REASONS",
-    "SOURCES_BY_MARKET",
+    "SOURCE_FORMAT",
     "VENUES_BY_MARKET",
     "build_batch_id",
     "build_tape_payload",

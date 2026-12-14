@@ -96,7 +96,7 @@ async def test_run_stores_provisional_validation_and_source(db_session):
         validation = run["factor_validation"]
         assert validation["rsi_5m"] == {
             "validation_state": "provisional",
-            "source": "research.kr_rsi_5m",
+            "source": "candidate_scoring.rsi_5m",
             "source_state": "wired",
             "first_stored_session": observed.date().isoformat(),
             "first_stored_session_reason": None,
@@ -131,26 +131,6 @@ async def test_run_stores_provisional_validation_and_source(db_session):
             "label": None,
         }
         # The migration's DDL, trigger and row must not outlive this test.
-        await db_session.rollback()
-
-
-async def test_absent_rsi_5m_table_reads_as_not_collected(db_session):
-    async with db_session.begin():
-        present = await db_session.scalar(
-            text("SELECT to_regclass('research.kr_rsi_5m') IS NOT NULL")
-        )
-        if present:
-            pytest.skip("research.kr_rsi_5m exists in this database")
-        values = {"000660": {}}
-        evidence = await provisional._add_rsi_5m(
-            db_session, datetime(2026, 11, 30, tzinfo=UTC), values
-        )
-        assert values["000660"] == {}
-        assert evidence["source_state"] == "not_collected"
-        assert evidence["source_reason"] == "source_table_absent"
-        assert evidence["symbols"] == {
-            "000660": {"reason": "not_collected", "source": None}
-        }
         await db_session.rollback()
 
 

@@ -3,10 +3,12 @@
 Three sources that were verification-only now feed the buy and sell scores at
 half weight until hk 7858 validates them over 20 stored sessions:
 
-- ``rsi_5m``: the 5-minute RSI(14) of the latest closed bucket from the hk 7790
-  store (``research.kr_rsi_5m``). KR only. Only that bucket decides: if its row
-  was received or stored at/after the cutoff the factor is unused
-  (``time_unproven``), never filled from an earlier bucket.
+- ``rsi_5m``: the 5-minute RSI(14) of the latest closed bucket, computed at
+  read time from the stored first-receipt minutes (hk 8713; the hk 7790
+  observation table is no longer read). KR only. Only that bucket decides:
+  if a minute of it was received at/after the cutoff, or it cannot be
+  confirmed before the cutoff, the factor is unused (``time_unproven``), never
+  filled from an earlier bucket.
 - ``sector_strength``: the symbol's industry strength from the hk 7325 view,
   computed from bars stored and settled strictly before the cutoff. A market
   that fails the coverage gate yields no value at all.
@@ -30,7 +32,8 @@ symbol it could not answer for, one reason from the closed set
 not count.
 """
 
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -57,6 +60,14 @@ from app.services.market_events.session_calendar import (
     previous_trading_session,
     regular_session_bounds,
 )
+from app.services.research_candles.rsi_5m import (
+    BUCKET_WIDTH,
+    GRACE,
+    ResearchMinute,
+    observe_day,
+    read_minutes,
+    read_symbols_with_minutes_between,
+)
 from app.services.research_candles.session_segment import (
     KIS_DAY_VENUE,
     TOSS_US_VENUE,
@@ -68,7 +79,7 @@ from app.services.research_candles.session_segment import (
 
 KST = ZoneInfo("Asia/Seoul")
 ET = ZoneInfo("America/New_York")
-RSI_5M_SOURCE = "research.kr_rsi_5m"
+RSI_5M_SOURCE = "candidate_scoring.rsi_5m"
 SECTOR_SOURCE = "invest_sector_strength"
 EVENT_DIRECTION_SOURCE = "candidate_scoring.event_direction"
 INTRADAY_MOVE_SOURCE = "candidate_scoring.intraday_move"
@@ -107,10 +118,8 @@ EVENT_DIRECTION_LABELS: dict[str, str] = {
 }
 
 _UNDEFINED_TABLE = "42P01"
-# research_candles.rsi_5m buckets are five minutes wide; a bucket is only a
-# usable observation once it has closed before the cutoff.
-BUCKET_WIDTH = timedelta(minutes=5)
-# Rows older than this are not read; a symbol without any is not collected.
+# Minutes older than this are not probed for the stale verdict; a symbol
+# without any is not collected.
 RSI_5M_LOOKBACK = timedelta(days=14)
 # A sector view whose latest settled session ended longer than this before the
 # cutoff is stale: a broken bar sync must not keep an old ranking in the score.
@@ -129,31 +138,6 @@ _KR_MINUTE_VENUES: tuple[str, ...] = ("KRX", "NTX")
 _NOT_FIRST_RECEIPT = (
     "b.batch_id NOT ILIKE '%backfill%' AND b.batch_id NOT ILIKE 'promote-%'"
 )
-
-# The latest closed bucket per symbol (any day inside the lookback, so a
-# previous-day bucket reads as stale rather than not collected) and every row
-# stored for that bucket -- including rows written after the cutoff, which make
-# the bucket inadmissible instead of being silently skipped.
-_RSI_5M = text("""
-    WITH latest AS (
-        SELECT symbol, max(bucket_start) AS bucket_start
-        FROM research.kr_rsi_5m
-        WHERE policy_version = :policy_version AND symbol IN :symbols
-          AND bucket_start >= :floor AND bucket_start < :closed_before
-        GROUP BY symbol
-    )
-    SELECT r.symbol, r.venue, r.bucket_start, r.rsi,
-           r.first_received_at, r.stored_at
-    FROM research.kr_rsi_5m r
-    JOIN latest l ON l.symbol = r.symbol AND l.bucket_start = r.bucket_start
-    WHERE r.policy_version = :policy_version
-    ORDER BY r.symbol, r.venue ASC
-""").bindparams(bindparam("symbols", expanding=True))
-_RSI_5M_FIRST = text("""
-    SELECT min((bucket_start AT TIME ZONE 'Asia/Seoul')::date) AS session
-    FROM research.kr_rsi_5m
-    WHERE first_received_at < :cutoff AND stored_at < :cutoff
-""")
 
 # --- intraday_move (hk 7912) ---------------------------------------------
 
@@ -295,18 +279,6 @@ def _undefined_table(exc: DBAPIError) -> bool:
     }
 
 
-def _admissible(row: Mapping[str, Any], cutoff: datetime) -> bool:
-    """The row existed before the cutoff and its inputs predate the write."""
-    start = row["bucket_start"]
-    received = row["first_received_at"]
-    stored = row["stored_at"]
-    if received is None or stored is None:
-        return False
-    if stored >= cutoff or received >= cutoff or received > stored:
-        return False
-    return received >= start
-
-
 def _rsi_value(value: Any) -> Decimal | None:
     if value is None:
         return None
@@ -319,68 +291,89 @@ def _rsi_value(value: Any) -> Decimal | None:
     return score
 
 
+def _bucket_start(moment: datetime) -> datetime:
+    return moment.replace(minute=moment.minute // 5 * 5, second=0, microsecond=0)
+
+
 def rsi_5m_decisions(
-    rows: Sequence[Mapping[str, Any]], cutoff: datetime
+    minutes: Sequence[ResearchMinute],
+    cutoff: datetime,
+    earlier: Collection[str] = (),
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason]]:
-    """Per symbol: the latest closed bucket's RSI, or why it cannot count.
+    """Per symbol: the latest closed bucket's RSI at ``cutoff``, or why not.
+
+    ``minutes`` are the stored first-receipt minutes of the cutoff's KST
+    session day that start before the cutoff, **whenever they were received**
+    (a minute received after the cutoff must stay visible: it is what makes the
+    bucket unproven). ``earlier`` names symbols that have minutes on earlier
+    days. The RSI is :func:`observe_day` evaluated as of the cutoff on the
+    minutes received strictly before it, i.e. what a recorder running at the
+    cutoff would have stored.
 
     The deciding bucket is the latest one that closed strictly before the
-    cutoff (``bucket_start + 5 minutes < cutoff``). Only its rows can decide:
+    cutoff (``start + 5 minutes < cutoff``), judged on every stored minute so an
+    unproven latest bucket never lets an earlier one answer. Only it decides:
 
-    - none of its rows was received and stored before the cutoff (or the
-      receipts do not fit the write) -> ``time_unproven``; an earlier bucket
-      is never used in its place;
+    - a minute of it was received at/after the cutoff, or it cannot yet be
+      confirmed (fewer than five minutes before the grace period ended), or
+      its confirmation instant is not before the cutoff -> ``time_unproven``;
     - it is not on the cutoff's KST session day -> ``stale``;
-    - the first admissible row (KRX before NTX) has no valid RSI ->
-      ``not_collected`` (the store recorded no value for that bucket).
+    - the first admissible venue (KRX before NTX) has no RSI for it (fewer than
+      the Wilder warm-up buckets, or an undefined RSI) -> ``not_collected``.
 
-    A symbol with no closed bucket at all gets no entry; callers report it as
-    ``not_collected``. ``stored_at`` is when the RSI observation itself was
-    appended, which is what makes it knowable; ``first_received_at`` only
-    covers the underlying minutes and can precede a late writer run.
+    A symbol with no closed bucket and no earlier minute gets no entry; callers
+    report it as ``not_collected``. The value is available from the moment its
+    inputs were complete: the latest receipt of the Wilder prefix, and for a
+    bucket confirmed by grace the end of that grace period.
     """
     day = cutoff.astimezone(KST).date()
-    buckets: dict[str, list[Mapping[str, Any]]] = {}
-    for row in rows:
-        start = row["bucket_start"]
-        if start is None or start + BUCKET_WIDTH >= cutoff:
+    latest: dict[str, datetime] = {}
+    closed: dict[tuple[str, str, datetime], list[ResearchMinute]] = defaultdict(list)
+    for minute in minutes:
+        start = _bucket_start(minute.time_utc)
+        if start + BUCKET_WIDTH >= cutoff:
             continue
-        current = buckets.get(row["symbol"])
-        if current is None or start > current[0]["bucket_start"]:
-            buckets[row["symbol"]] = [row]
-        elif start == current[0]["bucket_start"]:
-            current.append(row)
+        closed[minute.symbol, minute.venue, start].append(minute)
+        latest[minute.symbol] = max(start, latest.get(minute.symbol, start))
+    received = [minute for minute in minutes if minute.retrieved_at < cutoff]
+    confirmed = {
+        (row.symbol, row.venue, row.bucket_start): row
+        for row in observe_day(received, as_of=cutoff)
+    }
+    venues: dict[tuple[str, datetime], list[str]] = defaultdict(list)
+    for symbol, venue, start in closed:
+        venues[symbol, start].append(venue)
+
     observations: dict[str, Observation] = {}
     reasons: dict[str, UnusedReason] = {}
-    for symbol, bucket in buckets.items():
-        start = bucket[0]["bucket_start"]
+    for symbol, start in latest.items():
         if start.astimezone(KST).date() != day:
             reasons[symbol] = "stale"
             continue
-        admitted = [
-            row
-            for row in sorted(bucket, key=lambda row: row["venue"])
-            if _admissible(row, cutoff)
-        ]
+        admitted = []
+        for venue in sorted(venues[symbol, start]):
+            rows = closed[symbol, venue, start]
+            row = confirmed.get((symbol, venue, start))
+            if row is None or any(item.retrieved_at >= cutoff for item in rows):
+                continue
+            available = row.first_received_at
+            if len(rows) < 5:
+                available = max(available, start + BUCKET_WIDTH + GRACE)
+            if available < cutoff:
+                admitted.append((venue, row, available))
         if not admitted:
             reasons[symbol] = "time_unproven"
             continue
-        row = admitted[0]
-        score = _rsi_value(row["rsi"])
+        venue, row, available = admitted[0]
+        score = _rsi_value(row.rsi)
         if score is None:
             reasons[symbol] = "not_collected"
             continue
-        observations[symbol] = Observation(
-            score, start, row["stored_at"], f"kr_rsi_5m:{row['venue']}"
-        )
+        observations[symbol] = Observation(score, start, available, f"rsi_5m:{venue}")
+    for symbol in earlier:
+        if symbol not in latest:
+            reasons[symbol] = "stale"
     return observations, reasons
-
-
-def rsi_5m_observations(
-    rows: Sequence[Mapping[str, Any]], cutoff: datetime
-) -> dict[str, Observation]:
-    """The admissible values of :func:`rsi_5m_decisions` only."""
-    return rsi_5m_decisions(rows, cutoff)[0]
 
 
 def _symbol_states(
@@ -402,19 +395,27 @@ def _symbol_states(
 async def _read_rsi_5m(
     db: AsyncSession, cutoff: datetime, symbols: Sequence[str]
 ) -> tuple[dict[str, Observation], dict[str, UnusedReason], date | None, int]:
-    from app.services.research_candles.rsi_5m import POLICY_VERSION
-
-    await record_collection_reader_hits("kr_rsi_5m", kind="strategy")
-    params = {
-        "policy_version": POLICY_VERSION,
-        "symbols": sorted(symbols),
-        "floor": cutoff - RSI_5M_LOOKBACK,
-        "closed_before": cutoff - BUCKET_WIDTH,
+    await record_collection_reader_hits("kr_candles_1m", kind="strategy")
+    day = cutoff.astimezone(KST).date()
+    names = sorted(symbols)
+    minutes = await read_minutes(db, day, names, cutoff) if names else []
+    closed = {
+        minute.symbol
+        for minute in minutes
+        if _bucket_start(minute.time_utc) + BUCKET_WIDTH < cutoff
     }
-    rows = (await db.execute(_RSI_5M, params)).mappings().all()
-    first = (await db.execute(_RSI_5M_FIRST, {"cutoff": cutoff})).scalar()
-    observations, reasons = rsi_5m_decisions(rows, cutoff)
-    return observations, reasons, first, len({row["symbol"] for row in rows})
+    day_start = datetime(day.year, day.month, day.day, tzinfo=KST)
+    earlier = await read_symbols_with_minutes_between(
+        db,
+        [symbol for symbol in names if symbol not in closed],
+        cutoff - RSI_5M_LOOKBACK,
+        day_start,
+        cutoff,
+    )
+    first = await _first_minute_session(db, "kr", cutoff)
+    observations, reasons = rsi_5m_decisions(minutes, cutoff, earlier)
+    loaded = len({minute.symbol for minute in minutes} | earlier)
+    return observations, reasons, first, loaded
 
 
 def _sector_unused_reason(state: str, reason: str | None) -> UnusedReason:
@@ -474,23 +475,9 @@ async def _add_rsi_5m(
     cutoff: datetime,
     values: dict[str, dict[str, Observation]],
 ) -> dict[str, Any]:
-    try:
-        async with db.begin_nested():
-            observations, reasons, first, loaded = await _read_rsi_5m(
-                db, cutoff, sorted(values)
-            )
-    except ProgrammingError as exc:
-        if not _undefined_table(exc):
-            raise
-        return {
-            "source": RSI_5M_SOURCE,
-            "source_state": "not_collected",
-            "first_stored_session": None,
-            "first_stored_session_reason": "source_not_collected",
-            "covered_symbols": 0,
-            "source_reason": "source_table_absent",
-            "symbols": _symbol_states(sorted(values), {}, {}),
-        }
+    observations, reasons, first, loaded = await _read_rsi_5m(
+        db, cutoff, sorted(values)
+    )
     applied: dict[str, str | None] = {}
     for symbol, observation in observations.items():
         if symbol not in values:

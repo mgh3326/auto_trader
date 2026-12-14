@@ -1,0 +1,12 @@
+# hk 8932 미등록 Dagu 사본. 현물 데모에만 연결한다.
+description: "Binance 현물 데모 오더블록·FVG 사다리"
+schedule:
+  - "CRON_TZ=UTC * * * * *"
+max_active_runs: 1
+hist_retention_days: 30
+worker_selector:
+  host: pi
+steps:
+  - name: execute
+    command: docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.zone_ladder_mock --once --confirm
+    timeout_sec: 55

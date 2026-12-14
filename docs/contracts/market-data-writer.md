@@ -108,6 +108,21 @@ remove the two research AFTER INSERT triggers and their bridge functions.
 The direct writer must preserve the one-time receipt enrichment on cache
 collisions. Factortrail reads move separately in hk 8720.
 
+Migration hk 8857 grants `at_marketdata_writer` column-only `UPDATE` on
+`public.kr_candles_1m` (`session_date_kst`, `session_segment`, `source`,
+`retrieved_at`, `batch_id`, `receipt_ohlcv`) and `public.us_candles_1m`
+(`session_date` in place of `session_date_kst`, plus the same five columns).
+These are the columns the hk 8715 bridge's `ON CONFLICT (...) DO UPDATE`
+rewrites; the guard triggers are unchanged. The grant has no table-wide
+`UPDATE` and no grant on the OHLCV or `value` columns, so the writer cannot
+`UPDATE` those columns directly. A `receipt_ohlcv` upgrade does pass through the
+hk 8715 guard trigger, which can overwrite the OHLCV and `value` of an unproven
+row (`batch_id` NULL, or `backfill`/`promote-`) once the bar is on or after
+2026-11-17 UTC. That is the reconcile behaviour the guard was written for. The grant is conditional on the group:
+when `at_marketdata_writer` is absent the migration warns `Market-data grants
+skipped` and grants nothing, and the DBA replays the hk 8857 DO block as
+described above. Downgrade revokes exactly these column grants.
+
 The old image can insert an unproven cache row at a missing key after the
 minute ends. Each public base rejects unbatched inserts for open minutes and
 unbatched inserts carrying receipt evidence. The update fence allows one-time
@@ -143,7 +158,10 @@ the operator resolve the ownership or access issue.
 
 Stop both app images and the minute writers, then run
 `\i scripts/sql/hk8715_rollback_minutes.sql` in that same psql session from
-the repository root. The transaction checks ownership again under lock.
+the repository root. The transaction checks ownership again under lock. With
+hk 8937 compression, the owner updates can decompress historical batches. The rollback transaction
+sets the TimescaleDB DML decompression limit to unlimited for its own duration.
+Allow time and free disk for the batches touched while services are stopped.
 The earliest genuine receipt wins when OHLCV agrees and any two known trade
 values agree. Research
 wins a timestamp tie. The transaction copies the winning receipt to both
@@ -155,7 +173,7 @@ values between genuine receipts abort the transaction before copying. Keep the p
 conflict is reconciled. Resume the old image and Fillwire after a successful
 commit. Keep the expanded schema and bridge installed. Schema downgrade refuses once receipt-bearing data exists.
 
-All eight public continuous aggregates keep their definitions and policies.
+All eight public continuous aggregates keep their definitions and refresh policies.
 After the backfill commits, refresh the copied windows before serving
 historical charts. In psql with autocommit, run as the continuous-aggregate
 owner. Each generated CALL runs in its own transaction.
@@ -177,7 +195,27 @@ Verify the continuous aggregates through `timescaledb_information.continuous_agg
 and compare qualifying public base rows with the refreshed buckets, including
 US 2026-11-30 09:16–09:30 UTC. The US hourly chart retains its regular-session
 filter. A bucket's `SUM(value)` can be partial when any base value is NULL.
-The existing 90-day retention policies remain in effect.
+The refresh command above covers the original cutover copy window.
+
+## Operational minute retention and compression (hk 8937)
+
+TimescaleDB compresses public KR, US, and crypto minute chunks after seven
+days and drops chunks older than 365 days. KR segments by `(symbol, venue)`,
+US by `(symbol, exchange)`, and crypto by `instrument_id`. Each groups one
+series using its non-time conflict key and orders it by `time DESC`. All eight
+public KR/US continuous aggregates also retain 365 days. Daily bars continue
+to be retained indefinitely.
+
+TimescaleDB 2.26 can insert and deduplicate late rows and update existing
+rows in compressed chunks. A conflicting write can decompress matching data
+for the row-level guard and unique check. The compression policy picks up
+partially decompressed chunks again.
+
+Downgrade removes the compression jobs, decompresses existing chunks, then
+disables compression. Plan for time, locks, and disk space to rewrite the
+chunks. Downgrade restores the 90-day equity minute and aggregate policies
+and removes crypto minute retention. The next equity retention run can drop
+chunks older than 90 days.
 
 ## Minute bars
 
@@ -212,9 +250,13 @@ insert. PostgreSQL enforces the storage constraints in the schema snapshot.
 The existing HTTP ingest still computes and validates its own fields when that
 endpoint is used.
 
-Use the source vocabularies from the table checks. KR uses
-`KIWOOM|KIS|TOSS|UNKNOWN`, US uses `KIS|TOSS|YAHOO|UNKNOWN`, and KR futures
-uses `KIS|UNKNOWN`. KIS KR cumulative value cannot stand in for an unproven
+KR and US minute `source` is provenance only, checked by format
+(`^[A-Z][A-Z0-9_]{1,23}$`, migration `20261213_hk8874_minute_src`,
+applied to `public` and `research`). It is not a closed broker list: a bar
+from NH, KB or another broker is the same exchange data and is stored with its
+own label. Writers upper-case and trim the label. Readers must not assume a
+closed source set. KR futures keeps its closed list `KIS|UNKNOWN`.
+KIS KR cumulative value cannot stand in for an unproven
 per-minute value. The integrated Toss US feed stores NULL for value. Futures
 has no value or open interest column. Resolve the KIS futures contract from the
 master and keep the canonical product and YYMM (for example, `MF200.2612`)

@@ -195,8 +195,15 @@ async def trace(
                 continue
             evaluated, _ = await evaluate_plan_ids(db, spec.plan_market, ids, at)
             for row in evaluated:
+                result = row
+                if (
+                    row.outcome == "target_before_touch"
+                    and row.if_not_cancelled is not None
+                ):
+                    # The funnel describes what the existing order path could reach.
+                    result = row.if_not_cancelled
                 outcomes[(spec.name, row.plan_id)] = rules.OutcomeFact(
-                    row.outcome, row.reason, row.touched_at
+                    result.outcome, result.reason, result.touched_at
                 )
 
     minute_by = {(m["symbol"], m["venue"], m["segment"]): m for m in minutes}

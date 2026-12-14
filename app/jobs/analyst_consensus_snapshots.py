@@ -87,7 +87,7 @@ def _normalize_symbol(symbol: str) -> str:
 
 
 def _normalize_kr_holding_symbol(value: object) -> str | None:
-    """KR holdings/watch symbol → 6-digit code (kr_candles_sync sibling)."""
+    """KR holdings/watch symbol → 6-digit code."""
     text_value = str(value or "").strip().upper()
     if not text_value:
         return None
@@ -99,13 +99,13 @@ def _normalize_kr_holding_symbol(value: object) -> str | None:
 
 
 def _normalize_us_holding_symbol(value: object) -> str | None:
-    """US holdings/watch symbol → DB dot format (us_candles_sync sibling)."""
+    """US holdings/watch symbol → DB dot format."""
     normalized = to_db_symbol(str(value or "").strip().upper())
     return normalized or None
 
 
 async def _fetch_kis_holdings(market: str) -> list[object]:
-    """Live KIS holdings read (kr/us_candles_sync sibling pattern)."""
+    """Live KIS holdings read."""
     from app.services.brokers.kis.client import KISClient
 
     kis = KISClient()
