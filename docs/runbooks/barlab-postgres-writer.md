@@ -13,7 +13,9 @@ Infisical, never in this repository, a command line or a chat.
 
 The writer can `SELECT` and `INSERT` only `public.kr_signal_definitions`,
 `public.kr_signal_runs` and `public.kr_signal_events`, plus `USAGE, SELECT` on
-their identity sequences. The tables' insert-only triggers still reject
+their identity sequences. Revision `20261214_hk9031_barlab_rating` adds
+`SELECT, INSERT` on `public.kr_market_temperature` and `public.technical_rating`
+(neither table has a sequence). The tables' insert-only triggers still reject
 UPDATE, DELETE and TRUNCATE for every role, so stored rows and
 `first_captured_at` cannot be rewritten through this login.
 `public.kr_signal_provisional` and every other table stay unwritable.
@@ -93,9 +95,14 @@ block; keep the Alembic version record intact:
 uv run alembic upgrade --sql 20261213_hk8716_research_public:20261214_hk8967_barlab_writer > /tmp/barlab-writer-grants.sql
 ```
 
+The rating-table revision `20261214_hk9031_barlab_rating` follows the same
+rule. If it ran while the group was absent, render and apply only its grant
+block for `20261214_hk9005_barlab_pub:20261214_hk9031_barlab_rating`.
+
 Review the block before applying it. It grants schema `USAGE` on `public`,
-`SELECT, INSERT` on the three approved tables and `USAGE, SELECT` on their
-three identity sequences, with no update, delete, truncate, schema-wide or
+`SELECT, INSERT` on the approved tables (the three signal tables and, after
+`20261214_hk9031_barlab_rating`, the two rating tables) and `USAGE, SELECT` on
+the three identity sequences, with no update, delete, truncate, schema-wide or
 default privilege.
 
 ## 3. Bind the login
@@ -126,8 +133,8 @@ SELECT line_number, error FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT N
 
 ## 5. Verify before barlab uses it
 
-As the administrator, `\dp public.kr_signal_runs` (and the other two tables)
-must show `at_barlab_writer=ar/...` — `r` for SELECT, `a` for INSERT — and no
+As the administrator, `\dp` on each approved table (the three signal tables and
+the two rating tables) must show `at_barlab_writer=ar/...` — `r` for SELECT, `a` for INSERT — and no
 `w`, `d` or other letter for that group. `\du barlab_writer_login` must show no
 special attribute.
 
@@ -169,7 +176,9 @@ WITH approved(name) AS (
     VALUES
         ('public.kr_signal_definitions'),
         ('public.kr_signal_runs'),
-        ('public.kr_signal_events')
+        ('public.kr_signal_events'),
+        ('public.kr_market_temperature'),
+        ('public.technical_rating')
 ),
 insertable AS (
     SELECT n.nspname || '.' || c.relname AS name
@@ -197,7 +206,9 @@ WITH approved(name) AS (
     VALUES
         ('public.kr_signal_definitions'),
         ('public.kr_signal_runs'),
-        ('public.kr_signal_events')
+        ('public.kr_signal_events'),
+        ('public.kr_market_temperature'),
+        ('public.technical_rating')
 ),
 readable AS (
     SELECT n.nspname || '.' || c.relname AS name
