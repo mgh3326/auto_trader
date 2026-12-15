@@ -37,7 +37,7 @@ class _Connection:
         self.populated = populated
         self.statements: list[str] = []
 
-    def execute(self, statement: Any) -> "_Result":
+    def execute(self, statement: Any) -> _Result:
         sql = str(statement)
         self.statements.append(sql)
         return _Result(int(self.populated == sql.removeprefix("SELECT count(*) FROM ")))
