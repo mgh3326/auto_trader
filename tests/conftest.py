@@ -1001,8 +1001,8 @@ async def snapshot_partition_session(_bootstrap_test_schema):
     """Rollback-isolated session for tests that need a market-wide latest date.
 
     Snapshot partition tests must see one coherent table history even when the
-    persistent test database contains rows from other suites. Delete the KR
-    partitions inside an outer transaction, allow test commits through
+    persistent test database contains rows from other suites. Delete the KR and
+    US partitions inside an outer transaction, allow test commits through
     SAVEPOINTs, then roll the outer transaction back to restore the shared DB.
     """
     import sqlalchemy as sa
@@ -1018,17 +1018,17 @@ async def snapshot_partition_session(_bootstrap_test_schema):
         try:
             await connection.execute(
                 sa.delete(InvestorFlowSnapshot).where(
-                    InvestorFlowSnapshot.market == "kr"
+                    InvestorFlowSnapshot.market.in_(("kr", "us"))
                 )
             )
             await connection.execute(
                 sa.delete(InvestScreenerSnapshot).where(
-                    InvestScreenerSnapshot.market == "kr"
+                    InvestScreenerSnapshot.market.in_(("kr", "us"))
                 )
             )
             await connection.execute(
                 sa.delete(MarketValuationSnapshot).where(
-                    MarketValuationSnapshot.market == "kr"
+                    MarketValuationSnapshot.market.in_(("kr", "us"))
                 )
             )
             async with AsyncSession(

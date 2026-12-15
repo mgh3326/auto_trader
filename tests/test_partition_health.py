@@ -75,50 +75,47 @@ _KW = {
 
 
 @pytest.mark.asyncio
-async def test_resolve_latest_healthy(db_session):
-    await _cleanup(db_session)
+async def test_resolve_latest_healthy(snapshot_partition_session):
+    await _cleanup(snapshot_partition_session)
     d = _BASE_DATE
-    await _seed(db_session, date_counts={d: 60})
-    hp = await resolve_healthy_partition(db_session, universe_count=100, **_KW)
+    await _seed(snapshot_partition_session, date_counts={d: 60})
+    hp = await resolve_healthy_partition(
+        snapshot_partition_session, universe_count=100, **_KW
+    )
     assert hp is not None and hp.partition_date == d
     assert hp.healthy is True and hp.is_fallback is False
 
 
 @pytest.mark.asyncio
-async def test_resolve_thin_latest_falls_back_to_older_healthy(db_session):
-    await _cleanup(db_session)
+async def test_resolve_thin_latest_falls_back_to_older_healthy(
+    snapshot_partition_session,
+):
+    await _cleanup(snapshot_partition_session)
     older, newer = _BASE_DATE - dt.timedelta(days=2), _BASE_DATE - dt.timedelta(days=1)
-    await _seed(db_session, date_counts={older: 60, newer: 5})
-    hp = await resolve_healthy_partition(db_session, universe_count=100, **_KW)
+    await _seed(snapshot_partition_session, date_counts={older: 60, newer: 5})
+    hp = await resolve_healthy_partition(
+        snapshot_partition_session, universe_count=100, **_KW
+    )
     assert hp is not None and hp.partition_date == older
     assert hp.healthy is True and hp.is_fallback is True
 
 
 @pytest.mark.asyncio
-async def test_resolve_all_thin_serves_newest_as_last_resort(db_session):
-    await _cleanup(db_session)
+async def test_resolve_all_thin_serves_newest_as_last_resort(
+    snapshot_partition_session,
+):
+    await _cleanup(snapshot_partition_session)
     older, newer = _BASE_DATE - dt.timedelta(days=2), _BASE_DATE - dt.timedelta(days=1)
-    await _seed(db_session, date_counts={older: 3, newer: 5})
-    hp = await resolve_healthy_partition(db_session, universe_count=100, **_KW)
+    await _seed(snapshot_partition_session, date_counts={older: 3, newer: 5})
+    hp = await resolve_healthy_partition(
+        snapshot_partition_session, universe_count=100, **_KW
+    )
     assert hp is not None and hp.partition_date == newer  # NOT None
     assert hp.healthy is False and hp.is_fallback is False
     assert hp.row_count == 5
 
 
 # ── ROB-551: source-aware partition selection for MarketValuationSnapshot ──
-
-_VAL_DATES = {dt.date(2041, 6, 11), dt.date(2041, 6, 12)}
-
-
-async def _cleanup_val(session) -> None:
-    from app.models.market_valuation_snapshot import MarketValuationSnapshot
-
-    await session.execute(
-        sa.delete(MarketValuationSnapshot).where(
-            MarketValuationSnapshot.snapshot_date.in_(_VAL_DATES)
-        )
-    )
-    await session.flush()
 
 
 async def _seed_val(
@@ -148,22 +145,31 @@ async def _seed_val(
 
 
 @pytest.mark.asyncio
-async def test_metric_rich_row_filter_skips_toss_only_partition(db_session):
+async def test_metric_rich_row_filter_skips_toss_only_partition(
+    snapshot_partition_session,
+):
     """ROB-551: a newer metric-sparse toss-only partition (market_cap only) must
     not be selected as the screener val_date; the metric-rich naver partition on
     the older date wins when row_filter counts only metric-rich rows."""
     from app.models.market_valuation_snapshot import MarketValuationSnapshot
     from app.services.market_valuation_snapshots.repository import metric_rich_filter
 
-    await _cleanup_val(db_session)
-    older, newer = dt.date(2041, 6, 11), dt.date(2041, 6, 12)
+    older, newer = _BASE_DATE - dt.timedelta(days=1), _BASE_DATE
     # older: 60 metric-rich naver rows (clears floor). newer: 60 metric-sparse
     # toss rows (clears floor by TOTAL count, but 0 metric-rich).
     await _seed_val(
-        db_session, snapshot_date=older, count=60, sparse=False, source="naver_finance"
+        snapshot_partition_session,
+        snapshot_date=older,
+        count=60,
+        sparse=False,
+        source="naver_finance",
     )
     await _seed_val(
-        db_session, snapshot_date=newer, count=60, sparse=True, source="toss_openapi"
+        snapshot_partition_session,
+        snapshot_date=newer,
+        count=60,
+        sparse=True,
+        source="toss_openapi",
     )
 
     kw = {
@@ -174,13 +180,18 @@ async def test_metric_rich_row_filter_skips_toss_only_partition(db_session):
     }
 
     # Without the filter (legacy behavior), the newer toss-only partition wins.
-    hp_default = await resolve_healthy_partition(db_session, universe_count=100, **kw)
+    hp_default = await resolve_healthy_partition(
+        snapshot_partition_session, universe_count=100, **kw
+    )
     assert hp_default is not None and hp_default.partition_date == newer
 
     # With the metric-rich filter, the toss-only partition has 0 qualifying rows
     # and is skipped; the metric-rich older partition is served.
     hp_filtered = await resolve_healthy_partition(
-        db_session, universe_count=100, row_filter=metric_rich_filter(), **kw
+        snapshot_partition_session,
+        universe_count=100,
+        row_filter=metric_rich_filter(),
+        **kw,
     )
     assert hp_filtered is not None and hp_filtered.partition_date == older
     assert hp_filtered.healthy is True and hp_filtered.is_fallback is True
@@ -198,24 +209,31 @@ async def test_resolve_empty_table_returns_none():
 
 
 @pytest.mark.asyncio
-async def test_resolve_universe_zero_disables_gate(db_session):
-    await _cleanup(db_session)
+async def test_resolve_universe_zero_disables_gate(snapshot_partition_session):
+    await _cleanup(snapshot_partition_session)
     newer = _BASE_DATE
-    await _seed(db_session, date_counts={newer: 5})
-    hp = await resolve_healthy_partition(db_session, universe_count=0, **_KW)
+    await _seed(snapshot_partition_session, date_counts={newer: 5})
+    hp = await resolve_healthy_partition(
+        snapshot_partition_session, universe_count=0, **_KW
+    )
     assert hp is not None and hp.partition_date == newer
     assert hp.healthy is True
 
 
 @pytest.mark.asyncio
-async def test_resolve_scan_back_bound_does_not_reach_distant_healthy(db_session):
-    await _cleanup(db_session)
+async def test_resolve_scan_back_bound_does_not_reach_distant_healthy(
+    snapshot_partition_session,
+):
+    await _cleanup(snapshot_partition_session)
     # Newest 2 are thin; a healthy partition exists but beyond max_scan_back=2.
     healthy_far = _BASE_DATE - dt.timedelta(days=21)
     thin1, thin2 = _BASE_DATE - dt.timedelta(days=2), _BASE_DATE - dt.timedelta(days=1)
-    await _seed(db_session, date_counts={healthy_far: 60, thin1: 5, thin2: 5})
+    await _seed(
+        snapshot_partition_session,
+        date_counts={healthy_far: 60, thin1: 5, thin2: 5},
+    )
     hp = await resolve_healthy_partition(
-        db_session, universe_count=100, max_scan_back=2, **_KW
+        snapshot_partition_session, universe_count=100, max_scan_back=2, **_KW
     )
     assert hp is not None and hp.partition_date == thin2  # last resort, not healthy_far
     assert hp.healthy is False
