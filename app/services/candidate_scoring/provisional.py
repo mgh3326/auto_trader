@@ -35,7 +35,7 @@ not count.
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -57,6 +57,7 @@ from app.services.candidate_scoring.price_factors import Bar
 from app.services.candidate_scoring.ranking import Observation
 from app.services.collection_usage import record_collection_reader_hits
 from app.services.market_events.session_calendar import (
+    is_trading_session,
     previous_trading_session,
     regular_session_bounds,
 )
@@ -83,7 +84,9 @@ RSI_5M_SOURCE = "candidate_scoring.rsi_5m"
 SECTOR_SOURCE = "invest_sector_strength"
 EVENT_DIRECTION_SOURCE = "candidate_scoring.event_direction"
 INTRADAY_MOVE_SOURCE = "candidate_scoring.intraday_move"
+CHART_PATTERN_SOURCE = "candidate_scoring.chart_pattern"
 FACTOR_SOURCES: dict[str, str] = {
+    "chart_pattern": CHART_PATTERN_SOURCE,
     "rsi_5m": RSI_5M_SOURCE,
     "sector_strength": SECTOR_SOURCE,
     "event_direction": EVENT_DIRECTION_SOURCE,
@@ -91,6 +94,7 @@ FACTOR_SOURCES: dict[str, str] = {
     "intraday_investor_flow": INVESTOR_FLOW_SOURCE,
 }
 FACTOR_MARKETS: dict[str, frozenset[str]] = {
+    "chart_pattern": frozenset({"kr", "us", "upbit", "binance"}),
     "rsi_5m": frozenset({"kr"}),
     "sector_strength": frozenset({"kr", "us"}),
     "event_direction": frozenset({"kr", "us"}),
@@ -1091,6 +1095,124 @@ async def _add_investor_flow(
         "usable_before_cutoff": len(observations),
         "symbols": states,
     }
+
+
+_CHART_PATTERNS = text("""
+    WITH latest_events AS (
+        SELECT DISTINCT ON (e.symbol)
+               e.symbol, e.kind, e.direction, e.timeframe, e.first_captured_at,
+               r.computed_at
+          FROM public.chart_pattern_events e
+          JOIN public.chart_pattern_runs r ON r.id = e.run_id
+         WHERE e.market = :market AND e.first_captured_at < :cutoff
+           AND r.computed_at >= :floor AND r.computed_at < :cutoff
+         ORDER BY e.symbol, e.first_captured_at DESC, r.computed_at DESC, e.id DESC
+    ), latest_stats AS (
+        SELECT DISTINCT ON (s.kind, s.direction, s.timeframe)
+               s.kind, s.direction, s.timeframe, s.sample_count,
+               s.expectancy_r_wide, r.computed_at
+          FROM public.chart_pattern_stats s
+          JOIN public.chart_pattern_runs r ON r.id = s.run_id
+         WHERE s.market = :market AND r.computed_at < :cutoff
+         ORDER BY s.kind, s.direction, s.timeframe, r.computed_at DESC, s.id DESC
+    ), first_run AS (
+        SELECT min(computed_at) AS first_at
+          FROM public.chart_pattern_runs
+         WHERE market = :market AND computed_at < :cutoff
+    )
+    SELECT first_run.first_at, matched.*
+      FROM first_run
+      LEFT JOIN (
+          SELECT e.symbol, e.kind, e.direction, e.first_captured_at,
+                 e.computed_at AS event_computed_at,
+                 s.computed_at AS stats_computed_at, s.expectancy_r_wide
+            FROM latest_events e
+            JOIN latest_stats s USING (kind, direction, timeframe)
+           WHERE s.sample_count >= 100 AND s.expectancy_r_wide > 0
+      ) matched ON true
+""")
+
+
+def _chart_session_zone(market: str) -> tzinfo:
+    return KST if market == "kr" else ET if market == "us" else UTC
+
+
+def _chart_pattern_floor(market: str, cutoff: datetime) -> datetime | None:
+    if market not in ("kr", "us"):
+        return cutoff.astimezone(UTC) - timedelta(days=3)
+    zone = _chart_session_zone(market)
+    day = cutoff.astimezone(zone).date()
+    if not is_trading_session(market, day):
+        day = previous_trading_session(market, day)
+    for _ in range(3):
+        if day is None:
+            return None
+        day = previous_trading_session(market, day)
+    return datetime.combine(day, datetime.min.time(), zone) if day else None
+
+
+async def read_chart_patterns(
+    db: AsyncSession, market: str, cutoff: datetime
+) -> tuple[dict[str, Observation], dict[str, Any]]:
+    """One point-in-time read shared by discovery and provisional scoring."""
+    floor = _chart_pattern_floor(market, cutoff)
+    observations: dict[str, Observation] = {}
+    evidence: dict[str, Any] = {
+        "source": CHART_PATTERN_SOURCE,
+        "source_state": "wired",
+        "first_stored_session": None,
+        "source_reason": None,
+    }
+    if floor is None:
+        evidence.update(
+            source_state="unavailable", source_reason="session_calendar_unavailable"
+        )
+        return observations, evidence
+    try:
+        async with db.begin_nested():
+            result = await db.execute(
+                _CHART_PATTERNS, {"market": market, "cutoff": cutoff, "floor": floor}
+            )
+    except ProgrammingError as exc:
+        if not _undefined_table(exc):
+            raise
+        evidence.update(
+            source_state="not_collected", source_reason="source_table_absent"
+        )
+        return observations, evidence
+
+    for row in result.mappings():
+        if row["first_at"] is not None:
+            evidence["first_stored_session"] = (
+                row["first_at"].astimezone(_chart_session_zone(market)).date()
+            )
+        if row["symbol"] is None:
+            continue
+        value = row["expectancy_r_wide"]
+        if not value.is_finite():
+            continue
+        captured = row["first_captured_at"]
+        observations[row["symbol"]] = Observation(
+            value if row["direction"] == "up" else -value,
+            captured,
+            max(captured, row["event_computed_at"], row["stats_computed_at"]),
+            f"chart_pattern:{row['kind']}",
+        )
+    return observations, evidence
+
+
+def attach_chart_patterns(
+    values: dict[str, dict[str, Observation]],
+    observations: Mapping[str, Observation],
+    evidence: dict[str, Any],
+) -> None:
+    used = {}
+    for symbol in values.keys() & observations.keys():
+        observation = observations[symbol]
+        values[symbol]["chart_pattern"] = observation
+        used[symbol] = observation.source
+    evidence["symbols"] = _symbol_states(sorted(values), used, {})
+    evidence["covered_symbols"] = len(used)
 
 
 async def add_provisional_factors(

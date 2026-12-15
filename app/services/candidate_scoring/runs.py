@@ -558,6 +558,9 @@ def build_payload(
 
     def rows(board: Board, results: list[CandidateResult]) -> list[dict[str, Any]]:
         extra = holdings if board in HOLDINGS_BOARDS else {}
+        discovered_sources = (
+            (coverage or {}).get("candidate_sources", {}).get(board, {})
+        )
         stored = []
         for row in results:
             candidate = {**_candidate(row, board), **extra}
@@ -569,6 +572,8 @@ def build_payload(
                 board_rules.get(board),
                 runtime_sources,
             )
+            if source := discovered_sources.get(row.symbol):
+                candidate["candidate_sources"] = [source]
             if board == "buy":
                 # hk 8079 separates a buy row from the add_on row a held symbol
                 # gets. Rows stored before that carry no key (served as null).

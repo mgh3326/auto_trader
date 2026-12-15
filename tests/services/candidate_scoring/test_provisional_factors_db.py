@@ -92,7 +92,7 @@ async def test_run_stores_provisional_validation_and_source(db_session):
         run = await read_run(db_session, "kr", run_id)
 
         assert run is not None
-        assert run["policy_version"] == "v6"
+        assert run["policy_version"] == "v7"
         validation = run["factor_validation"]
         assert validation["rsi_5m"] == {
             "validation_state": "provisional",
@@ -247,3 +247,125 @@ async def test_first_upbit_minute_uses_earliest_eligible_receipt(db_session):
     )
     assert await db_session.scalar(statement, {"cutoff": 20}) == 4
     assert await db_session.scalar(statement, {"cutoff": 10}) is None
+
+
+async def test_chart_pattern_reads_latest_pit_event_and_latest_wide_stats(db_session):
+    cutoff = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    floor = cutoff - timedelta(days=3)
+    recent = cutoff - timedelta(hours=2)
+    first = floor - timedelta(seconds=1)
+    migration_file = _MIGRATION.with_name("20261215_hk9079_pattern_store.py")
+    spec = importlib.util.spec_from_file_location(migration_file.stem, migration_file)
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    def create_store(conn):
+        for relation in reversed(migration.TABLES):
+            drop_relation(conn, relation)
+        for statement in (
+            migration._CREATE_RUNS,
+            migration._CREATE_EVENTS,
+            migration._CREATE_STATS,
+        ):
+            conn.execute(text(statement))
+
+    async def insert_run(at, market="binance", timeframe="1d"):
+        return await db_session.scalar(
+            text("""
+                INSERT INTO public.chart_pattern_runs
+                    (market, timeframe, definition_version, computed_at, backfilled, counts)
+                VALUES (:market, :timeframe, 'test', :at, false, '{}') RETURNING id
+            """),
+            {"at": at, "market": market, "timeframe": timeframe},
+        )
+
+    async def insert_event(run, symbol, kind, direction, captured):
+        await db_session.execute(
+            text("""
+                INSERT INTO public.chart_pattern_events
+                  (run_id, market, timeframe, symbol, venue, kind, direction,
+                   state, start_at, anchors, definition_version, first_captured_at)
+                VALUES (:run, 'binance', '1d', :symbol, 'BINANCE', :kind, :direction,
+                        'forming', :at, '{}', 'test', :at)
+            """),
+            {
+                "run": run,
+                "symbol": symbol,
+                "kind": kind,
+                "direction": direction,
+                "at": captured,
+            },
+        )
+
+    async def insert_stats(
+        run, kind, direction, count, value, market="binance", timeframe="1d"
+    ):
+        await db_session.execute(
+            text("""
+                INSERT INTO public.chart_pattern_stats
+                  (run_id, market, timeframe, kind, direction, definition_version,
+                   sample_count, expectancy_r_wide, expectancy_r_tight)
+                VALUES (:run, :market, :timeframe, :kind, :direction, 'test',
+                        :count, :value, 9)
+            """),
+            {
+                "run": run,
+                "market": market,
+                "timeframe": timeframe,
+                "kind": kind,
+                "direction": direction,
+                "count": count,
+                "value": value,
+            },
+        )
+
+    async with db_session.begin():
+        conn = await db_session.connection()
+        await conn.run_sync(create_store)
+        old_run = await insert_run(first)
+        edge_run = await insert_run(floor)
+        recent_run = await insert_run(recent)
+        cutoff_run = await insert_run(cutoff)
+        await insert_event(edge_run, "UP", "rectangle", "up", floor)
+        await insert_event(recent_run, "UP", "bear_flag", "down", cutoff)
+        await insert_event(cutoff_run, "UP", "bear_flag", "down", recent)
+        await insert_event(recent_run, "DOWN", "bear_flag", "down", recent)
+        await insert_event(old_run, "STALE", "rectangle", "up", recent)
+        for symbol, kind in [
+            ("THIN", "bull_flag"),
+            ("NULL", "cup_handle"),
+            ("NEGATIVE", "double_top"),
+            ("ZERO", "double_bottom"),
+        ]:
+            await insert_event(edge_run, symbol, "rectangle", "up", floor)
+            await insert_event(recent_run, symbol, kind, "up", recent)
+            await insert_stats(edge_run, kind, "up", 100, Decimal("2"))
+        await insert_stats(edge_run, "rectangle", "up", 100, Decimal("0.5"))
+        await insert_stats(recent_run, "rectangle", "up", 100, Decimal("0.8"))
+        await insert_stats(cutoff_run, "rectangle", "up", 100, Decimal("99"))
+        await insert_stats(recent_run, "bear_flag", "down", 101, Decimal("1.2"))
+        other_market = await insert_run(recent, market="upbit")
+        await insert_stats(
+            other_market, "bear_flag", "down", 101, Decimal("3"), market="upbit"
+        )
+        other_timeframe = await insert_run(recent, timeframe="4h")
+        await insert_stats(
+            other_timeframe, "bear_flag", "down", 101, Decimal("3"), timeframe="4h"
+        )
+        await insert_stats(recent_run, "bear_flag", "up", 101, Decimal("3"))
+        await insert_stats(recent_run, "bull_flag", "up", 99, Decimal("1"))
+        await insert_stats(recent_run, "cup_handle", "up", 100, None)
+        await insert_stats(recent_run, "double_top", "up", 100, Decimal("-0.1"))
+        await insert_stats(recent_run, "double_bottom", "up", 100, Decimal("0"))
+
+        observations, evidence = await provisional.read_chart_patterns(
+            db_session, "binance", cutoff
+        )
+        assert observations == {
+            "UP": Observation(Decimal("0.8"), floor, recent, "chart_pattern:rectangle"),
+            "DOWN": Observation(
+                Decimal("-1.2"), recent, recent, "chart_pattern:bear_flag"
+            ),
+        }
+        assert evidence["first_stored_session"] == first.date()

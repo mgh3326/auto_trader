@@ -1,4 +1,4 @@
-version = "v6"
+version = "v7"
 
 # Observed applicable factors / applicable factors. Pending (unjudged) news
 # links are recorded as pending_news but count in neither term (hk 8014).
@@ -69,6 +69,9 @@ event_direction = { weight = "1", buy = 1, sell = -1, validation_state = "provis
 intraday_move = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
 # hk 8116: signed foreign + institution net KRW from point-in-time Toss rankings.
 intraday_investor_flow = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
+
+# hk 9081: signed point-in-time wide-stop expectancy for chart patterns.
+chart_pattern = { weight = "1", buy = 1, sell = -1, validation_state = "provisional" }
 
 # Optional intraday factors for a separately versioned research policy.
 # common_preferred_comovement = ["1", 1, 1]

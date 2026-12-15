@@ -6,11 +6,12 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.services.candidate_scoring import provisional
+from app.services.candidate_scoring import inputs, provisional
 from app.services.candidate_scoring.policy import load_policy
 from app.services.candidate_scoring.ranking import (
     Candidate,
@@ -47,10 +48,10 @@ def priced(value: int) -> dict[str, Observation]:
 # --- policy ---------------------------------------------------------------
 
 
-def test_v5_policy_loads_with_provisional_weights_halved():
+def test_policy_loads_with_provisional_weights_halved():
     policy = load_policy()
 
-    assert policy.version == "v6"
+    assert policy.version == "v7"
     assert policy.factor_validation["momentum"] == "validated"
     assert policy.factor_validation["rsi_5m"] == "provisional"
     assert policy.provisional_factors == {
@@ -59,6 +60,7 @@ def test_v5_policy_loads_with_provisional_weights_halved():
         "event_direction",
         "intraday_move",
         "intraday_investor_flow",
+        "chart_pattern",
     }
     assert policy.factor_validation["event_direction"] == "provisional"
     assert policy.factors["buy"]["event_direction"].weight == Decimal("0.5")
@@ -711,3 +713,100 @@ async def test_flow_is_stale_when_only_previous_session_has_data():
     assert evidence["loaded"] == 1
     assert evidence["usable_before_cutoff"] == 0
     assert "intraday_investor_flow" not in values["000660"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("market", ["kr", "us", "upbit", "binance"])
+async def test_chart_pattern_discovery_and_scoring(monkeypatch, market):
+    known = CUTOFF - timedelta(hours=1)
+    positions_board = "futures_close" if market == "binance" else "sell"
+    boards = {
+        "buy": {"UNPROVEN"},
+        positions_board: {"HELD", "HELD_DOWN"},
+        "cash_raising": set(),
+        "futures_short": set(),
+    }
+    coverage = {
+        "holdings": "snapshot_available",
+        "holdings_oldest_observed_at": known.isoformat(),
+        "positions": "snapshot_available",
+        "positions_oldest_observed_at": known.isoformat(),
+    }
+    monkeypatch.setattr(
+        inputs, "symbols_at", AsyncMock(return_value=(boards, coverage))
+    )
+    read = AsyncMock(
+        return_value=(
+            {
+                symbol: Observation(
+                    Decimal(value), known, known, "chart_pattern:rectangle"
+                )
+                for symbol, value in (
+                    ("UP", "0.4"),
+                    ("DOWN", "-0.9"),
+                    ("HELD", "0.4"),
+                    ("HELD_DOWN", "-0.9"),
+                )
+            },
+            {"source_state": "wired", "first_stored_session": DAY},
+        )
+    )
+    monkeypatch.setattr(inputs, "read_chart_patterns", read)
+    monkeypatch.setattr(inputs, "daily_bars", AsyncMock(return_value={}))
+    monkeypatch.setattr(inputs, "decision_closes", AsyncMock(return_value={}))
+    monkeypatch.setattr(inputs, "price_factors", lambda *_: priced(1))
+    for name in (
+        "add_provisional_factors",
+        "add_non_price",
+        "_asset_exclusions",
+        "_kr_inputs",
+        "_upbit_exclusions",
+    ):
+        monkeypatch.setattr(inputs, name, AsyncMock(return_value={}))
+
+    universe, coverage, sources = await inputs.load_candidates(None, market, CUTOFF)
+    read.assert_awaited_once_with(None, market, CUTOFF)
+    policy = load_policy()
+    payload = build_payload(universe, CUTOFF, market, policy, coverage, sources)
+    buy = {row["symbol"]: row for row in payload["buy"]}
+    assert set(buy) == {"UP", "UNPROVEN"}
+    assert {row["symbol"] for row in payload[positions_board]} == {"HELD", "HELD_DOWN"}
+    assert "candidate_sources" not in payload[positions_board][0]
+    assert buy["UP"]["candidate_sources"] == ["chart_pattern:rectangle"]
+    used = buy["UP"]["provisional_factors"]["chart_pattern"]
+    assert (used["state"], used["weight"], used["value"], used["source"]) == (
+        "used",
+        "0.5",
+        "0.4",
+        "chart_pattern:rectangle",
+    )
+    assert (
+        buy["UNPROVEN"]["provisional_factors"]["chart_pattern"]["reason"]
+        == "not_collected"
+    )
+    assert buy["UNPROVEN"]["data_readiness"] == buy["UP"]["data_readiness"]
+    assert (
+        payload["factor_validation"]["chart_pattern"]["first_stored_session"]
+        == DAY.isoformat()
+    )
+    assert policy.factors["buy"]["chart_pattern"].direction == 1
+    assert policy.factors["sell"]["chart_pattern"].direction == -1
+    if market == "binance":
+        (short,) = payload["futures_short"]
+        assert short["symbol"] == "DOWN"
+        assert short["candidate_sources"] == ["chart_pattern:rectangle"]
+        assert short["provisional_factors"]["chart_pattern"]["value"] == "-0.9"
+    else:
+        assert payload["futures_short"] == []
+
+
+def test_chart_pattern_age_uses_exchange_sessions_or_72_hours():
+    cutoff = datetime(2026, 11, 30, 20, tzinfo=UTC)  # Monday after US Thanksgiving
+    assert provisional._chart_pattern_floor("us", cutoff) == datetime(
+        2026, 11, 24, 5, tzinfo=UTC
+    )
+    assert provisional._chart_pattern_floor("kr", cutoff) == kst(date(2026, 11, 26), 0)
+    for market in ("upbit", "binance"):
+        assert provisional._chart_pattern_floor(market, cutoff) == cutoff - timedelta(
+            days=3
+        )
