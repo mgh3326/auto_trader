@@ -76,6 +76,11 @@ def test_arg_validation() -> None:
     assert args.dry_run is False
 
 
+def test_state_file_argument_is_optional() -> None:
+    args = parse_args(["--from-date", "2026-11-30", "--to-date", "2026-11-30"])
+    assert args.state_file is None
+
+
 def test_load_dates_aggregates_earliest_receipt(tmp_path: Path) -> None:
     day = tmp_path / "2026-11-30"
     first = _detail("trace-1")
@@ -340,6 +345,212 @@ def test_feed_split_across_midnight_joins_via_the_context_day(
     assert signal["trace_id"] == "trace-midnight"
     assert signal["category_type"] == "급등주"
     assert signal["investment_type"] == "단기"
+
+
+@pytest.mark.asyncio
+async def test_incremental_unchanged_run_parses_zero_and_inserts_zero(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("trace-state")])
+    state_file = tmp_path / "state" / "loader.json"
+    calls: list[dict[str, Any]] = []
+    original_parse = cli.parse_capture_line
+
+    def counting_parse(line):
+        calls.append(line)
+        return original_parse(line)
+
+    monkeypatch.setattr(cli, "parse_capture_line", counting_parse)
+    commits: list[tuple[list[Any], list[Any]]] = []
+
+    async def fake_commit(signals, news):
+        commits.append((signals, news))
+        return {
+            "toss_ai_signals": len(signals) if len(commits) == 1 else 0,
+            "toss_ai_signal_news": len(news) if len(commits) == 1 else 0,
+        }
+
+    monkeypatch.setattr(cli, "_commit", fake_commit)
+    args = cli.parse_args(
+        [
+            "--from-date",
+            "2026-11-30",
+            "--to-date",
+            "2026-11-30",
+            "--capture-dir",
+            str(tmp_path),
+            "--state-file",
+            str(state_file),
+            "--commit",
+        ]
+    )
+    first_code = await cli.run(args, now=dt.datetime(2026, 12, 1, 0, 30, tzinfo=dt.UTC))
+    first_summary = json.loads(capsys.readouterr().out)
+    assert first_code == cli.EXIT_OK
+    assert len(calls) == 1
+    second_code = await cli.run(
+        args, now=dt.datetime(2026, 12, 1, 0, 30, tzinfo=dt.UTC)
+    )
+    second_summary = json.loads(capsys.readouterr().out)
+    assert second_code == cli.EXIT_OK
+    assert len(calls) == 1
+    assert commits[1] == ([], [])
+    assert second_summary["inserted"] == {
+        "toss_ai_signals": 0,
+        "toss_ai_signal_news": 0,
+    }
+    assert second_summary["http_status_counts"] == first_summary["http_status_counts"]
+    assert second_summary["http_200_lines"] == first_summary["http_200_lines"]
+    assert second_summary["capture_health"] == {
+        **first_summary["capture_health"],
+        "checked_at": second_summary["capture_health"]["checked_at"],
+    }
+
+
+def test_incremental_append_joins_cached_detail_to_later_feed(
+    tmp_path: Path,
+) -> None:
+    day = tmp_path / "2026-11-30"
+    capture = day / "signals.jsonl"
+    _write_lines(capture, [_detail("trace-late-feed")])
+    state_file = tmp_path / "state.json"
+    inside_grace = dt.datetime(2026, 11, 30, 23, 40, tzinfo=dt.UTC)
+    first = load_dates(
+        tmp_path,
+        dt.date(2026, 11, 30),
+        dt.date(2026, 11, 30),
+        now=inside_grace,
+        state_file=state_file,
+    )
+    assert first["signals"] == []
+    cli._save_state(state_file, first["_state"])
+    feed = _feedline(
+        "2026-11-30T23:45:00Z",
+        {
+            "traceId": "trace-late-feed",
+            "category": {"type": "급등주"},
+            "reasoningSummary": {"investmentType": "단기"},
+        },
+    )
+    with capture.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(feed, ensure_ascii=False) + "\n")
+    second = load_dates(
+        tmp_path,
+        dt.date(2026, 11, 30),
+        dt.date(2026, 11, 30),
+        now=dt.datetime(2026, 11, 30, 23, 50, tzinfo=dt.UTC),
+        state_file=state_file,
+    )
+    assert second["summary"]["dates"]["2026-11-30"]["lines"] == 2
+    assert second["summary"]["dates"]["2026-11-30"]["parsed"] == 2
+    assert len(second["signals"]) == 1
+    assert second["signals"][0]["category_type"] == "급등주"
+    assert second["signals"][0]["investment_type"] == "단기"
+
+
+@pytest.mark.asyncio
+async def test_incremental_unchanged_gzip_skips_decode_and_commit(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _write_lines(
+        tmp_path / "2026-11-30" / "signals.jsonl.gz", [_detail("trace-gzip-state")]
+    )
+    state_file = tmp_path / "state" / "loader.json"
+    parse_calls: list[dict[str, Any]] = []
+    original_parse = cli.parse_capture_line
+
+    def counting_parse(line):
+        parse_calls.append(line)
+        return original_parse(line)
+
+    monkeypatch.setattr(cli, "parse_capture_line", counting_parse)
+    commit_calls: list[tuple[list[Any], list[Any]]] = []
+
+    async def fake_commit(signals, news):
+        commit_calls.append((signals, news))
+        return {
+            "toss_ai_signals": len(signals) if len(commit_calls) == 1 else 0,
+            "toss_ai_signal_news": len(news) if len(commit_calls) == 1 else 0,
+        }
+
+    monkeypatch.setattr(cli, "_commit", fake_commit)
+    args = cli.parse_args(
+        [
+            "--from-date",
+            "2026-11-30",
+            "--to-date",
+            "2026-11-30",
+            "--capture-dir",
+            str(tmp_path),
+            "--state-file",
+            str(state_file),
+            "--commit",
+        ]
+    )
+    now = dt.datetime(2026, 12, 1, 0, 30, tzinfo=dt.UTC)
+    assert await cli.run(args, now=now) == cli.EXIT_OK
+    capsys.readouterr()
+    assert await cli.run(args, now=now) == cli.EXIT_OK
+    second = json.loads(capsys.readouterr().out)
+    assert len(parse_calls) == 1
+    assert commit_calls[1] == ([], [])
+    assert second["inserted"] == {"toss_ai_signals": 0, "toss_ai_signal_news": 0}
+    record = json.loads(state_file.read_text(encoding="utf-8"))["files"][
+        str(tmp_path / "2026-11-30" / "signals.jsonl.gz")
+    ]
+    assert record["sha256"]
+
+
+@pytest.mark.parametrize("raw_state", ["[]", "null", '{"version":1}'])
+def test_malformed_state_falls_back_to_fresh_capture_read(
+    tmp_path: Path, raw_state: str
+) -> None:
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("state-reset")])
+    state_file = tmp_path / "loader-state.json"
+    state_file.write_text(raw_state, encoding="utf-8")
+    loaded = load_dates(
+        tmp_path,
+        dt.date(2026, 11, 30),
+        dt.date(2026, 11, 30),
+        now=dt.datetime(2026, 12, 1, 0, 30, tzinfo=dt.UTC),
+        state_file=state_file,
+    )
+    assert loaded["summary"]["failed"] is False
+    assert [signal["trace_id"] for signal in loaded["signals"]] == ["state-reset"]
+
+
+@pytest.mark.parametrize("replacement", ["compressed", "truncated"])
+def test_incremental_file_replacement_is_read_from_start(
+    tmp_path: Path, replacement: str
+) -> None:
+    day = tmp_path / "2026-11-30"
+    capture = day / "signals.jsonl"
+    _write_lines(capture, [_detail("trace-old"), _detail("trace-extra")])
+    state_file = tmp_path / "state.json"
+    first = load_dates(
+        tmp_path,
+        dt.date(2026, 11, 30),
+        dt.date(2026, 11, 30),
+        now=dt.datetime(2026, 12, 2, tzinfo=dt.UTC),
+        state_file=state_file,
+    )
+    first["_state"]["ready"] = {"signals": [], "news": []}
+    cli._save_state(state_file, first["_state"])
+    if replacement == "compressed":
+        capture.unlink()
+        _write_lines(day / "signals.jsonl.gz", [_detail("trace-new-gz")])
+    else:
+        _write_lines(capture, [_detail("trace-new")])
+        assert capture.stat().st_size < first["_state"]["files"][str(capture)]["size"]
+    second = load_dates(
+        tmp_path,
+        dt.date(2026, 11, 30),
+        dt.date(2026, 11, 30),
+        now=dt.datetime(2026, 12, 2, tzinfo=dt.UTC),
+        state_file=state_file,
+    )
+    expected_trace = "trace-new-gz" if replacement == "compressed" else "trace-new"
+    assert [signal["trace_id"] for signal in second["signals"]] == [expected_trace]
 
 
 @pytest.mark.asyncio

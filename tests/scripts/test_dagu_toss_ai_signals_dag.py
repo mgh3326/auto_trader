@@ -24,6 +24,14 @@ def test_dag_runs_the_loader_every_15_minutes_after_the_capture() -> None:
         "-v /var/lib/at-capture/toss-ai:/var/lib/at-capture/toss-ai:ro"
         in step["script"]
     )
+    assert (
+        "-v /var/lib/at-capture/toss-ai-state:/var/lib/at-capture/toss-ai-state"
+        in step["script"]
+    )
+    assert (
+        "--state-file /var/lib/at-capture/toss-ai-state/load_toss_ai_signals.json"
+        in step["script"]
+    )
     assert '"$(cat /root/at-run/deployed-digest)"' in step["script"]
     assert "--env-file /root/at-secrets/.env.api" in step["script"]
     assert "--rm --init" in step["script"]
