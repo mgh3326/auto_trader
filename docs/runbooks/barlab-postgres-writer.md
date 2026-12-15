@@ -56,7 +56,10 @@ retention, unlike the append-only result tables. Writer `UPDATE` is limited to
 `support_price`, `support_kind`, `support_strength`, `dist_to_support_pct`,
 `support_computed_at`, `source`, `computed_at` and `updated_at`. Writer also gets
 `SELECT, INSERT` and `USAGE, SELECT` on `public.invest_screener_snapshots_id_seq`;
-the reader gets `SELECT`. Deletes and retention pruning remain in AT.
+the reader gets `SELECT`. A `BEFORE INSERT OR UPDATE` trigger
+(`trg_invest_screener_snapshots_future_date`) rejects `snapshot_date` after the
+current Asia/Seoul date for every writer (SQLSTATE `23514`); downgrade drops the
+trigger and function. Deletes and retention pruning remain in AT.
 
 hk 9058은 `public.invest_screener_snapshots`를 추가합니다. 이 표는 최근 5개
 세션을 유지하는 업서트 표이므로 barlab writer에 `UPDATE`를 부여하는 첫
@@ -68,7 +71,10 @@ hk 9058은 `public.invest_screener_snapshots`를 추가합니다. 이 표는 최
 `support_strength`, `dist_to_support_pct`, `support_computed_at`, `source`,
 `computed_at`, `updated_at`. writer는 표 `SELECT, INSERT`와 ID 시퀀스의
 `USAGE, SELECT`를 가지며 reader에는 `SELECT`만 부여합니다. 삭제와 보관
-정리는 AT가 계속 담당합니다.
+정리는 AT가 계속 담당합니다. `BEFORE INSERT OR UPDATE` 트리거
+(`trg_invest_screener_snapshots_future_date`)가 모든 writer의 현재 Asia/Seoul
+날짜 이후 `snapshot_date`를 거부하며(SQLSTATE `23514`), downgrade는 트리거와
+함수를 제거합니다.
 
 ## 1. Create the group and login
 
