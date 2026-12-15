@@ -112,3 +112,24 @@ def test_the_market_mapping_is_the_scoring_one() -> None:
     from app.services.level_plans import batch_link, scoring
 
     assert batch_link.SCORING_MARKET == scoring.SCORING_MARKET
+
+
+@pytest.mark.asyncio
+async def test_a_reused_intent_needs_its_own_first_row_linked() -> None:
+    """The restated row is fine, but the intent it reuses binds the first row,
+    whose batch no longer proves its run: nothing is returned."""
+    from dataclasses import replace
+
+    from tests.services.execution_intent_gateway.test_level_plan_issuer import (
+        Harness,
+    )
+
+    harness = Harness(plan_row(plan_id=90001, plan_version=3))
+    await harness.issue(plan_id=90001)
+    harness.table.add(plan_id=90007, plan_version=3, batch_id=4207)
+    first = harness.table.rows[90001]
+    harness.table.rows[90001] = replace(first, scoring_link_error="run_missing")
+
+    with pytest.raises(LevelPlanRefused) as refused:
+        await harness.issue(plan_id=90007)
+    assert refused.value.detail == {"batch_link": "run_missing"}
