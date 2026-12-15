@@ -45,6 +45,7 @@ from zoneinfo import ZoneInfo
 from app.mcp_server.tick_size import get_tick_size_kr
 from app.services.level_plan_mock_executor.adapter import VenueRules
 from app.services.level_plan_mock_executor.constants import (
+    ABORT_STATUS_CODES,
     LOCKED_LIMITS,
     VENUE_KIS_MOCK,
 )
@@ -86,6 +87,8 @@ BALANCE_PROOF_BASIS = "balance_inference"
 #: two or more later XKRX sessions left no broker trace of it (hk 8682).
 STALE_BASIS = "stale_no_evidence"
 STALE_STATUS = "STALE_NO_EVIDENCE"
+#: Status of an order known only from its pre-send signal row: it may be in flight.
+SIGNAL_ONLY = "signal_only"
 #: A journal row of these statuses can no longer change the account's holding.
 _SETTLED = TERMINAL | {"planned"}
 _MSG_CODE = re.compile(r"[A-Z0-9]{1,16}")
@@ -187,6 +190,27 @@ class SymbolOrder:
     side: str
     status: str
     trade_day: date
+    correlation_id: str = ""
+
+
+def merge_order_view(
+    ledger: Iterable[SymbolOrder], signals: Iterable[SymbolOrder]
+) -> list[SymbolOrder]:
+    """Ledger orders plus the signals that have no ledger row (yet).
+
+    The signal row is committed before the broker POST and the ledger row only
+    after the answer, so an in-flight or unanswered send shows up as a signal.
+    """
+    orders = list(ledger)
+    known = {order.correlation_id for order in orders if order.correlation_id}
+    return orders + [s for s in signals if s.correlation_id not in known]
+
+
+def _control_status(exc: BaseException) -> bool:
+    """Whether ``exc`` carries a status that must stop the whole run."""
+    response = getattr(exc, "response", None)
+    code = getattr(response, "status_code", None) or getattr(exc, "status_code", None)
+    return code in ABORT_STATUS_CODES
 
 
 @dataclass(frozen=True, slots=True)
@@ -685,6 +709,11 @@ class KisMockLimitAdapter:
         if row.status == "rejected" and not row.broker_order_id:
             return FillEvidence(row.broker_order_id, "REJECTED", Decimal(0), None, True)
         filled, average = await self._read_filled(row)
+        journaled = self._journal.get(client_order_id)
+        if journaled is not None and journaled.filled > filled:
+            # Never report less than the journal already proved: a later read may
+            # be unable to repeat a balance proof.
+            filled, average = journaled.filled, price
         if not filled.is_finite() or filled < 0 or filled > qty:
             raise ValueError("invalid broker fill quantity")
         prior_day = row.trade_day < self._clock().astimezone(KST).date()
@@ -708,9 +737,22 @@ class KisMockLimitAdapter:
                 and (side == "buy" or client_order_id in self._journal)
             )
         ):
-            observed = await self._daily_fill(
-                symbol, row, filled, client_order_id, prior_day=prior_day
-            )
+            try:
+                observed = await self._daily_fill(
+                    symbol, row, filled, client_order_id, prior_day=prior_day
+                )
+            except Exception as exc:
+                read = self._reads.get(client_order_id)
+                if (
+                    needs_final
+                    or _control_status(exc)
+                    or read is None
+                    or read["reason"] != "read_failed"
+                ):
+                    raise
+                # An optional same-day lookup: the order stays working evidence,
+                # so its stop can still be judged and cancel it.
+                observed = None
             if observed is not None and (observed.terminal or not needs_final):
                 return observed
             # A read that showed no row for this order; a row that exists but
@@ -791,7 +833,7 @@ class KisMockLimitAdapter:
             # evidence.
             if order.side == "buy":
                 return await self._balance_fill(
-                    symbol, order, floor, prior_day=prior_day
+                    symbol, order, floor, client_order_id, prior_day=prior_day
                 )
             return await self._balance_sell_fill(
                 symbol, order, floor, client_order_id, prior_day=prior_day
@@ -902,7 +944,13 @@ class KisMockLimitAdapter:
         )
 
     async def _balance_fill(
-        self, symbol: str, order: MockOrderRow, floor: Decimal, *, prior_day: bool
+        self,
+        symbol: str,
+        order: MockOrderRow,
+        floor: Decimal,
+        client_order_id: str,
+        *,
+        prior_day: bool,
     ) -> FillEvidence | None:
         """Buy fill proven by the complete balance when the daily history is empty.
 
@@ -928,7 +976,7 @@ class KisMockLimitAdapter:
             field = "prior_buy_qty"
         else:
             return None
-        facts = await self._holding_facts(symbol, order.trade_day)
+        facts = await self._holding_facts(symbol, order.trade_day, client_order_id)
         if facts is None:
             return None
         live, view = facts
@@ -1004,18 +1052,33 @@ class KisMockLimitAdapter:
         return today
 
     async def _holding_facts(
-        self, symbol: str, since: date
+        self, symbol: str, since: date, client_order_id: str
     ) -> tuple[list[SymbolOrder], BalanceView] | None:
-        """Non-rejected ledger orders since ``since`` and the complete balance."""
+        """The complete balance, then the order view that covers it.
+
+        The orders are read **after** the balance: any order the balance can
+        reflect had committed its signal row before that read. Signals of this
+        leg and of settled journal legs are already accounted for and dropped.
+        """
         assert self._read_symbol_orders is not None and self._read_balance is not None
         try:
-            orders = await self._read_symbol_orders(symbol, since)
             view = await self._read_balance()
+            orders = await self._read_symbol_orders(symbol, since)
         except Exception:  # noqa: BLE001 - a failed read is simply no proof
             return None
         if not view.complete:
             return None
-        return [item for item in orders if item.status != "rejected"], view
+        closed = {client_order_id} | {
+            leg.client_order_id
+            for leg in self._journal.values()
+            if leg.symbol == symbol and leg.status in _SETTLED
+        }
+        return [
+            item
+            for item in orders
+            if item.status != "rejected"
+            and not (item.status == SIGNAL_ONLY and item.correlation_id in closed)
+        ], view
 
     def _other_legs(self, symbol: str, client_order_id: str) -> list[JournalLeg]:
         return [
@@ -1074,7 +1137,7 @@ class KisMockLimitAdapter:
         others = self._other_legs(symbol, client_order_id)
         if any(leg.status not in _SETTLED for leg in others):
             return None
-        facts = await self._holding_facts(symbol, order.trade_day)
+        facts = await self._holding_facts(symbol, order.trade_day, client_order_id)
         if facts is None:
             return None
         live, view = facts
@@ -1143,6 +1206,7 @@ class KisMockLimitAdapter:
         leg = self._journal.get(client_order_id)
         if (
             leg is None
+            or side != "buy"
             or leg.status not in ("sending", "uncertain")
             or leg.order_no
             or not self._balance_proof_enabled
@@ -1152,7 +1216,12 @@ class KisMockLimitAdapter:
         assert leg.sent_day is not None
         self._gates()
         probe = MockOrderRow("", "", "", side, qty, price, leg.sent_day)
-        rows = await self._read_history(symbol, probe, client_order_id)
+        try:
+            rows = await self._read_history(symbol, probe, client_order_id)
+        except Exception as exc:
+            if _control_status(exc):
+                raise
+            return None  # no proof: the leg stays not found, others go on
         # Any row of this symbol and side that no settled leg owns could be it.
         owned = self._accounted(self._other_legs(symbol, client_order_id))
         code = "02" if side == "buy" else "01"
@@ -1174,39 +1243,38 @@ class KisMockLimitAdapter:
         broker_order_id: str,
         client_order_id: str,
     ) -> FillEvidence | None:
-        """Close an old leg as not filled when the balance shows nothing of it.
+        """Close an old **buy** as not filled when the account holds none of it.
 
-        The caller has read the complete daily history and found no row. The
-        holding must equal the proven position of every other leg, and nothing
-        that could hide a fill (an unsettled or unaccounted order of the opposite
-        side) may exist. The leg is never resent.
+        The caller has read the complete daily history and found no row. A filled
+        buy would still be held unless a later sell removed it, so an absent
+        balance line with no sell since the send proves a zero fill. A sell is
+        never closed this way: shares of other strategies in the shared mock
+        account could stand in for the ones it sold, and no pre-order balance is
+        recorded to tell them apart. The leg is never resent.
         """
         leg = self._journal.get(client_order_id)
         if (
-            leg is None
+            side != "buy"
+            or leg is None
             or leg.filled
             or not self._balance_proof_enabled
             or not self._stale_due(sent_day)
         ):
             return None
-        opposite = "sell" if side == "buy" else "buy"
         others = self._other_legs(symbol, client_order_id)
-        if any(o.side == opposite and o.status not in _SETTLED for o in others):
+        if any(o.side == "sell" and o.status not in _SETTLED for o in others):
             return None
-        facts = await self._holding_facts(symbol, sent_day)
+        facts = await self._holding_facts(symbol, sent_day, client_order_id)
         if facts is None:
             return None
         live, view = facts
-        owned = self._accounted(others)
+        unfilled = self._accounted([o for o in others if not o.filled])
         if any(
-            item.side == opposite
-            and (item.order_no.lstrip("0"), item.side) not in owned
+            item.side == "sell" and (item.order_no.lstrip("0"), "sell") not in unfilled
             for item in live
         ):
             return None
-        line = view.lines.get(symbol)
-        held = line.held_qty if line is not None else Decimal(0)
-        if held != self._proven_position(others):
+        if symbol in view.lines or self._proven_position(others) != 0:
             return None
         logger.warning(
             "kis_mock leg closed unfilled (%s): symbol=%s side=%s sent_day=%s id=%s",
@@ -1417,11 +1485,11 @@ async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None
 
 
 async def read_symbol_orders(symbol: str, since: date) -> list[SymbolOrder]:
-    """Every mock ledger order of ``symbol`` placed on or after ``since`` (KST)."""
+    """Every mock order of ``symbol`` since ``since`` (KST), in flight ones too."""
     from sqlalchemy import select
 
     from app.core.db import AsyncSessionLocal
-    from app.models.review import KISMockOrderLedger
+    from app.models.review import KISMockOrderLedger, KISMockSignalLedger
 
     start = datetime.combine(since, time.min, tzinfo=KST)
     async with AsyncSessionLocal() as db:
@@ -1432,6 +1500,7 @@ async def read_symbol_orders(symbol: str, since: date) -> list[SymbolOrder]:
                     KISMockOrderLedger.side,
                     KISMockOrderLedger.status,
                     KISMockOrderLedger.trade_date,
+                    KISMockOrderLedger.correlation_id,
                 ).where(
                     KISMockOrderLedger.account_mode == "kis_mock",
                     KISMockOrderLedger.symbol == symbol,
@@ -1439,12 +1508,38 @@ async def read_symbol_orders(symbol: str, since: date) -> list[SymbolOrder]:
                 )
             )
         ).all()
-    return [
-        SymbolOrder(
-            str(order_no or ""), str(side), str(status), trade.astimezone(KST).date()
-        )
-        for order_no, side, status, trade in found
-    ]
+        signals = (
+            await db.execute(
+                select(
+                    KISMockSignalLedger.side,
+                    KISMockSignalLedger.kst_date,
+                    KISMockSignalLedger.correlation_id,
+                ).where(
+                    KISMockSignalLedger.account_mode == "kis_mock",
+                    KISMockSignalLedger.symbol == symbol,
+                    KISMockSignalLedger.decision == "order",
+                    KISMockSignalLedger.kst_date >= since.isoformat(),
+                )
+            )
+        ).all()
+    return merge_order_view(
+        [
+            SymbolOrder(
+                str(order_no or ""),
+                str(side),
+                str(status),
+                trade.astimezone(KST).date(),
+                str(correlation or ""),
+            )
+            for order_no, side, status, trade, correlation in found
+        ],
+        [
+            SymbolOrder(
+                "", str(side), SIGNAL_ONLY, date.fromisoformat(day), str(correlation)
+            )
+            for side, day, correlation in signals
+        ],
+    )
 
 
 class _KisMockReads:
@@ -1577,6 +1672,7 @@ __all__ = [
     "KrxVenueRules",
     "MockOrderRow",
     "PRIOR_DAY_INFERENCE_BASIS",
+    "SIGNAL_ONLY",
     "STALE_BASIS",
     "STALE_STATUS",
     "SymbolOrder",
@@ -1585,6 +1681,7 @@ __all__ = [
     "book_time",
     "fill_lower_bound",
     "kr_tick",
+    "merge_order_view",
     "krx_session",
     "parse_kis_book",
 ]

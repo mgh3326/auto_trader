@@ -13,6 +13,7 @@ from app.services.level_plan_mock_executor import constants
 from app.services.level_plan_mock_executor.kis_adapter import (
     BALANCE_PROOF_BASIS,
     PRIOR_DAY_INFERENCE_BASIS,
+    SIGNAL_ONLY,
     STALE_BASIS,
     STALE_STATUS,
     BalanceLine,
@@ -29,7 +30,9 @@ from app.services.level_plan_mock_executor.kis_adapter import (
     build_kis_mock_adapter,
     kr_tick,
     krx_session,
+    merge_order_view,
     parse_kis_book,
+    read_symbol_orders,
 )
 from app.services.mock_strategy.us_broker import PreDispatchRefusal
 
@@ -1630,6 +1633,9 @@ async def test_an_old_leg_without_a_trace_is_closed_unfilled_and_logged(caplog):
         "open_opposite_leg",
         "matching_history_row",
         "no_journal",
+        "shares_held_as_proven",
+        "in_flight_sell",
+        "executor_sell_with_a_fill",
     ],
 )
 async def test_a_stale_close_is_refused_when_the_leg_may_have_filled(case):
@@ -1639,6 +1645,24 @@ async def test_a_stale_close_is_refused_when_the_leg_may_have_filled(case):
         kwargs["complete"] = False
     elif case == "holding_differs":
         kwargs["lines"] = {"005930": _line(held_qty=D("3"))}
+    elif case == "shares_held_as_proven":
+        # the holding equals the other arm's proven buy: it could still be ours
+        journal.append(
+            _journal_row("o", "buy", "filled", order_no=ENTRY_NO, filled="3")
+        )
+        kwargs["lines"] = {"005930": _line()}
+    elif case == "in_flight_sell":
+        kwargs["orders"] = [
+            SymbolOrder("", "sell", SIGNAL_ONLY, MONDAY.date(), "another-client")
+        ]
+    elif case == "executor_sell_with_a_fill":
+        journal += [
+            _journal_row("o", "buy", "filled", order_no=ENTRY_NO, filled="3"),
+            _journal_row("t", "sell", "filled", order_no=TARGET_NO, filled="3"),
+        ]
+        kwargs["orders"] = [
+            SymbolOrder(TARGET_NO, "sell", "accepted", MONDAY.date(), "t")
+        ]
     elif case == "unaccounted_sell":
         kwargs["orders"] = [
             SymbolOrder("0000000007", "sell", "accepted", MONDAY.date())
@@ -1669,7 +1693,9 @@ async def test_a_failed_history_read_never_closes_a_stale_leg():
         raise exc
 
     _, adapter = _unbound_adapter(history=boom)
-    with pytest.raises(RuntimeError, match="incomplete"):
+    # the leg stays "not found", which the runner skips without dropping the
+    # episode's other legs
+    with pytest.raises(KisMockOrderNotFound):
         await adapter.evidence(**_REQUEST)
     assert adapter.take_daily_read("cid") == {
         "msg_cd": "90020000",
@@ -1765,3 +1791,122 @@ async def test_a_fill_already_journaled_is_never_overwritten_by_a_stale_close():
     )
     with pytest.raises(KisMockFinalFillUnproven):
         await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+async def test_shares_of_another_strategy_never_close_a_sold_target_as_unfilled():
+    """Executor bought 3, someone else holds 3, the target sold ours."""
+    venue = _sell_venue()
+    venue.now = MONDAY
+    adapter = _sell_adapter(venue, lines={"005930": _line()})
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+async def test_a_sell_without_an_order_number_is_never_closed_as_unfilled():
+    _, adapter = _unbound_adapter(side="sell")
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(**(_REQUEST | {"side": "sell"}))
+
+
+@pytest.mark.asyncio
+async def test_an_order_sent_while_the_balance_is_read_blocks_the_proof():
+    venue = _sell_venue()
+    adapter = _sell_adapter(venue, lines={})
+    competitor: list[SymbolOrder] = []
+    day = venue.orders["cid"]["trade_day"]
+
+    async def balance():
+        # another client sends and fills while the balance is being read
+        competitor.append(SymbolOrder("0000000007", "sell", "accepted", day))
+        return BalanceView(True, {})
+
+    async def symbol_orders(symbol, since):
+        return _sell_ledger() + competitor
+
+    adapter._read_balance = balance
+    adapter._read_symbol_orders = symbol_orders
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+async def test_signals_of_settled_executor_legs_are_not_competitors():
+    venue = _sell_venue()
+    day = venue.orders["cid"]["trade_day"]
+    adapter = _sell_adapter(
+        venue,
+        lines={},
+        orders=[
+            *_sell_ledger(),
+            SymbolOrder("", "sell", SIGNAL_ONLY, day, "refused"),
+        ],
+        journal=[
+            _proven_entry(),
+            _journal_row("refused", "sell", "rejected"),
+            _journal_row("cid", "sell", "accepted", order_no=TARGET_NO),
+        ],
+    )
+    evidence = await adapter.evidence(**_SELL)
+    assert (evidence.status, evidence.filled_qty) == ("FILLED", D("3"))
+
+
+@pytest.mark.asyncio
+async def test_the_production_order_view_adds_signals_without_a_ledger_row(
+    monkeypatch,
+):
+    from app.core import db as core_db
+
+    ledger = [("0000000001", "buy", "accepted", THURSDAY, "sent")]
+    signals = [("buy", "2026-12-03", "sent"), ("sell", "2026-12-03", "in-flight")]
+    results = iter([ledger, signals])
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def execute(self, statement):
+            rows = next(results)
+            return SimpleNamespace(all=lambda: rows)
+
+    monkeypatch.setattr(core_db, "AsyncSessionLocal", Session)
+    found = await read_symbol_orders("005930", THURSDAY.date())
+
+    assert [(o.order_no, o.side, o.status, o.correlation_id) for o in found] == [
+        ("0000000001", "buy", "accepted", "sent"),
+        ("", "sell", SIGNAL_ONLY, "in-flight"),
+    ]
+    assert merge_order_view([], found) == found
+
+
+@pytest.mark.asyncio
+async def test_a_journaled_partial_fill_is_never_lowered_by_a_later_pass():
+    venue = _sell_venue()
+    day = NOW.astimezone(KST).date()
+    venue.orders["cid"]["trade_day"] = day
+    adapter = _sell_adapter(
+        venue,
+        lines={"005930": _line(held_qty=D("2"), today_sell_qty=D("1"))},
+        orders=[
+            SymbolOrder(ENTRY_NO, "buy", "accepted", day),
+            SymbolOrder(TARGET_NO, "sell", "accepted", day),
+        ],
+        journal=[
+            _proven_entry(),
+            _journal_row(
+                "cid", "sell", "partially_filled", order_no=TARGET_NO, filled="1"
+            ),
+            # a second unsettled leg makes the balance proof unavailable
+            _journal_row("other", "buy", "accepted", order_no="0000000009"),
+        ],
+    )
+    evidence = await adapter.evidence(**_SELL)
+    assert (evidence.status, evidence.filled_qty, evidence.terminal) == (
+        "PARTIALLY_FILLED",
+        D("1"),
+        False,
+    )

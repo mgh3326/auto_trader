@@ -25,6 +25,7 @@ from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.level_plan_mock_executor import core
 from app.services.level_plan_mock_executor.adapter import VenueAdapter, VenueRules
 from app.services.level_plan_mock_executor.constants import (
+    ABORT_STATUS_CODES,
     ARMS,
     ENTRY_STYLES,
     FULL_SCORE,
@@ -57,7 +58,6 @@ from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
 MAX_PASSES = 3
-ABORT_STATUS_CODES = frozenset({401, 403, 418, 429})
 OPEN_STATES = frozenset(
     {"planned", "sending", "uncertain", "accepted", "partially_filled"}
 )
@@ -531,14 +531,19 @@ class Executor:
                 client_order_id=leg.client_order_id,
             )
         finally:
-            await self._record_daily_read(leg)
+            await self._record_daily_read(leg.client_order_id)
 
-    async def _record_daily_read(self, leg: core.LegView) -> None:
+    async def _record_daily_read(self, cid: str) -> None:
+        """Append the read's closed record; earlier ones are never overwritten."""
         take = getattr(self.adapter, "take_daily_read", None)
-        record = None if take is None else take(leg.client_order_id)
-        if record is not None and record != leg.daily_read:
+        record = None if take is None else take(cid)
+        if record is None:
+            return
+        row = next(r for r in await self._journal_rows() if r.client_order_id == cid)
+        reads = row.meta.get("daily_reads", [])
+        if record not in reads:
             await self.recorder.update(
-                leg.client_order_id, status=leg.status, meta={"daily_read": record}
+                cid, status=row.status, meta={"daily_reads": [*reads, record]}
             )
 
     def _note_stale_close(
@@ -859,7 +864,7 @@ class Executor:
             leg = core.LegView(
                 action.leg, action.seq, cid, "sending", action.side, qty, price
             )
-            await self._record_daily_read(leg)
+            await self._record_daily_read(cid)
             await self._save(cid, leg, evidence)
         except BaseException as exc:
             no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
@@ -897,17 +902,7 @@ class Executor:
             # The committed sending fence survives; nothing grants a resend.
             try:
                 await self.recorder.update(cid, status="uncertain")
-                await self._record_daily_read(
-                    core.LegView(
-                        action.leg,
-                        action.seq,
-                        cid,
-                        "uncertain",
-                        action.side,
-                        qty,
-                        price,
-                    )
-                )
+                await self._record_daily_read(cid)
             except Exception:
                 pass
             self._note(plan, action.leg, "uncertain", **note)
