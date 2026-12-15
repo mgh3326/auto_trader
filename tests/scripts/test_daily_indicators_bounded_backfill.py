@@ -139,32 +139,3 @@ def test_us_indicator_dag_runs_fillwire_before_the_serial_refresh():
     readme = (path.parent / "README.md").read_text(encoding="utf-8")
     assert "scheduleless child" in readme
     assert "Python sync 스케줄" in readme
-
-
-@pytest.mark.asyncio
-async def test_backfill_without_symbol_selects_all_and_uses_unconditional_builder(
-    monkeypatch,
-):
-    from unittest.mock import AsyncMock
-
-    from app.core import db as db_module
-    from app.services import daily_indicators
-
-    db = AsyncMock()
-    db.__aenter__.return_value = db
-    db.execute.return_value = [("AAA",), ("BBB",)]
-    monkeypatch.setattr(db_module, "AsyncSessionLocal", lambda: db)
-    monkeypatch.setattr(
-        daily_indicators,
-        "settled_sessions",
-        lambda *args, **kwargs: [date(2026, 12, 11)],
-    )
-    build = AsyncMock(return_value=0)
-    monkeypatch.setattr(daily_indicators, "build_daily_indicators", build)
-
-    await backfill.run(backfill.parse_args(["--market", "us", "--sessions", "1"]))
-
-    build.assert_awaited_once()
-    assert build.await_args.kwargs["symbols"] == ["AAA", "BBB"]
-    assert build.await_args.kwargs["dry_run"]
-    assert db.execute.await_count == 2

@@ -153,9 +153,8 @@ async def test_builder_only_inserts_new_versions_and_dry_run_stays_read_only(his
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("corrected", [0, 3])
-async def test_official_collector_builds_after_reconciliation_commit(
-    monkeypatch, corrected
+async def test_official_collector_commits_reconciliation_and_build_together(
+    monkeypatch,
 ):
     from types import SimpleNamespace
 
@@ -170,16 +169,13 @@ async def test_official_collector_builds_after_reconciliation_commit(
     async def reconcile(self, *, start, end):
         assert start == end == day
         events.append("reconcile")
-        return SimpleNamespace(
-            corrected=corrected, left_unverified=2, corrected_symbols=("005930",)
-        )
+        return SimpleNamespace(corrected=3, left_unverified=2)
 
     async def commit():
         events.append("commit")
 
-    async def build(session, market, session_date, *, symbols):
+    async def build(session, market, session_date):
         assert (session, market, session_date) == (db, "kr", day)
-        assert symbols == ("005930",)
         events.append("build")
         return 4
 
@@ -187,13 +183,11 @@ async def test_official_collector_builds_after_reconciliation_commit(
     monkeypatch.setattr(daily_indicators, "refresh_daily_indicators", build)
     db.commit.side_effect = commit
     assert await _reconcile_daily_candles(db, day) == {
-        "corrected": corrected,
+        "corrected": 3,
         "left_unverified": 2,
-        "daily_indicators_inserted": 4 if corrected else 0,
+        "daily_indicators_inserted": 4,
     }
-    assert events == ["reconcile", "commit"] + (
-        ["build", "commit"] if corrected else []
-    )
+    assert events == ["reconcile", "build", "commit"]
 
 
 def _observations(market, session, history):
@@ -272,22 +266,9 @@ async def test_refresh_rebuilds_trading_horizon_without_existing_snapshot(
     from app.services import daily_indicators as service
 
     db = AsyncMock()
+    db.execute.side_effect = [None, []]
     newest = date(2026, 12, 10)
     now = datetime(2026, 12, 11, 2, tzinfo=UTC)
-    horizon = (
-        service.trading_sessions_in_range(
-            market,
-            now.astimezone(service.MARKETS[market][1]).date()
-            - timedelta(days=service.KR_OFFICIAL_RECONCILE_DAYS),
-            newest,
-        )
-        if market == "kr"
-        else service.settled_sessions(
-            market, service.DAILY_CANDLE_SYNC_BARS_US, now=now
-        )
-    )
-    result = [(day, symbol) for day in horizon]
-    db.execute.return_value = result
     build = AsyncMock(return_value=0)
     monkeypatch.setattr(service, "build_daily_indicators", build)
     await service.refresh_daily_indicators(
@@ -297,30 +278,7 @@ async def test_refresh_rebuilds_trading_horizon_without_existing_snapshot(
     assert date(2026, 12, 8) in days
     assert days == sorted(set(days))
     assert days[-1] == newest
-    db.execute.assert_awaited_once()
-    assert db.execute.await_args.args[1]["symbols"] == [symbol]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("changed", [False, True])
-async def test_refresh_reads_windows_only_for_probe_matches(monkeypatch, changed):
-    from app.services import daily_indicators as service
-
-    day = date(2026, 12, 10)
-    now = datetime(2026, 12, 11, 2, tzinfo=UTC)
-    db = AsyncMock()
-    db.execute.return_value = [(day, "AAPL")] if changed else []
-    build = AsyncMock(return_value=1)
-    monkeypatch.setattr(service, "build_daily_indicators", build)
-
-    assert await service.refresh_daily_indicators(db, "us", day, now=now) == int(
-        changed
-    )
-    db.execute.assert_awaited_once()
-    if changed:
-        build.assert_awaited_once_with(db, "us", day, symbols=["AAPL"], now=now)
-    else:
-        build.assert_not_awaited()
+    db.execute.assert_not_awaited()
 
 
 def test_migration_refuses_populated_downgrade_before_drop(monkeypatch):

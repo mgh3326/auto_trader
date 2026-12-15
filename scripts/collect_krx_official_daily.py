@@ -71,26 +71,18 @@ async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str
     from app.services.daily_indicators import refresh_daily_indicators
 
     repository = DailyCandlesRepository(session=session)
+    inserted = 0
     try:
         outcome = await repository.reconcile_kr_with_official(
             start=session_date, end=session_date
         )
+        if outcome.corrected:
+            inserted = await refresh_daily_indicators(session, "kr", session_date)
         await session.commit()
     except Exception:
-        logger.error("daily candle reconcile failed; official rows are already stored")
+        await session.rollback()
+        logger.error("daily candle reconcile or indicator refresh failed")
         raise
-    inserted = 0
-    if outcome.corrected:
-        try:
-            inserted = await refresh_daily_indicators(
-                session, "kr", session_date, symbols=outcome.corrected_symbols
-            )
-            await session.commit()
-        except Exception:
-            logger.error(
-                "daily indicator build failed; reconciled candles are already stored"
-            )
-            raise
     return {
         "corrected": outcome.corrected,
         "left_unverified": outcome.left_unverified,
