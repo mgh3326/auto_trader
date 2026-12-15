@@ -3471,6 +3471,24 @@ screener 및 grade 네 표에 `SELECT`만 추가한다: `public.kr_screener_runs
 downgrade는 새로 추가한 네 권한만 취소한다. reader 권한 관계는 모두
 56개(표 54개와 분봉 evidence view 2개)다.
 
+hk 9050 (`20261215_hk9050_barlab_input`) adds `SELECT` only, under the same
+group-and-login condition, on the five KR screener input tables barlab reads for
+the KR preset screener and sector grades (hk 8974):
+`public.market_valuation_snapshots`,
+`public.financial_fundamentals_snapshots`,
+`public.financial_statement_confirmations`, `public.collection_observations` and
+`public.financial_statement_values`. Downgrade revokes exactly these five grants.
+The reader holds `SELECT` on 61 relations (59 tables and two minute evidence
+views).
+
+hk 9050 (`20261215_hk9050_barlab_input`)은 같은 그룹·로그인 조건으로 KR preset
+screener와 sector grades(hk 8974)가 읽는 다섯 입력 표에 `SELECT`만 추가한다:
+`public.market_valuation_snapshots`,
+`public.financial_fundamentals_snapshots`,
+`public.financial_statement_confirmations`, `public.collection_observations`,
+`public.financial_statement_values`. downgrade는 이 다섯 권한만 취소한다.
+reader 권한 관계는 모두 61개(표 59개와 분봉 evidence view 2개)다.
+
 No ledger, order, proposal, account, journal, secret-bearing or user table is
 granted. Two listed tables still carry account-level data inside their JSON:
 `review.candidate_scoring_runs.payload` and `public.level_plans.inputs` hold
