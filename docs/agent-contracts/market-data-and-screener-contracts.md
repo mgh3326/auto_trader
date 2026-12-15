@@ -2273,9 +2273,10 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   `kr_nxt`(`kr_symbol_universe.nxt_eligible` 부분집합만), `us` → `us`, `upbit` → `upbit` 이고,
   `binance` 점수는 USD-M 선물 인데 계획 `binance` 는 USDT 현물이라 `plan_product_unsupported` 로
   건너뛰며(배치 행 없음), `us_day` 는 대응 점수 회차가 없어 `scoring_market_unmapped` 다.
-  `latest` 는 매핑된 점수 시장의 **컷오프가 6시간 이내**인 최신 회차만 쓰고, 없으면 기존
-  워치리스트·스크리너 후보로 그대로 폴백한다(사유 `no_recent_scoring_run`; 명시 RUN_ID 는
-  `scoring_run_not_found`/`scoring_run_market_mismatch`). 매수 규칙(`level-plan-v1`)은 바뀌지 않는다. 매도 보드(보유) 종목은
+  `latest` 는 매핑된 점수 시장의 **컷오프가 6시간 이내**인 최신 회차만 쓰고, 없으면 그 시장은
+  실패로 끝나고 배치를 저장하지 않는다(hk 9129; 사유 `no_recent_scoring_run`; 명시 RUN_ID 는
+  `scoring_run_not_found`/`scoring_run_market_mismatch`/`scoring_run_id_mismatch`). 스크리너 폴백은
+  `--from-scoring-run` 없는 빌드에만 남는다. 매수 규칙(`level-plan-v1`)은 바뀌지 않는다. 매도 보드(보유) 종목은
   hk 8024의 보유 종목 전용 규칙을 받는다(hk 8497 예외는 아래 「보유 종목의 감축·보류 행」 참조). 계획 행의 `inputs` 에
   `scoring_run_id`·`scoring_board`·`scoring_rank`·`scoring_score` 가 실리고(회차에서 온 종목만),
   배치 `params.scoring_run_id` 가 그 회차를 가리킨다. 이 키들은 읽기 API 의 `derived_level_plan`
