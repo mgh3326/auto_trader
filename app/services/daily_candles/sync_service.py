@@ -897,6 +897,14 @@ async def _build_default_service() -> DailyCandleSyncService:
     async def _build_indicators(
         market: str, symbols: list[str] | None, horizon_bars: int
     ) -> int:
+        from app.core.config import settings
+
+        if not settings.daily_indicators_refresh_enabled:
+            logger.info(
+                "DAILY_INDICATORS_REFRESH_ENABLED=false 설정으로 일봉 지표 갱신을 건너뜁니다."
+            )
+            return 0
+
         from app.services.daily_indicators import (
             refresh_daily_indicators,
             settled_sessions,
