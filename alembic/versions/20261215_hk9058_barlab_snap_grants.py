@@ -59,7 +59,7 @@ def _table_statement(verb: str, direction: str, privilege: str, grant: bool) -> 
 def _sequence_statement(verb: str, direction: str, grant: bool) -> str:
     return f"""
         IF pg_catalog.to_regclass('{SEQUENCE}') IS NOT NULL THEN
-            {verb} USAGE, SELECT ON SEQUENCE {SEQUENCE} {{role}};
+            {verb} USAGE, SELECT ON SEQUENCE {SEQUENCE} {direction} {{role}};
         ELSIF current_user = 'at_migration_owner' AND {str(grant).lower()} THEN
             RAISE EXCEPTION 'Missing barlab grant object {SEQUENCE}';
         END IF;

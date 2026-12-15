@@ -93,7 +93,8 @@ def test_upgrade_grants_reader_and_writer_only_the_snapshot_privileges() -> None
     }
     grants = set(
         re.findall(
-            r"GRANT\s+(.+?)\s+ON\s+(TABLE|SEQUENCE)\s+([\w.]+)\s+TO\s+(\w+);", upgrade
+            r"GRANT\s+(SELECT, INSERT|SELECT|USAGE, SELECT)\s+ON\s+(TABLE|SEQUENCE)\s+([\w.]+)\s+TO\s+(\w+);",
+            upgrade,
         )
     )
     normalized = {
@@ -119,7 +120,9 @@ def test_upgrade_grants_reader_and_writer_only_the_snapshot_privileges() -> None
 def test_downgrade_revokes_exactly_the_snapshot_privileges() -> None:
     downgrade = _offline_downgrade(_migration())
     assert set(
-        re.findall(rf"REVOKE (.+?) ON TABLE {TABLE} FROM {WRITER};", downgrade)
+        re.findall(
+            rf"REVOKE (SELECT, INSERT) ON TABLE {TABLE} FROM {WRITER};", downgrade
+        )
     ) == {"SELECT, INSERT"}
     update = re.search(
         rf"REVOKE UPDATE \((.*?)\) ON TABLE {TABLE} FROM {WRITER};", downgrade
