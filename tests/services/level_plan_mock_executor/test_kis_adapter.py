@@ -1498,6 +1498,8 @@ async def test_a_same_day_sell_stays_working_until_the_position_drops():
         "holding_above_the_proven_position",
         "decrease_above_the_order",
         "sold_column_disagrees",
+        "sold_column_missing",
+        "shares_the_executor_never_bought",
         "no_journal",
         "older_than_previous_session",
     ],
@@ -1505,7 +1507,7 @@ async def test_a_same_day_sell_stays_working_until_the_position_drops():
 async def test_a_sell_balance_proof_is_refused_when_it_cannot_be_exact(case):
     venue = _sell_venue()
     day = venue.orders["cid"]["trade_day"]
-    lines = {"005930": _line(held_qty=D("1"))}
+    lines = {"005930": _line(held_qty=D("1"), prior_sell_qty=D("2"))}
     orders = _sell_ledger()
     journal = [
         _proven_entry(),
@@ -1525,13 +1527,18 @@ async def test_a_sell_balance_proof_is_refused_when_it_cannot_be_exact(case):
     elif case == "another_open_leg":
         journal.append(_journal_row("other", "buy", "uncertain"))
     elif case == "holding_above_the_proven_position":
-        lines = {"005930": _line(held_qty=D("4"))}
+        lines = {"005930": _line(held_qty=D("4"), prior_sell_qty=D("0"))}
     elif case == "decrease_above_the_order":
         journal[0] = _journal_row(
             "buy0", "buy", "filled", order_no=ENTRY_NO, filled="9"
         )
     elif case == "sold_column_disagrees":
         lines = {"005930": _line(held_qty=D("1"), prior_sell_qty=D("1"))}
+    elif case == "sold_column_missing":
+        lines = {"005930": _line(held_qty=D("1"))}
+    elif case == "shares_the_executor_never_bought":
+        # all 3 sold, 2 older shares remain: the decrease alone would read 1
+        lines = {"005930": _line(held_qty=D("2"), prior_sell_qty=D("3"))}
     elif case == "older_than_previous_session":
         venue.orders["cid"]["trade_day"] = day - timedelta(days=5)
     adapter = _sell_adapter(

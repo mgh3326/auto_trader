@@ -1097,12 +1097,14 @@ class KisMockLimitAdapter:
         if not 0 <= filled <= order.quantity or filled != filled.to_integral_value():
             return None
         if line is not None:
-            # The broker's own sold quantity of that day, when it states one, must
-            # agree: otherwise something else moved the holding.
+            # A remaining holding may include shares the executor never proved
+            # (older orders of other strategies), which would understate the
+            # decrease. Only the broker's own sold quantity of that day, equal to
+            # it, makes the figure exact.
             sold = (
                 line.today_sell_qty if order.trade_day == today else line.prior_sell_qty
             )
-            if sold is not None and sold != filled:
+            if sold != filled:
                 return None
         if filled < floor:
             raise KisMockFinalFillUnproven("broker cumulative fill below ledger floor")
