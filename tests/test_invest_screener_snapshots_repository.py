@@ -119,7 +119,7 @@ async def test_coverage_counts(db_session):
 
     await db_session.execute(
         text(
-            "DELETE FROM invest_screener_snapshots WHERE symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
+            "DELETE FROM invest_screener_snapshots WHERE market = 'kr' AND symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
         )
     )
     await db_session.commit()
@@ -163,7 +163,7 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
     # Clean up any persistent dirty rows from previous runs.
     await db_session.execute(
         text(
-            "DELETE FROM invest_screener_snapshots WHERE symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
+            "DELETE FROM invest_screener_snapshots WHERE market = 'kr' AND symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
         )
     )
     await db_session.commit()

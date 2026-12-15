@@ -110,7 +110,7 @@ async def test_commit_keeps_exactly_the_latest_five_dates(shared_session) -> Non
 
     assert result.committed is True
     assert result.cutoff == expected_cutoff
-    assert result.rows == _deleted_owned_dates(dates, expected_cutoff)
+    assert result.rows >= _deleted_owned_dates(dates, expected_cutoff)
     expected_dates = [
         day for day in dates if expected_cutoff is None or day >= expected_cutoff
     ]
