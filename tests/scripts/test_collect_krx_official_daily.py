@@ -198,3 +198,58 @@ def test_commit_passes_one_session_to_the_collector(monkeypatch, capsys) -> None
         "reconciled": ("SESSION", "2026-11-26"),
         "refreshed": "kr",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("corrected", [0, 1])
+async def test_candle_reconcile_gates_full_indicator_refresh(monkeypatch, corrected):
+    from datetime import date
+    from unittest.mock import AsyncMock
+
+    from app.services import daily_indicators
+    from app.services.daily_candles.repository import (
+        DailyCandlesRepository,
+        OfficialReconcileResult,
+    )
+
+    db = AsyncMock()
+    day = date(2026, 12, 10)
+    reconcile = AsyncMock(return_value=OfficialReconcileResult(corrected, 0))
+    refresh = AsyncMock(return_value=4)
+    monkeypatch.setattr(DailyCandlesRepository, "reconcile_kr_with_official", reconcile)
+    monkeypatch.setattr(daily_indicators, "refresh_daily_indicators", refresh)
+
+    assert await cli._reconcile_daily_candles(db, day) == {
+        "corrected": corrected,
+        "left_unverified": 0,
+        "daily_indicators_inserted": 4 if corrected else 0,
+    }
+    if corrected:
+        refresh.assert_awaited_once_with(db, "kr", day)
+    else:
+        refresh.assert_not_awaited()
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_indicator_refresh_rolls_back_candle_reconcile(monkeypatch):
+    from datetime import date
+    from unittest.mock import AsyncMock
+
+    from app.services import daily_indicators
+    from app.services.daily_candles.repository import (
+        DailyCandlesRepository,
+        OfficialReconcileResult,
+    )
+
+    db = AsyncMock()
+    reconcile = AsyncMock(return_value=OfficialReconcileResult(1, 0))
+    refresh = AsyncMock(side_effect=RuntimeError("refresh failed"))
+    monkeypatch.setattr(DailyCandlesRepository, "reconcile_kr_with_official", reconcile)
+    monkeypatch.setattr(daily_indicators, "refresh_daily_indicators", refresh)
+
+    with pytest.raises(RuntimeError, match="refresh failed"):
+        await cli._reconcile_daily_candles(db, date(2026, 12, 10))
+
+    db.commit.assert_not_awaited()
+    db.rollback.assert_awaited_once()
