@@ -151,8 +151,8 @@ async def _scoring_link_error(
 ) -> str | None:
     """hk 9129: the batch/run link of the plan row's batch (mock sets included).
 
-    Read only for a row that names a run, so a plan set without scoring (binance
-    spot) never touches the scoring table.
+    Read only for a row that names a run, so a plan set without scoring (the USDT
+    spot plans) never touches the scoring table.
     """
     if row["scoring_run_id"] is None:
         return None  # the issuer already refuses it as ``scoring_run_missing``
