@@ -26,6 +26,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.db import engine
+from app.core.timezone import today_kst
 from research.screener_bakeoff.sources import (
     MarketContext,
     src_double_buy,
@@ -228,7 +229,8 @@ async def _double_buy_parity_rows(db_session, monkeypatch):
         )
         await db_session.execute(
             sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_DB_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_DB_SYMBOLS),
             )
         )
         await db_session.execute(
@@ -251,8 +253,8 @@ async def test_double_buy_research_matches_production_loader(_double_buy_parity_
     )
 
     db_session = _double_buy_parity_rows
-    today = dt.date(2100, 6, 1)
-    prior = dt.date(2100, 5, 31)
+    today = today_kst()
+    prior = today - dt.timedelta(days=1)
     # 931000: DoD increase both legs, +change → KEEP
     # 931001: double_buy=True cached but DoD decrease → DROP (old research rule
     #         would have kept this; that is the blocker being fixed)
