@@ -2072,10 +2072,7 @@ async def _prepare(
             raise LevelPlanRefused("intent_conflict")
         # hk 9129: the reused intent binds its own first row; that row's batch
         # must prove its scoring run too, not only the row asked for now.
-        if (
-            existing.level_plan_id is not None
-            and existing.level_plan_id != row.plan_id
-        ):
+        if existing.level_plan_id is not None and existing.level_plan_id != row.plan_id:
             bound = await source.plan(existing.level_plan_id)
             if bound is None or bound.scoring_run_id is None:
                 raise LevelPlanRefused("scoring_run_missing")
