@@ -3,7 +3,8 @@
 Runs the real ``prune_snapshot_history`` job against the test database, but
 routes its sessions through one shared transaction so commits are only flushes
 and the whole test is rolled back at the end. Other tests share this database.
-Dates are placed in 2090 so they are the newest rows in the market.
+Seeded dates span today through six days ago, within the database date guard.
+Retention assertions inspect only this test's symbol.
 """
 
 from __future__ import annotations
@@ -15,15 +16,17 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.jobs import invest_screener_snapshots as job
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.repository import (
     InvestScreenerSnapshotsRepository,
     SnapshotUpsert,
 )
+from app.services.invest_screener_snapshots.retention import projected_retention_cutoff
 
 SYMBOL = "RETDBTST"
-BASE = dt.date(2090, 1, 1)
+BASE = today_kst() - dt.timedelta(days=6)
 
 
 class _NoCommitProxy:
@@ -58,9 +61,9 @@ def _payload(day: dt.date) -> SnapshotUpsert:
     )
 
 
-async def _seed(session, days: int) -> list[dt.date]:
+async def _seed(session, days: int, *, start: dt.date = BASE) -> list[dt.date]:
     repo = InvestScreenerSnapshotsRepository(session)
-    dates = [BASE + dt.timedelta(days=i) for i in range(days)]
+    dates = [start + dt.timedelta(days=i) for i in range(days)]
     for day in dates:
         await repo.upsert(_payload(day))
     await session.flush()
@@ -79,6 +82,17 @@ async def _our_dates(session) -> list[dt.date]:
     return [row[0] for row in result.all()]
 
 
+async def _market_cutoff(session, *, keep: int, pending=()) -> dt.date | None:
+    persisted = await InvestScreenerSnapshotsRepository(session).recent_snapshot_dates(
+        market="us", limit=keep
+    )
+    return projected_retention_cutoff(persisted, pending, keep)
+
+
+def _deleted_owned_dates(dates: list[dt.date], cutoff: dt.date | None) -> int:
+    return sum(cutoff is not None and day < cutoff for day in dates)
+
+
 @pytest_asyncio.fixture
 async def shared_session(db_session, monkeypatch):
     monkeypatch.setattr(job, "AsyncSessionLocal", lambda: _SharedSession(db_session))
@@ -89,15 +103,19 @@ async def shared_session(db_session, monkeypatch):
 @pytest.mark.asyncio
 async def test_commit_keeps_exactly_the_latest_five_dates(shared_session) -> None:
     dates = await _seed(shared_session, days=7)
+    expected_cutoff = await _market_cutoff(shared_session, keep=5)
 
     result = await job.prune_snapshot_history(
         "us", keep_trading_days=5, commit=True, batch_size=2
     )
 
     assert result.committed is True
-    assert result.cutoff == dates[2]
-    assert result.rows >= 2  # at least our two oldest rows; other rows may exist
-    assert (await _our_dates(shared_session)) == dates[2:]
+    assert result.cutoff == expected_cutoff
+    assert result.rows >= _deleted_owned_dates(dates, expected_cutoff)
+    expected_dates = [
+        day for day in dates if expected_cutoff is None or day >= expected_cutoff
+    ]
+    assert (await _our_dates(shared_session)) == expected_dates
 
 
 @pytest.mark.asyncio
@@ -113,12 +131,13 @@ async def test_rerun_after_completion_deletes_nothing(shared_session) -> None:
 @pytest.mark.asyncio
 async def test_dry_run_counts_without_deleting(shared_session) -> None:
     dates = await _seed(shared_session, days=7)
+    expected_cutoff = await _market_cutoff(shared_session, keep=5)
 
     result = await job.prune_snapshot_history("us", keep_trading_days=5, commit=False)
 
     assert result.committed is False
-    assert result.cutoff == dates[2]
-    assert result.rows >= 2
+    assert result.cutoff == expected_cutoff
+    assert result.db_rows >= _deleted_owned_dates(dates, expected_cutoff)
     assert (await _our_dates(shared_session)) == dates
 
 
@@ -173,8 +192,11 @@ async def test_support_partition_is_never_deleted(shared_session) -> None:
 async def test_dry_run_with_pending_dates_matches_the_commit(shared_session) -> None:
     """A dry-run whose build writes a newer date projects the same cutoff the commit
     computes after writing (hk 5752 r1)."""
-    dates = await _seed(shared_session, days=5)  # five stored dates, all kept
-    pending_day = BASE + dt.timedelta(days=5)
+    dates = await _seed(shared_session, days=5, start=BASE + dt.timedelta(days=1))
+    pending_day = BASE + dt.timedelta(days=6)
+    expected_cutoff = await _market_cutoff(
+        shared_session, keep=5, pending=[pending_day]
+    )
 
     preview = await job.prune_snapshot_history(
         "us",
@@ -183,15 +205,19 @@ async def test_dry_run_with_pending_dates_matches_the_commit(shared_session) -> 
         pending_dates={pending_day: 1},
     )
 
-    assert preview.cutoff == dates[1]  # union newest-five: pending + dates[1:]
-    assert preview.pending_rows_upper_bound == 0  # pending day is newer than cutoff
+    assert preview.cutoff == expected_cutoff
+    assert preview.pending_rows_upper_bound == int(pending_day < expected_cutoff)
     assert (await _our_dates(shared_session)) == dates  # dry-run deleted nothing
 
     await _seed_one(shared_session, pending_day)
     committed = await job.prune_snapshot_history("us", keep_trading_days=5, commit=True)
 
     assert committed.cutoff == preview.cutoff
-    assert (await _our_dates(shared_session)) == dates[1:] + [pending_day]
+    assert (await _our_dates(shared_session)) == [
+        day
+        for day in dates + [pending_day]
+        if expected_cutoff is None or day >= expected_cutoff
+    ]
 
 
 async def _seed_one(session, day: dt.date) -> None:

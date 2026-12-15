@@ -4,10 +4,13 @@ from __future__ import annotations
 import datetime as dt
 from decimal import Decimal
 
+import exchange_calendars as xcals
+import pandas as pd
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.kr_symbol_universe import KRSymbolUniverse
 from app.models.market_valuation_snapshot import MarketValuationSnapshot
@@ -17,10 +20,9 @@ from app.services.invest_view_model.undervalued_breakout_screener import (
     load_undervalued_breakout_from_snapshots,
 )
 
-# All symbols used in this file's integration tests. They MUST all be in the
-# autouse purge list — these tests seed a far-future snapshot_date (2099-12-31),
-# so any leaked row poisons MAX(snapshot_date) for KR valuation-partition queries
-# in OTHER test files (persistent shared test DB).
+# All symbols used in this file's integration tests. The rollback-only shared
+# partition fixture isolates market-wide latest-date lookups; this list keeps
+# row cleanup specific to the test-owned symbols.
 _TEST_SYMBOLS = [
     "907001",
     "907002",
@@ -33,6 +35,13 @@ _TEST_SYMBOLS = [
     "907031",
     "ZZUSHI",
 ]
+
+
+def _xnys_session_on_or_before(day: dt.date) -> dt.date:
+    session = xcals.get_calendar("XNYS").date_to_session(
+        pd.Timestamp(day), direction="previous"
+    )
+    return pd.Timestamp(session).date()
 
 
 @pytest.fixture(autouse=True)
@@ -65,24 +74,32 @@ def mock_partition_health_always_healthy(monkeypatch):
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _clean_rows(db_session):
+async def _clean_rows(snapshot_partition_session):
     async def _purge() -> None:
-        await db_session.execute(
+        await snapshot_partition_session.execute(
             sa.delete(MarketValuationSnapshot).where(
-                MarketValuationSnapshot.symbol.in_(_TEST_SYMBOLS)
+                MarketValuationSnapshot.market.in_(("kr", "us")),
+                MarketValuationSnapshot.symbol.in_(_TEST_SYMBOLS),
             )
         )
-        await db_session.execute(
+        await snapshot_partition_session.execute(
             sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_TEST_SYMBOLS[:-1]),
             )
         )
-        await db_session.execute(
+        await snapshot_partition_session.execute(
+            sa.delete(InvestScreenerSnapshot).where(
+                InvestScreenerSnapshot.market == "us",
+                InvestScreenerSnapshot.symbol == "ZZUSHI",
+            )
+        )
+        await snapshot_partition_session.execute(
             sa.delete(KRSymbolUniverse).where(
                 KRSymbolUniverse.symbol.in_(_TEST_SYMBOLS)
             )
         )
-        await db_session.commit()
+        await snapshot_partition_session.commit()
 
     await _purge()
     yield
@@ -105,26 +122,30 @@ def test_near_high_proximity_and_pass():
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_loader_filters_per_pbr_and_near_high(db_session):
-    vd = dt.date(2099, 12, 31)
+async def test_loader_filters_per_pbr_and_near_high(snapshot_partition_session):
+    vd = today_kst()
     syms = ["907001", "907002", "907003", "907004"]
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         sa.delete(MarketValuationSnapshot).where(
-            MarketValuationSnapshot.symbol.in_(syms)
+            MarketValuationSnapshot.market == "kr",
+            MarketValuationSnapshot.symbol.in_(syms),
         )
     )
-    await db_session.execute(
-        sa.delete(InvestScreenerSnapshot).where(InvestScreenerSnapshot.symbol.in_(syms))
+    await snapshot_partition_session.execute(
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.in_(syms),
+        )
     )
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         sa.delete(KRSymbolUniverse).where(KRSymbolUniverse.symbol.in_(syms))
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
     # 907001: per 8, pbr 0.8, close 96/high 100 → near high (0.96) → INCLUDED
     # 907002: per 8, pbr 0.8, close 80/high 100 → 0.80 < 0.95 → excluded (not near high)
     # 907003: per 20 (> 10) → excluded at SQL candidate stage
     # 907004: per 8, pbr 0.8, NO price row → close NULL → fail-closed excluded
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             MarketValuationSnapshot(
                 market="kr",
@@ -168,7 +189,7 @@ async def test_loader_filters_per_pbr_and_near_high(db_session):
             ),
         ]
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             InvestScreenerSnapshot(
                 market="kr",
@@ -196,7 +217,7 @@ async def test_loader_filters_per_pbr_and_near_high(db_session):
             ),
         ]
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             KRSymbolUniverse(
                 symbol=s, name=f"종목{s}", exchange="KOSPI", is_active=True
@@ -204,10 +225,10 @@ async def test_loader_filters_per_pbr_and_near_high(db_session):
             for s in syms
         ]
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
     rows = await load_undervalued_breakout_from_snapshots(
-        db_session, market="kr", limit=20, today_market_date=vd
+        snapshot_partition_session, market="kr", limit=20, today_market_date=vd
     )
     assert rows is not None
     assert [r["symbol"] for r in rows] == [
@@ -217,32 +238,41 @@ async def test_loader_filters_per_pbr_and_near_high(db_session):
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_loader_returns_none_without_valuation_partition(db_session):
+async def test_loader_returns_none_without_valuation_partition(
+    snapshot_partition_session,
+):
     # ROB-440 Part 2: kr+us are valid now; crypto (unsupported market) short-circuits.
     rows = await load_undervalued_breakout_from_snapshots(
-        db_session, market="crypto", limit=20, today_market_date=dt.date(2026, 6, 2)
+        snapshot_partition_session,
+        market="crypto",
+        limit=20,
+        today_market_date=dt.date(2026, 6, 2),
     )
     assert rows is None  # non-{kr,us} short-circuits
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
+async def test_loader_ranks_by_proximity_desc_then_per_asc(snapshot_partition_session):
     # spec §5.2: rank by 신고가 근접도(close/high_52w) desc, tiebreak per asc.
-    vd = dt.date(2099, 12, 31)
+    vd = today_kst()
     syms = ["907021", "907022", "907023", "907024"]
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         sa.delete(MarketValuationSnapshot).where(
-            MarketValuationSnapshot.symbol.in_(syms)
+            MarketValuationSnapshot.market == "kr",
+            MarketValuationSnapshot.symbol.in_(syms),
         )
     )
-    await db_session.execute(
-        sa.delete(InvestScreenerSnapshot).where(InvestScreenerSnapshot.symbol.in_(syms))
+    await snapshot_partition_session.execute(
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.in_(syms),
+        )
     )
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         sa.delete(KRSymbolUniverse).where(KRSymbolUniverse.symbol.in_(syms))
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
     # proximity = close/high(=100): A 0.99, B 0.96, C 0.97 (per 8), D 0.97 (per 5)
     # expected order: A(0.99) > {D,C both 0.97 → per asc: D(5) then C(8)} > B(0.96)
     specs = [
@@ -251,7 +281,7 @@ async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
         ("907023", "8", "97"),
         ("907024", "5", "97"),
     ]
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             MarketValuationSnapshot(
                 market="kr",
@@ -266,7 +296,7 @@ async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
             for s, per, _close in specs
         ]
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             InvestScreenerSnapshot(
                 market="kr",
@@ -279,7 +309,7 @@ async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
             for s, _per, close in specs
         ]
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             KRSymbolUniverse(
                 symbol=s, name=f"종목{s}", exchange="KOSPI", is_active=True
@@ -287,10 +317,10 @@ async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
             for s in syms
         ]
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
     rows = await load_undervalued_breakout_from_snapshots(
-        db_session, market="kr", limit=20, today_market_date=vd
+        snapshot_partition_session, market="kr", limit=20, today_market_date=vd
     )
     assert rows is not None
     assert [r["symbol"] for r in rows] == ["907021", "907024", "907023", "907022"]
@@ -298,22 +328,31 @@ async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_loader_us_date_recency_passes(db_session, monkeypatch):
+async def test_loader_us_date_recency_passes(snapshot_partition_session, monkeypatch):
     # ROB-440 PR3: US uses date-recency (a NEW 52-week high within 20 XNYS trading
     # sessions of the partition), NOT the price-proximity proxy. latest_close=80 vs
     # high_52w=100 (proximity 0.80) would FAIL the old >=0.95 rule — so passing here
-    # proves the switch to date-recency. In-range XNYS dates (2099 is out of range).
-    vd = dt.date(2026, 6, 2)
-    high_date = dt.date(2026, 5, 20)  # ~9 XNYS sessions before vd → recent new high
+    # proves the switch to date-recency. Use the latest XNYS session on/before
+    # today and a 9-session-old high date so the fixture stays current and valid.
+    vd = _xnys_session_on_or_before(today_kst())
+    high_date = pd.Timestamp(
+        xcals.get_calendar("XNYS").sessions_window(pd.Timestamp(vd), -9)[0]
+    ).date()
     sym = "907031"
-    await db_session.execute(
-        sa.delete(MarketValuationSnapshot).where(MarketValuationSnapshot.symbol == sym)
+    await snapshot_partition_session.execute(
+        sa.delete(MarketValuationSnapshot).where(
+            MarketValuationSnapshot.market == "us",
+            MarketValuationSnapshot.symbol == sym,
+        )
     )
-    await db_session.execute(
-        sa.delete(InvestScreenerSnapshot).where(InvestScreenerSnapshot.symbol == sym)
+    await snapshot_partition_session.execute(
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol == sym,
+        )
     )
-    await db_session.commit()
-    db_session.add(
+    await snapshot_partition_session.commit()
+    snapshot_partition_session.add(
         MarketValuationSnapshot(
             market="us",
             symbol=sym,
@@ -326,7 +365,7 @@ async def test_loader_us_date_recency_passes(db_session, monkeypatch):
             market_cap=Decimal("5e11"),
         )
     )
-    db_session.add(
+    snapshot_partition_session.add(
         InvestScreenerSnapshot(
             market="us",
             symbol=sym,
@@ -336,7 +375,7 @@ async def test_loader_us_date_recency_passes(db_session, monkeypatch):
             source="kis",
         )
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
     from app.services.invest_screener_snapshots import partition_health
     from app.services.invest_screener_snapshots.partition_health import (
@@ -359,7 +398,7 @@ async def test_loader_us_date_recency_passes(db_session, monkeypatch):
     )
 
     rows = await load_undervalued_breakout_from_snapshots(
-        db_session, market="us", limit=20, today_market_date=vd
+        snapshot_partition_session, market="us", limit=20, today_market_date=vd
     )
     assert rows is not None
     row = next(r for r in rows if r["symbol"] == sym)
@@ -388,24 +427,26 @@ def test_new_high_age_trading_days_xnys() -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_loader_dedups_symbol_across_multiple_sources(db_session):
+async def test_loader_dedups_symbol_across_multiple_sources(snapshot_partition_session):
     # Defensive: same KR symbol under two valuation sources must yield ONE row.
-    vd = dt.date(2099, 12, 31)
-    await db_session.execute(
+    vd = today_kst()
+    await snapshot_partition_session.execute(
         sa.delete(MarketValuationSnapshot).where(
-            MarketValuationSnapshot.symbol == "907031"
+            MarketValuationSnapshot.market == "kr",
+            MarketValuationSnapshot.symbol == "907031",
         )
     )
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         sa.delete(InvestScreenerSnapshot).where(
-            InvestScreenerSnapshot.symbol == "907031"
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol == "907031",
         )
     )
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         sa.delete(KRSymbolUniverse).where(KRSymbolUniverse.symbol == "907031")
     )
-    await db_session.commit()
-    db_session.add_all(
+    await snapshot_partition_session.commit()
+    snapshot_partition_session.add_all(
         [
             MarketValuationSnapshot(
                 market="kr",
@@ -429,7 +470,7 @@ async def test_loader_dedups_symbol_across_multiple_sources(db_session):
             ),
         ]
     )
-    db_session.add(
+    snapshot_partition_session.add(
         InvestScreenerSnapshot(
             market="kr",
             symbol="907031",
@@ -439,15 +480,15 @@ async def test_loader_dedups_symbol_across_multiple_sources(db_session):
             source="kis",
         )
     )
-    db_session.add(
+    snapshot_partition_session.add(
         KRSymbolUniverse(
             symbol="907031", name="종목907031", exchange="KOSPI", is_active=True
         )
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
     rows = await load_undervalued_breakout_from_snapshots(
-        db_session, market="kr", limit=20, today_market_date=vd
+        snapshot_partition_session, market="kr", limit=20, today_market_date=vd
     )
     assert rows is not None
     assert [r["symbol"] for r in rows].count("907031") == 1  # deduped
@@ -455,12 +496,15 @@ async def test_loader_dedups_symbol_across_multiple_sources(db_session):
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_rows_carry_close_alias_for_price_label(db_session, monkeypatch) -> None:
+async def test_rows_carry_close_alias_for_price_label(
+    snapshot_partition_session, monkeypatch
+) -> None:
     """ROB-508: priceLabel은 row['close']를 읽으므로 latest_close와 동일 값의
     close 키가 있어야 한다."""
-    val_date = dt.date(2026, 6, 2)
-    price_date = dt.date(2099, 12, 31)
-    db_session.add_all(
+    xnys = xcals.get_calendar("XNYS")
+    price_date = _xnys_session_on_or_before(today_kst())
+    val_date = pd.Timestamp(xnys.previous_session(pd.Timestamp(price_date))).date()
+    snapshot_partition_session.add_all(
         [
             MarketValuationSnapshot(
                 market="us",
@@ -505,20 +549,22 @@ async def test_rows_carry_close_alias_for_price_label(db_session, monkeypatch) -
     )
 
     rows = await load_undervalued_breakout_from_snapshots(
-        db_session, market="us", limit=20, today_market_date=val_date
+        snapshot_partition_session, market="us", limit=20, today_market_date=val_date
     )
     # clean up
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         MarketValuationSnapshot.__table__.delete().where(
-            MarketValuationSnapshot.symbol == "ZZUSHI"
+            MarketValuationSnapshot.market == "us",
+            MarketValuationSnapshot.symbol == "ZZUSHI",
         )
     )
-    await db_session.execute(
+    await snapshot_partition_session.execute(
         InvestScreenerSnapshot.__table__.delete().where(
-            InvestScreenerSnapshot.symbol == "ZZUSHI"
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol == "ZZUSHI",
         )
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
     assert rows
     assert rows[0]["close"] == rows[0]["latest_close"]

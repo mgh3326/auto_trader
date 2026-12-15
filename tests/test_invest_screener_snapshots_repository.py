@@ -2,7 +2,10 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+import sqlalchemy as sa
 
+from app.core.timezone import today_kst
+from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.repository import (
     InvestScreenerSnapshotsRepository,
     SnapshotUpsert,
@@ -115,17 +118,8 @@ async def test_get_fresh_filters_stale(db_session):
 
 @pytest.mark.asyncio
 async def test_coverage_counts(db_session):
-    from sqlalchemy import text
-
-    await db_session.execute(
-        text(
-            "DELETE FROM invest_screener_snapshots WHERE symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
-        )
-    )
-    await db_session.commit()
-
     repo = InvestScreenerSnapshotsRepository(db_session)
-    today = dt.date(2026, 5, 9)
+    today = today_kst()
     # Use symbols distinct from other tests to avoid cross-test contamination.
     await repo.upsert(
         SnapshotUpsert(
@@ -141,7 +135,7 @@ async def test_coverage_counts(db_session):
         SnapshotUpsert(
             market="us",
             symbol="T_COV_STALE",
-            snapshot_date=dt.date(2026, 5, 1),
+            snapshot_date=today - dt.timedelta(days=21),
             latest_close=Decimal("130000"),
             closes_window=[130000],
             source="yahoo",
@@ -163,13 +157,14 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
     # Clean up any persistent dirty rows from previous runs.
     await db_session.execute(
         text(
-            "DELETE FROM invest_screener_snapshots WHERE symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
+            "DELETE FROM invest_screener_snapshots WHERE market = 'kr' AND symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
         )
     )
     await db_session.commit()
 
     repo = InvestScreenerSnapshotsRepository(db_session)
-    base = {"market": "kr", "snapshot_date": dt.date(2030, 5, 22), "source": "yahoo"}
+    today = today_kst()
+    base = {"market": "kr", "snapshot_date": today, "source": "yahoo"}
     await repo.upsert(
         SnapshotUpsert(
             symbol="T_TOP_A",
@@ -196,13 +191,13 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
             change_rate=Decimal("50.0"),
             closes_window=[10],
             market="kr",
-            snapshot_date=dt.date(2030, 5, 1),
+            snapshot_date=today - dt.timedelta(days=21),
             source="yahoo",
         )
     )
     await db_session.commit()
 
-    rows = await repo.list_top_candidates(market="kr", limit=10)
+    rows = await repo.list_top_candidates(market="kr", limit=10_000)
     syms = [r.symbol for r in rows if r.symbol in {"T_TOP_A", "T_TOP_B", "T_TOP_OLD"}]
     assert syms == ["T_TOP_B", "T_TOP_A"]  # latest partition only, change_rate desc
 
@@ -210,7 +205,14 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
 @pytest.mark.asyncio
 async def test_breadth_counts_advancers_decliners_in_latest_partition(db_session):
     repo = InvestScreenerSnapshotsRepository(db_session)
-    base = {"market": "us", "snapshot_date": dt.date(2026, 5, 23), "source": "yahoo"}
+    symbols = ["T_BR_UP1", "T_BR_UP2", "T_BR_DN1"]
+    await db_session.execute(
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol.in_(symbols),
+        )
+    )
+    base = {"market": "us", "snapshot_date": today_kst(), "source": "yahoo"}
     await repo.upsert(
         SnapshotUpsert(
             symbol="T_BR_UP1",
@@ -244,3 +246,10 @@ async def test_breadth_counts_advancers_decliners_in_latest_partition(db_session
     assert b.advancers >= 2
     assert b.decliners >= 1
     assert b.total == b.advancers + b.decliners + b.unchanged
+    await db_session.execute(
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol.in_(symbols),
+        )
+    )
+    await db_session.commit()

@@ -6,6 +6,7 @@ import math
 import pytest
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.investor_flow_snapshot import InvestorFlowSnapshot
 from app.services.invest_view_model import screener_service
@@ -65,7 +66,9 @@ async def _cleanup_gainer_rows(session, dates: set[dt.date]) -> None:
 
     await session.execute(
         sa.delete(InvestScreenerSnapshot).where(
-            InvestScreenerSnapshot.snapshot_date.in_(dates)
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.like("99%"),
+            InvestScreenerSnapshot.snapshot_date.in_(dates),
         )
     )
     await session.execute(
@@ -76,7 +79,8 @@ async def _cleanup_gainer_rows(session, dates: set[dt.date]) -> None:
 
 
 async def _seed_two_partitions(session, *, healthy_n: int, thin_n: int):
-    older, newer = dt.date(2040, 5, 19), dt.date(2040, 5, 22)
+    today = today_kst()
+    older, newer = today - dt.timedelta(days=2), today - dt.timedelta(days=1)
 
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
@@ -147,7 +151,9 @@ async def _cleanup_flow_rows(session, dates: set[dt.date]) -> None:
 
     await session.execute(
         sa.delete(InvestorFlowSnapshot).where(
-            InvestorFlowSnapshot.snapshot_date.in_(dates)
+            InvestorFlowSnapshot.market == "kr",
+            InvestorFlowSnapshot.symbol.like("99%"),
+            InvestorFlowSnapshot.snapshot_date.in_(dates),
         )
     )
     await session.execute(
@@ -158,7 +164,7 @@ async def _cleanup_flow_rows(session, dates: set[dt.date]) -> None:
 
 
 async def _seed_two_flow_partitions(session, *, healthy_n: int, thin_n: int):
-    older, newer = dt.date(2040, 5, 19), dt.date(2040, 5, 22)
+    older, newer = dt.date(2001, 12, 29), dt.date(2001, 12, 31)
 
     from app.models.kr_symbol_universe import KRSymbolUniverse
 

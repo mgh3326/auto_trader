@@ -82,7 +82,10 @@ def test_revision_is_additive_and_follows_the_current_head() -> None:
     assert migration.down_revision == PREVIOUS
     assert len(migration.revision) <= 32
     heads = directory.get_heads()
-    assert heads == [REVISION]
+    assert len(heads) == 1
+    assert REVISION in {
+        step.revision for step in directory.iterate_revisions(heads[0], None)
+    }
 
 
 def test_tables_store_the_closed_chart_pattern_shape() -> None:

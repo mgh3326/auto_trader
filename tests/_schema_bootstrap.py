@@ -240,7 +240,9 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # (a new ORM table via create_all) and collection_observations gained
 # source_snapshot_id (ADD COLUMN IF NOT EXISTS mirrored for a persistent test DB); the
 # bump re-runs the bootstrap once on persistent test DBs.
-SCHEMA_BOOTSTRAP_VERSION = 92
+# v93 (hk 9058): install the snapshot-date horizon trigger from the production
+# migration for database behavior tests.
+SCHEMA_BOOTSTRAP_VERSION = 93
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -3545,6 +3547,26 @@ async def apply_test_schema(conn) -> None:
     await conn.run_sync(
         Base.metadata.create_all, tables=metadata_tables_without_decision_evidence()
     )
+
+    def install_snapshot_date_guard(sync_conn):
+        import importlib.util
+        from pathlib import Path
+
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "alembic/versions/20261215_hk9058_barlab_snap_grants.py"
+        )
+        spec = importlib.util.spec_from_file_location("hk9058_snapshot_grants", path)
+        assert spec is not None and spec.loader is not None
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        with Operations.context(MigrationContext.configure(sync_conn)):
+            migration.install_snapshot_date_guard()
+
+    await conn.run_sync(install_snapshot_date_guard)
 
     # Install the actual decision migrations so proposal tests also exercise
     # the trigger, grant, and related table DDL.

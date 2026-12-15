@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.investor_flow_snapshot import InvestorFlowSnapshot
 from app.models.kr_symbol_universe import KRSymbolUniverse
@@ -32,7 +33,7 @@ _TEST_SYMBOLS = [
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _clean_double_buy_test_rows(db_session, monkeypatch):
+async def _clean_double_buy_test_rows(snapshot_partition_session, monkeypatch):
     """Wipe just the rows this test owns before and after each test.
 
     The persistent test DB is shared with other suites, so we never TRUNCATE —
@@ -52,10 +53,8 @@ async def _clean_double_buy_test_rows(db_session, monkeypatch):
         market,
         **_kwargs,
     ):
-        # These loader tests assert double-buy filtering/join behavior. Partition
-        # health fallback is covered separately; using the raw latest partition
-        # keeps this file stable when other xdist workers seed an older healthy
-        # shared-DB partition.
+        # The rollback-only fixture gives this test an isolated table history,
+        # so keep the production market-wide partition selection intact.
         newest = (
             await session.execute(
                 sa.select(sa.func.max(date_col)).where(market_col == market)
@@ -88,22 +87,24 @@ async def _clean_double_buy_test_rows(db_session, monkeypatch):
     )
 
     async def _purge() -> None:
-        await db_session.execute(
+        await snapshot_partition_session.execute(
             sa.delete(InvestorFlowSnapshot).where(
-                InvestorFlowSnapshot.symbol.in_(_TEST_SYMBOLS)
+                InvestorFlowSnapshot.market == "kr",
+                InvestorFlowSnapshot.symbol.in_(_TEST_SYMBOLS),
             )
         )
-        await db_session.execute(
+        await snapshot_partition_session.execute(
             sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_TEST_SYMBOLS),
             )
         )
-        await db_session.execute(
+        await snapshot_partition_session.execute(
             sa.delete(KRSymbolUniverse).where(
                 KRSymbolUniverse.symbol.in_(_TEST_SYMBOLS)
             )
         )
-        await db_session.commit()
+        await snapshot_partition_session.commit()
 
     await _purge()
     yield
@@ -112,12 +113,10 @@ async def _clean_double_buy_test_rows(db_session, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_returns_rows_filtered_by_double_buy_and_positive_change_rate(
-    db_session,
+    snapshot_partition_session,
 ):
-    # Use a far-future date to ensure our rows form the latest partition in
-    # the shared persistent test DB (other suites seed dates as late as 2099).
-    today = dt.date(2099, 12, 31)
-    db_session.add_all(
+    today = today_kst()
+    snapshot_partition_session.add_all(
         [
             KRSymbolUniverse(
                 symbol="911000",
@@ -133,8 +132,10 @@ async def test_returns_rows_filtered_by_double_buy_and_positive_change_rate(
             ),
         ]
     )
-    prior = dt.date(2099, 12, 30)  # ROB-431: prior flow partition for the DoD delta
-    db_session.add_all(
+    prior = today - dt.timedelta(
+        days=1
+    )  # ROB-431: prior flow partition for the DoD delta
+    snapshot_partition_session.add_all(
         [
             # today: both flows higher than the prior session → qualifies (DoD ↑).
             InvestorFlowSnapshot(
@@ -170,7 +171,7 @@ async def test_returns_rows_filtered_by_double_buy_and_positive_change_rate(
             ),
         ]
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             InvestScreenerSnapshot(
                 market="kr",
@@ -197,9 +198,11 @@ async def test_returns_rows_filtered_by_double_buy_and_positive_change_rate(
             ),
         ]
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
-    result = await load_double_buy_from_snapshots(db_session, market="kr", limit=20)
+    result = await load_double_buy_from_snapshots(
+        snapshot_partition_session, market="kr", limit=20
+    )
 
     assert result is not None
     rows = result.rows
@@ -240,11 +243,9 @@ async def test_returns_none_when_no_snapshots():
 
 
 @pytest.mark.asyncio
-async def test_excludes_non_common_stock_by_name_heuristic(db_session):
-    # Use a far-future date to ensure our rows form the latest partition in
-    # the shared persistent test DB (other suites seed dates as late as 2099).
-    today = dt.date(2099, 12, 31)
-    db_session.add(
+async def test_excludes_non_common_stock_by_name_heuristic(snapshot_partition_session):
+    today = today_kst()
+    snapshot_partition_session.add(
         KRSymbolUniverse(
             symbol="919999",
             name="KODEX 200 ETF",
@@ -252,7 +253,7 @@ async def test_excludes_non_common_stock_by_name_heuristic(db_session):
             is_active=True,
         )
     )
-    db_session.add(
+    snapshot_partition_session.add(
         InvestorFlowSnapshot(
             market="kr",
             symbol="919999",
@@ -264,7 +265,7 @@ async def test_excludes_non_common_stock_by_name_heuristic(db_session):
             source="naver_finance",
         )
     )
-    db_session.add(
+    snapshot_partition_session.add(
         InvestScreenerSnapshot(
             market="kr",
             symbol="919999",
@@ -277,9 +278,11 @@ async def test_excludes_non_common_stock_by_name_heuristic(db_session):
             source="kis",
         )
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
-    result = await load_double_buy_from_snapshots(db_session, market="kr", limit=20)
+    result = await load_double_buy_from_snapshots(
+        snapshot_partition_session, market="kr", limit=20
+    )
     assert result is not None
     rows = result.rows
     # ETF must not appear; other symbols already in the DB are allowed but
@@ -288,28 +291,30 @@ async def test_excludes_non_common_stock_by_name_heuristic(db_session):
 
 
 @pytest.mark.asyncio
-async def test_returns_none_when_market_is_not_kr(db_session):
+async def test_returns_none_when_market_is_not_kr(snapshot_partition_session):
     # No DB hit expected — short-circuits at the market guard
-    result = await load_double_buy_from_snapshots(db_session, market="us", limit=20)
+    result = await load_double_buy_from_snapshots(
+        snapshot_partition_session, market="us", limit=20
+    )
     assert result is None
 
 
 @pytest.mark.asyncio
 async def test_state_is_stale_when_price_snapshot_date_differs_from_flow_snapshot_date(
-    db_session,
+    snapshot_partition_session,
 ):
     # Construct a scenario where flow_snapshot_date < price_snapshot_date so the
     # latest-partition lookups return different dates → row should be tagged "stale".
-    flow_date = dt.date(2099, 12, 30)  # earlier
-    price_date = dt.date(2099, 12, 31)  # later (latest price partition)
+    flow_date = today_kst() - dt.timedelta(days=1)
+    price_date = flow_date + dt.timedelta(days=1)
     symbol = "912000"
 
-    db_session.add(
+    snapshot_partition_session.add(
         KRSymbolUniverse(
             symbol=symbol, name="테스트종목", is_active=True, exchange="KOSPI"
         )
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             InvestorFlowSnapshot(
                 market="kr",
@@ -325,7 +330,7 @@ async def test_state_is_stale_when_price_snapshot_date_differs_from_flow_snapsho
             InvestorFlowSnapshot(
                 market="kr",
                 symbol=symbol,
-                snapshot_date=dt.date(2099, 12, 29),
+                snapshot_date=flow_date - dt.timedelta(days=1),
                 foreign_net=0,
                 institution_net=0,
                 double_buy=False,
@@ -334,7 +339,7 @@ async def test_state_is_stale_when_price_snapshot_date_differs_from_flow_snapsho
             ),
         ]
     )
-    db_session.add(
+    snapshot_partition_session.add(
         InvestScreenerSnapshot(
             market="kr",
             symbol=symbol,
@@ -347,9 +352,11 @@ async def test_state_is_stale_when_price_snapshot_date_differs_from_flow_snapsho
             source="kis",
         )
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
-    result = await load_double_buy_from_snapshots(db_session, market="kr", limit=20)
+    result = await load_double_buy_from_snapshots(
+        snapshot_partition_session, market="kr", limit=20
+    )
 
     assert result is not None
     rows = result.rows
@@ -419,11 +426,13 @@ async def test_double_buy_returns_snapshot_load_result_with_reason(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dod_delta_includes_only_both_sides_increasing(db_session):
+async def test_dod_delta_includes_only_both_sides_increasing(
+    snapshot_partition_session,
+):
     """ROB-431: only symbols whose foreign AND institution net-buy BOTH rose vs the
     prior session qualify; flat/decrease/one-side-only are excluded (fail-closed)."""
-    today = dt.date(2099, 12, 31)
-    prior = dt.date(2099, 12, 30)
+    today = today_kst()
+    prior = today - dt.timedelta(days=1)
     cases = {
         "913000": ((100, 100), (200, 200)),  # both ↑ → include
         "913001": ((100, 100), (100, 200)),  # foreign flat → exclude
@@ -431,12 +440,12 @@ async def test_dod_delta_includes_only_both_sides_increasing(db_session):
         "913003": ((100, 100), (200, 100)),  # institution flat → exclude
     }
     for sym, ((pf, pi), (tf, ti)) in cases.items():
-        db_session.add(
+        snapshot_partition_session.add(
             KRSymbolUniverse(
                 symbol=sym, name=f"종목{sym}", exchange="KOSPI", is_active=True
             )
         )
-        db_session.add_all(
+        snapshot_partition_session.add_all(
             [
                 InvestorFlowSnapshot(
                     market="kr",
@@ -460,7 +469,7 @@ async def test_dod_delta_includes_only_both_sides_increasing(db_session):
                 ),
             ]
         )
-        db_session.add(
+        snapshot_partition_session.add(
             InvestScreenerSnapshot(
                 market="kr",
                 symbol=sym,
@@ -473,9 +482,11 @@ async def test_dod_delta_includes_only_both_sides_increasing(db_session):
                 source="kis",
             )
         )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
-    result = await load_double_buy_from_snapshots(db_session, market="kr", limit=50)
+    result = await load_double_buy_from_snapshots(
+        snapshot_partition_session, market="kr", limit=50
+    )
     assert result is not None
     got = {r["symbol"] for r in result.rows}
     assert "913000" in got  # both increased
@@ -483,17 +494,19 @@ async def test_dod_delta_includes_only_both_sides_increasing(db_session):
 
 
 @pytest.mark.asyncio
-async def test_dod_delta_excluded_when_no_prior_flow_partition(db_session):
+async def test_dod_delta_excluded_when_no_prior_flow_partition(
+    snapshot_partition_session,
+):
     """ROB-431: with no prior flow partition the DoD delta can't be computed →
     fail-closed (no qualifiers), never a level-only fallback."""
-    today = dt.date(2099, 12, 31)
+    today = today_kst()
     sym = "914000"
-    db_session.add(
+    snapshot_partition_session.add(
         KRSymbolUniverse(
             symbol=sym, name="단일파티션주", exchange="KOSPI", is_active=True
         )
     )
-    db_session.add(
+    snapshot_partition_session.add(
         InvestorFlowSnapshot(
             market="kr",
             symbol=sym,
@@ -505,7 +518,7 @@ async def test_dod_delta_excluded_when_no_prior_flow_partition(db_session):
             source="naver_finance",
         )
     )
-    db_session.add(
+    snapshot_partition_session.add(
         InvestScreenerSnapshot(
             market="kr",
             symbol=sym,
@@ -518,9 +531,11 @@ async def test_dod_delta_excluded_when_no_prior_flow_partition(db_session):
             source="kis",
         )
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
-    result = await load_double_buy_from_snapshots(db_session, market="kr", limit=20)
+    result = await load_double_buy_from_snapshots(
+        snapshot_partition_session, market="kr", limit=20
+    )
     assert result is not None
     # No prior flow partition for this symbol's date → level-only would have
     # included it (net>0); DoD must NOT.
@@ -528,20 +543,22 @@ async def test_dod_delta_excluded_when_no_prior_flow_partition(db_session):
 
 
 @pytest.mark.asyncio
-async def test_null_flow_and_holding_columns_never_crash_or_qualify(db_session):
+async def test_null_flow_and_holding_columns_never_crash_or_qualify(
+    snapshot_partition_session,
+):
     """#900: the trend JSON leaves foreign_holding_* NULL-able and may produce
     NULL net flows. The screener must (a) not crash on NULL holding columns and
     (b) fail closed — a NULL net can never satisfy the DoD-increase predicate."""
-    today = dt.date(2099, 12, 31)
-    prior = dt.date(2099, 12, 30)
+    today = today_kst()
+    prior = today - dt.timedelta(days=1)
 
     # 915001: qualifying DoD increase + NULL holding columns → still qualifies.
-    db_session.add(
+    snapshot_partition_session.add(
         KRSymbolUniverse(
             symbol="915001", name="널보유주", exchange="KOSPI", is_active=True
         )
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             InvestorFlowSnapshot(
                 market="kr",
@@ -571,12 +588,12 @@ async def test_null_flow_and_holding_columns_never_crash_or_qualify(db_session):
     )
     # 915002: NULL nets on the latest partition → must NOT qualify (NULL >
     # anything is NULL → excluded, fail-closed).
-    db_session.add(
+    snapshot_partition_session.add(
         KRSymbolUniverse(
             symbol="915002", name="널순매수", exchange="KOSPI", is_active=True
         )
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             InvestorFlowSnapshot(
                 market="kr",
@@ -600,7 +617,7 @@ async def test_null_flow_and_holding_columns_never_crash_or_qualify(db_session):
             ),
         ]
     )
-    db_session.add_all(
+    snapshot_partition_session.add_all(
         [
             InvestScreenerSnapshot(
                 market="kr",
@@ -626,9 +643,11 @@ async def test_null_flow_and_holding_columns_never_crash_or_qualify(db_session):
             ),
         ]
     )
-    await db_session.commit()
+    await snapshot_partition_session.commit()
 
-    result = await load_double_buy_from_snapshots(db_session, market="kr", limit=50)
+    result = await load_double_buy_from_snapshots(
+        snapshot_partition_session, market="kr", limit=50
+    )
     assert result is not None
     got = {r["symbol"] for r in result.rows}
     assert "915001" in got  # NULL holding columns do not block qualification
