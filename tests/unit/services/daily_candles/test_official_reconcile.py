@@ -273,6 +273,11 @@ async def test_the_collector_reconciles_only_after_official_rows_landed(
         AsyncMock(return_value={"status": status, "error_code": None, "exit_code": 4}),
     )
 
+    monkeypatch.setattr(
+        "app.services.daily_indicators.refresh_daily_indicators",
+        AsyncMock(return_value=0),
+    )
+
     await cli.run(
         argparse.Namespace(date=SESSION, commit=True, markets=("kospi", "kosdaq"))
     )

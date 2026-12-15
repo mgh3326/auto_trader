@@ -153,7 +153,9 @@ async def test_builder_only_inserts_new_versions_and_dry_run_stays_read_only(his
 
 
 @pytest.mark.asyncio
-async def test_official_collector_builds_after_reconciliation_commit(monkeypatch):
+async def test_official_collector_commits_reconciliation_and_build_together(
+    monkeypatch,
+):
     from types import SimpleNamespace
 
     from app.services import daily_indicators
@@ -185,7 +187,7 @@ async def test_official_collector_builds_after_reconciliation_commit(monkeypatch
         "left_unverified": 2,
         "daily_indicators_inserted": 4,
     }
-    assert events == ["reconcile", "commit", "build", "commit"]
+    assert events == ["reconcile", "build", "commit"]
 
 
 def _observations(market, session, history):
