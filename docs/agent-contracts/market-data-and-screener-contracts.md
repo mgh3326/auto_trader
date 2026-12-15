@@ -3456,8 +3456,13 @@ hk 9039 (`20261214_hk9039_barlab_swingread`) adds `SELECT` only, under the same
 conditional rule, on the four KR swing tables barlab reads for `--compare` and
 label (hk 8971): `public.kr_swing_signals`, `public.kr_swing_outcomes`,
 `public.kr_swing_entries` and `public.kr_swing_sessions`. Downgrade revokes
-exactly these four. The reader holds 52 relations in total (50 tables and the
-two minute evidence views).
+exactly these four. hk 9044 (`20261215_hk9044_barlab_grants`) adds `SELECT`
+only, under the same group-and-login condition, on the four KR screener and
+grade tables: `public.kr_screener_runs`, `public.kr_screener_rows`,
+`public.kr_grade_runs` and `public.kr_grade_rows`. It already has `SELECT` on
+`public.daily_indicators` from hk 8897. Downgrade revokes exactly the four new
+grants. The reader holds 56 relations in total (54 tables and the two minute
+evidence views).
 
 No ledger, order, proposal, account, journal, secret-bearing or user table is
 granted. Two listed tables still carry account-level data inside their JSON:
@@ -3859,6 +3864,7 @@ Quantus(https://www.quantus.kr/signal)류의 발견 기능 1단계다. 저장된
 - **유니버스**: `kr_symbol_universe`의 활성 KOSPI·KOSDAQ `STOCK`(현재 행 기준, `universe_basis=kr_symbol_universe:current_row_at_record`). 과거 세션에 오늘의 목록을 소급하지 않는다. 행 기록은 세션 다음 날부터 가능하다.
 - **저장**: `research.kr_swing_signals`(규칙 버전·세션·종목·그룹 유일)와 `research.kr_swing_outcomes`(신호·종류·호라이즌 유일). 두 표 모두 추가 전용이며 UPDATE·DELETE·TRUNCATE를 모든 역할에서 거부한다. 쓰기는 `app/services/kr_swing/store.py` 하나이고 `ON CONFLICT DO NOTHING`이라 재실행은 0행이다. `at_app`은 조건부 SELECT·INSERT, `at_factortrail_reader`는 조건부 SELECT(두 표를 명시해 허용, hk 7788 규칙). 다운그레이드는 행이 있으면 거부한다. 마이그레이션 `20261204_hk8231_kr_swing`.
 - **barlab 쓰기 (hk 9036)**: `decision/2026-12-14/at-signals-screeners-to-barlab`에 따라 barlab는 `at_barlab_writer`를 통해 `public.kr_swing_signals`·`public.kr_swing_outcomes`·`public.kr_swing_entries`·`public.kr_swing_sessions`에 SELECT·INSERT, `public.kr_swing_signals_id_seq`·`public.kr_swing_outcomes_id_seq`에 USAGE·SELECT를 조건부로 가진다(그룹이 없으면 경고 후 건너뜀). 마이그레이션 `20261214_hk9036_barlab_swing`, 절차는 `docs/runbooks/barlab-postgres-writer.md`.
+- **barlab 쓰기 (hk 9044)**: 같은 결정에 따라 `at_barlab_writer`는 `public.daily_indicators`, `public.kr_screener_runs`, `public.kr_screener_rows`, `public.kr_grade_runs`, `public.kr_grade_rows`에 SELECT·INSERT만 가진다. 이 다섯 표에는 identity·serial 열이 없어 시퀀스 권한이 없다. `public.daily_indicators`의 reader SELECT는 hk 8897에서 이미 부여했으며, `at_barlab_reader`에는 나머지 네 표의 SELECT만 추가한다. 각 그룹과 전용 로그인(`barlab_writer_login`, `barlab_reader_login`)이 모두 있을 때만 권한을 주며, 없으면 경고 후 건너뛴다. 마이그레이션 `20261215_hk9044_barlab_grants`, 절차는 `docs/runbooks/barlab-postgres-writer.md`.
 - **명령**: `python -m scripts.kr_swing_record record|label [--date|--run-date] [--commit]`. 기본은 드라이런, `--commit`만 쓴다. 미등록 Dagu 사본은 `deploy/dagu/at-kr-swing/`(record 평일 09:30 KST, label 매일 08:45 KST). 등록은 설계 세션이 한다.
 - **읽기**: `GET /trading/api/kr-swing/signals?date=YYYY-MM-DD`. `candidate_scoring_enabled`(기본 false)와 `X-Candidate-Scoring-Read-Token`을 쓰며 DB 전에 게이트한다. 응답의 `status`는 `observing`|`completed`이고 `completed`는 20세션 첫 도달 행이 있을 때뿐이다.
 - **한계**: 2015–2022 탐색, 2023–2024 진단 전용, 2025-01..2026-07 봉인 표본 미개봉(결정 문서). OHLC로 판정한 목표·손절 결과는 종가 대 종가 결과와 따로 보고하며, 그것만으로 실행 증거가 아니다. 공식 공시로 확인되지 않은 확정 시각은 `capture_source`로 드러낸다.
