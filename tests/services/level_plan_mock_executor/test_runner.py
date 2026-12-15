@@ -216,9 +216,7 @@ async def test_bounded_journal_keeps_runner_decisions_with_old_terminal_and_live
                 or row.closed_at >= cutoff
             ]
 
-    def journal_row(
-        version, *, status, leg="entry", days_old=0, filled="0", net=None
-    ):
+    def journal_row(version, *, status, leg="entry", days_old=0, filled="0", net=None):
         origin = plan(plan_id=version + 10, version=version)
         meta = {
             "executor": "level_plan_mock",
