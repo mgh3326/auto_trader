@@ -67,34 +67,41 @@ def test_missing_batch_and_unmapped_market() -> None:
     )
 
 
-def _source_row(**overrides):
-    row = {
-        "scoring_run_id": RUN,
-        "batch_id": 7,
-        "market": "kr",
-        "batch_market": "kr",
-        "batch_run_id": RUN,
-        "batch_account": None,
-        "batch_mismatched_rows": 0,
-        "batch_run_market": "kr",
-    }
-    row.update(overrides)
-    return row
-
-
 @pytest.mark.parametrize(
     ("overrides", "code"),
     [
         ({}, None),
         ({"batch_run_id": None}, "batch_unscored"),
         ({"batch_run_id": "33333333-3333-3333-3333-333333333333"}, "run_id_mismatch"),
-        ({"batch_mismatched_rows": 2}, "plan_rows_mismatch"),
-        ({"batch_run_market": None}, "run_missing"),
-        ({"batch_account": "kis_mock"}, None),
+        ({"mismatched_rows": 2}, "plan_rows_mismatch"),
+        ({"run_market": None}, "run_missing"),
+        ({"account": "kis_mock"}, None),
     ],
 )
-def test_the_issuance_read_judges_the_link(overrides, code) -> None:
-    assert level_plan_source._scoring_link_error(_source_row(**overrides)) == code
+@pytest.mark.asyncio
+async def test_the_issuance_read_judges_the_link(
+    monkeypatch: pytest.MonkeyPatch, overrides, code
+) -> None:
+    async def read_facts(_session, batch_id):
+        return facts(market="kr", **overrides)
+
+    monkeypatch.setattr(level_plan_source.batch_link, "read_facts", read_facts)
+    row = {"scoring_run_id": RUN, "batch_id": 7, "market": "kr"}
+    assert await level_plan_source._scoring_link_error(None, row) == code
+
+
+@pytest.mark.asyncio
+async def test_a_row_without_a_run_never_reads_the_scoring_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """binance spot plans have no run: no scoring-table read (CI 5 failures)."""
+
+    async def read_facts(*_a):
+        raise AssertionError("scoring table read")
+
+    monkeypatch.setattr(level_plan_source.batch_link, "read_facts", read_facts)
+    row = {"scoring_run_id": None, "batch_id": 7, "market": "binance"}
+    assert await level_plan_source._scoring_link_error(None, row) is None
 
 
 @pytest.mark.parametrize(
