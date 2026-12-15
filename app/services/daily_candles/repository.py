@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import enum
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import cast
@@ -310,6 +310,7 @@ _KR_OFFICIAL_DIFF_SQL = """
           )
       )
     ORDER BY c.time, c.symbol
+    FOR UPDATE OF c
 """
 
 
@@ -320,6 +321,7 @@ class OfficialReconcileResult:
     #: Differing bars left alone: the official row has no regular-session prices,
     #: or its open is not the stored open.
     left_unverified: int
+    corrected_symbols: tuple[str, ...] = field(default=(), compare=False)
 
 
 def _can_take_official(
@@ -527,6 +529,7 @@ class DailyCandlesRepository:
         )
         corrections: list[dict[str, object]] = []
         left_unverified = 0
+        corrected_symbols: set[str] = set()
         for row in result.mappings().all():
             official = (
                 row["open_price"],
@@ -537,6 +540,7 @@ class DailyCandlesRepository:
             if not _can_take_official(row["stored_open"], official):
                 left_unverified += 1
                 continue
+            corrected_symbols.add(row["symbol"])
             corrections.append(
                 {
                     "time": row["time"],
@@ -556,7 +560,9 @@ class DailyCandlesRepository:
                 corrections,
             )
         return OfficialReconcileResult(
-            corrected=len(corrections), left_unverified=left_unverified
+            corrected=len(corrections),
+            left_unverified=left_unverified,
+            corrected_symbols=tuple(sorted(corrected_symbols)),
         )
 
     async def resolve_crypto_instrument_ids(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -505,6 +506,115 @@ async def build_daily_indicators(
     return len(pending)
 
 
+async def _changed_symbols_by_day(
+    db: AsyncSession,
+    market: Market,
+    days: Sequence[date],
+    symbols: Sequence[str] | None,
+) -> dict[date, list[str]]:
+    """Probe the input timestamps once, without constructing candle windows."""
+    _, timezone, table, partition = MARKETS[market]
+    starts = [datetime.combine(day, time.min, timezone) for day in days]
+    ends = [start + timedelta(days=1) for start in starts]
+    expected = [_input_sessions(market, day) for day in days]
+    input_starts = [
+        datetime.combine(window[0], time.min, timezone) for window in expected
+    ]
+    zone = timezone.key if isinstance(timezone, ZoneInfo) else "UTC"
+    venue_filter = "AND c.venue = 'KRX'" if market == "kr" else ""
+    symbol_filter = "AND c.symbol IN :symbols" if symbols is not None else ""
+    # Official evidence has its own arrival clock and does not advance the bar's
+    # ingestion watermark. Compare it with the time the snapshot was computed.
+    official_join = ""
+    official_received = "NULL::timestamptz"
+    official_filter = ""
+    if market == "kr":
+        official_join = """
+            LEFT JOIN public.krx_official_daily o ON o.symbol = c.symbol
+              AND o.session_date = CAST(c.time AT TIME ZONE 'Asia/Seoul' AS date)
+        """
+        official_received = "o.first_received_at"
+        official_filter = "OR o.first_received_at > floor.computed_at"
+    # Repository revisions atomically advance the live bar's ingested_at to
+    # revision.observed_at, so the same scan detects revisions and new bars.
+    query = text(f"""
+        WITH targets AS MATERIALIZED (
+            SELECT DISTINCT c.symbol, c.{partition} AS venue, d.session_date,
+                d.input_start, d.day_end
+            FROM unnest(CAST(:days AS date[]), CAST(:starts AS timestamptz[]),
+                        CAST(:ends AS timestamptz[]),
+                        CAST(:input_starts AS timestamptz[]))
+                AS d(session_date, day_start, day_end, input_start)
+            JOIN public.{table} c ON c.time >= d.day_start AND c.time < d.day_end
+            WHERE c.time >= :target_start AND c.time < :window_end
+                {venue_filter} {symbol_filter}
+        ), watermarks AS MATERIALIZED (
+            SELECT t.*, snapshot.latest_ingested_at, snapshot.computed_at
+            FROM targets t
+            LEFT JOIN LATERAL (
+                SELECT i.latest_ingested_at, i.computed_at
+                FROM public.daily_indicators i
+                WHERE i.market = :market AND i.symbol = t.symbol AND i.venue = t.venue
+                  AND i.session_date = t.session_date AND i.definition_version = :version
+                ORDER BY i.computed_at DESC, i.input_fingerprint DESC
+                LIMIT 1
+            ) snapshot ON true
+        ), floors AS (
+            SELECT symbol, venue, min(latest_ingested_at) AS latest_ingested_at,
+                min(computed_at) AS computed_at
+            FROM watermarks WHERE latest_ingested_at IS NOT NULL
+            GROUP BY symbol, venue
+        ), arrivals AS MATERIALIZED (
+            SELECT c.symbol, c.{partition} AS venue, c.time, c.ingested_at,
+                {official_received} AS official_received_at
+            FROM public.{table} c
+            JOIN floors floor ON floor.symbol = c.symbol AND floor.venue = c.{partition}
+            {official_join}
+            WHERE c.time >= :window_start AND c.time < :window_end {venue_filter}
+              AND (c.ingested_at > floor.latest_ingested_at {official_filter})
+              AND CAST(c.time AT TIME ZONE :zone AS date) = ANY(CAST(:sessions AS date[]))
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.{table} newer
+                  WHERE newer.symbol = c.symbol AND newer.{partition} = c.{partition}
+                    AND newer.time > c.time
+                    AND newer.time < (
+                        CAST(CAST(c.time AT TIME ZONE :zone AS date) + 1 AS timestamp)
+                        AT TIME ZONE :zone
+                    )
+              )
+        )
+        SELECT session_date, symbol FROM watermarks WHERE latest_ingested_at IS NULL
+        UNION
+        SELECT t.session_date, t.symbol
+        FROM arrivals a
+        JOIN watermarks t ON t.symbol = a.symbol AND t.venue = a.venue
+          AND a.time >= t.input_start AND a.time < t.day_end
+        WHERE a.ingested_at > t.latest_ingested_at OR a.official_received_at > t.computed_at
+        ORDER BY session_date, symbol
+    """)
+    params: dict[str, Any] = {
+        "market": market,
+        "version": DEFINITION_VERSION,
+        "days": list(days),
+        "starts": starts,
+        "ends": ends,
+        "input_starts": input_starts,
+        "zone": zone,
+        "sessions": sorted({day for window in expected for day in window}),
+        "target_start": starts[0],
+        "window_start": min(input_starts),
+        "window_end": ends[-1],
+    }
+    if symbols is not None:
+        query = query.bindparams(bindparam("symbols", expanding=True))
+        params["symbols"] = [to_db_symbol(symbol.strip().upper()) for symbol in symbols]
+    result = await db.execute(query, params)
+    changed: dict[date, list[str]] = defaultdict(list)
+    for day, symbol in result:
+        changed[day].append(symbol)
+    return changed
+
+
 async def refresh_daily_indicators(
     db: AsyncSession,
     market: Market,
@@ -514,7 +624,9 @@ async def refresh_daily_indicators(
     now: datetime | None = None,
     us_horizon: int = DAILY_CANDLE_SYNC_BARS_US,
 ) -> int:
-    """Rebuild the producer's settled correction horizon and the requested day."""
+    """Refresh changed symbols in the settled correction horizon and requested day."""
+    if symbols is not None and not symbols:
+        return 0
     now = now or datetime.now(UTC)
     last = latest_settled_session(MARKETS[market][0], now=now)
     if last is None or session > last or not is_trading_session(market, session):
@@ -526,9 +638,11 @@ async def refresh_daily_indicators(
         days = trading_sessions_in_range(market, start, last)
     else:
         days = settled_sessions(market, us_horizon, now=now)
+    days = sorted({session, *days})
+    changed = await _changed_symbols_by_day(db, market, days, symbols)
     count = 0
-    for day in sorted({session, *days}):
-        count += await build_daily_indicators(db, market, day, symbols=symbols, now=now)
+    for day, group in changed.items():
+        count += await build_daily_indicators(db, market, day, symbols=group, now=now)
     return count
 
 

@@ -294,3 +294,65 @@ async def test_refresh_replays_first_arrival_without_candle_revision(
     else:
         assert new["volume_ratio20"] is None
         assert new["missing_reasons"]["volume_ratio20"] == "official_close_conflict"
+
+
+async def test_incremental_probe_selects_only_changed_and_missing_symbols(
+    db_session, indicator_table, monkeypatch
+):
+    from app.services import daily_indicators as service
+
+    prefix = f"Z9046{uuid4().hex[:6].upper()}"
+    unchanged, changed, missing = (f"{prefix}{suffix}" for suffix in "ABC")
+    day = date(2026, 11, 20)
+    now = datetime(2026, 11, 21, tzinfo=UTC)
+    bar = DailyCandleRow(
+        time_utc=datetime(2026, 11, 20, tzinfo=UTC),
+        symbol=unchanged,
+        partition="NASD",
+        open=100,
+        high=103,
+        low=98,
+        close=101,
+        adj_close=None,
+        volume=1000,
+        value=101000,
+        source="kis",
+    )
+    symbols = [unchanged, changed, missing]
+    repo = DailyCandlesRepository(session=db_session)
+    await repo.upsert_rows(
+        market=MarketKey.US, rows=[replace(bar, symbol=symbol) for symbol in symbols]
+    )
+    assert (
+        await build_daily_indicators(
+            db_session, "us", day, now=now, symbols=[unchanged, changed]
+        )
+        == 2
+    )
+    await repo.upsert_rows(
+        market=MarketKey.US, rows=[replace(bar, symbol=changed, close=102)]
+    )
+    built = []
+
+    async def record(*args, **kwargs):
+        built.append(kwargs["symbols"])
+        return await build_daily_indicators(*args, **kwargs)
+
+    monkeypatch.setattr(service, "build_daily_indicators", record)
+    assert (
+        await refresh_daily_indicators(db_session, "us", day, now=now, symbols=symbols)
+        == 2
+    )
+    assert built == [[changed, missing]]
+    # The unconditional path produces the same fingerprint for every target.
+    assert (
+        await build_daily_indicators(
+            db_session, "us", day, now=now, symbols=symbols, dry_run=True
+        )
+        == 0
+    )
+    assert (
+        await refresh_daily_indicators(db_session, "us", day, now=now, symbols=symbols)
+        == 0
+    )
+    assert built == [[changed, missing]]
