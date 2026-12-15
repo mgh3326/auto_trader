@@ -70,6 +70,18 @@ def test_refresh_refuses_when_either_regular_session_is_open(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_us_refresh_skips_before_database_access_when_disabled(monkeypatch, caplog):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "daily_indicators_refresh_enabled", False)
+    with caplog.at_level("INFO"):
+        result = await refresh_us.run()
+
+    assert result == {"status": "skipped_by_flag"}
+    assert refresh_us.SKIPPED_BY_FLAG in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_scheduled_refresh_commits_each_symbol_batch(monkeypatch):
     from app.services import daily_indicators
     from scripts import refresh_us_daily_indicators as module

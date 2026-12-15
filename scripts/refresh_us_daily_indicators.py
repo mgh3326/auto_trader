@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,11 @@ from scripts.backfill_daily_indicators import (
     batches,
     pause_between_batches,
     session_symbols,
+)
+
+logger = logging.getLogger(__name__)
+SKIPPED_BY_FLAG = (
+    "DAILY_INDICATORS_REFRESH_ENABLED=false 설정으로 일봉 지표 갱신을 건너뜁니다."
 )
 
 
@@ -81,6 +87,12 @@ async def refresh_session(db, session: date, now: datetime) -> dict[str, object]
 
 
 async def run() -> dict[str, object]:
+    from app.core.config import settings
+
+    if not settings.daily_indicators_refresh_enabled:
+        logger.info(SKIPPED_BY_FLAG)
+        return {"status": "skipped_by_flag"}
+
     from app.core.db import AsyncSessionLocal
 
     now = datetime.now(UTC)
@@ -98,7 +110,7 @@ def main() -> None:
     parser.parse_args()
     result = asyncio.run(run())
     print(result)
-    if result["status"] not in {"ok", "no_settled_session"}:
+    if result["status"] not in {"ok", "no_settled_session", "skipped_by_flag"}:
         raise SystemExit(3)
 
 

@@ -296,6 +296,40 @@ async def test_default_crypto_sync_adds_only_held_krw_markets(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_default_indicator_builder_respects_refresh_switch(monkeypatch, enabled):
+    from app.core import db, config
+    from app.services import daily_indicators
+    from app.services.brokers.kis import client as kis
+    from app.services.daily_candles.sync_service import _build_default_service
+
+    session = AsyncMock()
+    assert config.Settings.model_fields["daily_indicators_refresh_enabled"].default is True
+    monkeypatch.setattr(db, "AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr(kis, "KISClient", lambda: SimpleNamespace(close=AsyncMock()))
+    monkeypatch.setattr(config.settings, "daily_indicators_refresh_enabled", enabled)
+    monkeypatch.setattr(
+        daily_indicators,
+        "settled_sessions",
+        lambda *_a, **_k: [datetime.now(UTC).date()],
+    )
+    refresh = AsyncMock(return_value=3)
+    monkeypatch.setattr(daily_indicators, "refresh_daily_indicators", refresh)
+
+    service = await _build_default_service()
+    try:
+        result = await service._indicator_builder("kr", None, 10)
+    finally:
+        await service.close()
+
+    assert result == (3 if enabled else 0)
+    if enabled:
+        refresh.assert_awaited_once()
+    else:
+        refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_crypto_sync_rejects_partition_that_disagrees_with_symbol() -> None:
     repo = MagicMock()
     repo.session = MagicMock()

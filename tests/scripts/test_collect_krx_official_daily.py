@@ -201,12 +201,13 @@ def test_commit_passes_one_session_to_the_collector(monkeypatch, capsys) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("corrected", [0, 1])
-async def test_candle_reconcile_gates_full_indicator_refresh(monkeypatch, corrected):
+@pytest.mark.parametrize("corrected,enabled", [(0, True), (1, True), (1, False)])
+async def test_candle_reconcile_gates_full_indicator_refresh(monkeypatch, corrected, enabled):
     from datetime import date
     from unittest.mock import AsyncMock
 
     from app.services import daily_indicators
+    from app.core.config import settings
     from app.services.daily_candles.repository import (
         DailyCandlesRepository,
         OfficialReconcileResult,
@@ -216,15 +217,16 @@ async def test_candle_reconcile_gates_full_indicator_refresh(monkeypatch, correc
     day = date(2026, 12, 10)
     reconcile = AsyncMock(return_value=OfficialReconcileResult(corrected, 0))
     refresh = AsyncMock(return_value=4)
+    monkeypatch.setattr(settings, "daily_indicators_refresh_enabled", enabled)
     monkeypatch.setattr(DailyCandlesRepository, "reconcile_kr_with_official", reconcile)
     monkeypatch.setattr(daily_indicators, "refresh_daily_indicators", refresh)
 
     assert await cli._reconcile_daily_candles(db, day) == {
         "corrected": corrected,
         "left_unverified": 0,
-        "daily_indicators_inserted": 4 if corrected else 0,
+        "daily_indicators_inserted": 4 if corrected and enabled else 0,
     }
-    if corrected:
+    if corrected and enabled:
         refresh.assert_awaited_once_with(db, "kr", day)
     else:
         refresh.assert_not_awaited()
