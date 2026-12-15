@@ -12,7 +12,7 @@ from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 
 
 @pytest.mark.asyncio
-async def test_snapshot_guard_allows_one_day_ahead_and_rejects_later_dates(db_session):
+async def test_snapshot_guard_allows_today_and_rejects_future_dates(db_session):
     allowed_symbol = "9058_GUARD_OK"
     rejected_symbol = "9058_GUARD_BAD"
     symbols = {allowed_symbol, rejected_symbol}
@@ -30,7 +30,7 @@ async def test_snapshot_guard_allows_one_day_ahead_and_rejects_later_dates(db_se
             InvestScreenerSnapshot(
                 market="kr",
                 symbol=allowed_symbol,
-                snapshot_date=seoul_today + timedelta(days=1),
+                snapshot_date=seoul_today,
                 latest_close=Decimal("1.000000"),
                 closes_window=[1],
                 source="kis",
@@ -42,7 +42,7 @@ async def test_snapshot_guard_allows_one_day_ahead_and_rejects_later_dates(db_se
             await db_session.execute(
                 sa.update(InvestScreenerSnapshot)
                 .where(InvestScreenerSnapshot.symbol == allowed_symbol)
-                .values(snapshot_date=seoul_today + timedelta(days=2))
+                .values(snapshot_date=seoul_today + timedelta(days=1))
             )
             await db_session.commit()
         await db_session.rollback()
@@ -52,7 +52,7 @@ async def test_snapshot_guard_allows_one_day_ahead_and_rejects_later_dates(db_se
                 InvestScreenerSnapshot(
                     market="kr",
                     symbol=rejected_symbol,
-                    snapshot_date=seoul_today + timedelta(days=2),
+                    snapshot_date=seoul_today + timedelta(days=1),
                     latest_close=Decimal("1.000000"),
                     closes_window=[1],
                     source="kis",

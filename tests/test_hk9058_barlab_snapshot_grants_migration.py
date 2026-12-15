@@ -102,7 +102,7 @@ def test_upgrade_grants_reader_and_writer_only_the_snapshot_privileges() -> None
     assert grants == expected_grants
 
     assert f"CREATE OR REPLACE FUNCTION {DATE_GUARD_FUNCTION}()" in upgrade
-    assert "NEW.snapshot_date > (now() AT TIME ZONE 'Asia/Seoul')::date + 1" in upgrade
+    assert "NEW.snapshot_date > (now() AT TIME ZONE 'Asia/Seoul')::date" in upgrade
     assert f"CREATE TRIGGER {DATE_GUARD_TRIGGER}" in upgrade
     assert f"BEFORE INSERT OR UPDATE ON {TABLE}" in upgrade
     for forbidden in (

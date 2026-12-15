@@ -55,7 +55,7 @@ def install_snapshot_date_guard() -> None:
         LANGUAGE plpgsql
         AS $$
         BEGIN
-            IF NEW.snapshot_date > (now() AT TIME ZONE 'Asia/Seoul')::date + 1 THEN
+            IF NEW.snapshot_date > (now() AT TIME ZONE 'Asia/Seoul')::date THEN
                 RAISE EXCEPTION 'snapshot_date exceeds the allowed Seoul date horizon'
                     USING ERRCODE = '23514';
             END IF;
