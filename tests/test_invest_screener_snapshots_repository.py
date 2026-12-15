@@ -2,8 +2,10 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+import sqlalchemy as sa
 
 from app.core.timezone import today_kst
+from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.repository import (
     InvestScreenerSnapshotsRepository,
     SnapshotUpsert,
@@ -203,7 +205,14 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
 @pytest.mark.asyncio
 async def test_breadth_counts_advancers_decliners_in_latest_partition(db_session):
     repo = InvestScreenerSnapshotsRepository(db_session)
-    base = {"market": "us", "snapshot_date": dt.date(2026, 5, 23), "source": "yahoo"}
+    symbols = ["T_BR_UP1", "T_BR_UP2", "T_BR_DN1"]
+    await db_session.execute(
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol.in_(symbols),
+        )
+    )
+    base = {"market": "us", "snapshot_date": today_kst(), "source": "yahoo"}
     await repo.upsert(
         SnapshotUpsert(
             symbol="T_BR_UP1",
@@ -237,3 +246,10 @@ async def test_breadth_counts_advancers_decliners_in_latest_partition(db_session
     assert b.advancers >= 2
     assert b.decliners >= 1
     assert b.total == b.advancers + b.decliners + b.unchanged
+    await db_session.execute(
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol.in_(symbols),
+        )
+    )
+    await db_session.commit()

@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.kr_symbol_universe import KRSymbolUniverse
 from app.models.market_valuation_snapshot import MarketValuationSnapshot
@@ -473,8 +474,8 @@ async def test_loader_dedups_symbol_across_multiple_sources(db_session):
 async def test_rows_carry_close_alias_for_price_label(db_session, monkeypatch) -> None:
     """ROB-508: priceLabel은 row['close']를 읽으므로 latest_close와 동일 값의
     close 키가 있어야 한다."""
-    val_date = dt.date(2001, 12, 30)
-    price_date = dt.date(2001, 12, 31)
+    price_date = today_kst()
+    val_date = price_date - dt.timedelta(days=1)
     db_session.add_all(
         [
             MarketValuationSnapshot(
@@ -525,7 +526,8 @@ async def test_rows_carry_close_alias_for_price_label(db_session, monkeypatch) -
     # clean up
     await db_session.execute(
         MarketValuationSnapshot.__table__.delete().where(
-            MarketValuationSnapshot.symbol == "ZZUSHI"
+            MarketValuationSnapshot.market == "us",
+            MarketValuationSnapshot.symbol == "ZZUSHI",
         )
     )
     await db_session.execute(
