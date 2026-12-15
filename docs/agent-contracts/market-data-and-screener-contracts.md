@@ -2191,6 +2191,24 @@ KR 단축코드만(hk 6970): `validator.KR_SHORT_CODE`와 같은 `[0-9A-Z]{6}`�
   경로도 받지 않는다(발급기는 정규장 `us` 만 Toss 로 발급한다). 바뀌는 것은 `us` 의 이 표지뿐이고
   매수 구간 규칙·후보 선정은 그대로다. 그 live 표지를 읽는 발급 경로는 브로커·레저 계약의
   「v3 의도 — level plan 발급 경로의 toss_live (hk 8354)」 절이다.
+- **유동성 상한 (hk 9124)**: 매수 행의 수량은 예산 수량과 유동성 상한 중 작은 값이다. 상한 = 최근 완결 일봉
+  20개의 일 거래대금 **중앙값의 1%** 를 매수 지정가로 나눈 값을 시장 단위로 내린 것(주식 정수 주, 크립토
+  Upbit 8자리)이다. 봉의 거래대금은 저장된 `value`(KR·US `value`, 크립토 `quote_volume`, KR 공식 일봉이면
+  공식 거래대금)가 있으면 그것이고 없으면 `종가 × 거래량`이다. 근거는 20개 전부 저장값이면
+  `stored_value`, 전부 파생이면 `close_x_volume`, 섞이면 `mixed`로 기록한다. 상한은 예산·가격 검사가 모두
+  통과한 뒤 마지막에 적용되며 상한이 예산 수량보다 작을 때만 구속한다(`liquidity_capped`).
+  🔴 봉이 20개 미만이거나 20개 중 하나라도 값이 없으면(거래대금·거래량 모두 없음, 음수, 비유한) 상한을 만들지
+  않고 예산 수량 그대로 두며 `liquidity_unknown` 을 남긴다(모름은 0이 아니다). 저장된 0은 실제 0이라 상한 0
+  → 아래 `illiquid`. 상한 뒤 수량이 주식 1주 미만 또는 Upbit 5,000 KRW 미만이면 `watch`·`illiquid`
+  (가격·수량 열 없음, 근거 코드에 `liquidity_capped` 포함). 상한·기준·구속 여부는 계획 `inputs.liquidity`
+  (`window_bars`·`fraction`·`state`·`reason`·`basis`·`median_traded_value`·`cap_value`·`cap_quantity`·
+  `budget_quantity`·`bound`)에 정확한 십진 문자열로 남고 `input_sha256` 에 들어간다. 상한이 정해지지
+  않은 행(감축·보류 행, 모의 전용 Binance, 크기 계산 전에 거부된 watch)에는 이 키가 없어 그 행의 입력
+  해시는 바뀌지 않는다. 수량은 실행 필드이므로 상한이 수량을 바꾸면 새 `plan_version` 이다(의도한 동작).
+  새 닫힌 코드 3개(`liquidity_capped`·`liquidity_unknown`·`illiquid`)는 마이그레이션
+  `20261215_hk9124_liquidity_codes`(추가형, 근거 CHECK를 정의로 찾아 교체, 새 코드를 쓴 행이 있으면
+  downgrade 거부)가 DB CHECK에 더한다. `rules.Bar.value` 는 새 선택 필드이며 읽기 쿼리가 채운다. 이 상한은
+  손실 후 쿨오프·갭/꼬리 사이징·주문 경로·E1·스케줄을 바꾸지 않는다.
 - **일일 계획 결선(KR)**: `review.daily_plan_*` 의 해당 세션 `PUBLISHED` 버전들을 접어 **행 키
   (`row_kind`+`account_ref`)별 가장 최근 행**을 유효 집합으로 삼는다(버전은 변경 행만 담고 한 종목에
   candidate·holding 행이 공존할 수 있다). 유효 행 중 하나라도 `new`·`add`·`watch` 가 아니면
