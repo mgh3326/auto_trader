@@ -53,6 +53,7 @@ from app.services.candidate_scoring.event_direction import (
 )
 from app.services.candidate_scoring.investor_flow import SOURCE as INVESTOR_FLOW_SOURCE
 from app.services.candidate_scoring.investor_flow import read_investor_flow
+from app.services.candidate_scoring.policy import MARKETS
 from app.services.candidate_scoring.price_factors import Bar
 from app.services.candidate_scoring.ranking import Observation
 from app.services.collection_usage import record_collection_reader_hits
@@ -94,7 +95,7 @@ FACTOR_SOURCES: dict[str, str] = {
     "intraday_investor_flow": INVESTOR_FLOW_SOURCE,
 }
 FACTOR_MARKETS: dict[str, frozenset[str]] = {
-    "chart_pattern": frozenset({"kr", "us", "upbit", "binance"}),
+    "chart_pattern": frozenset(MARKETS),
     "rsi_5m": frozenset({"kr"}),
     "sector_strength": frozenset({"kr", "us"}),
     "event_direction": frozenset({"kr", "us"}),
@@ -1100,7 +1101,8 @@ async def _add_investor_flow(
 _CHART_PATTERNS = text("""
     WITH latest_events AS (
         SELECT DISTINCT ON (e.symbol)
-               e.symbol, e.kind, e.direction, e.timeframe, e.first_captured_at,
+               e.symbol, e.kind, e.direction, e.timeframe, e.state, e.anchors,
+               e.first_captured_at,
                r.computed_at
           FROM public.chart_pattern_events e
           JOIN public.chart_pattern_runs r ON r.id = e.run_id
@@ -1123,7 +1125,8 @@ _CHART_PATTERNS = text("""
     SELECT first_run.first_at, matched.*
       FROM first_run
       LEFT JOIN (
-          SELECT e.symbol, e.kind, e.direction, e.first_captured_at,
+          SELECT e.symbol, e.kind, e.direction, e.state, e.anchors,
+                 e.first_captured_at,
                  e.computed_at AS event_computed_at,
                  s.computed_at AS stats_computed_at, s.expectancy_r_wide
             FROM latest_events e
@@ -1188,6 +1191,15 @@ async def read_chart_patterns(
             )
         if row["symbol"] is None:
             continue
+        if row["kind"] in ("rectangle", "symmetric_triangle") and row["state"] in (
+            "forming",
+            "squeeze",
+        ):
+            # Barlab stores a fallback direction for unbiased consolidations.
+            anchors = row["anchors"]
+            direction = "bullish" if row["direction"] == "up" else "bearish"
+            if (anchors.get("direction") or anchors.get("bias")) != direction:
+                continue
         value = row["expectancy_r_wide"]
         if not value.is_finite():
             continue

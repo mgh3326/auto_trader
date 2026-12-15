@@ -810,3 +810,45 @@ def test_chart_pattern_age_uses_exchange_sessions_or_72_hours():
         assert provisional._chart_pattern_floor(market, cutoff) == cutoff - timedelta(
             days=3
         )
+
+
+@pytest.mark.asyncio
+async def test_chart_pattern_rejects_neutral_squeeze_despite_positive_up_stats():
+    known = CUTOFF - timedelta(hours=1)
+    row = {
+        "first_at": known,
+        "kind": "rectangle",
+        "direction": "up",
+        "first_captured_at": known,
+        "event_computed_at": known,
+        "stats_computed_at": known,
+        "expectancy_r_wide": Decimal("0.8"),
+    }
+    db = SimpleNamespace(
+        begin_nested=lambda: AsyncMock(),
+        execute=AsyncMock(
+            return_value=SimpleNamespace(
+                mappings=lambda: [
+                    {
+                        **row,
+                        "symbol": "NEUTRAL",
+                        "state": "squeeze",
+                        "anchors": {"bias": None},
+                    },
+                    {
+                        **row,
+                        "symbol": "BIASED",
+                        "state": "forming",
+                        "anchors": {"bias": "bullish"},
+                    },
+                    {**row, "symbol": "BREAKOUT", "state": "broke_up", "anchors": {}},
+                ]
+            )
+        ),
+    )
+    observations, evidence = await provisional.read_chart_patterns(db, "upbit", CUTOFF)
+    values = {"NEUTRAL": {}, "BIASED": {}, "BREAKOUT": {}}
+    provisional.attach_chart_patterns(values, observations, evidence)
+    assert observations.keys() == {"BIASED", "BREAKOUT"}
+    assert values["NEUTRAL"] == {}
+    assert evidence["symbols"]["NEUTRAL"]["reason"] == "not_collected"

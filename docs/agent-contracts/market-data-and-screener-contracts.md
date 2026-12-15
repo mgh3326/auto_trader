@@ -2939,7 +2939,8 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   `computed_at`이 모두 컷오프보다 이른 최신 이벤트를 고른다. 실행 나이는 KR·US는
   거래 달력 기준 세 세션, 암호화폐는 72시간 이내다. 같은 시장·종류·방향·시간봉의
   컷오프 이전 최신 통계에서 표본이 100건 이상이고 넓은 손절 기준 기대 R이 양수일 때,
-  상향은 기대 R 그대로, 하향은 음수로 반영한다. 기준 미달이면 `not_collected`로 남긴다.
+  상향은 기대 R 그대로, 하향은 음수로 반영한다. 기준 미달이거나 돌파 전 사각형·대칭
+  삼각형의 방향 근거가 없으면 `not_collected`로 남긴다.
   행의 요인 출처는 `chart_pattern:<kind>`다. 같은 판정을 통과한 상향 종목은 매수 후보,
   하향 종목은 Binance 신규 숏 후보에 추가하며 `candidate_sources`에 출처를 기록한다.
   보유 종목의 후보 자격은 기존 소스로 결정한다. `factor_validation.first_stored_session`은

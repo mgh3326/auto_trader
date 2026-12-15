@@ -280,14 +280,15 @@ async def test_chart_pattern_reads_latest_pit_event_and_latest_wide_stats(db_ses
             {"at": at, "market": market, "timeframe": timeframe},
         )
 
-    async def insert_event(run, symbol, kind, direction, captured):
+    async def insert_event(run, symbol, kind, direction, captured, *, state="forming"):
         await db_session.execute(
             text("""
                 INSERT INTO public.chart_pattern_events
                   (run_id, market, timeframe, symbol, venue, kind, direction,
                    state, start_at, anchors, definition_version, first_captured_at)
                 VALUES (:run, 'binance', '1d', :symbol, 'BINANCE', :kind, :direction,
-                        'forming', :at, '{}', 'test', :at)
+                         :state, :at,
+                        CAST(:anchors AS jsonb), 'test', :at)
             """),
             {
                 "run": run,
@@ -295,6 +296,10 @@ async def test_chart_pattern_reads_latest_pit_event_and_latest_wide_stats(db_ses
                 "kind": kind,
                 "direction": direction,
                 "at": captured,
+                "state": state,
+                "anchors": '{"bias": "bullish"}'
+                if kind == "rectangle" and state == "forming"
+                else "{}",
             },
         )
 
@@ -328,6 +333,9 @@ async def test_chart_pattern_reads_latest_pit_event_and_latest_wide_stats(db_ses
         recent_run = await insert_run(recent)
         cutoff_run = await insert_run(cutoff)
         await insert_event(edge_run, "UP", "rectangle", "up", floor)
+        await insert_event(
+            recent_run, "NEUTRAL", "rectangle", "up", recent, state="squeeze"
+        )
         await insert_event(recent_run, "UP", "bear_flag", "down", cutoff)
         await insert_event(cutoff_run, "UP", "bear_flag", "down", recent)
         await insert_event(recent_run, "DOWN", "bear_flag", "down", recent)
