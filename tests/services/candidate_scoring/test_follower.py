@@ -430,7 +430,17 @@ async def test_late_commit_is_detected_once_after_new_baseline(monkeypatch):
     )
 
 
-def _change_tick(monkeypatch, *, market="kr", plan_result=(0, {})):
+def _stored(*markets, run_id=RUN_ID):
+    """A plan report whose ``markets`` committed a batch from ``run_id`` (hk 9129)."""
+    return {
+        "stored_batches": {m: 100 + i for i, m in enumerate(markets)},
+        "from_scoring_run": {"runs": {m: str(run_id) for m in markets}},
+    }
+
+
+def _change_tick(
+    monkeypatch, *, market="kr", plan_result=(0, _stored("kr", "kr_nxt"))
+):
     """One eligible change tick with the scoring and plan builds replaced."""
     now = START.replace(hour=1) if market == "kr" else START
     calls: list = []
@@ -469,7 +479,7 @@ def _change_tick(monkeypatch, *, market="kr", plan_result=(0, {})):
 def _drafts(monkeypatch, calls, *, enabled, error=None):
     from app.core.config import settings
 
-    async def generate(_session_factory, markets, *, commit):
+    async def generate(_session_factory, markets, *, commit, **_pins):
         calls.append(("drafts", list(markets), commit))
         if error is not None:
             raise error
@@ -499,13 +509,14 @@ async def test_drafts_run_for_the_markets_that_stored_when_a_plan_market_failed(
     monkeypatch,
 ):
     tick, calls = _change_tick(
-        monkeypatch, plan_result=(1, {"failures": {"kr_nxt": "x"}})
+        monkeypatch, plan_result=(1, {"failures": {"kr_nxt": "x"}, **_stored("kr")})
     )
     _drafts(monkeypatch, calls, enabled=True)
 
     await tick()
 
-    assert calls == ["plans", ("drafts", ["kr", "kr_nxt"], True)]
+    # hk 9129: the failed market makes no drafts.
+    assert calls == ["plans", ("drafts", ["kr"], True)]
 
 
 @pytest.mark.asyncio
@@ -546,7 +557,7 @@ async def test_a_draft_failure_is_logged_and_the_follower_keeps_ticking(
 async def test_draft_refusals_and_market_failures_are_logged(monkeypatch, caplog):
     from app.core.config import settings
 
-    async def generate(_session_factory, _markets, *, commit):
+    async def generate(_session_factory, _markets, *, commit, **_pins):
         return {
             "mode": "commit",
             "markets": {
@@ -572,3 +583,39 @@ async def test_draft_refusals_and_market_failures_are_logged(monkeypatch, caplog
     assert "kept_holdings_unread=2 kept_unproven_batch=3" in caplog.text
     assert "('000660', 'valid_until_past')" in caplog.text
     assert "'kr_nxt': 'OperationalError'" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_drafts_are_pinned_to_the_committed_batch_and_the_actual_run(
+    monkeypatch,
+):
+    """hk 9129: generate gets the committed batch ids and the run; a market whose
+    batch came from another run, or that stored nothing, makes no drafts."""
+    from app.core.config import settings
+
+    seen: list = []
+
+    async def generate(_sf, markets, *, commit, batches=None, runs=None):
+        seen.append((list(markets), batches, runs))
+        return {"mode": "commit", "markets": {}, "failures": {}}
+
+    report = _stored("kr")
+    report["stored_batches"]["kr_nxt"] = 999
+    report["from_scoring_run"]["runs"]["kr_nxt"] = BASE_ID  # another run
+    tick, _calls = _change_tick(monkeypatch, plan_result=(1, report))
+    monkeypatch.setattr(settings, "ORDER_DRAFTS_ENABLED", True)
+    monkeypatch.setattr(follower.order_draft_generator, "generate", generate)
+
+    await tick()
+
+    assert seen == [(["kr"], {"kr": 100}, {"kr": str(RUN_ID)})]
+
+
+@pytest.mark.asyncio
+async def test_no_stored_batch_means_no_drafts(monkeypatch):
+    tick, calls = _change_tick(monkeypatch, plan_result=(1, {"failures": {"kr": "x"}}))
+    _drafts(monkeypatch, calls, enabled=True)
+
+    await tick()
+
+    assert calls == ["plans"]

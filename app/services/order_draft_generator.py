@@ -90,7 +90,9 @@ from typing import Any, Final, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.level_plans import batch_link
 from app.services.level_plans.service import (
+    read_batch_v2,
     read_current_v2,
     read_row_kinds,
     read_sell_board_symbols,
@@ -538,24 +540,80 @@ async def _read_drafts(
     return [draft for group in groups for draft in group.drafts]
 
 
+class BatchLinkRefused(Exception):
+    """hk 9129: the batch is not a verified scoring batch; nothing is written."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+async def _verify_batch(
+    db: AsyncSession, batch_id: int, market: str, run_id: str | None
+) -> str | None:
+    """The batch/run link of :mod:`app.services.level_plans.batch_link`."""
+    return await batch_link.verify(
+        db, batch_id, plan_market=market, expected_run_id=run_id
+    )
+
+
+def _newest_processed_batch(drafts: Sequence[StoredVersion]) -> int | None:
+    """The newest batch id a generator draft of the market was made from."""
+    ids = [
+        value
+        for draft in drafts
+        if draft.source == SOURCE
+        and isinstance(value := (draft.source_ref or {}).get("batch_id"), int)
+    ]
+    return max(ids) if ids else None
+
+
 async def generate_market(
-    db: AsyncSession, market: str, *, now: datetime, commit: bool
+    db: AsyncSession,
+    market: str,
+    *,
+    now: datetime,
+    commit: bool,
+    batch_id: int | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Plan (and with ``commit`` apply) one market. The caller owns the transaction."""
+    """Plan (and with ``commit`` apply) one market. The caller owns the transaction.
+
+    hk 9129: with ``batch_id`` that stored batch is read (never "the newest"),
+    without it the newest live batch. Either way, under the market lock and in
+    this transaction, the batch must name its scoring run in ``params``, on every
+    plan row, and as a stored run of the mapped scoring market (and be that
+    ``run_id`` when one is given), and it must not be older than a batch a
+    generator draft of the market already came from. Otherwise
+    :class:`BatchLinkRefused` is raised before any save or withdrawal.
+    """
     if market not in GENERATOR_MARKETS:
         raise ValueError(f"unknown generator market {market!r}")
     if commit:
         await db.execute(
             _MARKET_LOCK, {"key": f"review.order_drafts:generator:{market}"}
         )
-    batch = await read_current_v2(db, market)
+    if batch_id is not None:
+        batch = await read_batch_v2(db, batch_id)
+        if batch is None or batch.get("market", market) != market:
+            raise BatchLinkRefused(
+                "batch_not_found" if batch is None else "batch_market_mismatch"
+            )
+    else:
+        batch = await read_current_v2(db, market)
     if batch is None:
         # No batch at all says nothing about any symbol: nothing is withdrawn.
         return {"batch_id": None, "reason": "no_batch"}
+    error = await _verify_batch(db, batch["batch_id"], market, run_id)
+    if error is not None:
+        raise BatchLinkRefused(error)
+    drafts = await _read_drafts(db, market, now=now)
+    newest = _newest_processed_batch(drafts)
+    if newest is not None and batch["batch_id"] < newest:
+        raise BatchLinkRefused("batch_older_than_processed")
     plans = batch["plans"]
     row_kinds = await read_row_kinds(db, batch["batch_id"])
     skipped = await _skipped_symbols(db, batch["params"])
-    drafts = await _read_drafts(db, market, now=now)
     live_batch = (batch["params"] or {}).get("account") != "kis_mock"
     if commit:
         # Hold every key this run may write, then read again, so a withdrawal or
@@ -625,17 +683,39 @@ async def generate(
     *,
     commit: bool,
     now: datetime | None = None,
+    batches: Mapping[str, int] | None = None,
+    runs: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run each market in its own transaction; one failure leaves the others."""
+    """Run each market in its own transaction; one failure leaves the others.
+
+    ``batches`` and ``runs`` (hk 9129) pin each market to the batch a plan build
+    just committed and the scoring run it came from. When ``batches`` is given a
+    market it does not name is refused (``batch_not_pinned``) rather than read
+    from "the newest batch".
+    """
     now = now or datetime.now(UTC)
     reports: dict[str, Any] = {}
     failures: dict[str, str] = {}
     for market in markets:
+        batch_id = None if batches is None else batches.get(market)
+        run_id = None if runs is None else runs.get(market)
+        if batches is not None and batch_id is None:
+            failures[market] = "batch_link:batch_not_pinned"
+            continue
         try:
             async with session_factory() as db, db.begin():
                 if not commit:
                     await db.execute(text("SET TRANSACTION READ ONLY"))
-                result = await generate_market(db, market, now=now, commit=commit)
+                result = await generate_market(
+                    db,
+                    market,
+                    now=now,
+                    commit=commit,
+                    batch_id=batch_id,
+                    run_id=run_id,
+                )
+        except BatchLinkRefused as exc:
+            failures[market] = f"batch_link:{exc.code}"
         except Exception as exc:  # noqa: BLE001 - class name only, never hidden
             failures[market] = type(exc).__name__
         else:
@@ -651,6 +731,7 @@ async def generate(
 __all__ = [
     "ACTOR",
     "GENERATOR_MARKETS",
+    "BatchLinkRefused",
     "LIVE_ACCOUNT_MODES",
     "SOURCE",
     "WITHDRAW_REASONS",
