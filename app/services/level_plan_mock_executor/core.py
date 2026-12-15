@@ -192,6 +192,8 @@ class LegView:
     cancel_sent: str | None = None
     #: ``<KST date>:<filled qty>:<n>``: n cancels the service refused that day.
     cancel_failed: str | None = None
+    #: Closed record of the last daily-history read used for this leg's evidence.
+    daily_read: dict[str, object] | None = None
 
     @property
     def working(self) -> bool:

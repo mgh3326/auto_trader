@@ -919,6 +919,7 @@ class DomesticOrderClient:
         *,
         require_complete: bool = False,
         p2_account_ref: str | None = None,
+        response_meta: dict[str, Any] | None = None,
     ) -> list[dict]:
         """
         국내주식 일별 체결조회 (주문 히스토리)
@@ -938,6 +939,8 @@ class DomesticOrderClient:
                 못하는 순간 중단(KIS 중복행 연속조회 runaway 방지). 이미 모든 고유 행을
                 수집한 시점이라 증거 손실 없음. 기본 False(현행 exhaustive) — reconcile
                 경로는 기본값 유지.
+            response_meta: 주면 마지막 응답의 ``msg_cd`` 를 담아 준다(읽기 사유 기록용,
+                hk 8682). 조회 동작은 바뀌지 않는다.
 
         Returns:
             체결 주문 목록 (list of dict)
@@ -1045,6 +1048,8 @@ class DomesticOrderClient:
                 tr_id=tr_id,
             )
             js, response_headers = response if require_complete else (response, {})
+            if response_meta is not None:
+                response_meta["msg_cd"] = js.get("msg_cd")
 
             if js.get("rt_cd") != "0":
                 if js.get("msg_cd") in ["EGW00123", "EGW00121"]:

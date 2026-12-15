@@ -188,6 +188,7 @@ def _leg_view(row: Any) -> LegView:
         or meta.get("retired_reason") == "stop",
         cancel_sent=meta.get("cancel_sent"),
         cancel_failed=meta.get("cancel_failed"),
+        daily_read=meta.get("daily_read"),
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"

@@ -20,6 +20,7 @@ from app.services.level_plan_mock_executor.kis_adapter import (
     BALANCE_PROOF_BASIS,
     BalanceLine,
     BalanceView,
+    DailyHistory,
     SymbolOrder,
 )
 from app.services.level_plan_mock_executor.runner import Executor, run_paired
@@ -970,3 +971,163 @@ async def test_an_unfilled_prior_day_entry_is_expired_when_the_balance_has_no_po
     assert saved.meta["broker_status"] == "EXPIRED"
     assert report["errors"] == []
     assert venue.cancels == []
+
+
+# ----- SELL balance proof, stale close and the journaled read (hk 8682) -------
+
+
+def _empty_history_executor(venue, recorder, batch, held, *, now):
+    """Executor whose VTS history is empty; ``held`` is the account's position."""
+
+    async def read_daily_order(symbol, row):
+        return DailyHistory([], "70070000")
+
+    async def balance():
+        lines = {}
+        if D(held):
+            lines[SYMBOL] = BalanceLine(D(held), D("70000"), D("0"), D("0"))
+        return BalanceView(True, lines)
+
+    async def symbol_orders(symbol, since):
+        return [
+            SymbolOrder(o["broker_order_id"], o["side"], "accepted", o["trade_day"])
+            for o in venue.orders.values()
+            if o["trade_day"] >= since
+        ]
+
+    venue.now = now
+    manager = executor(venue, recorder, batch, now=now)
+    manager.adapter = venue.adapter(read_daily_order=read_daily_order)
+    manager.adapter._read_balance = balance
+    manager.adapter._read_symbol_orders = symbol_orders
+    return manager
+
+
+async def _bought_and_targeted():
+    """Friday: a proven 3-share entry and its working target."""
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    venue.fill(rows(recorder)[0].client_order_id)
+    await executor(venue, recorder, batch).run()
+    for order in venue.orders.values():
+        order["trade_day"] = NOW.astimezone(KST).date()
+    legs = {row.meta["leg"]: row for row in rows(recorder)}
+    return venue, recorder, batch, legs["target"]
+
+
+def _sells(venue):
+    return [sent for sent in venue.sent if sent["side"] == "sell"]
+
+
+async def test_a_sell_target_fill_is_proven_from_the_balance_and_the_read_recorded():
+    venue, recorder, batch, target = await _bought_and_targeted()
+
+    report = await _empty_history_executor(
+        venue, recorder, batch, "0", now=NOW + timedelta(minutes=1)
+    ).run()
+
+    saved = recorder.rows[target.client_order_id]
+    assert (saved.status, saved.meta["filled_qty"]) == ("filled", "3")
+    assert saved.meta["evidence_basis"] == BALANCE_PROOF_BASIS
+    assert saved.meta["daily_read"] == {
+        "msg_cd": "70070000",
+        "rows": 0,
+        "complete": True,
+        "reason": "no_rows",
+    }
+    assert report["errors"] == []
+    assert len(_sells(venue)) == 1
+
+
+async def test_an_unchanged_daily_read_is_journaled_once():
+    venue, recorder, batch, _ = await _bought_and_targeted()
+    now = NOW + timedelta(minutes=1)
+    await _empty_history_executor(venue, recorder, batch, "3", now=now).run()
+    writes = recorder.writes
+    await _empty_history_executor(venue, recorder, batch, "3", now=now).run()
+    assert recorder.writes == writes
+
+
+async def test_a_two_session_old_target_without_a_trace_is_closed_and_not_resent():
+    venue, recorder, batch, target = await _bought_and_targeted()
+    tuesday = NOW + timedelta(days=4)
+
+    manager = _empty_history_executor(venue, recorder, batch, "3", now=tuesday)
+    report = await manager.run()
+
+    saved = recorder.rows[target.client_order_id]
+    assert (saved.status, saved.meta["filled_qty"]) == ("canceled", "0")
+    assert saved.meta["broker_status"] == "STALE_NO_EVIDENCE"
+    assert saved.meta["evidence_basis"] == "stale_no_evidence"
+    assert {
+        (d["leg"], d["decision"], d["reason"])
+        for d in report["decisions"]
+        if d["decision"] == "stale_closed"
+    } == {("target", "stale_closed", "stale_no_evidence")}
+    assert venue.cancels == []
+    sells = _sells(venue)
+    assert [sent["qty"] for sent in sells] == [D("3"), D("3")]
+    assert sells[1]["client_order_id"] != target.client_order_id
+
+
+async def test_a_two_session_old_target_with_a_reduced_holding_stays_open():
+    venue, recorder, batch, target = await _bought_and_targeted()
+
+    report = await _empty_history_executor(
+        venue, recorder, batch, "1", now=NOW + timedelta(days=4)
+    ).run()
+
+    assert recorder.rows[target.client_order_id].status == "accepted"
+    assert [e["error_class"] for e in report["errors"]] == ["KisMockFinalFillUnproven"]
+    assert len(_sells(venue)) == 1
+
+
+async def test_an_old_uncertain_target_is_closed_and_the_entry_is_not_bought_again():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    venue.fill(rows(recorder)[0].client_order_id)
+    venue.refuse_next_place = [("sell", {})]  # the target send answered nothing
+    await executor(venue, recorder, batch).run()
+    target = next(row for row in rows(recorder) if row.meta["leg"] == "target")
+    assert target.status == "uncertain"
+    assert target.meta["claimed_at"] == NOW.isoformat()
+    for order in venue.orders.values():
+        order["trade_day"] = NOW.astimezone(KST).date()
+
+    manager = _empty_history_executor(
+        venue, recorder, batch, "3", now=NOW + timedelta(days=4)
+    )
+    await manager.run()
+    await manager.run()
+
+    saved = recorder.rows[target.client_order_id]
+    assert (saved.status, saved.meta["evidence_basis"]) == (
+        "canceled",
+        "stale_no_evidence",
+    )
+    assert [sent["side"] for sent in venue.sent].count("buy") == 1
+    sent_ids = [sent["client_order_id"] for sent in venue.sent]
+    assert len(sent_ids) == len(set(sent_ids))
+
+
+async def test_an_old_uncertain_entry_is_closed_and_never_resent():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.place_result = {}
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    entry = rows(recorder)[0]
+    assert entry.status == "uncertain"
+    venue.place_result = None
+
+    manager = _empty_history_executor(
+        venue, recorder, batch, "0", now=NOW + timedelta(days=4)
+    )
+    await manager.run()
+    await manager.run()
+
+    assert recorder.rows[entry.client_order_id].status == "canceled"
+    assert len(venue.sent) == 1

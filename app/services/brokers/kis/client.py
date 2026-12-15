@@ -682,6 +682,7 @@ class KISClient(BaseKISClient):
         *,
         require_complete: bool = False,
         p2_account_ref: str | None = None,
+        response_meta: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         return await self._domestic_orders.inquire_daily_order_domestic(
             start_date,
@@ -697,6 +698,7 @@ class KISClient(BaseKISClient):
             **(
                 {"p2_account_ref": p2_account_ref} if p2_account_ref is not None else {}
             ),
+            **({} if response_meta is None else {"response_meta": response_meta}),
         )
 
     async def modify_korea_order(

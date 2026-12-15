@@ -49,6 +49,7 @@ from app.services.level_plan_mock_executor.journal import (
     validate_arm,
 )
 from app.services.level_plan_mock_executor.kis_adapter import (
+    STALE_BASIS,
     KisMockFinalFillUnproven,
     KisMockOrderNotFound,
 )
@@ -504,13 +505,7 @@ class Executor:
             }:
                 continue
             try:
-                evidence = await self.adapter.evidence(
-                    symbol=episode.plan.symbol,
-                    side=leg.side,
-                    qty=leg.qty,
-                    price=leg.price,
-                    client_order_id=leg.client_order_id,
-                )
+                evidence = await self._evidence(episode.plan, leg)
             except KisMockFinalFillUnproven:
                 self._note_unproven_kis_fill(episode.plan, leg)
                 continue
@@ -520,6 +515,43 @@ class Executor:
                     await self._close_absent(leg, rows)
                 continue
             await self._save(leg.client_order_id, leg, evidence)
+            self._note_stale_close(episode.plan, leg, evidence)
+
+    async def _evidence(self, plan: core.PlanView, leg: core.LegView) -> Any:
+        """One leg's venue evidence, journaling what the venue read for it."""
+        observe = getattr(self.adapter, "observe_journal", None)
+        if observe is not None:
+            observe(await self._journal_rows())
+        try:
+            return await self.adapter.evidence(
+                symbol=plan.symbol,
+                side=leg.side,
+                qty=leg.qty,
+                price=leg.price,
+                client_order_id=leg.client_order_id,
+            )
+        finally:
+            await self._record_daily_read(leg)
+
+    async def _record_daily_read(self, leg: core.LegView) -> None:
+        take = getattr(self.adapter, "take_daily_read", None)
+        record = None if take is None else take(leg.client_order_id)
+        if record is not None and record != leg.daily_read:
+            await self.recorder.update(
+                leg.client_order_id, status=leg.status, meta={"daily_read": record}
+            )
+
+    def _note_stale_close(
+        self, plan: core.PlanView, leg: core.LegView, evidence: Any
+    ) -> None:
+        if getattr(evidence, "basis", None) == STALE_BASIS:
+            self._note(
+                plan,
+                leg.leg,
+                "stale_closed",
+                reason=STALE_BASIS,
+                client_order_id=leg.client_order_id,
+            )
 
     def _note_unproven_kis_fill(self, plan: core.PlanView, leg: core.LegView) -> None:
         error = {
@@ -683,17 +715,12 @@ class Executor:
             )
             await self.recorder.update(cid, status=leg.status, meta=marker)
         try:
-            evidence = await self.adapter.evidence(
-                symbol=plan.symbol,
-                side=leg.side,
-                qty=leg.qty,
-                price=leg.price,
-                client_order_id=cid,
-            )
+            evidence = await self._evidence(plan, leg)
         except KisMockFinalFillUnproven:
             self._note_unproven_kis_fill(plan, leg)
             return False
         await self._save(cid, leg, evidence)
+        self._note_stale_close(plan, leg, evidence)
         return send and outcome is not False
 
     async def _order_shape(
@@ -790,7 +817,16 @@ class Executor:
             )
             return False
         if style is None:
-            claimed = await self.recorder.claim(cid)
+            # The KIS mock stale rule counts sessions from the send, not from the
+            # day the leg was first recorded.
+            claimed = await self.recorder.claim(
+                cid,
+                **(
+                    {"entry_dispatch": {"claimed_at": self._now().isoformat()}}
+                    if self.adapter.venue == VENUE_KIS_MOCK
+                    else {}
+                ),
+            )
         else:
             claimed = await self.recorder.claim(
                 cid,
@@ -823,6 +859,7 @@ class Executor:
             leg = core.LegView(
                 action.leg, action.seq, cid, "sending", action.side, qty, price
             )
+            await self._record_daily_read(leg)
             await self._save(cid, leg, evidence)
         except BaseException as exc:
             no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
@@ -860,6 +897,17 @@ class Executor:
             # The committed sending fence survives; nothing grants a resend.
             try:
                 await self.recorder.update(cid, status="uncertain")
+                await self._record_daily_read(
+                    core.LegView(
+                        action.leg,
+                        action.seq,
+                        cid,
+                        "uncertain",
+                        action.side,
+                        qty,
+                        price,
+                    )
+                )
             except Exception:
                 pass
             self._note(plan, action.leg, "uncertain", **note)
