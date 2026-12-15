@@ -97,7 +97,10 @@ from app.services.level_plans.service import (
     read_row_kinds,
     read_sell_board_symbols,
 )
-from app.services.level_plans.vocabulary import CRYPTO_QTY_STEP
+from app.services.level_plans.vocabulary import (
+    CRYPTO_QTY_STEP,
+    live_batch_predicate,
+)
 from app.services.order_drafts import service as draft_service
 from app.services.order_drafts.store import StoredVersion
 from app.services.order_drafts.vocabulary import (
@@ -557,15 +560,23 @@ async def _verify_batch(
     )
 
 
-def _newest_processed_batch(drafts: Sequence[StoredVersion]) -> int | None:
-    """The newest batch id a generator draft of the market was made from."""
-    ids = [
-        value
-        for draft in drafts
-        if draft.source == SOURCE
-        and isinstance(value := (draft.source_ref or {}).get("batch_id"), int)
-    ]
-    return max(ids) if ids else None
+#: The newest scored live batch of a market, in the order the current-batch
+#: reader uses (``observed_at DESC, id DESC``).
+_NEWEST_SCORED = text(
+    f"""
+    SELECT id FROM public.level_plan_batches
+     WHERE market = :market AND {live_batch_predicate()}
+       AND NULLIF(params ->> 'scoring_run_id', '') IS NOT NULL
+     ORDER BY observed_at DESC, id DESC
+     LIMIT 1
+    """
+)
+
+
+async def _newest_scored_batch(db: AsyncSession, market: str) -> int | None:
+    """hk 9129: the only batch drafts may come from, read under the market lock."""
+    value = (await db.execute(_NEWEST_SCORED, {"market": market})).scalar()
+    return None if value is None else int(value)
 
 
 async def generate_market(
@@ -583,8 +594,8 @@ async def generate_market(
     without it the newest live batch. Either way, under the market lock and in
     this transaction, the batch must name its scoring run in ``params``, on every
     plan row, and as a stored run of the mapped scoring market (and be that
-    ``run_id`` when one is given), and it must not be older than a batch a
-    generator draft of the market already came from. Otherwise
+    ``run_id`` when one is given), and it must be the market's newest scored
+    live batch by ``(observed_at, id)``. Otherwise
     :class:`BatchLinkRefused` is raised before any save or withdrawal.
     """
     if market not in GENERATOR_MARKETS:
@@ -607,10 +618,11 @@ async def generate_market(
     error = await _verify_batch(db, batch["batch_id"], market, run_id)
     if error is not None:
         raise BatchLinkRefused(error)
+    # A batch that a newer scored batch supersedes (by observation, then id) is
+    # never processed, whether or not that newer batch already wrote drafts.
+    if await _newest_scored_batch(db, market) != batch["batch_id"]:
+        raise BatchLinkRefused("batch_superseded")
     drafts = await _read_drafts(db, market, now=now)
-    newest = _newest_processed_batch(drafts)
-    if newest is not None and batch["batch_id"] < newest:
-        raise BatchLinkRefused("batch_older_than_processed")
     plans = batch["plans"]
     row_kinds = await read_row_kinds(db, batch["batch_id"])
     skipped = await _skipped_symbols(db, batch["params"])

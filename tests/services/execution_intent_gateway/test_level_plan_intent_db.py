@@ -166,7 +166,18 @@ async def _publish(symbol: str, *, now: datetime, quantity: str = "150") -> int:
 
 
 async def _store_run(session: Any) -> None:
-    """hk 9129: issuance verifies the batch's run is a stored scoring run."""
+    """hk 9129: issuance verifies the batch's run is a stored scoring run.
+
+    The scoring table is migration-owned; install it when the test schema lacks it.
+    """
+    present = await session.scalar(
+        text("SELECT to_regclass('review.candidate_scoring_runs') IS NOT NULL")
+    )
+    if not present:
+        from tests.services.candidate_scoring.test_runs_db import _migrate
+
+        connection = await session.connection()
+        await connection.run_sync(_migrate)
     await session.execute(
         text(
             "INSERT INTO review.candidate_scoring_runs "

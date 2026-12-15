@@ -434,7 +434,12 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict:
 
     monkeypatch.setattr(generator, "read_current_v2", read_current_v2)
     monkeypatch.setattr(generator, "read_row_kinds", read_row_kinds)
+
+    async def newest_scored(_db, _market):
+        return current.get("newest_scored", current["batch_id"])
+
     monkeypatch.setattr(generator, "_verify_batch", verify)
+    monkeypatch.setattr(generator, "_newest_scored_batch", newest_scored)
     return current
 
 
@@ -1380,6 +1385,7 @@ async def test_a_pinned_batch_is_read_by_id_not_the_newest(
     yet the pinned run drafts from the committed batch."""
     batch["params"] = {"top_n": 20}  # the newest batch: a screener fallback
     pinned = {"batch_id": 4, "market": "kr", "plans": [plan()], "params": _scoring()}
+    batch["newest_scored"] = 4  # the unscored newest batch is not a scored one
     read: list = []
 
     async def read_batch_v2(_db, batch_id):
@@ -1424,14 +1430,16 @@ async def test_a_wrong_run_id_writes_nothing(fake: FakeStore, batch: dict) -> No
 
 
 @pytest.mark.asyncio
-async def test_an_older_batch_than_one_processed_is_refused(
+async def test_a_batch_a_newer_scored_batch_supersedes_is_refused(
     fake: FakeStore, batch: dict
 ) -> None:
-    await _run()  # drafts now carry batch_id 5
-    batch["batch_id"] = 4
+    """Even when the newer batch only withdrew drafts or changed nothing: the
+    check reads the batches, not what the drafts recorded."""
+    await _run()
+    batch["batch_id"], batch["newest_scored"] = 4, 5
     before = _writes(fake)
 
-    with pytest.raises(generator.BatchLinkRefused, match="batch_older_than_processed"):
+    with pytest.raises(generator.BatchLinkRefused, match="batch_superseded"):
         await _run()
     assert _writes(fake) == before
 
