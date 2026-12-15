@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import datetime as dt
 from decimal import Decimal
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
-from app.core.timezone import today_kst
 from app.models.invest_crypto_screener_snapshot import InvestCryptoScreenerSnapshot
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_view_model.screener_analysis_enrichment import (
@@ -204,16 +204,19 @@ async def test_opinion_payload_handles_sync_timeout_and_provider_errors():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_rsi_by_symbol_reads_equity_and_crypto_snapshots(db_session):
-    equity_date = today_kst()
-    crypto_date = equity_date
+    equity_date = dt.date(2001, 1, 2)
+    crypto_date = dt.date(2001, 1, 2)
     await db_session.execute(
         InvestScreenerSnapshot.__table__.delete().where(
-            InvestScreenerSnapshot.snapshot_date == equity_date
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.in_(["005930", "000660"]),
+            InvestScreenerSnapshot.snapshot_date == equity_date,
         )
     )
     await db_session.execute(
         InvestCryptoScreenerSnapshot.__table__.delete().where(
-            InvestCryptoScreenerSnapshot.snapshot_date == crypto_date
+            InvestCryptoScreenerSnapshot.symbol.in_(["KRW-BTC", "KRW-ETH"]),
+            InvestCryptoScreenerSnapshot.snapshot_date == crypto_date,
         )
     )
     db_session.add_all(
@@ -283,12 +286,15 @@ async def test_rsi_by_symbol_reads_equity_and_crypto_snapshots(db_session):
 
     await db_session.execute(
         InvestScreenerSnapshot.__table__.delete().where(
-            InvestScreenerSnapshot.snapshot_date == equity_date
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.in_(["005930", "000660"]),
+            InvestScreenerSnapshot.snapshot_date == equity_date,
         )
     )
     await db_session.execute(
         InvestCryptoScreenerSnapshot.__table__.delete().where(
-            InvestCryptoScreenerSnapshot.snapshot_date == crypto_date
+            InvestCryptoScreenerSnapshot.symbol.in_(["KRW-BTC", "KRW-ETH"]),
+            InvestCryptoScreenerSnapshot.snapshot_date == crypto_date,
         )
     )
     await db_session.commit()

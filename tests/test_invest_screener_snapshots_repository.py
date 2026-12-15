@@ -3,7 +3,6 @@ from decimal import Decimal
 
 import pytest
 
-from app.core.timezone import today_kst
 from app.services.invest_screener_snapshots.repository import (
     InvestScreenerSnapshotsRepository,
     SnapshotUpsert,
@@ -126,13 +125,13 @@ async def test_coverage_counts(db_session):
     await db_session.commit()
 
     repo = InvestScreenerSnapshotsRepository(db_session)
-    today = dt.date(2026, 5, 9)
+    today = dt.date(2001, 12, 31)
     # Use symbols distinct from other tests to avoid cross-test contamination.
     await repo.upsert(
         SnapshotUpsert(
             market="us",
             symbol="T_COV_FRESH",
-            snapshot_date=today,
+            snapshot_date=dt.date(2001, 12, 31),
             latest_close=Decimal("78500"),
             closes_window=[78500],
             source="yahoo",
@@ -142,7 +141,7 @@ async def test_coverage_counts(db_session):
         SnapshotUpsert(
             market="us",
             symbol="T_COV_STALE",
-            snapshot_date=dt.date(2026, 5, 1),
+            snapshot_date=today - dt.timedelta(days=21),
             latest_close=Decimal("130000"),
             closes_window=[130000],
             source="yahoo",
@@ -170,7 +169,7 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
     await db_session.commit()
 
     repo = InvestScreenerSnapshotsRepository(db_session)
-    today = today_kst()
+    today = dt.date(2001, 12, 31)
     base = {"market": "kr", "snapshot_date": today, "source": "yahoo"}
     await repo.upsert(
         SnapshotUpsert(

@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import sqlalchemy as sa
 
-from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.partition_health import (
     active_universe_count,
@@ -14,7 +13,7 @@ from app.services.invest_screener_snapshots.partition_health import (
     resolve_healthy_partition,
 )
 
-_BASE_DATE = today_kst()
+_BASE_DATE = dt.date(2001, 12, 31)
 _TEST_DATES = {
     _BASE_DATE - dt.timedelta(days=21),
     _BASE_DATE - dt.timedelta(days=2),
@@ -26,7 +25,9 @@ _TEST_DATES = {
 async def _cleanup(session) -> None:
     await session.execute(
         sa.delete(InvestScreenerSnapshot).where(
-            InvestScreenerSnapshot.snapshot_date.in_(_TEST_DATES)
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.like("PH%"),
+            InvestScreenerSnapshot.snapshot_date.in_(_TEST_DATES),
         )
     )
     await session.flush()
@@ -60,7 +61,7 @@ async def _seed(session, *, date_counts: dict[dt.date, int]) -> None:
     for d, cnt in date_counts.items():
         for _ in range(cnt):
             n += 1
-            session.add(_snap(f"{n:06d}", d))
+            session.add(_snap(f"PH{n:05d}", d))
     await session.flush()
 
 

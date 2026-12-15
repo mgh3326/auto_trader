@@ -8,7 +8,6 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
-from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.kr_symbol_universe import KRSymbolUniverse
 from app.models.market_valuation_snapshot import MarketValuationSnapshot
@@ -73,7 +72,14 @@ async def _clean_rows(db_session):
         )
         await db_session.execute(
             sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_TEST_SYMBOLS[:-1]),
+            )
+        )
+        await db_session.execute(
+            sa.delete(InvestScreenerSnapshot).where(
+                InvestScreenerSnapshot.market == "us",
+                InvestScreenerSnapshot.symbol == "ZZUSHI",
             )
         )
         await db_session.execute(
@@ -105,7 +111,7 @@ def test_near_high_proximity_and_pass():
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_loader_filters_per_pbr_and_near_high(db_session):
-    vd = today_kst()
+    vd = dt.date(2001, 12, 31)
     syms = ["907001", "907002", "907003", "907004"]
     await db_session.execute(
         sa.delete(MarketValuationSnapshot).where(
@@ -113,7 +119,10 @@ async def test_loader_filters_per_pbr_and_near_high(db_session):
         )
     )
     await db_session.execute(
-        sa.delete(InvestScreenerSnapshot).where(InvestScreenerSnapshot.symbol.in_(syms))
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.in_(syms),
+        )
     )
     await db_session.execute(
         sa.delete(KRSymbolUniverse).where(KRSymbolUniverse.symbol.in_(syms))
@@ -228,7 +237,7 @@ async def test_loader_returns_none_without_valuation_partition(db_session):
 @pytest.mark.asyncio
 async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
     # spec §5.2: rank by 신고가 근접도(close/high_52w) desc, tiebreak per asc.
-    vd = today_kst()
+    vd = dt.date(2001, 12, 31)
     syms = ["907021", "907022", "907023", "907024"]
     await db_session.execute(
         sa.delete(MarketValuationSnapshot).where(
@@ -236,7 +245,10 @@ async def test_loader_ranks_by_proximity_desc_then_per_asc(db_session):
         )
     )
     await db_session.execute(
-        sa.delete(InvestScreenerSnapshot).where(InvestScreenerSnapshot.symbol.in_(syms))
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol.in_(syms),
+        )
     )
     await db_session.execute(
         sa.delete(KRSymbolUniverse).where(KRSymbolUniverse.symbol.in_(syms))
@@ -309,7 +321,10 @@ async def test_loader_us_date_recency_passes(db_session, monkeypatch):
         sa.delete(MarketValuationSnapshot).where(MarketValuationSnapshot.symbol == sym)
     )
     await db_session.execute(
-        sa.delete(InvestScreenerSnapshot).where(InvestScreenerSnapshot.symbol == sym)
+        sa.delete(InvestScreenerSnapshot).where(
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol == sym,
+        )
     )
     await db_session.commit()
     db_session.add(
@@ -389,7 +404,7 @@ def test_new_high_age_trading_days_xnys() -> None:
 @pytest.mark.asyncio
 async def test_loader_dedups_symbol_across_multiple_sources(db_session):
     # Defensive: same KR symbol under two valuation sources must yield ONE row.
-    vd = today_kst()
+    vd = dt.date(2001, 12, 31)
     await db_session.execute(
         sa.delete(MarketValuationSnapshot).where(
             MarketValuationSnapshot.symbol == "907031"
@@ -397,7 +412,8 @@ async def test_loader_dedups_symbol_across_multiple_sources(db_session):
     )
     await db_session.execute(
         sa.delete(InvestScreenerSnapshot).where(
-            InvestScreenerSnapshot.symbol == "907031"
+            InvestScreenerSnapshot.market == "kr",
+            InvestScreenerSnapshot.symbol == "907031",
         )
     )
     await db_session.execute(
@@ -457,8 +473,8 @@ async def test_loader_dedups_symbol_across_multiple_sources(db_session):
 async def test_rows_carry_close_alias_for_price_label(db_session, monkeypatch) -> None:
     """ROB-508: priceLabel은 row['close']를 읽으므로 latest_close와 동일 값의
     close 키가 있어야 한다."""
-    val_date = dt.date(2026, 6, 2)
-    price_date = today_kst()
+    val_date = dt.date(2001, 12, 30)
+    price_date = dt.date(2001, 12, 31)
     db_session.add_all(
         [
             MarketValuationSnapshot(
@@ -514,7 +530,8 @@ async def test_rows_carry_close_alias_for_price_label(db_session, monkeypatch) -
     )
     await db_session.execute(
         InvestScreenerSnapshot.__table__.delete().where(
-            InvestScreenerSnapshot.symbol == "ZZUSHI"
+            InvestScreenerSnapshot.market == "us",
+            InvestScreenerSnapshot.symbol == "ZZUSHI",
         )
     )
     await db_session.commit()

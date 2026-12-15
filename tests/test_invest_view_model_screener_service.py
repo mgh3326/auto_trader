@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.core.timezone import today_kst
 from app.schemas.invest_screener import ScreenerResultsResponse
 from app.services.invest_view_model import screener_service
 from app.services.invest_view_model.screener_service import (
@@ -2757,7 +2756,7 @@ async def test_double_buy_preset_returns_snapshot_filtered_rows(db_session) -> N
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    today = today_kst()
+    today = _dt.date(2001, 12, 31)
 
     async def _purge() -> None:
         await db_session.execute(
@@ -2767,7 +2766,8 @@ async def test_double_buy_preset_returns_snapshot_filtered_rows(db_session) -> N
         )
         await db_session.execute(
             _sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS),
             )
         )
         await db_session.execute(
@@ -2943,7 +2943,7 @@ async def test_double_buy_preset_stale_when_price_snapshot_older_than_flow(
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    price_date = today_kst()
+    price_date = _dt.date(2001, 12, 31)
     flow_date = price_date - _dt.timedelta(days=1)  # older than the price partition
     symbol = "922100"
 
@@ -2955,7 +2955,8 @@ async def test_double_buy_preset_stale_when_price_snapshot_older_than_flow(
         )
         await db_session.execute(
             _sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS),
             )
         )
         await db_session.execute(
@@ -3066,7 +3067,7 @@ async def test_double_buy_preset_flow_stale_warning_when_all_flow_dates_in_past(
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    market_today = today_kst()
+    market_today = _dt.date(2001, 12, 31)
     past_dt = market_today - _dt.timedelta(days=1)  # snapshot dates (both partitions)
     symbol = "923000"
 
@@ -3078,7 +3079,8 @@ async def test_double_buy_preset_flow_stale_warning_when_all_flow_dates_in_past(
         )
         await db_session.execute(
             _sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS),
             )
         )
         await db_session.execute(
@@ -3195,7 +3197,7 @@ async def test_double_buy_flow_stale_warning_reports_actual_multiday_lag(
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    market_today = today_kst()
+    market_today = _dt.date(2001, 12, 31)
     snap_dt = market_today - _dt.timedelta(days=3)  # both partitions
     symbol = "923100"
 
@@ -3207,7 +3209,8 @@ async def test_double_buy_flow_stale_warning_reports_actual_multiday_lag(
         )
         await db_session.execute(
             _sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_DOUBLE_BUY_TEST_SYMBOLS),
             )
         )
         await db_session.execute(
@@ -4218,7 +4221,7 @@ async def test_support_proximity_preset_returns_ranked_rows_with_risk_context(
     from app.models.kr_symbol_universe import KRSymbolUniverse
     from app.models.market_valuation_snapshot import MarketValuationSnapshot
 
-    today = today_kst()
+    today = _dt.date(2001, 12, 31)
 
     import app.mcp_server.tooling.fundamentals._support_resistance as sr_module
 
@@ -4230,7 +4233,8 @@ async def test_support_proximity_preset_returns_ranked_rows_with_risk_context(
     async def _purge() -> None:
         await db_session.execute(
             _sa.delete(InvestScreenerSnapshot).where(
-                InvestScreenerSnapshot.symbol.in_(_SUPPORT_PROXIMITY_TEST_SYMBOLS)
+                InvestScreenerSnapshot.market == "kr",
+                InvestScreenerSnapshot.symbol.in_(_SUPPORT_PROXIMITY_TEST_SYMBOLS),
             )
         )
         await db_session.execute(
