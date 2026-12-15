@@ -21,7 +21,11 @@ from app.services.candidate_scoring.add_ons import AccountHoldings, AddOnInputs
 from app.services.candidate_scoring.non_price import add_non_price
 from app.services.candidate_scoring.policy import Market
 from app.services.candidate_scoring.price_factors import Bar, price_factors
-from app.services.candidate_scoring.provisional import add_provisional_factors
+from app.services.candidate_scoring.provisional import (
+    add_provisional_factors,
+    attach_chart_patterns,
+    read_chart_patterns,
+)
 from app.services.candidate_scoring.ranking import (
     BOARDS,
     AssetExclusionReason,
@@ -910,6 +914,27 @@ async def load_candidates(
     else:
         add_ons.market = market
         by_side, coverage = await symbols_at(db, market, cutoff, add_ons=add_ons)
+    patterns, pattern_evidence = await read_chart_patterns(db, market, cutoff)
+    held = (
+        by_side.get("sell", set())
+        | by_side.get("cash_raising", set())
+        | by_side.get("futures_close", set())
+    )
+    pattern_candidates: dict[Board, dict[str, str]] = defaultdict(dict)
+    for symbol, observation in patterns.items():
+        if symbol in held or is_parking(market, symbol):
+            continue
+        if observation.value > 0:
+            board: Board = "buy"
+        elif market == "binance":
+            board = "futures_short"
+        else:
+            continue
+        by_side[board].add(symbol)
+        pattern_candidates[board][symbol] = observation.source
+    if pattern_candidates:
+        coverage["candidate_sources"] = dict(pattern_candidates)
+    if add_ons is not None:
         add_ons.discovered_buys.update(by_side["buy"])
         by_side["buy"].update(by_side["sell"])
     symbols = set().union(*by_side.values())
@@ -948,6 +973,8 @@ async def load_candidates(
     }
     exclusions = {}
     factor_sources = await add_provisional_factors(db, market, cutoff, values, bars)
+    attach_chart_patterns(values, patterns, pattern_evidence)
+    factor_sources["chart_pattern"] = pattern_evidence
     pending_news = await add_non_price(db, market, cutoff, values) if symbols else {}
     if symbols and market == "kr":
         exclusions = await _kr_inputs(db, values, cutoff)

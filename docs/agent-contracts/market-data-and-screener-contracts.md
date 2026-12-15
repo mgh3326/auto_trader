@@ -2801,7 +2801,7 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
 #### 정책 v5 — 잠정 요인과 반쪽 가중치 (hk 7856)
 
 운영자 결정(2026-12-01)으로 검증 전용이던 데이터가 매수·매도 판단과 순위에
-들어간다. 정책 파일 `config/candidate_scoring_v1.toml`은 `v5`이고, 요인 표는 세
+들어간다. 정책 파일 `config/candidate_scoring_v1.toml`의 현재 버전은 `v7`이며, 요인 표는 세
 항목(`weight`, `buy`, `sell`)에 선택 키 `validation_state`(`provisional` |
 `validated`)를 더한 형태를 받는다. 원래의 세 항목 배열은 `validated`다.
 `provisional` 요인의 저장 가중치는 설정 가중치 × `provisional_weight`(기본
@@ -2934,6 +2934,17 @@ Upbit 시장 경보 제외의 `detail`은 관측 상태(`upbit:warning`·`upbit:
   플래그 중 하나라도 참이면 참이다. 요인 자체는 정책 가중치 0.5를 적용하며
   준비도 분모는 검증된 요인으로 계산한다. 첫 저장 세션은 후보와 무관하게
   두 시각이 컷오프보다 이른 외국인·기관 스냅샷 중 가장 이른 KST 날짜다.
+- **`chart_pattern` (hk 9081)**: KR·US·Upbit·Binance에서 잠정 가중치 1 → 0.5,
+  buy +1·sell −1을 적용한다. 종목별로 `first_captured_at`과 barlab 실행의
+  `computed_at`이 모두 컷오프보다 이른 최신 이벤트를 고른다. 실행 나이는 KR·US는
+  거래 달력 기준 세 세션, 암호화폐는 72시간 이내다. 같은 시장·종류·방향·시간봉의
+  컷오프 이전 최신 통계에서 표본이 100건 이상이고 넓은 손절 기준 기대 R이 양수일 때,
+  상향은 기대 R 그대로, 하향은 음수로 반영한다. 기준 미달이거나 돌파 전 사각형·대칭
+  삼각형의 방향 근거가 없으면 `not_collected`로 남긴다.
+  행의 요인 출처는 `chart_pattern:<kind>`다. 같은 판정을 통과한 상향 종목은 매수 후보,
+  하향 종목은 Binance 신규 숏 후보에 추가하며 `candidate_sources`에 출처를 기록한다.
+  보유 종목의 후보 자격은 기존 소스로 결정한다. `factor_validation.first_stored_session`은
+  컷오프 이전 첫 barlab 실행의 시장 현지 날짜(KR KST, US ET, 암호화폐 UTC)다.
 - **원천별 회차 개수 (hk 8116)**: `factor_source_counts`는 `rsi_5m`,
   `sector_strength`, `event_direction`(Toss AI만), `intraday_investor_flow`별
   고유 후보 종목 수를 저장한다. `loaded`는 읽기 범위에 입력 행이 있는 후보,
