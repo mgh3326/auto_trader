@@ -1,4 +1,4 @@
-"""hk 6345: Go(fillwire market-tap JSONL) ↔ Python(research 분봉 표) 느슨한 전환 비교 (순수).
+"""hk 6345/9127: Go(fillwire market-tap JSONL) ↔ Python(public 분봉 표) 전환 비교 (순수).
 
 설계 `docs/design/6321-go-quote-collector.md` §6 의 side-by-side replay 중 판정 로직만
 담는다. 입력은 이미 읽힌 행이고 DB·네트워크·파일 접근이 없다. 읽기 CLI 는
@@ -9,8 +9,9 @@
 - PASS: 그 밖의 전부. 행 수 허용오차 밖, 표본 OHLCV 불일치, value 차이, 부분 결손,
   수신 지연은 전부 `listed` 로만 남고 막지 않는다.
 
-Go JSONL 행에는 수신 시각이 없다(`internal/marketminute/row.go` 직렬화 순서 고정).
-그래서 수신 지연 차이는 계산하지 않고 `unavailable` 로 보고한다.
+현재 shadow JSONL 은 봉 행에 `retrieved_at` 을 실을 수 있다. 있으면 AT 의 첫 수신
+시각과 봉 키별로 비교해 Go 가 더 빨랐는지 늦었는지 집계하고, 없으면 그 사실만
+`unavailable`/`partial` 로 보고한다.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Final
 
@@ -104,6 +105,7 @@ class MinuteBar:
     close: Decimal
     volume: Decimal
     value: Decimal | None
+    retrieved_at: datetime | None = None
 
     @property
     def key(self) -> tuple[datetime, str, str]:
@@ -149,6 +151,12 @@ def _utc(name: str, raw: object) -> datetime:
     return parsed.astimezone(UTC)
 
 
+def _optional_utc(name: str, raw: object) -> datetime | None:
+    if raw is None:
+        return None
+    return _utc(name, raw)
+
+
 def _session_date(name: str, raw: object) -> date:
     if isinstance(raw, datetime):
         raise CompareInputError(f"{name}: date required, not datetime")
@@ -169,9 +177,12 @@ def _text(name: str, raw: object) -> str:
 
 
 def _bar(row: Mapping[str, object]) -> MinuteBar:
+    raw_session_date = row.get("session_date")
+    if raw_session_date is None:
+        raw_session_date = row.get("session_date_kst")
     return MinuteBar(
         time_utc=_utc("time_utc", row.get("time_utc")),
-        session_date=_session_date("session_date", row.get("session_date")),
+        session_date=_session_date("session_date", raw_session_date),
         symbol=_text("symbol", row.get("symbol")),
         venue=_text("venue", row.get("venue")),
         session_segment=_text("session_segment", row.get("session_segment")),
@@ -182,6 +193,7 @@ def _bar(row: Mapping[str, object]) -> MinuteBar:
         close=_decimal("close", row.get("close")),
         volume=_decimal("volume", row.get("volume")),
         value=_optional_decimal("value", row.get("value")),
+        retrieved_at=_optional_utc("retrieved_at", row.get("retrieved_at")),
     )
 
 
@@ -191,7 +203,7 @@ def parse_go_row(row: Mapping[str, object]) -> MinuteBar:
 
 
 def parse_python_row(row: Mapping[str, object]) -> MinuteBar:
-    """research 표 한 행(dict, asyncpg 값)을 정규화한다. NUMERIC 은 Decimal 로 온다."""
+    """public 표 한 행(dict, asyncpg 값)을 정규화한다. NUMERIC 은 Decimal 로 온다."""
     return _bar(row)
 
 
@@ -218,6 +230,7 @@ class CompareReport:
     ohlcv_equal: int
     ohlcv_mismatch: int
     ohlcv_mismatch_keys: tuple[str, ...]
+    ohlcv_mismatch_examples: tuple[Mapping[str, object], ...]
     value_equal: int
     value_differs: int
     value_one_side_null: int
@@ -229,10 +242,10 @@ class CompareReport:
     partial_gap_keys_on_py: tuple[str, ...]
     duplicate_go_keys: int
     duplicate_py_keys: int
-    latency: Mapping[str, str] = field(
+    latency: Mapping[str, object] = field(
         default_factory=lambda: {
             "status": "unavailable",
-            "reason": "go_jsonl_has_no_received_at",
+            "reason": "no_matched_bars",
         }
     )
     requested_symbols_absent_on_both: tuple[str, ...] = ()
@@ -256,6 +269,80 @@ def _tolerance(go_rows: int, py_rows: int) -> int:
 def _key_label(key: tuple[datetime, str, str]) -> str:
     time_utc, symbol, venue = key
     return f"{time_utc.strftime('%Y-%m-%dT%H:%M:%SZ')} {symbol} {venue}"
+
+
+def _percentile(sorted_values: Sequence[float], q: float) -> float | None:
+    """Linear-interpolated percentile of an ascending list (``q`` in 0..1)."""
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    position = q * (len(sorted_values) - 1)
+    low = int(position)
+    high = min(low + 1, len(sorted_values) - 1)
+    fraction = position - low
+    return sorted_values[low] + (sorted_values[high] - sorted_values[low]) * fraction
+
+
+def _round(value: float | None) -> float | None:
+    return None if value is None else round(value, 3)
+
+
+def _series_summary(values: Sequence[float]) -> Mapping[str, float | None]:
+    ordered = sorted(values)
+    return {
+        "min": _round(ordered[0] if ordered else None),
+        "p50": _round(_percentile(ordered, 0.5)),
+        "p95": _round(_percentile(ordered, 0.95)),
+        "mean": _round(sum(ordered) / len(ordered) if ordered else None),
+    }
+
+
+def _receipt_delay_seconds(bar: MinuteBar) -> float | None:
+    if bar.retrieved_at is None:
+        return None
+    return (bar.retrieved_at - (bar.time_utc + timedelta(minutes=1))).total_seconds()
+
+
+def _latency_report(
+    *,
+    matched_bars: int,
+    deltas: Sequence[float],
+    go_delays: Sequence[float],
+    py_delays: Sequence[float],
+    missing_go: int,
+    missing_py: int,
+) -> Mapping[str, object]:
+    compared = len(deltas)
+    if matched_bars == 0:
+        status = "unavailable"
+        reason = "no_matched_bars"
+    elif compared == 0:
+        status = "unavailable"
+        reason = "no_matched_row_has_both_retrieved_at"
+    elif compared < matched_bars:
+        status = "partial"
+        reason = "some_matched_rows_missing_retrieved_at"
+    else:
+        status = "ok"
+        reason = None
+    result: dict[str, object] = {
+        "status": status,
+        "compared": compared,
+        "matched_bars": matched_bars,
+        "missing_go_retrieved_at": missing_go,
+        "missing_py_retrieved_at": missing_py,
+        "delta_field": "go_retrieved_at_minus_py_retrieved_at_seconds",
+        "go_earlier": sum(1 for delta in deltas if delta < 0),
+        "same": sum(1 for delta in deltas if delta == 0),
+        "go_later": sum(1 for delta in deltas if delta > 0),
+        "delta_seconds": _series_summary(deltas),
+        "go_receipt_delay_seconds": _series_summary(go_delays),
+        "py_receipt_delay_seconds": _series_summary(py_delays),
+    }
+    if reason is not None:
+        result["reason"] = reason
+    return result
 
 
 def _dedupe(
@@ -332,18 +419,48 @@ def compare_minutes(
     ohlcv_equal = ohlcv_mismatch = value_equal = value_differs = 0
     value_one_side_null = segment_mismatch = source_mismatch = 0
     mismatch_keys: list[str] = []
+    mismatch_examples: list[Mapping[str, object]] = []
+    latency_deltas: list[float] = []
+    go_receipt_delays: list[float] = []
+    py_receipt_delays: list[float] = []
+    missing_go_receipt = missing_py_receipt = 0
     matched = 0
     for key, g_bar in go_by_key.items():
         p_bar = py_by_key.get(key)
         if p_bar is None:
             continue
         matched += 1
-        if all(getattr(g_bar, f) == getattr(p_bar, f) for f in PRICE_FIELDS):
+        differences = {
+            field: {"go": str(getattr(g_bar, field)), "py": str(getattr(p_bar, field))}
+            for field in PRICE_FIELDS
+            if getattr(g_bar, field) != getattr(p_bar, field)
+        }
+        if not differences:
             ohlcv_equal += 1
         else:
             ohlcv_mismatch += 1
             if len(mismatch_keys) < key_sample_limit:
                 mismatch_keys.append(_key_label(key))
+            if len(mismatch_examples) < min(5, key_sample_limit):
+                mismatch_examples.append(
+                    {"key": _key_label(key), "fields": differences}
+                )
+        if g_bar.retrieved_at is None:
+            missing_go_receipt += 1
+        else:
+            go_delay = _receipt_delay_seconds(g_bar)
+            if go_delay is not None:
+                go_receipt_delays.append(go_delay)
+        if p_bar.retrieved_at is None:
+            missing_py_receipt += 1
+        else:
+            py_delay = _receipt_delay_seconds(p_bar)
+            if py_delay is not None:
+                py_receipt_delays.append(py_delay)
+        if g_bar.retrieved_at is not None and p_bar.retrieved_at is not None:
+            latency_deltas.append(
+                (g_bar.retrieved_at - p_bar.retrieved_at).total_seconds()
+            )
         if g_bar.value is None and p_bar.value is None:
             value_equal += 1
         elif g_bar.value is None or p_bar.value is None:
@@ -414,6 +531,7 @@ def compare_minutes(
         ohlcv_equal=ohlcv_equal,
         ohlcv_mismatch=ohlcv_mismatch,
         ohlcv_mismatch_keys=tuple(mismatch_keys),
+        ohlcv_mismatch_examples=tuple(mismatch_examples),
         value_equal=value_equal,
         value_differs=value_differs,
         value_one_side_null=value_one_side_null,
@@ -425,6 +543,14 @@ def compare_minutes(
         partial_gap_keys_on_py=tuple(_key_label(k) for k in only_go[:key_sample_limit]),
         duplicate_go_keys=duplicate_go,
         duplicate_py_keys=duplicate_py,
+        latency=_latency_report(
+            matched_bars=matched,
+            deltas=latency_deltas,
+            go_delays=go_receipt_delays,
+            py_delays=py_receipt_delays,
+            missing_go=missing_go_receipt,
+            missing_py=missing_py_receipt,
+        ),
     )
 
 
@@ -449,6 +575,7 @@ def cutover_table(report: CompareReport) -> tuple[CutoverRow, ...]:
         else "ok"
     )
     tolerance_pct = format(float(COUNT_TOLERANCE_REL) * 100, "g")
+    latency_status = "listed" if report.latency.get("compared") else "unavailable"
     return (
         CutoverRow(
             "비교 근거 (양쪽 행·겹치는 봉)",
@@ -488,8 +615,8 @@ def cutover_table(report: CompareReport) -> tuple[CutoverRow, ...]:
         ),
         CutoverRow(
             "수신 지연 차이",
-            "Go JSONL 에 수신 시각 없음",
-            "unavailable",
+            "Go·AT retrieved_at 차이는 목록에만 남김(음수=Go 가 더 빠름)",
+            latency_status,
             blocking=False,
         ),
         CutoverRow(
