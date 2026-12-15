@@ -3464,6 +3464,13 @@ grade tables: `public.kr_screener_runs`, `public.kr_screener_rows`,
 grants. The reader holds 56 relations in total (54 tables and the two minute
 evidence views).
 
+hk 9044(`20261215_hk9044_barlab_grants`)는 같은 그룹·로그인 조건으로 KR
+screener 및 grade 네 표에 `SELECT`만 추가한다: `public.kr_screener_runs`,
+`public.kr_screener_rows`, `public.kr_grade_runs`, `public.kr_grade_rows`.
+`public.daily_indicators`는 hk 8897에서 이미 reader `SELECT`를 받았다.
+downgrade는 새로 추가한 네 권한만 취소한다. reader 권한 관계는 모두
+56개(표 54개와 분봉 evidence view 2개)다.
+
 No ledger, order, proposal, account, journal, secret-bearing or user table is
 granted. Two listed tables still carry account-level data inside their JSON:
 `review.candidate_scoring_runs.payload` and `public.level_plans.inputs` hold
