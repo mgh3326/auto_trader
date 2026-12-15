@@ -66,13 +66,36 @@ def test_statements_are_run_inside_read_only_transaction_with_timeout():
     assert "async with conn.begin():" in source
 
 
-def test_only_the_two_public_evidence_views_are_read():
+def test_only_the_two_public_minute_tables_are_read():
     tables = set()
     for sql in _sql_literals(_tree()):
         tables.update(
             re.findall(r"FROM\s+((?:public|research)\.[a-z_0-9]+)", sql, re.IGNORECASE)
         )
-    assert tables == {"public.kr_candles_1m_evidence", "public.us_candles_1m_evidence"}
+    assert tables == {"public.kr_candles_1m", "public.us_candles_1m"}
+
+
+def test_public_reads_use_the_evidence_first_receipt_projection():
+    selects = [
+        sql
+        for sql in _sql_literals(_tree())
+        if sql.lstrip().upper().startswith("SELECT")
+    ]
+    assert len(selects) == 2
+    for sql in selects:
+        assert "_evidence" not in sql
+        for index in range(6):
+            assert f"receipt_ohlcv ->> {index}" in sql
+        assert "CASE WHEN receipt_ohlcv IS NULL" in sql
+        assert "retrieved_at, batch_id" in sql
+
+
+def test_go_jsonl_is_streamed_line_by_line_not_loaded_whole():
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "with path.open(" in source
+    for node in ast.walk(_tree()):
+        if isinstance(node, ast.Attribute):
+            assert node.attr not in {"read_text", "read_bytes"}
 
 
 def test_no_broker_order_ledger_or_write_path_is_imported():
@@ -115,10 +138,11 @@ def test_script_never_calls_write_or_commit_methods():
 
 KR_DAY = date(2026, 11, 24)
 GOOD = (
-    '{"time_utc":"2026-11-24T00:00:00Z","session_date":"2026-11-24",'
+    '{"time_utc":"2026-11-24T00:00:00Z","session_date_kst":"2026-11-24",'
     '"symbol":"005930","venue":"KRX","session_segment":"KRX_REGULAR",'
     '"source":"KIS","open":"100","high":"101","low":"99","close":"100",'
-    '"volume":"10","value":"100"}'
+    '"volume":"10","value":"100","retrieved_at":"2026-11-24T00:01:10.123456789Z",'
+    '"batch_id":"fillwire-minutes-kr-20261124T000000Z-abcd1234"}'
 )
 
 
@@ -139,12 +163,31 @@ def test_loader_keeps_only_the_requested_day_and_market_venues(tmp_path):
 
     assert len(bars) == 1
     assert bars[0].symbol == "005930"
+    assert bars[0].retrieved_at == datetime(2026, 11, 24, 0, 1, 10, 123456, tzinfo=UTC)
     assert stats == {
         "go_lines": 3,
         "go_rows_compared": 1,
         "go_rows_other_scope": 2,
         "go_rows_other_symbol": 0,
     }
+
+
+def test_loader_keeps_a_us_row_for_the_us_market(tmp_path):
+    us_row = (
+        GOOD.replace('"005930"', '"AAPL"')
+        .replace('"KRX"', '"NASD"')
+        .replace("KRX_REGULAR", "US_PRE")
+    )
+    path = _write(tmp_path, [GOOD, us_row])
+
+    bars, stats = cli._load_go(path, "us", KR_DAY, None)
+
+    assert len(bars) == 1
+    assert bars[0].symbol == "AAPL"
+    assert bars[0].venue == "NASD"
+    assert bars[0].session_segment == "US_PRE"
+    assert stats["go_rows_compared"] == 1
+    assert stats["go_rows_other_scope"] == 1
 
 
 def test_loader_rejects_a_malformed_line_without_echoing_it(tmp_path):
@@ -265,6 +308,20 @@ def test_both_reads_select_the_batch_id_needed_for_the_filter():
     for sql in _sql_literals(_tree()):
         if sql.lstrip().upper().startswith("SELECT"):
             assert "batch_id" in sql
+
+
+def test_python_side_is_limited_to_the_same_regular_market_venues():
+    kr, us = [
+        sql
+        for sql in _sql_literals(_tree())
+        if sql.lstrip().upper().startswith("SELECT")
+    ]
+    assert "venue = ANY(CAST(:venues AS text[]))" in kr
+    assert "exchange = ANY(CAST(:venues AS text[]))" in us
+    assert cli._MARKET_VENUES["kr"] == cmp.KR_VENUES
+    assert cli._MARKET_VENUES["us"] == cmp.US_VENUES
+    assert "TOSS_INTEGRATED" not in cmp.US_VENUES
+    assert "KIS_DAY" not in cmp.US_VENUES
 
 
 # ---- review r1: symbol count after filtering and exit codes ----------------

@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""hk 6345: READ-ONLY Go(JSONL) ↔ public 분봉 증거 뷰 느슨한 전환 비교.
+"""hk 6345/9127: READ-ONLY Go(JSONL) ↔ public 분봉 first-receipt 느슨한 전환 비교.
 
     uv run python -m scripts.compare_go_py_minutes --market kr|us --date YYYY-MM-DD \\
         --go-jsonl PATH [--symbols 005930 000660]
 
-``--go-jsonl`` is the one-row-per-line file ``market-tap`` writes (fillwire
-``internal/marketminute`` byte contract). Only rows whose ``session_date`` is
-``--date``, whose venue belongs to ``--market`` and (with ``--symbols``) whose symbol
-was requested are compared.
+``--go-jsonl`` is the one-row-per-line writer shadow file ``market-tap`` writes.
+KR rows spell the session column ``session_date_kst``; raw poller rows and US writer
+rows use ``session_date``. The file is streamed line by line; it is never loaded
+whole. Only rows whose session date is ``--date``, whose venue belongs to
+``--market`` (US: the regular ``NASD``/``NYSE``/``AMEX`` venues, not the overnight
+feeds) and (with ``--symbols``) whose symbol was requested are compared.
 
-The Python side is the public evidence view's rows written by the session collector
-(``batch_id`` starting ``session-minutes-``). The same table also receives Go ingest
-rows (hk 6343) and promotion/backfill rows; those are excluded and counted, so Go's
-own rows can never stand in for Python coverage. The batch-id rule is a convention:
-the ingest accepts a producer-supplied ``batch_id``, so a producer that chose a
-``session-minutes-`` id would still pass.
+The Python side is ``public.kr_candles_1m`` / ``public.us_candles_1m`` written by
+the session collector (``batch_id`` starting ``session-minutes-``), projected with
+the same first-receipt rule as the public evidence views: when ``receipt_ohlcv``
+exists it supplies OHLCV/value, otherwise the chart columns do. The same table also
+receives Go ingest rows (hk 6343) and promotion/backfill rows; those are excluded
+and counted, so Go's own rows can never stand in for Python coverage. The batch-id
+rule is a convention: the ingest accepts a producer-supplied ``batch_id``, so a
+producer that chose a ``session-minutes-`` id would still pass.
 
 Reads run in one ``READ ONLY`` transaction with an 8 s statement timeout. SELECT only:
 writes nothing, registers nothing, calls no broker.
@@ -57,16 +61,31 @@ PY_COLLECTOR_BATCH_PREFIX = "session-minutes"
 
 _SELECT_KR = text(
     "SELECT time AS time_utc, session_date_kst AS session_date, symbol, venue, "
-    "session_segment, source, open, high, low, close, volume, value, batch_id "
-    "FROM public.kr_candles_1m_evidence "
+    "session_segment, source, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN open ELSE (receipt_ohlcv ->> 0)::numeric END AS open, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN high ELSE (receipt_ohlcv ->> 1)::numeric END AS high, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN low ELSE (receipt_ohlcv ->> 2)::numeric END AS low, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN close ELSE (receipt_ohlcv ->> 3)::numeric END AS close, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN volume ELSE (receipt_ohlcv ->> 4)::numeric END AS volume, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN value ELSE (receipt_ohlcv ->> 5)::numeric END AS value, "
+    "retrieved_at, batch_id "
+    "FROM public.kr_candles_1m "
     "WHERE session_date_kst = :session_date "
+    "AND venue = ANY(CAST(:venues AS text[])) "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[])))"
 )
 _SELECT_US = text(
     "SELECT time AS time_utc, session_date, symbol, exchange AS venue, session_segment, source, "
-    "open, high, low, close, volume, value, batch_id "
-    "FROM public.us_candles_1m_evidence "
+    "CASE WHEN receipt_ohlcv IS NULL THEN open ELSE (receipt_ohlcv ->> 0)::numeric END AS open, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN high ELSE (receipt_ohlcv ->> 1)::numeric END AS high, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN low ELSE (receipt_ohlcv ->> 2)::numeric END AS low, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN close ELSE (receipt_ohlcv ->> 3)::numeric END AS close, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN volume ELSE (receipt_ohlcv ->> 4)::numeric END AS volume, "
+    "CASE WHEN receipt_ohlcv IS NULL THEN value ELSE (receipt_ohlcv ->> 5)::numeric END AS value, "
+    "retrieved_at, batch_id "
+    "FROM public.us_candles_1m "
     "WHERE session_date = :session_date "
+    "AND exchange = ANY(CAST(:venues AS text[])) "
     "AND (CAST(:symbols AS text[]) IS NULL OR symbol = ANY(CAST(:symbols AS text[])))"
 )
 _STATEMENTS = {"kr": _SELECT_KR, "us": _SELECT_US}
@@ -116,27 +135,28 @@ def _load_go(
         "go_rows_other_scope": 0,
         "go_rows_other_symbol": 0,
     }
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        stats["go_lines"] += 1
-        try:
-            raw = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"line {number}: not JSON") from exc
-        if not isinstance(raw, dict):
-            raise ValueError(f"line {number}: not a JSON object")
-        try:
-            bar = cmp.parse_go_row(raw)
-        except cmp.CompareInputError as exc:
-            raise ValueError(f"line {number}: {exc}") from exc
-        if bar.session_date != session or bar.venue not in venues:
-            stats["go_rows_other_scope"] += 1
-            continue
-        if wanted is not None and bar.symbol not in wanted:
-            stats["go_rows_other_symbol"] += 1
-            continue
-        bars.append(bar)
+    with path.open("r", encoding="utf-8") as lines:
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            stats["go_lines"] += 1
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"line {number}: not JSON") from exc
+            if not isinstance(raw, dict):
+                raise ValueError(f"line {number}: not a JSON object")
+            try:
+                bar = cmp.parse_go_row(raw)
+            except cmp.CompareInputError as exc:
+                raise ValueError(f"line {number}: {exc}") from exc
+            if bar.session_date != session or bar.venue not in venues:
+                stats["go_rows_other_scope"] += 1
+                continue
+            if wanted is not None and bar.symbol not in wanted:
+                stats["go_rows_other_symbol"] += 1
+                continue
+            bars.append(bar)
     stats["go_rows_compared"] = len(bars)
     return bars, stats
 
@@ -151,7 +171,11 @@ async def _read_python(
             await conn.execute(text("SET LOCAL statement_timeout = '8s'"))
             result = await conn.execute(
                 _STATEMENTS[market],
-                {"session_date": session, "symbols": symbols},
+                {
+                    "session_date": session,
+                    "symbols": symbols,
+                    "venues": sorted(_MARKET_VENUES[market]),
+                },
             )
             rows = [dict(row._mapping) for row in result]
     collector_rows, excluded = split_collector_rows(rows)
@@ -208,6 +232,7 @@ def build_report(
             "ohlcv_equal": report.ohlcv_equal,
             "ohlcv_mismatch": report.ohlcv_mismatch,
             "ohlcv_mismatch_keys": list(report.ohlcv_mismatch_keys),
+            "ohlcv_mismatch_examples": list(report.ohlcv_mismatch_examples),
             "value_equal": report.value_equal,
             "value_differs": report.value_differs,
             "value_one_side_null": report.value_one_side_null,

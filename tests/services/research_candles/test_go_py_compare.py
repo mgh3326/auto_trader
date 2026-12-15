@@ -22,6 +22,20 @@ GO_GOLDEN_LINE = (
     '"source":"KIS","open":"100","high":"101","low":"99","close":"100",'
     '"volume":"10","value":"100"}'
 )
+KR_WRITER_SHADOW_LINE = (
+    '{"time_utc":"2026-11-24T00:00:00Z","session_date_kst":"2026-11-24",'
+    '"symbol":"005930","venue":"KRX","session_segment":"KRX_REGULAR",'
+    '"source":"KIS","open":"100","high":"101","low":"99","close":"100",'
+    '"volume":"10","value":"100","retrieved_at":"2026-11-24T00:01:10.123456789Z",'
+    '"batch_id":"fillwire-minutes-kr-20261124T000000Z-abcd1234"}'
+)
+US_WRITER_SHADOW_LINE = (
+    '{"time_utc":"2026-11-24T13:00:00Z","session_date":"2026-11-24",'
+    '"symbol":"BRK.B","venue":"NYSE","session_segment":"US_PRE",'
+    '"source":"KIS","open":"100","high":"101","low":"99","close":"100",'
+    '"volume":"10","value":"1000","retrieved_at":"2026-11-24T13:01:10.000000Z",'
+    '"batch_id":"fillwire-minutes-us-20261124T130000Z-abcd1234"}'
+)
 
 
 def _start(minute: int, session_date: date = KR_DAY) -> datetime:
@@ -39,6 +53,7 @@ def _bar(
     source: str = "KIS",
     close: str = "100",
     value: str | None = "100",
+    retrieved_at: datetime | None = None,
 ) -> cmp.MinuteBar:
     return cmp.MinuteBar(
         time_utc=_start(minute, session_date),
@@ -53,6 +68,7 @@ def _bar(
         close=Decimal(close),
         volume=Decimal("10"),
         value=None if value is None else Decimal(value),
+        retrieved_at=retrieved_at,
     )
 
 
@@ -131,6 +147,12 @@ def test_one_mismatched_bar_among_many_passes_with_mismatch_listed():
     assert report.ohlcv_mismatch == 1
     assert report.ohlcv_equal == 39
     assert report.ohlcv_mismatch_keys == ("2026-11-24T00:07:00Z 005930 KRX",)
+    assert report.ohlcv_mismatch_examples == (
+        {
+            "key": "2026-11-24T00:07:00Z 005930 KRX",
+            "fields": {"close": {"go": "555", "py": "100"}},
+        },
+    )
 
 
 def test_value_only_differences_pass_and_are_listed():
@@ -227,11 +249,62 @@ def test_cutover_table_blocks_only_coverage_rows():
     assert blocking[1].status == "ok"
 
 
-def test_cutover_table_latency_is_unavailable_from_go_jsonl():
+def test_cutover_table_latency_is_unavailable_without_receipts():
     rows = cmp.cutover_table(cmp.compare_minutes(_session(), _session()))
     latency = next(r for r in rows if r.check == "수신 지연 차이")
     assert latency.status == "unavailable"
     assert latency.blocking is False
+
+
+def test_latency_summary_reports_go_earlier_same_and_later():
+    go = [
+        _bar(0, retrieved_at=datetime(2026, 11, 24, 0, 1, 10, tzinfo=UTC)),
+        _bar(1, retrieved_at=datetime(2026, 11, 24, 0, 2, 20, tzinfo=UTC)),
+        _bar(2, retrieved_at=datetime(2026, 11, 24, 0, 3, 50, tzinfo=UTC)),
+    ]
+    py = [
+        _bar(0, retrieved_at=datetime(2026, 11, 24, 0, 1, 40, tzinfo=UTC)),
+        _bar(1, retrieved_at=datetime(2026, 11, 24, 0, 2, 20, tzinfo=UTC)),
+        _bar(2, retrieved_at=datetime(2026, 11, 24, 0, 3, 20, tzinfo=UTC)),
+    ]
+
+    report = cmp.compare_minutes(go, py)
+
+    assert report.latency["status"] == "ok"
+    assert report.latency["compared"] == 3
+    assert report.latency["go_earlier"] == 1
+    assert report.latency["same"] == 1
+    assert report.latency["go_later"] == 1
+    assert report.latency["delta_seconds"] == {
+        "min": -30.0,
+        "p50": 0.0,
+        "p95": 27.0,
+        "mean": 0.0,
+    }
+    assert report.latency["go_receipt_delay_seconds"]["p50"] == 20.0
+    assert report.latency["py_receipt_delay_seconds"]["p50"] == 20.0
+    rows = cmp.cutover_table(report)
+    latency = next(r for r in rows if r.check == "수신 지연 차이")
+    assert latency.status == "listed"
+
+
+def test_latency_summary_is_partial_when_one_side_lacks_receipt():
+    go = [
+        _bar(0, retrieved_at=datetime(2026, 11, 24, 0, 1, 10, tzinfo=UTC)),
+        _bar(1),
+    ]
+    py = [
+        _bar(0, retrieved_at=datetime(2026, 11, 24, 0, 1, 40, tzinfo=UTC)),
+        _bar(1, retrieved_at=datetime(2026, 11, 24, 0, 2, 40, tzinfo=UTC)),
+    ]
+
+    report = cmp.compare_minutes(go, py)
+
+    assert report.latency["status"] == "partial"
+    assert report.latency["compared"] == 1
+    assert report.latency["matched_bars"] == 2
+    assert report.latency["missing_go_retrieved_at"] == 1
+    assert report.latency["missing_py_retrieved_at"] == 0
 
 
 def test_cutover_table_pass_has_no_blocking_status():
@@ -257,10 +330,44 @@ def test_parses_the_real_fillwire_golden_line():
     assert row.value == Decimal("100")
 
 
+def test_parses_the_kr_writer_shadow_shape_with_receipt():
+    row = cmp.parse_go_row(json.loads(KR_WRITER_SHADOW_LINE))
+
+    assert row.session_date == KR_DAY
+    assert row.retrieved_at == datetime(2026, 11, 24, 0, 1, 10, 123456, tzinfo=UTC)
+
+
+def test_parses_the_us_writer_shadow_shape_with_receipt():
+    row = cmp.parse_go_row(json.loads(US_WRITER_SHADOW_LINE))
+
+    assert row.session_date == KR_DAY
+    assert row.symbol == "BRK.B"
+    assert row.venue == "NYSE"
+    assert row.session_segment == "US_PRE"
+    assert row.retrieved_at == datetime(2026, 11, 24, 13, 1, 10, tzinfo=UTC)
+
+
 def test_go_null_value_parses_to_none():
     raw = json.loads(GO_GOLDEN_LINE)
     raw["value"] = None
     assert cmp.parse_go_row(raw).value is None
+
+
+def test_go_retrieved_at_parses_when_present():
+    raw = json.loads(GO_GOLDEN_LINE)
+    raw["retrieved_at"] = "2026-11-24T00:01:10Z"
+
+    row = cmp.parse_go_row(raw)
+
+    assert row.retrieved_at == datetime(2026, 11, 24, 0, 1, 10, tzinfo=UTC)
+
+
+def test_go_retrieved_at_must_be_utc_when_present():
+    raw = json.loads(GO_GOLDEN_LINE)
+    raw["retrieved_at"] = "2026-11-24T09:01:10+09:00"
+
+    with pytest.raises(cmp.CompareInputError):
+        cmp.parse_go_row(raw)
 
 
 @pytest.mark.parametrize(
