@@ -28,6 +28,8 @@ from app.services.level_plans.vocabulary import (
     EQUITY_MARKETS,
     EQUITY_STALE_AFTER_DAYS,
     FLOW_AGAINST_SIZE_MULTIPLIER,
+    LIQUIDITY_CAP_FRACTION,
+    LIQUIDITY_WINDOW_BARS,
     LOOKBACK_BARS,
     MAX_RISK_FRACTION_CRYPTO,
     MAX_RISK_FRACTION_EQUITY,
@@ -56,6 +58,9 @@ class Bar:
     close: Decimal
     volume: Decimal | None = None
     close_basis: str | None = None
+    #: The stored traded value of the bar in the market's quote currency, where
+    #: the reader has one (hk 9124). ``None`` means unknown, not zero.
+    value: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +160,120 @@ class Plan:
     #: The v2 fields a writer stores for this plan, when the producer already fixed
     #: them (a held symbol's reduce or hold row, hk 8024). ``None``: the buy mapping.
     v2: Any | None = None
+    #: hk 9124: the liquidity cap applied to a buy row's size (``None`` for rows
+    #: that are not capped: reduce rows, mock-only Binance rows, refusals before
+    #: the size step).
+    liquidity: LiquidityCap | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LiquidityCap:
+    """The liquidity cap of one buy row and what it did (hk 9124).
+
+    ``state`` is ``known`` when 20 completed bars all had a traded value, else
+    ``unknown`` with a closed ``reason``: an unknown cap never binds and is
+    recorded as such (missing is not zero). ``basis`` says where the 20 values
+    came from: the stored bar value, ``close x volume``, or a mix of the two.
+    """
+
+    state: str  # known | unknown
+    reason: str | None
+    basis: str | None
+    median_value: Decimal | None
+    cap_value: Decimal | None
+    cap_quantity: Decimal | None
+    budget_quantity: Decimal | None
+    bound: bool
+
+    def as_record(self) -> dict[str, Any]:
+        def dec(value: Decimal | None) -> str | None:
+            return None if value is None else str(value)
+
+        return {
+            "window_bars": LIQUIDITY_WINDOW_BARS,
+            "fraction": str(LIQUIDITY_CAP_FRACTION),
+            "state": self.state,
+            "reason": self.reason,
+            "basis": self.basis,
+            "median_traded_value": dec(self.median_value),
+            "cap_value": dec(self.cap_value),
+            "cap_quantity": dec(self.cap_quantity),
+            "budget_quantity": dec(self.budget_quantity),
+            "bound": self.bound,
+        }
+
+
+def _traded_value(bar: Bar) -> tuple[Decimal, str] | None:
+    """The bar's traded value and its basis, or ``None`` when it is unknown."""
+    if bar.value is not None:
+        value, basis = bar.value, "stored_value"
+    elif bar.volume is not None:
+        value, basis = bar.close * bar.volume, "close_x_volume"
+    else:
+        return None
+    if not value.is_finite() or value < 0:
+        return None
+    return value, basis
+
+
+def _median(values: list[Decimal]) -> Decimal:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def liquidity_cap(
+    market: str,
+    bars: tuple[Bar, ...],
+    buy_limit: Decimal,
+    budget_quantity: Decimal,
+    grid: SpotGrid | None,
+) -> LiquidityCap:
+    """1% of the median traded value of the last 20 completed bars, in quantity.
+
+    The quantity is floored to the market unit (whole shares; the crypto step or
+    the Binance grid). With fewer than 20 bars, or a bar whose value is unknown,
+    nothing is capped and the result says why.
+    """
+    window = bars[-LIQUIDITY_WINDOW_BARS:]
+    if len(window) < LIQUIDITY_WINDOW_BARS:
+        return LiquidityCap(
+            "unknown",
+            "insufficient_bars",
+            None,
+            None,
+            None,
+            None,
+            budget_quantity,
+            False,
+        )
+    resolved = [_traded_value(bar) for bar in window]
+    if any(item is None for item in resolved):
+        return LiquidityCap(
+            "unknown", "missing_value", None, None, None, None, budget_quantity, False
+        )
+    known = [item for item in resolved if item is not None]
+    bases = {basis for _, basis in known}
+    basis = bases.pop() if len(bases) == 1 else "mixed"
+    median_value = _median([value for value, _ in known])
+    cap_value = median_value * LIQUIDITY_CAP_FRACTION
+    raw = cap_value / buy_limit
+    if market in EQUITY_MARKETS:
+        cap_quantity = raw.to_integral_value(rounding=ROUND_FLOOR)
+    else:
+        cap_quantity = crypto_quantity(raw, grid)
+    return LiquidityCap(
+        "known",
+        None,
+        basis,
+        median_value,
+        cap_value,
+        cap_quantity,
+        budget_quantity,
+        cap_quantity < budget_quantity,
+    )
 
 
 def _tick(market: str, price: Decimal) -> Decimal:
@@ -288,6 +407,7 @@ def _watch(
     atr_value: Decimal | None = None,
     support: Decimal | None = None,
     resistance: Decimal | None = None,
+    liquidity: LiquidityCap | None = None,
 ) -> Plan:
     last = request.bars[-1].time if request.bars else None
     until = request.expires_at
@@ -318,6 +438,7 @@ def _watch(
         support_price=support,
         resistance_price=resistance,
         reason_detail=detail,
+        liquidity=liquidity,
     )
 
 
@@ -624,49 +745,53 @@ def build_plan(request: PlanRequest) -> Plan:
                 )
 
     # ---- size -----------------------------------------------------------
+    size_kwargs: dict[str, Any] = {
+        "rationale": tuple(rationale),
+        "budget": effective_budget,
+        "budget_source": budget_source,
+        "atr_value": atr_value,
+        "support": support,
+        "resistance": resistance,
+    }
     if market in EQUITY_MARKETS:
         quantity = (effective_budget / buy_limit).to_integral_value(
             rounding=ROUND_FLOOR
         )
         if quantity < 1:
-            return _watch(
-                request,
-                "budget_below_one_share",
-                rationale=tuple(rationale),
-                budget=effective_budget,
-                budget_source=budget_source,
-                atr_value=atr_value,
-                support=support,
-                resistance=resistance,
-            )
+            return _watch(request, "budget_below_one_share", **size_kwargs)
     else:
         quantity = crypto_quantity(effective_budget / buy_limit, request.spot_grid)
         if quantity <= 0:
-            return _watch(
-                request,
-                "budget_below_min_notional",
-                rationale=tuple(rationale),
-                budget=effective_budget,
-                budget_source=budget_source,
-                atr_value=atr_value,
-                support=support,
-                resistance=resistance,
-            )
+            return _watch(request, "budget_below_min_notional", **size_kwargs)
         notional = quantity * buy_limit
         floor = (
             UPBIT_KRW_MIN_ORDER_KRW if market == "upbit" else BINANCE_MIN_NOTIONAL_USDT
         )
         if notional < floor:
-            return _watch(
-                request,
-                "budget_below_min_notional",
-                rationale=tuple(rationale),
-                budget=effective_budget,
-                budget_source=budget_source,
-                atr_value=atr_value,
-                support=support,
-                resistance=resistance,
-            )
+            return _watch(request, "budget_below_min_notional", **size_kwargs)
+
+    # ---- liquidity cap (hk 9124) ----------------------------------------
+    # Buy rows only; a mock-only venue (Binance) is left as it was.
+    liquidity: LiquidityCap | None = None
+    if market not in ALWAYS_MOCK_MARKETS:
+        liquidity = liquidity_cap(market, bars, buy_limit, quantity, request.spot_grid)
+        if liquidity.state == "unknown":
+            rationale.append("liquidity_unknown")
+        elif liquidity.bound:
+            assert liquidity.cap_quantity is not None
+            rationale.append("liquidity_capped")
+            quantity = liquidity.cap_quantity
+            size_kwargs["rationale"] = tuple(rationale)
+            below_minimum = quantity < 1 if market in EQUITY_MARKETS else quantity <= 0
+            if not below_minimum and market not in EQUITY_MARKETS:
+                floor = (
+                    UPBIT_KRW_MIN_ORDER_KRW
+                    if market == "upbit"
+                    else BINANCE_MIN_NOTIONAL_USDT
+                )
+                below_minimum = quantity * buy_limit < floor
+            if below_minimum:
+                return _watch(request, "illiquid", liquidity=liquidity, **size_kwargs)
 
     notional = quantity * buy_limit
     if request.watchlist is None or request.mock_unlisted:
@@ -699,6 +824,7 @@ def build_plan(request: PlanRequest) -> Plan:
         atr=atr_value,
         support_price=support,
         resistance_price=resistance,
+        liquidity=liquidity,
     )
 
 
@@ -725,6 +851,7 @@ def _replace_expiry(request: PlanRequest, expires_at: datetime) -> PlanRequest:
 __all__ = [
     "Bar",
     "DailyPlanBound",
+    "LiquidityCap",
     "NonPriceInputs",
     "Plan",
     "PlanRequest",
@@ -732,6 +859,7 @@ __all__ = [
     "atr",
     "build_plan",
     "failed_plan",
+    "liquidity_cap",
     "ceil_tick",
     "floor_tick",
     "swing_highs",

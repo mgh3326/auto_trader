@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -507,9 +507,9 @@ async def candidates_for(
 _BARS_BY_MARKET = {
     "kr": text(
         """
-        SELECT symbol, time, open, high, low, close, volume
+        SELECT symbol, time, open, high, low, close, volume, value
           FROM (
-            SELECT symbol, time, open, high, low, close, volume,
+            SELECT symbol, time, open, high, low, close, volume, value,
                    row_number() OVER (
                        PARTITION BY symbol ORDER BY time DESC, source
                    ) AS rn
@@ -522,9 +522,9 @@ _BARS_BY_MARKET = {
     ).bindparams(bindparam("symbols", expanding=True)),
     "us": text(
         """
-        SELECT symbol, time, open, high, low, close, volume
+        SELECT symbol, time, open, high, low, close, volume, value
           FROM (
-            SELECT symbol, time, open, high, low, close, volume,
+            SELECT symbol, time, open, high, low, close, volume, value,
                    row_number() OVER (
                        PARTITION BY symbol ORDER BY time DESC, exchange
                    ) AS rn
@@ -540,9 +540,9 @@ _BARS_BY_MARKET = {
 _CRYPTO_BARS = text(
     """
     SELECT i.venue_symbol AS symbol, c.time, c.open, c.high, c.low, c.close,
-           c.base_volume AS volume
+           c.base_volume AS volume, c.quote_volume AS value
       FROM (
-        SELECT instrument_id, time, open, high, low, close, base_volume,
+        SELECT instrument_id, time, open, high, low, close, base_volume, quote_volume,
                row_number() OVER (PARTITION BY instrument_id ORDER BY time DESC) AS rn
           FROM public.crypto_candles_1d
          WHERE instrument_id = ANY(:instrument_ids) AND time < :ceiling
@@ -638,7 +638,9 @@ async def bars_for(
                         for bar in history
                         if bar.time.astimezone(UTC).date() != selected.bar.time.date()
                     ),
-                    selected.bar,
+                    # The official session turnover is the bar's stored value
+                    # (hk 9124); a rebuilt provisional bar has none.
+                    replace(selected.bar, value=selected.turnover),
                 )[-_BAR_LIMIT:]
         return grouped
     instrument_rows = await _rows(db, _UPBIT_INSTRUMENTS, {"symbols": list(symbols)})
@@ -668,6 +670,7 @@ def _group(rows: Iterable, market: str, cutoff: datetime) -> dict[str, tuple[Bar
             low=Decimal(row.low),
             close=Decimal(row.close),
             volume=None if row.volume is None else Decimal(row.volume),
+            value=_optional_decimal(getattr(row, "value", None)),
         )
         if _session_close(market, bar.time) > cutoff:
             continue

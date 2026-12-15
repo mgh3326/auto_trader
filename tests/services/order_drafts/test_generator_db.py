@@ -57,8 +57,10 @@ def _plans(symbols: tuple[str, str], now: datetime):
     buy_symbol, held_symbol = symbols
 
     def request(symbol: str):
+        # hk 9124: the peak bars' own volume (100) is a thin stock the liquidity cap
+        # would refuse; this test is about draft generation, so the bars are liquid.
         return _request(
-            _peak_bars(now),
+            tuple(replace(b, volume=Decimal("100000000")) for b in _peak_bars(now)),
             symbol=symbol,
             cutoff=now,
             observed_at=now,

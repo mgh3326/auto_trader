@@ -143,6 +143,13 @@ RATIONALE_CODES: Final[tuple[str, ...]] = (
     # hk 8494: one symbol's plan computation raised; the batch keeps the others.
     "plan_computation_failed",
     "operator_accumulation",
+    # hk 9124: the buy quantity is capped at 1% of the median traded value. ``liquidity_capped``
+    # marks a row whose cap bound, ``liquidity_unknown`` one whose cap could not be
+    # computed (not capped), ``illiquid`` the watch reason when the cap leaves less
+    # than the venue minimum.
+    "liquidity_capped",
+    "liquidity_unknown",
+    "illiquid",
 )
 
 WATCH_REASONS: Final[frozenset[str]] = frozenset(
@@ -172,6 +179,7 @@ WATCH_REASONS: Final[frozenset[str]] = frozenset(
         "held_quantity_unknown",
         "watchlist_side_buy_only",
         "plan_computation_failed",
+        "illiquid",
     }
 )
 
@@ -218,6 +226,11 @@ BINANCE_MIN_NOTIONAL_USDT: Final = Decimal("5")
 #: The same figure the daily-plan validator and the Upbit strategy constants use;
 #: the plan layer revalidates against the venue at order time.
 UPBIT_KRW_MIN_ORDER_KRW: Final = Decimal("5000")
+#: hk 9124: a buy plan's quantity never exceeds this fraction of the median traded
+#: value of the last ``LIQUIDITY_WINDOW_BARS`` completed bars (in quantity at the buy
+#: limit). Changing either is a new rules version.
+LIQUIDITY_CAP_FRACTION: Final = Decimal("0.01")
+LIQUIDITY_WINDOW_BARS: Final = 20
 #: Decimal places for crypto quantities (Upbit trades to 8 places).
 CRYPTO_QTY_STEP: Final = Decimal("1e-8")
 #: Default whole-market plan budget when no watchlist row applies, in the

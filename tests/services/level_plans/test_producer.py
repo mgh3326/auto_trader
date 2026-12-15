@@ -52,7 +52,7 @@ def _bars() -> tuple[Bar, ...]:
             high=Decimal("100.6") + Decimal(index) / Decimal("2"),
             low=Decimal("99.4") + Decimal(index) / Decimal("2"),
             close=Decimal("100") + Decimal(index) / Decimal("2"),
-            volume=Decimal("100"),
+            volume=Decimal("100000000"),
         )
         for index in range(40)
     )
@@ -1194,9 +1194,19 @@ def _held_run(board_states: dict | None = None) -> scoring.ScoringRun:
     )
 
 
+#: hk 9124: the peak fixture's own volume (100) is a thin stock whose liquidity cap
+#: would bind every buy row. The producer tests that are about something else read
+#: the same bars with a liquid volume so the cap does not move their numbers.
+LIQUID_VOLUME = Decimal("100000000")
+
+
+def _liquid_peak_bars(now: datetime) -> tuple[Bar, ...]:
+    return tuple(replace(bar, volume=LIQUID_VOLUME) for bar in _peak_bars(now))
+
+
 def _peak_patch(monkeypatch: pytest.MonkeyPatch, **overrides) -> None:
     async def bars_for(db, market: str, symbols, *, cutoff):
-        return {symbol: _peak_bars(NOW) for symbol in symbols}
+        return {symbol: _liquid_peak_bars(NOW) for symbol in symbols}
 
     _patch(monkeypatch, bars_for=bars_for, **overrides)
 

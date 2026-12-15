@@ -94,6 +94,18 @@
     "cutoff": "2026-11-27T00:30:00+00:00",
     "daily_plan": null,
     "fx": null,
+    "liquidity": {
+     "basis": "close_x_volume",
+     "bound": false,
+     "budget_quantity": "152",
+     "cap_quantity": "1018329",
+     "cap_value": "10000000000.00",
+     "fraction": "0.01",
+     "median_traded_value": "1000000000000",
+     "reason": null,
+     "state": "known",
+     "window_bars": 20
+    },
     "market": "kr",
     "non_price": {
      "consensus_upside_pct": null,
@@ -253,6 +265,18 @@
     "cutoff": "2026-11-27T00:30:00+00:00",
     "daily_plan": null,
     "fx": null,
+    "liquidity": {
+     "basis": "close_x_volume",
+     "bound": false,
+     "budget_quantity": "12820",
+     "cap_quantity": "980769",
+     "cap_value": "114750000.000",
+     "fraction": "0.01",
+     "median_traded_value": "11475000000.0",
+     "reason": null,
+     "state": "known",
+     "window_bars": 20
+    },
     "market": "kr",
     "non_price": {
      "consensus_upside_pct": null,
