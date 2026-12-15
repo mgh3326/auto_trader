@@ -179,6 +179,7 @@ async def build_upbit_run(
 
     monkeypatch.setattr(inputs, "daily_bars", daily_bars)
     monkeypatch.setattr(inputs, "add_provisional_factors", AsyncMock(return_value={}))
+    monkeypatch.setattr(inputs, "read_chart_patterns", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
     monkeypatch.setattr(inputs, "_asset_exclusions", AsyncMock(return_value={}))
     monkeypatch.setattr(inputs, "_upbit_exclusions", AsyncMock(return_value={}))

@@ -122,6 +122,7 @@ async def test_build_stores_account_add_on_evidence(
     # Use the US-style source bars for KR as well. The fixture's latest bar
     # precedes the KR cutoff's trading day and needs no auction reconstruction.
     monkeypatch.setattr(inputs, "add_provisional_factors", AsyncMock(return_value={}))
+    monkeypatch.setattr(inputs, "read_chart_patterns", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(inputs, "add_non_price", AsyncMock(return_value={}))
     monkeypatch.setattr(inputs, "_asset_exclusions", AsyncMock(return_value={}))
     monkeypatch.setattr(inputs, "_kr_inputs", AsyncMock(return_value={}))

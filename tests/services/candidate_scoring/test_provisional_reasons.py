@@ -46,6 +46,7 @@ PROVISIONAL = (
     "event_direction",
     "intraday_move",
     "intraday_investor_flow",
+    "chart_pattern",
 )
 UNUSED_KEYS = {"value": None, "weight": None, "source": None, "label": None}
 
