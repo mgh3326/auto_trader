@@ -10,7 +10,7 @@ from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from scripts.export_market_data_schema import ROOT, offline_sql
 
 REVISION = "20261215_hk9058_barlab_snaps"
-PREVIOUS = "20261215_hk9050_barlab_input"
+PREVIOUS = "20261215_hk9079_pattern_store"
 TABLE = "public.invest_screener_snapshots"
 SEQUENCE = "public.invest_screener_snapshots_id_seq"
 DATE_GUARD_FUNCTION = "public.reject_future_invest_screener_snapshot_date"

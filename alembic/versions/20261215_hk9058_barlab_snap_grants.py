@@ -11,7 +11,7 @@ roles produce a warning and no grant. Downgrade revokes exactly these grants.
 from alembic import op
 
 revision = "20261215_hk9058_barlab_snaps"
-down_revision = "20261215_hk9050_barlab_input"
+down_revision = "20261215_hk9079_pattern_store"
 branch_labels = None
 depends_on = None
 
