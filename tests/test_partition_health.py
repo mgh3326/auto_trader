@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.partition_health import (
     active_universe_count,
@@ -13,7 +14,7 @@ from app.services.invest_screener_snapshots.partition_health import (
     resolve_healthy_partition,
 )
 
-_BASE_DATE = dt.date(2001, 12, 31)
+_BASE_DATE = today_kst()
 _TEST_DATES = {
     _BASE_DATE - dt.timedelta(days=21),
     _BASE_DATE - dt.timedelta(days=2),

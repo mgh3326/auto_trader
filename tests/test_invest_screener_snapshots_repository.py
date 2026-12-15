@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.core.timezone import today_kst
 from app.services.invest_screener_snapshots.repository import (
     InvestScreenerSnapshotsRepository,
     SnapshotUpsert,
@@ -115,23 +116,14 @@ async def test_get_fresh_filters_stale(db_session):
 
 @pytest.mark.asyncio
 async def test_coverage_counts(db_session):
-    from sqlalchemy import text
-
-    await db_session.execute(
-        text(
-            "DELETE FROM invest_screener_snapshots WHERE market = 'kr' AND symbol IN ('T_TOP_A', 'T_TOP_B', 'T_TOP_OLD')"
-        )
-    )
-    await db_session.commit()
-
     repo = InvestScreenerSnapshotsRepository(db_session)
-    today = dt.date(2001, 12, 31)
+    today = today_kst()
     # Use symbols distinct from other tests to avoid cross-test contamination.
     await repo.upsert(
         SnapshotUpsert(
             market="us",
             symbol="T_COV_FRESH",
-            snapshot_date=dt.date(2001, 12, 31),
+            snapshot_date=today,
             latest_close=Decimal("78500"),
             closes_window=[78500],
             source="yahoo",
@@ -169,7 +161,7 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
     await db_session.commit()
 
     repo = InvestScreenerSnapshotsRepository(db_session)
-    today = dt.date(2001, 12, 31)
+    today = today_kst()
     base = {"market": "kr", "snapshot_date": today, "source": "yahoo"}
     await repo.upsert(
         SnapshotUpsert(
@@ -203,7 +195,7 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
     )
     await db_session.commit()
 
-    rows = await repo.list_top_candidates(market="kr", limit=10)
+    rows = await repo.list_top_candidates(market="kr", limit=10_000)
     syms = [r.symbol for r in rows if r.symbol in {"T_TOP_A", "T_TOP_B", "T_TOP_OLD"}]
     assert syms == ["T_TOP_B", "T_TOP_A"]  # latest partition only, change_rate desc
 

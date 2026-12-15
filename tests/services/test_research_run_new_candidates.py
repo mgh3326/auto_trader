@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_momentum_event_snapshot import (
     InvestThemeEventSnapshot,
     InvestThemeEventSnapshotStock,
@@ -36,7 +37,7 @@ _SYM_LOW_TRADE_VALUE = "918003"
 _SNAPSHOT_DATE = dt.date(2099, 12, 31)
 # These fixtures use the current Seoul date, the latest date accepted by the
 # database guard.
-_GAINERS_SNAPSHOT_DATE = dt.date(2001, 1, 1)
+_GAINERS_SNAPSHOT_DATE = today_kst()
 
 
 def _candle_row(*, symbol: str, close: float, time_utc: dt.datetime) -> DailyCandleRow:

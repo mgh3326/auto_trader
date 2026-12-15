@@ -3,8 +3,8 @@
 Runs the real ``prune_snapshot_history`` job against the test database, but
 routes its sessions through one shared transaction so commits are only flushes
 and the whole test is rolled back at the end. Other tests share this database.
-Seeded dates use an isolated historical range accepted by the database date
-guard; cutoff expectations include the market-wide dates already in the DB.
+Seeded dates span today through six days ago, within the database date guard.
+Retention assertions inspect only this test's symbol.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.jobs import invest_screener_snapshots as job
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.repository import (
@@ -25,7 +26,7 @@ from app.services.invest_screener_snapshots.repository import (
 from app.services.invest_screener_snapshots.retention import projected_retention_cutoff
 
 SYMBOL = "RETDBTST"
-BASE = dt.date(2001, 1, 1)
+BASE = today_kst() - dt.timedelta(days=6)
 
 
 class _NoCommitProxy:
@@ -60,9 +61,9 @@ def _payload(day: dt.date) -> SnapshotUpsert:
     )
 
 
-async def _seed(session, days: int) -> list[dt.date]:
+async def _seed(session, days: int, *, start: dt.date = BASE) -> list[dt.date]:
     repo = InvestScreenerSnapshotsRepository(session)
-    dates = [BASE + dt.timedelta(days=i) for i in range(days)]
+    dates = [start + dt.timedelta(days=i) for i in range(days)]
     for day in dates:
         await repo.upsert(_payload(day))
     await session.flush()
@@ -191,8 +192,8 @@ async def test_support_partition_is_never_deleted(shared_session) -> None:
 async def test_dry_run_with_pending_dates_matches_the_commit(shared_session) -> None:
     """A dry-run whose build writes a newer date projects the same cutoff the commit
     computes after writing (hk 5752 r1)."""
-    dates = await _seed(shared_session, days=5)  # five stored dates, all kept
-    pending_day = BASE + dt.timedelta(days=5)
+    dates = await _seed(shared_session, days=5, start=BASE + dt.timedelta(days=1))
+    pending_day = BASE + dt.timedelta(days=6)
     expected_cutoff = await _market_cutoff(
         shared_session, keep=5, pending=[pending_day]
     )
