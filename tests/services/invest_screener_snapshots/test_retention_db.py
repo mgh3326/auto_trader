@@ -3,7 +3,8 @@
 Runs the real ``prune_snapshot_history`` job against the test database, but
 routes its sessions through one shared transaction so commits are only flushes
 and the whole test is rolled back at the end. Other tests share this database.
-Dates are placed in 2090 so they are the newest rows in the market.
+Seeded dates end ten days before the current Seoul date so every inserted
+snapshot is within the database date guard.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.jobs import invest_screener_snapshots as job
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.repository import (
@@ -23,7 +25,7 @@ from app.services.invest_screener_snapshots.repository import (
 )
 
 SYMBOL = "RETDBTST"
-BASE = dt.date(2090, 1, 1)
+BASE = today_kst() - dt.timedelta(days=10)
 
 
 class _NoCommitProxy:

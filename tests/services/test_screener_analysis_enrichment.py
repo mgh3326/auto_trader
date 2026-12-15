@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import datetime as dt
 from decimal import Decimal
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
+from app.core.timezone import today_kst
 from app.models.invest_crypto_screener_snapshot import InvestCryptoScreenerSnapshot
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_view_model.screener_analysis_enrichment import (
@@ -204,8 +204,8 @@ async def test_opinion_payload_handles_sync_timeout_and_provider_errors():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_rsi_by_symbol_reads_equity_and_crypto_snapshots(db_session):
-    equity_date = dt.date(2099, 12, 10)
-    crypto_date = dt.date(2099, 12, 11)
+    equity_date = today_kst()
+    crypto_date = equity_date
     await db_session.execute(
         InvestScreenerSnapshot.__table__.delete().where(
             InvestScreenerSnapshot.snapshot_date == equity_date

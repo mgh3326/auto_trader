@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.core.timezone import today_kst
 from app.schemas.invest_screener import ScreenerResultsResponse
 from app.services.invest_view_model import screener_service
 from app.services.invest_view_model.screener_service import (
@@ -2756,8 +2757,7 @@ async def test_double_buy_preset_returns_snapshot_filtered_rows(db_session) -> N
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    # Far-future date wins the latest-partition lookup against shared test data.
-    today = _dt.date(2099, 12, 30)
+    today = today_kst()
 
     async def _purge() -> None:
         await db_session.execute(
@@ -2906,7 +2906,7 @@ async def test_double_buy_preset_returns_snapshot_filtered_rows(db_session) -> N
             screening_service=fake_screening,
             resolver=_FakeResolver(watched=set()),
             session=db_session,
-            now=lambda: datetime(2099, 12, 30, 6, 0, tzinfo=UTC),
+            now=lambda: datetime(today.year, today.month, today.day, 6, 0, tzinfo=UTC),
         )
 
         fake_screening.list_screening.assert_not_called()
@@ -2943,8 +2943,8 @@ async def test_double_buy_preset_stale_when_price_snapshot_older_than_flow(
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    flow_date = _dt.date(2099, 12, 29)
-    price_date = _dt.date(2099, 12, 30)  # latest partition is the price side
+    price_date = today_kst()
+    flow_date = price_date - _dt.timedelta(days=1)  # older than the price partition
     symbol = "922100"
 
     async def _purge() -> None:
@@ -3026,8 +3026,10 @@ async def test_double_buy_preset_stale_when_price_snapshot_older_than_flow(
             screening_service=fake_screening,
             resolver=_FakeResolver(watched=set()),
             session=db_session,
-            # `now` set to the price date so today_trading_date returns 12-30 KST.
-            now=lambda: datetime(2099, 12, 30, 6, 0, tzinfo=UTC),
+            # `now` is 15:00 KST on the price date.
+            now=lambda: datetime(
+                price_date.year, price_date.month, price_date.day, 6, 0, tzinfo=UTC
+            ),
         )
 
         fake_screening.list_screening.assert_not_called()
@@ -3064,8 +3066,8 @@ async def test_double_buy_preset_flow_stale_warning_when_all_flow_dates_in_past(
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    past_dt = _dt.date(2099, 12, 30)  # snapshot dates (both partitions)
-    # today's market date will be 2099-12-31 (Thursday) — see now() below.
+    market_today = today_kst()
+    past_dt = market_today - _dt.timedelta(days=1)  # snapshot dates (both partitions)
     symbol = "923000"
 
     async def _purge() -> None:
@@ -3142,22 +3144,27 @@ async def test_double_buy_preset_flow_stale_warning_when_all_flow_dates_in_past(
             {"__module__": "app.services.screener_service"},
         )()
 
-        # now() at 2099-12-31 06:00 UTC = 15:00 KST → today_trading_date("kr") = 2099-12-31
-        # Flow/price snapshot dates are 2099-12-30 → strictly < market date.
+        # now() at 06:00 UTC = 15:00 KST → today_trading_date("kr") = market_today.
+        # Flow/price snapshot dates are yesterday → strictly < market date.
         resp = await build_screener_results(
             preset_id="double_buy",
             screening_service=fake_screening,
             resolver=_FakeResolver(watched=set()),
             session=db_session,
-            now=lambda: datetime(2099, 12, 31, 6, 0, tzinfo=UTC),
+            now=lambda: datetime(
+                market_today.year,
+                market_today.month,
+                market_today.day,
+                6,
+                0,
+                tzinfo=UTC,
+            ),
         )
 
         fake_screening.list_screening.assert_not_called()
         # ROB-430 트랙 B: flow stale by exactly 1 calendar day (12-30 vs 12-31) →
         # the warning states the actual snapshot date + lag (not a hardcoded "1일").
-        flow_warning = (
-            "수급 스냅샷이 2099-12-30 기준이라 외인/기관 정보가 1일 지연되었습니다."
-        )
+        flow_warning = f"수급 스냅샷이 {past_dt.isoformat()} 기준이라 외인/기관 정보가 1일 지연되었습니다."
         assert flow_warning in resp.warnings, (
             f"expected flow-side stale warning in {resp.warnings}"
         )
@@ -3188,7 +3195,8 @@ async def test_double_buy_flow_stale_warning_reports_actual_multiday_lag(
     from app.models.investor_flow_snapshot import InvestorFlowSnapshot
     from app.models.kr_symbol_universe import KRSymbolUniverse
 
-    snap_dt = _dt.date(2099, 12, 28)  # both partitions; market date will be 12-31
+    market_today = today_kst()
+    snap_dt = market_today - _dt.timedelta(days=3)  # both partitions
     symbol = "923100"
 
     async def _purge() -> None:
@@ -3262,19 +3270,26 @@ async def test_double_buy_flow_stale_warning_reports_actual_multiday_lag(
             {"__module__": "app.services.screener_service"},
         )()
 
-        # market date = 12-31; flow date = 12-28 → 3 calendar days behind.
+        # market date = market_today; flow date = 3 calendar days behind.
         resp = await build_screener_results(
             preset_id="double_buy",
             screening_service=fake_screening,
             resolver=_FakeResolver(watched=set()),
             session=db_session,
-            now=lambda: datetime(2099, 12, 31, 6, 0, tzinfo=UTC),
+            now=lambda: datetime(
+                market_today.year,
+                market_today.month,
+                market_today.day,
+                6,
+                0,
+                tzinfo=UTC,
+            ),
         )
 
         assert any(r.symbol == symbol for r in resp.results)
         # The actual lag (3일) + snapshot date must appear — never a flat "1일".
         assert (
-            "수급 스냅샷이 2099-12-28 기준이라 외인/기관 정보가 3일 지연되었습니다."
+            f"수급 스냅샷이 {snap_dt.isoformat()} 기준이라 외인/기관 정보가 3일 지연되었습니다."
             in resp.warnings
         ), f"expected actual 3-day flow lag in {resp.warnings}"
         assert resp.freshness.dataState in {"stale", "fallback"}
@@ -4203,7 +4218,7 @@ async def test_support_proximity_preset_returns_ranked_rows_with_risk_context(
     from app.models.kr_symbol_universe import KRSymbolUniverse
     from app.models.market_valuation_snapshot import MarketValuationSnapshot
 
-    today = _dt.date(2099, 12, 29)
+    today = today_kst()
 
     import app.mcp_server.tooling.fundamentals._support_resistance as sr_module
 
@@ -4284,7 +4299,7 @@ async def test_support_proximity_preset_returns_ranked_rows_with_risk_context(
             screening_service=fake_screening,
             resolver=_FakeResolver(watched=set()),
             session=db_session,
-            now=lambda: datetime(2099, 12, 29, 6, 0, tzinfo=UTC),
+            now=lambda: datetime(today.year, today.month, today.day, 6, 0, tzinfo=UTC),
         )
 
         fake_screening.list_screening.assert_not_called()

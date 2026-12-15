@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.core.timezone import today_kst
 from app.services.invest_screener_snapshots.repository import (
     InvestScreenerSnapshotsRepository,
     SnapshotUpsert,
@@ -169,7 +170,8 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
     await db_session.commit()
 
     repo = InvestScreenerSnapshotsRepository(db_session)
-    base = {"market": "kr", "snapshot_date": dt.date(2030, 5, 22), "source": "yahoo"}
+    today = today_kst()
+    base = {"market": "kr", "snapshot_date": today, "source": "yahoo"}
     await repo.upsert(
         SnapshotUpsert(
             symbol="T_TOP_A",
@@ -196,7 +198,7 @@ async def test_list_top_candidates_orders_by_change_rate_from_latest_partition(
             change_rate=Decimal("50.0"),
             closes_window=[10],
             market="kr",
-            snapshot_date=dt.date(2030, 5, 1),
+            snapshot_date=today - dt.timedelta(days=21),
             source="yahoo",
         )
     )

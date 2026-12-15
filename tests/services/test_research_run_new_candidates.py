@@ -4,9 +4,7 @@ The service module is read-only/advisory-only: it never touches
 trading_decision_proposals, and it opens its own DB session (never the
 caller's) so a read failure here can never poison a caller's write
 transaction. These tests exercise the internal per-source builders directly
-against the shared test_db (far-future snapshot dates keep rows isolated as
-the "latest" partition, per the existing double_buy_screener test
-convention) plus the top-level gating/crash-guard behavior.
+against the shared test_db plus the top-level gating/crash-guard behavior.
 """
 
 from __future__ import annotations
@@ -18,6 +16,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_momentum_event_snapshot import (
     InvestThemeEventSnapshot,
     InvestThemeEventSnapshotStock,
@@ -36,10 +35,9 @@ _SYM_QUALIFIES = "918001"
 _SYM_LOW_MARKET_CAP = "918002"
 _SYM_LOW_TRADE_VALUE = "918003"
 _SNAPSHOT_DATE = dt.date(2099, 12, 31)
-# This test pins its seeded rows to the last representable snapshot date.
-# These fixtures must be the latest partition even when another shard file has
-# committed a farther-future snapshot.
-_GAINERS_SNAPSHOT_DATE = dt.date.max
+# These fixtures use the current Seoul date, the latest date accepted by the
+# database guard.
+_GAINERS_SNAPSHOT_DATE = today_kst()
 
 
 def _candle_row(*, symbol: str, close: float, time_utc: dt.datetime) -> DailyCandleRow:

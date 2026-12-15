@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.services.invest_screener_snapshots.partition_health import (
     active_universe_count,
@@ -13,11 +14,12 @@ from app.services.invest_screener_snapshots.partition_health import (
     resolve_healthy_partition,
 )
 
+_BASE_DATE = today_kst()
 _TEST_DATES = {
-    dt.date(2040, 5, 1),
-    dt.date(2040, 5, 19),
-    dt.date(2040, 5, 20),
-    dt.date(2040, 5, 22),
+    _BASE_DATE - dt.timedelta(days=21),
+    _BASE_DATE - dt.timedelta(days=2),
+    _BASE_DATE - dt.timedelta(days=1),
+    _BASE_DATE,
 }
 
 
@@ -73,7 +75,7 @@ _KW = {
 @pytest.mark.asyncio
 async def test_resolve_latest_healthy(db_session):
     await _cleanup(db_session)
-    d = dt.date(2040, 5, 22)
+    d = _BASE_DATE
     await _seed(db_session, date_counts={d: 60})
     hp = await resolve_healthy_partition(db_session, universe_count=100, **_KW)
     assert hp is not None and hp.partition_date == d
@@ -83,7 +85,7 @@ async def test_resolve_latest_healthy(db_session):
 @pytest.mark.asyncio
 async def test_resolve_thin_latest_falls_back_to_older_healthy(db_session):
     await _cleanup(db_session)
-    older, newer = dt.date(2040, 5, 19), dt.date(2040, 5, 22)
+    older, newer = _BASE_DATE - dt.timedelta(days=2), _BASE_DATE - dt.timedelta(days=1)
     await _seed(db_session, date_counts={older: 60, newer: 5})
     hp = await resolve_healthy_partition(db_session, universe_count=100, **_KW)
     assert hp is not None and hp.partition_date == older
@@ -93,7 +95,7 @@ async def test_resolve_thin_latest_falls_back_to_older_healthy(db_session):
 @pytest.mark.asyncio
 async def test_resolve_all_thin_serves_newest_as_last_resort(db_session):
     await _cleanup(db_session)
-    older, newer = dt.date(2040, 5, 19), dt.date(2040, 5, 22)
+    older, newer = _BASE_DATE - dt.timedelta(days=2), _BASE_DATE - dt.timedelta(days=1)
     await _seed(db_session, date_counts={older: 3, newer: 5})
     hp = await resolve_healthy_partition(db_session, universe_count=100, **_KW)
     assert hp is not None and hp.partition_date == newer  # NOT None
@@ -196,7 +198,7 @@ async def test_resolve_empty_table_returns_none():
 @pytest.mark.asyncio
 async def test_resolve_universe_zero_disables_gate(db_session):
     await _cleanup(db_session)
-    newer = dt.date(2040, 5, 22)
+    newer = _BASE_DATE
     await _seed(db_session, date_counts={newer: 5})
     hp = await resolve_healthy_partition(db_session, universe_count=0, **_KW)
     assert hp is not None and hp.partition_date == newer
@@ -207,8 +209,8 @@ async def test_resolve_universe_zero_disables_gate(db_session):
 async def test_resolve_scan_back_bound_does_not_reach_distant_healthy(db_session):
     await _cleanup(db_session)
     # Newest 2 are thin; a healthy partition exists but beyond max_scan_back=2.
-    healthy_far = dt.date(2040, 5, 1)
-    thin1, thin2 = dt.date(2040, 5, 20), dt.date(2040, 5, 22)
+    healthy_far = _BASE_DATE - dt.timedelta(days=21)
+    thin1, thin2 = _BASE_DATE - dt.timedelta(days=2), _BASE_DATE - dt.timedelta(days=1)
     await _seed(db_session, date_counts={healthy_far: 60, thin1: 5, thin2: 5})
     hp = await resolve_healthy_partition(
         db_session, universe_count=100, max_scan_back=2, **_KW
