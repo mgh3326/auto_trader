@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 
+from app.core.timezone import today_kst
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.investor_flow_snapshot import InvestorFlowSnapshot
 from app.models.kr_symbol_universe import KRSymbolUniverse
@@ -90,7 +91,8 @@ async def _clean_double_buy_test_rows(db_session, monkeypatch):
     async def _purge() -> None:
         await db_session.execute(
             sa.delete(InvestorFlowSnapshot).where(
-                InvestorFlowSnapshot.symbol.in_(_TEST_SYMBOLS)
+                InvestorFlowSnapshot.market == "kr",
+                InvestorFlowSnapshot.symbol.in_(_TEST_SYMBOLS),
             )
         )
         await db_session.execute(
@@ -115,7 +117,7 @@ async def _clean_double_buy_test_rows(db_session, monkeypatch):
 async def test_returns_rows_filtered_by_double_buy_and_positive_change_rate(
     db_session,
 ):
-    today = dt.date(2001, 12, 31)
+    today = today_kst()
     db_session.add_all(
         [
             KRSymbolUniverse(
@@ -242,7 +244,7 @@ async def test_returns_none_when_no_snapshots():
 
 @pytest.mark.asyncio
 async def test_excludes_non_common_stock_by_name_heuristic(db_session):
-    today = dt.date(2001, 12, 31)
+    today = today_kst()
     db_session.add(
         KRSymbolUniverse(
             symbol="919999",
@@ -299,7 +301,7 @@ async def test_state_is_stale_when_price_snapshot_date_differs_from_flow_snapsho
 ):
     # Construct a scenario where flow_snapshot_date < price_snapshot_date so the
     # latest-partition lookups return different dates → row should be tagged "stale".
-    flow_date = dt.date(2001, 12, 30)
+    flow_date = today_kst() - dt.timedelta(days=1)
     price_date = flow_date + dt.timedelta(days=1)  # later (latest price partition)
     symbol = "912000"
 
@@ -421,7 +423,7 @@ async def test_double_buy_returns_snapshot_load_result_with_reason(monkeypatch):
 async def test_dod_delta_includes_only_both_sides_increasing(db_session):
     """ROB-431: only symbols whose foreign AND institution net-buy BOTH rose vs the
     prior session qualify; flat/decrease/one-side-only are excluded (fail-closed)."""
-    today = dt.date(2001, 12, 31)
+    today = today_kst()
     prior = today - dt.timedelta(days=1)
     cases = {
         "913000": ((100, 100), (200, 200)),  # both ↑ → include
@@ -485,7 +487,7 @@ async def test_dod_delta_includes_only_both_sides_increasing(db_session):
 async def test_dod_delta_excluded_when_no_prior_flow_partition(db_session):
     """ROB-431: with no prior flow partition the DoD delta can't be computed →
     fail-closed (no qualifiers), never a level-only fallback."""
-    today = dt.date(2001, 12, 31)
+    today = today_kst()
     sym = "914000"
     db_session.add(
         KRSymbolUniverse(
@@ -531,7 +533,7 @@ async def test_null_flow_and_holding_columns_never_crash_or_qualify(db_session):
     """#900: the trend JSON leaves foreign_holding_* NULL-able and may produce
     NULL net flows. The screener must (a) not crash on NULL holding columns and
     (b) fail closed — a NULL net can never satisfy the DoD-increase predicate."""
-    today = dt.date(2001, 12, 31)
+    today = today_kst()
     prior = today - dt.timedelta(days=1)
 
     # 915001: qualifying DoD increase + NULL holding columns → still qualifies.
