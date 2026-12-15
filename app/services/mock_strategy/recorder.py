@@ -6,11 +6,23 @@ import hashlib
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import literal, select, text, update
+from sqlalchemy import (
+    DateTime,
+    Numeric,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from app.models.mock_strategy import OPEN_STATUSES, STATUSES, VENUES, MockStrategyOrder
@@ -500,6 +512,104 @@ class MockStrategyRecorder:
             await session.flush()
             session.expunge(row)
             return row
+
+    async def list_level_plan_executor_orders(
+        self,
+        *,
+        venue: str,
+        account_ref: str,
+        asof: datetime | None = None,
+    ) -> list[MockStrategyOrder]:
+        """Read level-plan legs that can still affect a runner decision.
+
+        Keep the complete history of live episodes so their remaining position
+        and leg sequence are reconstructed, plus terminal episodes touched in
+        the last 14 days. Fourteen days covers five equity sessions across
+        weekends/market holidays and the three-day crypto plan lifetime.
+        """
+        if asof is None:
+            asof = datetime.now(UTC)
+        if asof.utcoffset() is None:
+            raise ValueError("asof must be timezone aware")
+
+        model = MockStrategyOrder
+        scope = (model.venue == venue, model.account_ref == account_ref)
+        executor_leg = and_(
+            model.strategy_id.like("level_plan.%"),
+            model.meta["executor"].astext == "level_plan_mock",
+            model.meta["leg"].astext.in_(("entry", "target", "stop")),
+        )
+        terminal = model.status.in_(("filled", "canceled", "rejected", "closed"))
+        nonterminal = model.status.in_(
+            ("planned", "sending", "uncertain", "accepted", "partially_filled")
+        )
+        filled_entry = cast(
+            func.coalesce(
+                model.meta["net_qty"].astext,
+                model.meta["filled_qty"].astext,
+                "0",
+            ),
+            Numeric,
+        )
+        filled_exit = cast(func.coalesce(model.meta["filled_qty"].astext, "0"), Numeric)
+        open_episode_ids = (
+            select(model.episode_id)
+            .where(*scope, executor_leg)
+            .group_by(model.episode_id)
+            .having(
+                func.bool_or(nonterminal)
+                | (
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (model.meta["leg"].astext == "entry", filled_entry),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    )
+                    > func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    model.meta["leg"].astext.in_(("target", "stop")),
+                                    filled_exit,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    )
+                )
+            )
+        )
+        recent_cutoff = asof - timedelta(days=14)
+        recorded_at = cast(model.meta["recorded_at"].astext, DateTime(timezone=True))
+        recent_terminal_episode_ids = (
+            select(model.episode_id)
+            .where(
+                *scope,
+                executor_leg,
+                terminal,
+                or_(model.closed_at >= recent_cutoff, recorded_at >= recent_cutoff),
+            )
+            .distinct()
+        )
+        query = (
+            select(model)
+            .where(
+                *scope,
+                executor_leg,
+                or_(
+                    nonterminal,
+                    model.episode_id.in_(open_episode_ids),
+                    model.episode_id.in_(recent_terminal_episode_ids),
+                ),
+            )
+            .order_by(model.id)
+        )
+        async with self._sessions() as session:
+            return list((await session.scalars(query)).all())
 
     async def list_open(
         self,

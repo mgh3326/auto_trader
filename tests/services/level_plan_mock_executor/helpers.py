@@ -309,6 +309,12 @@ class FakeRecorder:
             and (strategy_id is None or row.strategy_id == strategy_id)
         ]
 
+    async def list_level_plan_executor_orders(self, *, venue, account_ref, asof=None):
+        # The runner-specific database reader enforces this scope in SQL. The
+        # in-memory recorder keeps the same test rows and lets runner behavior
+        # tests compare decisions independently of query compilation.
+        return await self.list_orders(venue=venue, account_ref=account_ref)
+
     async def retire_planned_exit(self, cid, *, reason):
         row = self.rows[cid]
         if row.status != "planned":

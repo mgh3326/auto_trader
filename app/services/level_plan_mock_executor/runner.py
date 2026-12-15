@@ -8,7 +8,7 @@ Every order goes through ``MockStrategyRecorder`` (the only writer of
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -56,12 +56,14 @@ from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
 MAX_PASSES = 3
+SCORING_RUN_CACHE_SIZE = 16
 ABORT_STATUS_CODES = frozenset({401, 403, 418, 429})
 OPEN_STATES = frozenset(
     {"planned", "sending", "uncertain", "accepted", "partially_filled"}
 )
 
 PlanReader = Callable[[], Awaitable["dict | None"]]
+_SCORING_RUN_PAYLOADS: OrderedDict[tuple[str, str], dict | None] = OrderedDict()
 
 
 #: Per venue, the lookup error that means "the venue has no such client order id".
@@ -158,9 +160,14 @@ def _failed_cancels(marker: str | None, day_key: str) -> int:
 
 
 async def read_price_ranks(payload: dict | None) -> dict[str, int] | None:
-    """Read the exact scoring run referenced by the batch."""
+    """Read and cache the exact scoring run referenced by a plan batch."""
     if payload is None or payload.get("scoring_run_id") is None:
         return None
+    key = (payload["market"], str(payload["scoring_run_id"]))
+    if key in _SCORING_RUN_PAYLOADS:
+        _SCORING_RUN_PAYLOADS.move_to_end(key)
+        run_payload = _SCORING_RUN_PAYLOADS[key]
+        return None if run_payload is None else price_only_ranks(run_payload)
     from app.core.db import AsyncSessionLocal
     from app.services.level_plans.readers import scoring_run
 
@@ -168,7 +175,12 @@ async def read_price_ranks(payload: dict | None) -> dict[str, int] | None:
         run = await scoring_run(
             session, market=payload["market"], run_id=payload["scoring_run_id"]
         )
-    return None if run is None else price_only_ranks(run["payload"] or {})
+    run_payload = None if run is None else run["payload"] or {}
+    _SCORING_RUN_PAYLOADS[key] = run_payload
+    _SCORING_RUN_PAYLOADS.move_to_end(key)
+    while len(_SCORING_RUN_PAYLOADS) > SCORING_RUN_CACHE_SIZE:
+        _SCORING_RUN_PAYLOADS.popitem(last=False)
+    return None if run_payload is None else price_only_ranks(run_payload)
 
 
 async def read_binance_plans() -> dict | None:
@@ -285,8 +297,10 @@ class Executor:
         return record
 
     async def _journal_rows(self) -> list:
-        return await self.recorder.list_orders(
-            venue=self.adapter.venue, account_ref=self.adapter.account_ref
+        return await self.recorder.list_level_plan_executor_orders(
+            venue=self.adapter.venue,
+            account_ref=self.adapter.account_ref,
+            asof=self._now(),
         )
 
     async def _episodes(self) -> dict[tuple[str, int], core.Episode]:

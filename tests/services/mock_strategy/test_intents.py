@@ -87,6 +87,50 @@ async def test_recorder_keeps_first_open_timestamp_with_fake_session():
     assert refreshed.opened_at == first_open
 
 
+@pytest.mark.asyncio
+async def test_level_plan_read_bounds_terminal_episodes_in_sql():
+    from sqlalchemy.dialects import postgresql
+
+    from app.services.mock_strategy.recorder import MockStrategyRecorder
+
+    class Session:
+        statement = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def scalars(self, statement):
+            self.statement = statement
+            return SimpleNamespace(all=lambda: [])
+
+    session = Session()
+    recorder = MockStrategyRecorder(session_factory=lambda: session)
+    asof = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+    assert (
+        await recorder.list_level_plan_executor_orders(
+            venue="binance_spot_demo", account_ref="fixture", asof=asof
+        )
+        == []
+    )
+
+    sql = str(
+        session.statement.compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "review.mock_strategy_orders.closed_at >= '2026-12-01 12:00:00+00:00'" in sql
+    assert (
+        "review.mock_strategy_orders.status IN ('planned', 'sending', 'uncertain', 'accepted', 'partially_filled')"
+        in sql
+    )
+    assert "review.mock_strategy_orders.episode_id IN" in sql
+    assert "'executor'" in sql and "'level_plan_mock'" in sql
+
+
 class ExpiringSession:
     """Fake SQL results, real SQLAlchemy commit/expiration/detachment semantics."""
 

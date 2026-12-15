@@ -42,6 +42,19 @@ class MockStrategyOrder(Base):
             name="positive_size",
         ),
         Index("ix_mock_strategy_due", "venue", "account_ref", "exit_due_at"),
+        Index(
+            "ix_mock_strategy_episode_scope",
+            "venue",
+            "account_ref",
+            "episode_id",
+        ),
+        Index(
+            "ix_mock_strategy_terminal_scope",
+            "venue",
+            "account_ref",
+            "status",
+            "closed_at",
+        ),
         {"schema": "review"},
     )
 

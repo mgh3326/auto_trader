@@ -6,6 +6,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -184,6 +185,120 @@ async def test_replayed_run_and_restart_never_send_twice():
     await env.run()
     assert env.venue.sent == first
     assert env.recorder.writes == writes
+
+
+@pytest.mark.asyncio
+async def test_bounded_journal_keeps_runner_decisions_with_old_terminal_and_live_episodes():
+    from app.services.level_plan_mock_executor.journal import episode_id
+
+    class FixtureRecorder(FakeRecorder):
+        bounded = False
+
+        async def list_level_plan_executor_orders(
+            self, *, venue, account_ref, asof=None
+        ):
+            rows = await self.list_orders(venue=venue, account_ref=account_ref)
+            if not self.bounded:
+                return rows
+            cutoff = asof - timedelta(days=14)
+            open_episode_ids = {
+                row.episode_id
+                for row in rows
+                if row.status
+                in {"planned", "sending", "uncertain", "accepted", "partially_filled"}
+            }
+            return [
+                row
+                for row in rows
+                if row.status
+                in {"planned", "sending", "uncertain", "accepted", "partially_filled"}
+                or row.episode_id in open_episode_ids
+                or row.closed_at >= cutoff
+            ]
+
+    def journal_row(
+        version, *, status, leg="entry", days_old=0, filled="0", net=None
+    ):
+        origin = plan(plan_id=version + 10, version=version)
+        meta = {
+            "executor": "level_plan_mock",
+            "plan_id": origin.plan_id,
+            "plan_version": version,
+            "leg": leg,
+            "seq": 0,
+            "limit_price": "100",
+            "filled_qty": filled,
+            "plan": origin.snapshot(),
+            "recorded_at": (NOW - timedelta(days=days_old)).isoformat(),
+        }
+        if net is not None:
+            meta["net_qty"] = net
+        return SimpleNamespace(
+            strategy_id="level_plan.level-plan-v2-rule-1",
+            venue="binance_spot_demo",
+            account_ref="fp-test",
+            episode_id=episode_id(origin),
+            symbol=origin.symbol,
+            side="buy" if leg == "entry" else "sell",
+            qty=D("2"),
+            client_order_id=f"fixture-v{version}-{leg}",
+            broker_order_id=None,
+            status=status,
+            opened_at=None,
+            closed_at=NOW - timedelta(days=days_old),
+            entry_price=None,
+            exit_price=None,
+            meta=meta,
+        )
+
+    async def decisions_for(bounded):
+        recorder = FixtureRecorder()
+        recorder.bounded = bounded
+        recorder.rows = {
+            "old": journal_row(1, status="rejected", days_old=30),
+            "live": journal_row(3, status="accepted", leg="target", days_old=1),
+            "live-entry": journal_row(
+                3,
+                status="filled",
+                days_old=20,
+                filled="2",
+                net="2",
+            ),
+        }
+        env = Env(batch_payload(plan(plan_id=99, version=4)), recorder=recorder)
+        report = await env.executor(confirm=False).run()
+        return report["decisions"]
+
+    assert await decisions_for(bounded=True) == await decisions_for(bounded=False)
+
+
+@pytest.mark.asyncio
+async def test_scoring_payload_is_cached_by_market_and_run_id(monkeypatch):
+    from app.services.level_plans import readers
+
+    runner_module._SCORING_RUN_PAYLOADS.clear()
+    calls = 0
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+    async def scoring_run(_session, *, market, run_id):
+        nonlocal calls
+        calls += 1
+        assert (market, run_id) == ("binance", "cached-run")
+        return {"payload": {"buy": []}}
+
+    monkeypatch.setattr(readers, "scoring_run", scoring_run)
+    monkeypatch.setattr("app.core.db.AsyncSessionLocal", Session)
+    payload = {"market": "binance", "scoring_run_id": "cached-run"}
+
+    assert await runner_module.read_price_ranks(payload) == {}
+    assert await runner_module.read_price_ranks(payload) == {}
+    assert calls == 1
 
 
 @pytest.mark.asyncio
