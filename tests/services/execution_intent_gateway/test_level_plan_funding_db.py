@@ -136,6 +136,7 @@ async def _publish_ranked(symbol: str, rank: int | None, score: str | None) -> i
         },
     )
     async with AsyncSessionLocal() as session:
+        await m._store_run(session)  # hk 9129
         await level_store.insert_batch(session, batch)
         await session.commit()
         return int(

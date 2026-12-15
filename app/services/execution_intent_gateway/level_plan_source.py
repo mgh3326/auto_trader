@@ -31,6 +31,7 @@ from app.services.execution_intent_gateway.store import (
     _child_snapshot,
     _intent_snapshot,
 )
+from app.services.level_plans import batch_link
 
 #: The level plan markets an E1 v3 intent can bind, by the plan venue it stores.
 #: ``US`` is the Toss live regular session (hk 8354). ``NXT`` (market ``kr_nxt``)
@@ -47,7 +48,18 @@ _PLAN = text(
            p.mock_only, p.data_cutoff, p.price_params, p.stop_price,
            p.sell_target_price,
            CAST(p.inputs ->> 'scoring_rank' AS integer) AS scoring_rank,
-           p.inputs ->> 'scoring_score' AS scoring_score
+           p.inputs ->> 'scoring_score' AS scoring_score,
+           b.market AS batch_market,
+           b.params ->> 'scoring_run_id' AS batch_run_id,
+           b.params ->> 'account' AS batch_account,
+           (SELECT count(*) FROM public.level_plans q
+             WHERE q.batch_id = b.id
+               AND q.scoring_run_id IS DISTINCT FROM
+                   CAST(NULLIF(b.params ->> 'scoring_run_id', '') AS uuid)
+           ) AS batch_mismatched_rows,
+           (SELECT r.market FROM review.candidate_scoring_runs r
+             WHERE r.id = CAST(NULLIF(b.params ->> 'scoring_run_id', '') AS uuid)
+           ) AS batch_run_market
       FROM public.level_plans p
       JOIN public.level_plan_batches b ON b.id = p.batch_id
      WHERE p.id = :plan_id
@@ -108,6 +120,10 @@ class LevelPlanRow:
     price_params: dict[str, Any] | None = None
     stop_price: Decimal | None = None
     sell_target_price: Decimal | None = None
+    #: hk 9129: why the row's batch is not a verified scoring batch (a closed
+    #: :data:`app.services.level_plans.batch_link.LINK_ERRORS` code), read in the
+    #: issuance read; ``None`` when the batch, its rows and the stored run agree.
+    scoring_link_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +155,26 @@ def _json_object(value: Any) -> dict[str, Any] | None:
         except ValueError:
             return None
     return value if isinstance(value, dict) else None
+
+
+def _scoring_link_error(row: Mapping[str, Any]) -> str | None:
+    """hk 9129: the batch/run link of the plan row's batch (mock sets included)."""
+    if row["scoring_run_id"] is None:
+        return None  # the issuer already refuses it as ``scoring_run_missing``
+    facts = batch_link.BatchFacts(
+        batch_id=int(row["batch_id"]),
+        market=row["batch_market"],
+        batch_run_id=row["batch_run_id"],
+        account=row["batch_account"],
+        mismatched_rows=int(row["batch_mismatched_rows"] or 0),
+        run_market=row["batch_run_market"],
+    )
+    return batch_link.link_error(
+        facts,
+        plan_market=row["market"],
+        expected_run_id=str(row["scoring_run_id"]),
+        live_only=False,
+    )
 
 
 async def latest_level_plan_version(
@@ -202,6 +238,7 @@ class SqlLevelPlanSource:
             price_params=_json_object(row["price_params"]),
             stop_price=_decimal(row["stop_price"]),
             sell_target_price=_decimal(row["sell_target_price"]),
+            scoring_link_error=_scoring_link_error(row),
         )
 
     async def latest_version(self, *, market: str, symbol: str) -> int | None:

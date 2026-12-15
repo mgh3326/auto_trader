@@ -31,6 +31,8 @@ GENERATOR_PLAN_MODULES = PURE_PLAN_MODULES | {
     "app.services.level_plans.v2",
     "app.services.level_plans.trigger_rules",
     "app.services.level_plans.rules",
+    # hk 9129: the read-only batch/run link check.
+    "app.services.level_plans.batch_link",
 }
 
 FORBIDDEN = (

@@ -438,9 +438,7 @@ def _stored(*markets, run_id=RUN_ID):
     }
 
 
-def _change_tick(
-    monkeypatch, *, market="kr", plan_result=(0, _stored("kr", "kr_nxt"))
-):
+def _change_tick(monkeypatch, *, market="kr", plan_result=(0, _stored("kr", "kr_nxt"))):
     """One eligible change tick with the scoring and plan builds replaced."""
     now = START.replace(hour=1) if market == "kr" else START
     calls: list = []

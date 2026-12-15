@@ -664,6 +664,11 @@ def check_row(
         raise LevelPlanRefused("row_not_v2")
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
+    if row.scoring_link_error is not None:
+        # hk 9129: the batch does not prove this run (closed reason in detail).
+        raise LevelPlanRefused(
+            "scoring_run_missing", {"batch_link": row.scoring_link_error}
+        )
     _check_account_type(row, account)
     scope = scope_for(account, row.market)
     if row.market != scope.market:
@@ -1027,6 +1032,11 @@ def check_reduce_row(
         raise LevelPlanRefused("row_not_v2")
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
+    if row.scoring_link_error is not None:
+        # hk 9129: the batch does not prove this run (closed reason in detail).
+        raise LevelPlanRefused(
+            "scoring_run_missing", {"batch_link": row.scoring_link_error}
+        )
     _check_account_type(row, account)
     scope = scope_for(account, row.market)
     if row.market != scope.market or scope.p2_pilot:

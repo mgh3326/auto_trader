@@ -20,7 +20,14 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.level_plans.scoring import SCORING_MARKET
+#: Plan market -> scoring market. A copy of ``scoring.SCORING_MARKET`` (a test
+#: pins them equal) so this check reaches no broker module through ``readers``.
+SCORING_MARKET: Final[dict[str, str]] = {
+    "kr": "kr",
+    "kr_nxt": "kr",
+    "us": "us",
+    "upbit": "upbit",
+}
 
 #: Closed reasons a batch fails its link.
 LINK_ERRORS: Final[tuple[str, ...]] = (

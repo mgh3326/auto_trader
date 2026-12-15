@@ -149,6 +149,7 @@ async def _publish(symbol: str, *, now: datetime, quantity: str = "150") -> int:
         inputs={symbol: {"bars": {"count": 40}}},
     )
     async with AsyncSessionLocal() as session:
+        await _store_run(session)
         await level_store.insert_batch(session, batch)
         await session.commit()
         return int(
@@ -162,6 +163,19 @@ async def _publish(symbol: str, *, now: datetime, quantity: str = "150") -> int:
                 )
             ).scalar_one()
         )
+
+
+async def _store_run(session: Any) -> None:
+    """hk 9129: issuance verifies the batch's run is a stored scoring run."""
+    await session.execute(
+        text(
+            "INSERT INTO review.candidate_scoring_runs "
+            "(id, market, venue, session, cutoff_at, payload) "
+            "VALUES (:id, 'kr', 'KRX', 'closed', now(), '{}'::jsonb) "
+            "ON CONFLICT (id) DO NOTHING"
+        ),
+        {"id": RUN_ID},
+    )
 
 
 class Rig:
@@ -562,6 +576,7 @@ async def _publish_reduce(symbol: str, *, now: datetime) -> int:
         inputs={symbol: {"bars": {"count": 40}}},
     )
     async with AsyncSessionLocal() as session:
+        await _store_run(session)
         await level_store.insert_batch(session, batch)
         await session.commit()
         return int(

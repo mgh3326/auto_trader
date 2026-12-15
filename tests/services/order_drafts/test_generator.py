@@ -1414,7 +1414,11 @@ async def test_a_wrong_run_id_writes_nothing(fake: FakeStore, batch: dict) -> No
     before = _writes(fake)
     with pytest.raises(generator.BatchLinkRefused, match="run_id_mismatch"):
         await generator.generate_market(
-            _db(), "kr", now=NOW, commit=True, run_id="33333333-3333-3333-3333-333333333333"
+            _db(),
+            "kr",
+            now=NOW,
+            commit=True,
+            run_id="33333333-3333-3333-3333-333333333333",
         )
     assert _writes(fake) == before
 
@@ -1427,9 +1431,7 @@ async def test_an_older_batch_than_one_processed_is_refused(
     batch["batch_id"] = 4
     before = _writes(fake)
 
-    with pytest.raises(
-        generator.BatchLinkRefused, match="batch_older_than_processed"
-    ):
+    with pytest.raises(generator.BatchLinkRefused, match="batch_older_than_processed"):
         await _run()
     assert _writes(fake) == before
 
