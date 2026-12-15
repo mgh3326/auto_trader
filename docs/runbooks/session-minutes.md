@@ -101,7 +101,7 @@ NTX 표지는 NXT 공식 시간을 따른다(출처: nextrade.co.kr 거래시스
 ## 5. Go↔Python 분봉 전환 비교 (hk 6345)
 
 설계 `docs/design/6321-go-quote-collector.md` §6(side-by-side replay). Go `market-tap` 이 쓴
-JSONL 과 research 분봉 표를 `(time_utc, symbol, venue)` 로 맞춰 **읽기만** 한다.
+JSONL 과 public 정규장 분봉 표를 `(time_utc, symbol, venue)` 로 맞춰 **읽기만** 한다.
 
 ```bash
 uv run python -m scripts.compare_go_py_minutes --market kr --date 2026-11-24 \
@@ -117,10 +117,10 @@ uv run python -m scripts.compare_go_py_minutes --market kr --date 2026-11-24 \
   호출자의 행은 통과한다. 그 경우는 이 CLI 가 잡지 못한다.
 - INCONCLUSIVE 는 다음 중 하나일 때다: 한쪽 행이 0개, 겹치는 봉이 0개, 요청 종목이 양쪽 어디에도
   없음. 0 행을 "세션이 모두 덮였다"로 읽으면 안 된다. 이 결과는 PASS 와 같은 근거로 쓰지 않는다.
-- SELECT 만 쓴다(`research.kr_candles_1m` 또는 `research.us_candles_1m`). `READ ONLY` 트랜잭션,
+- SELECT 만 쓴다(`public.kr_candles_1m` 또는 `public.us_candles_1m`). OHLCV·`value` 는 `receipt_ohlcv` 가 있으면 그 첫 수신 값을 projection 하고, 없으면 표의 값을 쓴다. `READ ONLY` 트랜잭션,
   `statement_timeout 8s`. 쓰기·등록·브로커 호출 없음. 정적 테스트
   `tests/scripts/test_compare_go_py_minutes.py` 가 이를 고정한다.
-- Go JSONL 은 `--date` 의 거래일과 `--market` 의 venue(KR `KRX`·`NTX`, US `NASD`·`NYSE`·`AMEX`)만 비교한다.
+- Go JSONL 은 `--date` 의 거래일과 `--market` 의 정규 venue(KR `KRX`·`NTX`, US `NASD`·`NYSE`·`AMEX`)만 비교한다. 같은 키가 여러 번 기록되면 첫 행만 쓰고 `input.go_duplicate_rows` 에 중복 수를 남긴다.
 
 **판정(운영자 2026-11-25 완화 기준)**
 
@@ -131,7 +131,7 @@ uv run python -m scripts.compare_go_py_minutes --market kr --date 2026-11-24 \
 | 세션별 행 수 | 아님(목록) | `\|go-py\| <= max(2 봉, 큰 쪽의 2% 올림)` |
 | 닫힌 봉 OHLCV 일치 | 아님(목록) | 겹치는 키의 open·high·low·close·volume 비교. 불일치는 키를 목록에 남김 |
 | value 차이 | 아님(목록) | 한쪽만 NULL 이거나 값이 다름 |
-| 수신 지연 차이 | 아님 | Go JSONL 에 수신 시각이 없어 `unavailable`. 아래 참고 |
+| 수신 지연 차이 | 아님 | 양쪽 `retrieved_at` 이 있으면 지연 분포와 시차를 목록에 남김. 없거나 형식이 다르면 `partial`/`unavailable` |
 | 부분 결손 | 아님(목록) | 한쪽에만 있는 행(통째로 빠진 세션 안의 행은 세지 않음) |
 
 🔴 **판정 해석 두 가지는 운영자 확인이 필요하다**: ① 양방향 차단(Python 에만 있는 세션도 막는다.
