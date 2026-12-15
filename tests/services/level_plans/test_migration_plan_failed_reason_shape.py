@@ -52,7 +52,11 @@ def test_accumulation_migration_extends_the_previous_check(monkeypatch) -> None:
     previous = directory.get_revision("20261205_hk8494_plan_failed").module
     assert module.down_revision == previous.revision
     assert module.OLD_RATIONALE_CODES == previous.NEW_RATIONALE_CODES
-    assert module.NEW_RATIONALE_CODES == vocabulary.RATIONALE_CODES
+    # later migrations (hk 9124) append codes; this revision's list is a prefix
+    assert (
+        module.NEW_RATIONALE_CODES
+        == vocabulary.RATIONALE_CODES[: len(module.NEW_RATIONALE_CODES)]
+    )
     assert module.NEW_CODE not in vocabulary.WATCH_REASONS
 
     statements = []

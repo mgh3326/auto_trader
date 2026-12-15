@@ -937,6 +937,13 @@ def _input_record(
             "resistance": dec(plan.resistance_price),
         },
         "budget": {"value": dec(plan.budget), "source": plan.budget_source},
+        # hk 9124: the liquidity cap of a buy row, whether it bound and its basis.
+        # Absent for rows that are not capped, so those rows' hashes do not move.
+        **(
+            {"liquidity": plan.liquidity.as_record()}
+            if plan.liquidity is not None
+            else {}
+        ),
         "watchlist": None
         if bound is None
         else {
