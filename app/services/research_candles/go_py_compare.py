@@ -179,8 +179,6 @@ def _text(name: str, raw: object) -> str:
 def _bar(row: Mapping[str, object]) -> MinuteBar:
     raw_session_date = row.get("session_date")
     if raw_session_date is None:
-        # The KR writer shadow file uses the table column name session_date_kst;
-        # the normalized Python read aliases it to session_date.
         raw_session_date = row.get("session_date_kst")
     return MinuteBar(
         time_utc=_utc("time_utc", row.get("time_utc")),

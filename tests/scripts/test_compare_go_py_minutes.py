@@ -169,6 +169,7 @@ def test_loader_keeps_only_the_requested_day_and_market_venues(tmp_path):
         "go_rows_compared": 1,
         "go_rows_other_scope": 2,
         "go_rows_other_symbol": 0,
+        "go_duplicate_rows": 0,
     }
 
 
@@ -337,6 +338,37 @@ def test_loader_counts_symbol_filtered_rows_separately(tmp_path):
     assert stats["go_rows_compared"] == 1
     assert stats["go_rows_other_symbol"] == 1
     assert stats["go_rows_other_scope"] == 0
+
+
+def test_loader_dedupes_repeated_shadow_keys_while_streaming(tmp_path):
+    changed_close = GOOD.replace('"close":"100"', '"close":"555"')
+    path = _write(tmp_path, [GOOD, changed_close, GOOD])
+
+    bars, stats = cli._load_go(path, "kr", KR_DAY, None)
+
+    assert len(bars) == 1
+    assert bars[0].close == Decimal("100")
+    assert stats["go_lines"] == 3
+    assert stats["go_rows_compared"] == 1
+    assert stats["go_duplicate_rows"] == 2
+
+
+def test_report_keeps_loader_duplicate_count_after_streaming_dedupe():
+    py = [_py_bar(0)]
+    report = cli.build_report(
+        "kr",
+        KR_DAY,
+        py,
+        py,
+        {
+            "go_lines": 3,
+            "go_rows_compared": 1,
+            "go_rows_other_scope": 0,
+            "go_duplicate_rows": 2,
+        },
+    )
+
+    assert report["listed"]["duplicate_go_keys"] == 2
 
 
 def test_verdict_exit_codes_are_distinct():

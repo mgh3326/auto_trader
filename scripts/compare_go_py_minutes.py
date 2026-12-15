@@ -37,7 +37,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -128,12 +128,13 @@ def _load_go(
     """
     venues = _MARKET_VENUES[market]
     wanted = set(symbols) if symbols is not None else None
-    bars: list[cmp.MinuteBar] = []
+    bars: dict[tuple[datetime, str, str], cmp.MinuteBar] = {}
     stats = {
         "go_lines": 0,
         "go_rows_compared": 0,
         "go_rows_other_scope": 0,
         "go_rows_other_symbol": 0,
+        "go_duplicate_rows": 0,
     }
     with path.open("r", encoding="utf-8") as lines:
         for number, line in enumerate(lines, 1):
@@ -156,9 +157,12 @@ def _load_go(
             if wanted is not None and bar.symbol not in wanted:
                 stats["go_rows_other_symbol"] += 1
                 continue
-            bars.append(bar)
+            if bar.key in bars:
+                stats["go_duplicate_rows"] += 1
+                continue
+            bars[bar.key] = bar
     stats["go_rows_compared"] = len(bars)
-    return bars, stats
+    return list(bars.values()), stats
 
 
 async def _read_python(
@@ -203,6 +207,11 @@ def build_report(
     requested_symbols: Sequence[str] | None = None,
 ) -> dict[str, object]:
     report = cmp.compare_minutes(go, py, requested_symbols=requested_symbols)
+    input_duplicates = int(stats.get("go_duplicate_rows", 0))
+    if input_duplicates:
+        report = replace(
+            report, duplicate_go_keys=report.duplicate_go_keys + input_duplicates
+        )
     sessions = [asdict(s) for s in report.sessions]
     return {
         "status": "ok",
