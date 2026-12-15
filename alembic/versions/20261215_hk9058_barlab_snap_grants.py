@@ -21,6 +21,8 @@ READER = "at_barlab_reader"
 READER_LOGIN = "barlab_reader_login"
 TABLE = "public.invest_screener_snapshots"
 SEQUENCE = "public.invest_screener_snapshots_id_seq"
+DATE_GUARD_FUNCTION = "public.reject_future_invest_screener_snapshot_date"
+DATE_GUARD_TRIGGER = "trg_invest_screener_snapshots_future_date"
 UPDATE_COLUMNS = (
     "latest_close",
     "prev_close",
@@ -44,6 +46,35 @@ UPDATE_COLUMNS = (
     "updated_at",
 )
 UPDATE_COLUMN_SQL = ", ".join(UPDATE_COLUMNS)
+
+
+def install_snapshot_date_guard() -> None:
+    op.execute(f"""
+        CREATE OR REPLACE FUNCTION {DATE_GUARD_FUNCTION}()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        BEGIN
+            IF NEW.snapshot_date > (now() AT TIME ZONE 'Asia/Seoul')::date + 1 THEN
+                RAISE EXCEPTION 'snapshot_date exceeds the allowed Seoul date horizon'
+                    USING ERRCODE = '23514';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+    """)
+    op.execute(f"DROP TRIGGER IF EXISTS {DATE_GUARD_TRIGGER} ON {TABLE}")
+    op.execute(f"""
+        CREATE TRIGGER {DATE_GUARD_TRIGGER}
+        BEFORE INSERT OR UPDATE ON {TABLE}
+        FOR EACH ROW
+        EXECUTE FUNCTION {DATE_GUARD_FUNCTION}();
+    """)
+
+
+def remove_snapshot_date_guard() -> None:
+    op.execute(f"DROP TRIGGER IF EXISTS {DATE_GUARD_TRIGGER} ON {TABLE}")
+    op.execute(f"DROP FUNCTION IF EXISTS {DATE_GUARD_FUNCTION}()")
 
 
 def _table_statement(verb: str, direction: str, privilege: str, grant: bool) -> str:
@@ -120,8 +151,10 @@ def _acl(*, grant: bool) -> None:
 
 
 def upgrade() -> None:
+    install_snapshot_date_guard()
     _acl(grant=True)
 
 
 def downgrade() -> None:
     _acl(grant=False)
+    remove_snapshot_date_guard()

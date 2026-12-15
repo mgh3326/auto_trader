@@ -13,6 +13,8 @@ REVISION = "20261215_hk9058_barlab_snaps"
 PREVIOUS = "20261215_hk9050_barlab_input"
 TABLE = "public.invest_screener_snapshots"
 SEQUENCE = "public.invest_screener_snapshots_id_seq"
+DATE_GUARD_FUNCTION = "public.reject_future_invest_screener_snapshot_date"
+DATE_GUARD_TRIGGER = "trg_invest_screener_snapshots_future_date"
 WRITER = "at_barlab_writer"
 READER = "at_barlab_reader"
 WRITER_LOGIN = "barlab_writer_login"
@@ -85,28 +87,24 @@ def test_at_snapshot_golden_row_keeps_trailing_decimal_zeros() -> None:
 
 
 def test_upgrade_grants_reader_and_writer_only_the_snapshot_privileges() -> None:
-    upgrade = offline_sql(_migration())
-    expected = {
-        ("SELECT, INSERT ON TABLE", TABLE, WRITER),
-        ("SELECT ON TABLE", TABLE, READER),
-        ("USAGE, SELECT ON SEQUENCE", SEQUENCE, WRITER),
+    migration = _migration()
+    upgrade = offline_sql(migration)
+    expected_grants = {
+        f"SELECT, INSERT ON TABLE {TABLE} TO {WRITER}",
+        f"UPDATE ({', '.join(migration.UPDATE_COLUMNS)}) ON TABLE {TABLE} TO {WRITER}",
+        f"USAGE, SELECT ON SEQUENCE {SEQUENCE} TO {WRITER}",
+        f"SELECT ON TABLE {TABLE} TO {READER}",
     }
-    grants = set(
-        re.findall(
-            r"GRANT\s+(SELECT, INSERT|SELECT|USAGE, SELECT)\s+ON\s+(TABLE|SEQUENCE)\s+([\w.]+)\s+TO\s+(\w+);",
-            upgrade,
-        )
-    )
-    normalized = {
-        (f"{privilege} ON {kind}", name, role) for privilege, kind, name, role in grants
+    grants = {
+        " ".join(statement.split())
+        for statement in re.findall(r"\bGRANT\s+(.+?);", upgrade, re.DOTALL)
     }
-    assert normalized == expected
+    assert grants == expected_grants
 
-    update = re.search(
-        rf"GRANT UPDATE \((.*?)\) ON TABLE {TABLE} TO {WRITER};", upgrade
-    )
-    assert update
-    assert set(update.group(1).split(", ")) == UPDATE_COLUMNS
+    assert f"CREATE OR REPLACE FUNCTION {DATE_GUARD_FUNCTION}()" in upgrade
+    assert "NEW.snapshot_date > (now() AT TIME ZONE 'Asia/Seoul')::date + 1" in upgrade
+    assert f"CREATE TRIGGER {DATE_GUARD_TRIGGER}" in upgrade
+    assert f"BEFORE INSERT OR UPDATE ON {TABLE}" in upgrade
     for forbidden in (
         "ALL TABLES IN SCHEMA",
         "ALTER DEFAULT PRIVILEGES",
@@ -118,19 +116,22 @@ def test_upgrade_grants_reader_and_writer_only_the_snapshot_privileges() -> None
 
 
 def test_downgrade_revokes_exactly_the_snapshot_privileges() -> None:
-    downgrade = _offline_downgrade(_migration())
-    assert set(
-        re.findall(
-            rf"REVOKE (SELECT, INSERT) ON TABLE {TABLE} FROM {WRITER};", downgrade
-        )
-    ) == {"SELECT, INSERT"}
-    update = re.search(
-        rf"REVOKE UPDATE \((.*?)\) ON TABLE {TABLE} FROM {WRITER};", downgrade
-    )
-    assert update and set(update.group(1).split(", ")) == UPDATE_COLUMNS
-    assert f"REVOKE USAGE, SELECT ON SEQUENCE {SEQUENCE} FROM {WRITER};" in downgrade
-    assert f"REVOKE SELECT ON TABLE {TABLE} FROM {READER};" in downgrade
+    migration = _migration()
+    downgrade = _offline_downgrade(migration)
+    expected_revokes = {
+        f"SELECT, INSERT ON TABLE {TABLE} FROM {WRITER}",
+        f"UPDATE ({', '.join(migration.UPDATE_COLUMNS)}) ON TABLE {TABLE} FROM {WRITER}",
+        f"USAGE, SELECT ON SEQUENCE {SEQUENCE} FROM {WRITER}",
+        f"SELECT ON TABLE {TABLE} FROM {READER}",
+    }
+    revokes = {
+        " ".join(statement.split())
+        for statement in re.findall(r"\bREVOKE\s+(.+?);", downgrade, re.DOTALL)
+    }
+    assert revokes == expected_revokes
     assert not re.search(r"\bGRANT\b", downgrade)
+    assert f"DROP TRIGGER IF EXISTS {DATE_GUARD_TRIGGER} ON {TABLE}" in downgrade
+    assert f"DROP FUNCTION IF EXISTS {DATE_GUARD_FUNCTION}()" in downgrade
 
 
 def test_grants_require_both_roles_and_warn_when_missing() -> None:
