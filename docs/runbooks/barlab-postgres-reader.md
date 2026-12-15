@@ -80,6 +80,10 @@ Apply `20261213_hk8897_barlab_reader`, `20261214_hk9005_barlab_pub`,
 `20261214_hk9039_barlab_swingread`, `20261215_hk9044_barlab_grants` and
 `20261215_hk9050_barlab_input` through the normal migration step.
 
+일반 마이그레이션 절차로 `20261213_hk8897_barlab_reader`,
+`20261214_hk9005_barlab_pub`, `20261214_hk9039_barlab_swingread`,
+`20261215_hk9044_barlab_grants`, `20261215_hk9050_barlab_input`을 적용한다.
+
 If the revision already ran while the group or login was absent, it warned
 `barlab reader grants skipped` and Alembic will not run it again. Render its
 range and have an authorized object owner apply only the generated grant DO
@@ -136,6 +140,27 @@ uv run alembic upgrade --sql 20261215_hk9044_barlab_grants:20261215_hk9050_barla
 
 In total the reader holds `SELECT` on 61 approved relations (59 tables and the
 two minute evidence views).
+
+`20261215_hk9044_barlab_grants`는 KR screener 및 grade 결과 네 표에 `SELECT`를
+추가한다. reader 역할이 없어 이 마이그레이션을 건너뛴 경우 다음처럼 SQL을
+렌더링하고 블록을 적용한다.
+
+```sh
+uv run alembic upgrade --sql 20261214_hk9039_barlab_swingread:20261215_hk9044_barlab_grants > /tmp/barlab-results-grants.sql
+```
+
+`20261215_hk9050_barlab_input`은 KR screener 입력 다섯 표
+`public.market_valuation_snapshots`, `public.financial_fundamentals_snapshots`,
+`public.financial_statement_confirmations`, `public.collection_observations`,
+`public.financial_statement_values`에 `SELECT`를 추가한다. reader 역할이 없어
+건너뛴 경우 다음처럼 SQL을 렌더링하고 블록을 적용한다.
+
+```sh
+uv run alembic upgrade --sql 20261215_hk9044_barlab_grants:20261215_hk9050_barlab_input > /tmp/barlab-screener-input-grants.sql
+```
+
+이후 reader 권한은 모두 61개 관계(표 59개와 분봉 evidence view 2개)에
+`SELECT`를 가진다.
 
 ## 3. Bind the login
 
