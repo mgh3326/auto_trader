@@ -226,7 +226,7 @@ DELETE · TRUNCATE를 거부하며 downgrade는 행이 하나라도 있으면 �
 `public.daily_indicators`는 KR KRX와 US 거래소별 정산 일봉을 세션 단위로 저장한다.
 논리 키는 `(market, symbol, venue, session_date, definition_version)`이다. 전체 입력 봉의
 시각·값·`ingested_at`을 해시한 `input_fingerprint`를 물리 키에 더한다. 같은 입력은
-건너뛰며 수정 입력은 새 행으로 추가한다. `read_daily_indicators`는 지정 세션이 해당
+건너뛰며 수정 입력은 새 행으로 추가한다. barlab이 테이블을 소유할 때는 `DAILY_INDICATORS_REFRESH_ENABLED=false`로 AT 생산자를 끌 수 있다. `read_daily_indicators`는 지정 세션이 해당
 시장 정산 기준을 충족할 때만 논리 키별로 `computed_at < known_at`인 최신 행을 반환한다.
 RSI14와 ATR14는 MCP와 동일한 최근 250봉을 사용한다. 최대 255봉을 읽고 52주 고저는
 최소 200봉으로 최근 252봉을 평가하며 동률은 가장 최근 봉을 사용한다. 수익률은

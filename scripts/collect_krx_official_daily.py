@@ -67,6 +67,7 @@ def _json_default(value: Any) -> str:
 
 
 async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str, int]:
+    from app.core.config import settings
     from app.services.daily_candles.repository import DailyCandlesRepository
     from app.services.daily_indicators import refresh_daily_indicators
 
@@ -76,8 +77,12 @@ async def _reconcile_daily_candles(session: Any, session_date: date) -> dict[str
         outcome = await repository.reconcile_kr_with_official(
             start=session_date, end=session_date
         )
-        if outcome.corrected:
+        if outcome.corrected and settings.daily_indicators_refresh_enabled:
             inserted = await refresh_daily_indicators(session, "kr", session_date)
+        elif outcome.corrected:
+            logger.info(
+                "DAILY_INDICATORS_REFRESH_ENABLED=false 설정으로 일봉 지표 갱신을 건너뜁니다."
+            )
         await session.commit()
     except Exception:
         await session.rollback()
