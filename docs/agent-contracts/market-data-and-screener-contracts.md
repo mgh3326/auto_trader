@@ -3636,6 +3636,18 @@ newest usable 200 line is older than `--max-ok-age` (default `2h`,
 `last_ok_stale`). Good lines are still inserted before exit 3 is returned.
 Exit 1 keeps its meaning (read or write failure). Rules:
 
+Capture files are read incrementally using a JSON state file. `--state-file`
+overrides its path; by default it is
+`<capture-dir parent>/<capture-dir name>-state/load_toss_ai_signals.json`
+(with the default capture directory, `/var/lib/at-capture/toss-ai-state/`
+`load_toss_ai_signals.json`). The state is outside the capture tree and repo.
+It stores each file's inode, size, last complete JSONL byte offset, cumulative
+health counts, and deferred trace parts. Appended plain JSONL starts at its last
+complete line; a new inode, a shortened file, or a `.gz` file is read in full.
+The state also retains uncommitted rows across dry-runs so a later `--commit`
+does not skip them. State advances only after a successful read; commit mode
+advances it after the store transaction succeeds.
+
 - Any line whose `status` is not `200`/`ok`/absent, or that carries an `error`
   key, is skipped before parsing — an error response with an object body is
   never read as a detail.

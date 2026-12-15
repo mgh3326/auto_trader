@@ -33,9 +33,11 @@ import datetime as dt
 import gzip
 import json
 import logging
+import os
 import re
 import sys
 import zlib
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +90,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--capture-dir",
         default=str(CAPTURE_DIR),
         help="Capture root holding <KST date>/signals.jsonl[.gz].",
+    )
+    parser.add_argument(
+        "--state-file",
+        help=(
+            "워터마크 JSON 경로 (기본값: <capture-dir sibling>-state/"
+            "load_toss_ai_signals.json)."
+        ),
     )
     parser.add_argument(
         "--max-ok-age",
@@ -282,6 +291,240 @@ def _scan_day(capture_dir: Path, day: dt.date) -> tuple[dict[str, Any], list[Any
     return day_summary, parts
 
 
+def _state_default_path(capture_dir: Path) -> Path:
+    return (
+        capture_dir.parent / f"{capture_dir.name}-state" / "load_toss_ai_signals.json"
+    )
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, (dt.datetime, dt.date)):
+        return {
+            "$type": "datetime" if isinstance(value, dt.datetime) else "date",
+            "value": value.isoformat(),
+        }
+    if isinstance(value, Decimal):
+        return {"$type": "decimal", "value": str(value)}
+    raise TypeError(f"unsupported state value: {type(value).__name__}")
+
+
+def _json_object_hook(value: dict[str, Any]) -> Any:
+    if set(value) == {"$type", "value"}:
+        if value["$type"] == "datetime":
+            return dt.datetime.fromisoformat(value["value"])
+        if value["$type"] == "date":
+            return dt.date.fromisoformat(value["value"])
+        if value["$type"] == "decimal":
+            return Decimal(value["value"])
+    return value
+
+
+def _state_part(value: dict[str, Any], *, decode: bool = False) -> dict[str, Any]:
+    """JSON-safe representation of parsed parts; receipt is the only typed value."""
+    part = dict(value)
+    if decode:
+        part["received_at"] = dt.datetime.fromisoformat(part["received_at"])
+    else:
+        part["received_at"] = part["received_at"].isoformat()
+    return part
+
+
+def _incremental_file(
+    path: Path, previous: dict[str, Any] | None
+) -> tuple[dict[str, Any], list[dict[str, Any]], bool, Exception | None]:
+    """Read only complete appended JSONL lines, or fully read a changed file."""
+    stat = path.stat()
+    identity = {"inode": stat.st_ino, "size": stat.st_size}
+    compressed = path.suffix == ".gz"
+    full_read = (
+        compressed
+        or previous is None
+        or previous.get("inode") != stat.st_ino
+        or stat.st_size < int(previous.get("size", 0))
+    )
+    offset = 0 if full_read else int(previous.get("offset", 0))
+    stats = {
+        "lines": 0,
+        "parsed": 0,
+        "skipped": 0,
+        "http_status_counts": {},
+        "http_200_lines": 0,
+        "last_ok_received_at": None,
+    }
+    parts: list[dict[str, Any]] = []
+    if compressed:
+        stream = gzip.open(path, "rb")
+        raw_lines = stream
+    else:
+        handle = path.open("rb")
+        handle.seek(offset)
+        raw_lines = handle
+    complete_end = offset
+    cursor = offset
+    read_error: Exception | None = None
+    try:
+        for raw in raw_lines:
+            end = cursor + len(raw)
+            if not raw.endswith(b"\n"):
+                break
+            cursor = end
+            text = raw.strip().decode("utf-8")
+            if not text:
+                complete_end = cursor
+                continue
+            stats["lines"] += 1
+            try:
+                line = json.loads(text)
+            except ValueError:
+                stats["skipped"] += 1
+                _count_status(stats, "unparseable")
+                complete_end = cursor
+                continue
+            _count_status(stats, _status_key(line))
+            if not isinstance(line, dict):
+                stats["skipped"] += 1
+                complete_end = cursor
+                continue
+            skipped_line = _is_skipped_line(line)
+            if _is_http_200(line):
+                stats["http_200_lines"] += 1
+                if not skipped_line:
+                    received = parse_timestamp(line.get("received_at"))
+                    stats["last_ok_received_at"] = _newest(
+                        stats["last_ok_received_at"], received
+                    )
+            if skipped_line:
+                stats["skipped"] += 1
+                complete_end = cursor
+                continue
+            parsed = parse_capture_line(line)
+            if (
+                not isinstance(parsed["received_at"], dt.datetime)
+                or not parsed["signals"]
+            ):
+                stats["skipped"] += 1
+                complete_end = cursor
+                continue
+            stats["parsed"] += len(parsed["signals"])
+            parts.extend(parsed["signals"])
+            complete_end = cursor
+    except (OSError, EOFError, UnicodeError, zlib.error) as exc:
+        read_error = exc
+    finally:
+        raw_lines.close()
+    # For gzip the compressed byte size is the only stable cursor; gzip files are
+    # deliberately decoded in full on every run.
+    if compressed:
+        complete_end = stat.st_size
+    prior_stats = {} if full_read else previous.get("stats", {})
+    cumulative = {
+        "lines": int(prior_stats.get("lines", 0)) + stats["lines"],
+        "parsed": int(prior_stats.get("parsed", 0)) + stats["parsed"],
+        "skipped": int(prior_stats.get("skipped", 0)) + stats["skipped"],
+        "http_status_counts": dict(prior_stats.get("http_status_counts", {})),
+        "http_200_lines": int(prior_stats.get("http_200_lines", 0))
+        + stats["http_200_lines"],
+        "last_ok_received_at": prior_stats.get("last_ok_received_at"),
+    }
+    for key, count in stats["http_status_counts"].items():
+        cumulative["http_status_counts"][key] = (
+            cumulative["http_status_counts"].get(key, 0) + count
+        )
+    if stats["last_ok_received_at"] is not None:
+        prior = cumulative["last_ok_received_at"]
+        cumulative["last_ok_received_at"] = _newest(
+            dt.datetime.fromisoformat(prior) if isinstance(prior, str) else prior,
+            stats["last_ok_received_at"],
+        )
+    record = {
+        "path": str(path),
+        **identity,
+        "offset": complete_end,
+        "stats": {
+            **cumulative,
+            "last_ok_received_at": (
+                cumulative["last_ok_received_at"].isoformat()
+                if isinstance(cumulative["last_ok_received_at"], dt.datetime)
+                else cumulative["last_ok_received_at"]
+            ),
+        },
+    }
+    return record, parts, full_read, read_error
+
+
+def _load_state(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {"version": 1, "files": {}, "deferred_parts": [], "ready": {}}
+    value = json.loads(path.read_text(encoding="utf-8"), object_hook=_json_object_hook)
+    if value.get("version") != 1:
+        raise ValueError("unsupported_state_version")
+    return value
+
+
+def _save_state(path: Path, state: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(state, ensure_ascii=False, default=_json_default), encoding="utf-8"
+    )
+    os.replace(temporary, path)
+
+
+def _scan_day_incremental(
+    capture_dir: Path,
+    day: dt.date,
+    file_state: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
+    day_dir = capture_dir / day.isoformat()
+    day_summary: dict[str, Any] = {
+        "lines": 0,
+        "parsed": 0,
+        "skipped": 0,
+        "files": [],
+        "http_status_counts": {},
+        "http_200_lines": 0,
+        "last_ok_received_at": None,
+    }
+    parts: list[dict[str, Any]] = []
+    reset_paths: set[str] = set()
+    try:
+        paths = [day_dir / name for name in FILE_NAMES if (day_dir / name).is_file()]
+        if not paths:
+            day_summary["error"] = "no_capture_file"
+            return day_summary, parts, reset_paths
+        for path in paths:
+            key = str(path)
+            day_summary["files"].append(path.name)
+            record, new_parts, full_read, read_error = _incremental_file(
+                path, file_state.get(key)
+            )
+            file_state[key] = record
+            if full_read:
+                reset_paths.add(key)
+            for part in new_parts:
+                parts.append({**part, "_state_path": key})
+            file_stats = record["stats"]
+            day_summary["lines"] += file_stats["lines"]
+            day_summary["parsed"] += file_stats["parsed"]
+            day_summary["skipped"] += file_stats["skipped"]
+            day_summary["http_200_lines"] += file_stats["http_200_lines"]
+            for status, count in file_stats["http_status_counts"].items():
+                day_summary["http_status_counts"][status] = (
+                    day_summary["http_status_counts"].get(status, 0) + count
+                )
+            last_ok = file_stats["last_ok_received_at"]
+            if last_ok is not None:
+                day_summary["last_ok_received_at"] = _newest(
+                    day_summary["last_ok_received_at"],
+                    dt.datetime.fromisoformat(last_ok),
+                )
+            if read_error is not None:
+                day_summary["error"] = type(read_error).__name__
+    except (OSError, EOFError, UnicodeError, zlib.error, ValueError) as exc:
+        day_summary["error"] = type(exc).__name__
+    return day_summary, parts, reset_paths
+
+
 def load_dates(
     capture_dir: Path,
     from_date: dt.date,
@@ -290,6 +533,7 @@ def load_dates(
     now: dt.datetime | None = None,
     detail_grace: dt.timedelta = DETAIL_FEED_GRACE,
     max_ok_age: dt.timedelta = dt.timedelta(hours=2),
+    state_file: Path | None = None,
 ) -> dict[str, Any]:
     """Merge the requested KST dates (plus the preceding day as join context).
 
@@ -305,6 +549,16 @@ def load_dates(
     """
     if now is None:
         now = dt.datetime.now(dt.UTC)
+    state = None
+    reset_paths: set[str] = set()
+    all_new_parts: list[dict[str, Any]] = []
+    if state_file is not None:
+        try:
+            state = _load_state(state_file)
+        except (OSError, ValueError, json.JSONDecodeError):
+            # A missing/corrupt state is equivalent to a fresh state: full reads
+            # restore the source-of-truth behavior without skipping capture data.
+            state = {"version": 1, "files": {}, "deferred_parts": [], "ready": {}}
     merged: dict[str, Any] = {}
     pending: list[dict[str, Any]] = []
     summary: dict[str, Any] = {"dates": {}, "source": SOURCE}
@@ -317,12 +571,20 @@ def load_dates(
     window_http_200 = 0
     last_ok: dt.datetime | None = None
     context_day = from_date - dt.timedelta(days=1)
-    context_summary, context_parts = _scan_day(capture_dir, context_day)
+    if state is None:
+        context_summary, context_parts = _scan_day(capture_dir, context_day)
+    else:
+        context_summary, context_parts, reset = _scan_day_incremental(
+            capture_dir, context_day, state["files"]
+        )
+        reset_paths.update(reset)
+        all_new_parts.extend(context_parts)
     context_error = context_summary.get("error")
     if context_error != "no_capture_file":
         failed = context_error is not None
         for part in context_parts:
-            _merge_parts(merged, pending, part)
+            if state is None:
+                _merge_parts(merged, pending, part)
         last_ok = _newest(last_ok, context_summary["last_ok_received_at"])
         summary["context"] = {
             **context_summary,
@@ -332,11 +594,19 @@ def load_dates(
         }
     day = from_date
     while day <= to_date:
-        day_summary, day_parts = _scan_day(capture_dir, day)
+        if state is None:
+            day_summary, day_parts = _scan_day(capture_dir, day)
+        else:
+            day_summary, day_parts, reset = _scan_day_incremental(
+                capture_dir, day, state["files"]
+            )
+            reset_paths.update(reset)
+            all_new_parts.extend(day_parts)
         if day_summary.get("error"):
             failed = True
         for part in day_parts:
-            _merge_parts(merged, pending, part)
+            if state is None:
+                _merge_parts(merged, pending, part)
         summary["dates"][day.isoformat()] = day_summary
         window_lines += day_summary["lines"]
         window_skipped += day_summary["skipped"]
@@ -345,6 +615,27 @@ def load_dates(
             window_counts[key] = window_counts.get(key, 0) + count
         last_ok = _newest(last_ok, day_summary["last_ok_received_at"])
         day += dt.timedelta(days=1)
+    if state is not None:
+        selected_days = {context_day}
+        selected_days.update(
+            from_date + dt.timedelta(days=i)
+            for i in range((to_date - from_date).days + 1)
+        )
+        selected_paths = {
+            key
+            for key in state["files"]
+            if Path(key).parent.parent == capture_dir
+            and Path(key).parent.name in {value.isoformat() for value in selected_days}
+            and Path(key).is_file()
+        }
+        cached_parts = [
+            _state_part(item, decode=True)
+            for item in state.get("deferred_parts", [])
+            if item.get("_state_path") in selected_paths
+            and item.get("_state_path") not in reset_paths
+        ]
+        for part in [*cached_parts, *all_new_parts]:
+            _merge_parts(merged, pending, part)
     # Second pass: resolve feed entries that lacked a trace id via the
     # signal ids the detail entries proved, then materialize only complete,
     # provable traces.
@@ -359,8 +650,9 @@ def load_dates(
             unjoinable += 1
             continue
         _merge_parts(merged, [], {**part, "trace_id": trace_id})
-    signals: list[dict[str, Any]] = []
-    news: list[dict[str, Any]] = []
+    ready = state.get("ready", {}) if state is not None else {}
+    signals: list[dict[str, Any]] = list(ready.get("signals", []))
+    news: list[dict[str, Any]] = list(ready.get("news", []))
     feed_only = 0
     detail_waiting = 0
     for trace_id, entry in merged.items():
@@ -384,6 +676,36 @@ def load_dates(
         signal, rows = built
         signals.append(signal)
         news.extend(rows)
+    if state is not None:
+        # Recompute from cached deferred parts and fresh bytes on the next
+        # invocation; keep only traces that have not reached a complete row.
+        deferred_ids = {
+            trace_id
+            for trace_id, entry in merged.items()
+            if not entry["has_detail"]
+            or (
+                entry["feed"] is None
+                and now - entry["detail_received_at"] < detail_grace
+            )
+        }
+        deferred_parts: list[dict[str, Any]] = []
+        for part in [*cached_parts, *all_new_parts]:
+            trace_id = part.get("trace_id")
+            signal_id = part.get("signal_id")
+            unresolved_signal_id = trace_id is None and signal_id not in by_signal
+            if trace_id in deferred_ids or unresolved_signal_id:
+                deferred_parts.append(_state_part(part))
+        # Preserve previously materialized rows until a successful --commit.
+        state["deferred_parts"] = deferred_parts
+        state["ready"] = {"signals": signals, "news": news}
+        state["files"] = {
+            key: record
+            for key, record in state["files"].items()
+            if key in selected_paths
+        }
+        result_state = state
+    else:
+        result_state = None
     summary["signals"] = len(signals)
     summary["news"] = len(news)
     summary["feed_only_deferred"] = feed_only
@@ -402,7 +724,10 @@ def load_dates(
         now=now,
         max_ok_age=max_ok_age,
     )
-    return {"signals": signals, "news": news, "summary": summary}
+    result = {"signals": signals, "news": news, "summary": summary}
+    if result_state is not None:
+        result["_state"] = result_state
+    return result
 
 
 def assess_capture_health(
@@ -475,9 +800,24 @@ async def run(args: argparse.Namespace, *, now: dt.datetime | None = None) -> in
         to_date,
         now=now,
         max_ok_age=args.max_ok_age,
+        state_file=Path(args.state_file)
+        if args.state_file
+        else _state_default_path(Path(args.capture_dir)),
     )
     summary = loaded["summary"]
     if args.dry_run:
+        if not summary["failed"]:
+            try:
+                _save_state(
+                    Path(args.state_file)
+                    if args.state_file
+                    else _state_default_path(Path(args.capture_dir)),
+                    loaded["_state"],
+                )
+            except OSError as exc:
+                summary["error"] = type(exc).__name__
+                print(json.dumps(summary, ensure_ascii=False, default=str))
+                return EXIT_FAILURE
         print(json.dumps(summary, ensure_ascii=False, default=str))
         return _exit_code(summary)
     if summary["failed"]:
@@ -501,6 +841,18 @@ async def run(args: argparse.Namespace, *, now: dt.datetime | None = None) -> in
         "toss_ai_signals": len(loaded["signals"]) - counts["toss_ai_signals"],
         "toss_ai_signal_news": len(loaded["news"]) - counts["toss_ai_signal_news"],
     }
+    loaded["_state"]["ready"] = {"signals": [], "news": []}
+    try:
+        _save_state(
+            Path(args.state_file)
+            if args.state_file
+            else _state_default_path(Path(args.capture_dir)),
+            loaded["_state"],
+        )
+    except OSError as exc:
+        summary["error"] = type(exc).__name__
+        print(json.dumps(summary, ensure_ascii=False, default=str))
+        return EXIT_FAILURE
     print(json.dumps(summary, ensure_ascii=False, default=str))
     return _exit_code(summary)
 
