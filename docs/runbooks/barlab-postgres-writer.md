@@ -47,6 +47,29 @@ ssh pi
 sudo docker exec -it -u postgres at-pg psql -p 25432 -d auto_trader
 ```
 
+hk 9058 adds `public.invest_screener_snapshots`. This is the first barlab
+writer `UPDATE` grant: the table is an upsert table by design with five-session
+retention, unlike the append-only result tables. Writer `UPDATE` is limited to
+`latest_close`, `prev_close`, `change_amount`, `change_rate`,
+`consecutive_up_days`, `week_change_rate`, `closes_window`, `daily_volume`,
+`daily_turnover`, `market_cap`, `market_cap_source`, `market_cap_snapshot_date`,
+`support_price`, `support_kind`, `support_strength`, `dist_to_support_pct`,
+`support_computed_at`, `source`, `computed_at` and `updated_at`. Writer also gets
+`SELECT, INSERT` and `USAGE, SELECT` on `public.invest_screener_snapshots_id_seq`;
+the reader gets `SELECT`. Deletes and retention pruning remain in AT.
+
+hk 9058은 `public.invest_screener_snapshots`를 추가합니다. 이 표는 최근 5개
+세션을 유지하는 업서트 표이므로 barlab writer에 `UPDATE`를 부여하는 첫
+사례이며 append-only 결과 표와 다릅니다. writer의 `UPDATE`는 다음 계산
+결과 열에만 적용됩니다: `latest_close`, `prev_close`, `change_amount`,
+`change_rate`, `consecutive_up_days`, `week_change_rate`, `closes_window`,
+`daily_volume`, `daily_turnover`, `market_cap`, `market_cap_source`,
+`market_cap_snapshot_date`, `support_price`, `support_kind`,
+`support_strength`, `dist_to_support_pct`, `support_computed_at`, `source`,
+`computed_at`, `updated_at`. writer는 표 `SELECT, INSERT`와 ID 시퀀스의
+`USAGE, SELECT`를 가지며 reader에는 `SELECT`만 부여합니다. 삭제와 보관
+정리는 AT가 계속 담당합니다.
+
 ## 1. Create the group and login
 
 Do this before the migration. The migration creates no role: the production
@@ -130,6 +153,10 @@ approved tables (the three signal tables, the two rating tables, four KR swing
 tables, `public.daily_indicators`, two KR screener tables and two KR grade
 tables) and `USAGE, SELECT` on the five identity sequences, with no
 update, delete, truncate, schema-wide or default privilege.
+
+Revision `20261215_hk9058_barlab_snaps` follows the same conditional role
+checks; render its grant block for
+`20261215_hk9050_barlab_input:20261215_hk9058_barlab_snaps`.
 
 ## 3. Bind the login
 
