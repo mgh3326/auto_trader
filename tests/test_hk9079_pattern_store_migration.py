@@ -20,11 +20,24 @@ TABLES = (
     "public.chart_pattern_stats",
 )
 KINDS = {
-    "diamond_top", "diamond_bottom", "cup_handle", "inverse_cup_handle",
-    "head_shoulders", "inverse_head_shoulders", "ascending_triangle",
-    "descending_triangle", "symmetric_triangle", "rising_wedge",
-    "falling_wedge", "rectangle", "bull_flag", "bear_flag",
-    "bull_pennant", "bear_pennant", "double_top", "double_bottom",
+    "diamond_top",
+    "diamond_bottom",
+    "cup_handle",
+    "inverse_cup_handle",
+    "head_shoulders",
+    "inverse_head_shoulders",
+    "ascending_triangle",
+    "descending_triangle",
+    "symmetric_triangle",
+    "rising_wedge",
+    "falling_wedge",
+    "rectangle",
+    "bull_flag",
+    "bear_flag",
+    "bull_pennant",
+    "bear_pennant",
+    "double_top",
+    "double_bottom",
 }
 
 
@@ -74,7 +87,9 @@ def test_revision_is_additive_and_follows_the_current_head() -> None:
 
 def test_tables_store_the_closed_chart_pattern_shape() -> None:
     migration = _migration()
-    sql = "\n".join((migration._CREATE_RUNS, migration._CREATE_EVENTS, migration._CREATE_STATS))
+    sql = "\n".join(
+        (migration._CREATE_RUNS, migration._CREATE_EVENTS, migration._CREATE_STATS)
+    )
     for table in TABLES:
         assert f"CREATE TABLE {table}" in sql
     for market in ("kr", "us", "upbit", "binance"):
@@ -83,8 +98,14 @@ def test_tables_store_the_closed_chart_pattern_shape() -> None:
         assert f"'{timeframe}'" in sql
     assert {kind for kind in KINDS if f"'{kind}'" in sql} == KINDS
     for state in (
-        "forming", "squeeze", "broke_up", "broke_down", "retest", "failed",
-        "target_reached", "stopped",
+        "forming",
+        "squeeze",
+        "broke_up",
+        "broke_down",
+        "retest",
+        "failed",
+        "target_reached",
+        "stopped",
     ):
         assert f"'{state}'" in sql
     assert "computed_at TIMESTAMPTZ NOT NULL DEFAULT now()" in sql
@@ -96,11 +117,20 @@ def test_tables_store_the_closed_chart_pattern_shape() -> None:
     assert "state NOT IN ('forming', 'squeeze')" in migration._CREATE_EVENTS
     assert "uq_chart_pattern_events UNIQUE" in migration._CREATE_EVENTS
     for column in (
-        "breakout_level", "target", "stop_tight", "stop_wide", "height",
-        "positive_return_20_share", "median_return_20",
-        "baseline_median_return_20", "target_before_tight_stop_rate",
-        "target_before_wide_stop_rate", "median_planned_rr_tight",
-        "median_planned_rr_wide", "cost_bps", "expectancy_r_tight",
+        "breakout_level",
+        "target",
+        "stop_tight",
+        "stop_wide",
+        "height",
+        "positive_return_20_share",
+        "median_return_20",
+        "baseline_median_return_20",
+        "target_before_tight_stop_rate",
+        "target_before_wide_stop_rate",
+        "median_planned_rr_tight",
+        "median_planned_rr_wide",
+        "cost_bps",
+        "expectancy_r_tight",
         "expectancy_r_wide",
     ):
         assert re.search(rf"\b{column} NUMERIC(?:,|\n)", sql)
@@ -123,11 +153,19 @@ def test_grants_are_conditional_and_limited_to_the_requested_roles() -> None:
     upgrade = offline_sql(_migration())
     expected = {
         *((f"SELECT, INSERT ON TABLE {table}", "at_barlab_writer") for table in TABLES),
-        *((f"SELECT ON TABLE {table}", role) for table in TABLES for role in (
-            "at_barlab_reader", "at_factortrail_reader", "at_app"
-        )),
-        *((f"USAGE, SELECT ON SEQUENCE public.{name}_id_seq", "at_barlab_writer")
-          for name in ("chart_pattern_runs", "chart_pattern_events", "chart_pattern_stats")),
+        *(
+            (f"SELECT ON TABLE {table}", role)
+            for table in TABLES
+            for role in ("at_barlab_reader", "at_factortrail_reader", "at_app")
+        ),
+        *(
+            (f"USAGE, SELECT ON SEQUENCE public.{name}_id_seq", "at_barlab_writer")
+            for name in (
+                "chart_pattern_runs",
+                "chart_pattern_events",
+                "chart_pattern_stats",
+            )
+        ),
     }
     grants = re.findall(r"\bGRANT\s+(.+?)\s+TO\s+(\w+);", upgrade)
     assert set(grants) == expected
@@ -163,14 +201,19 @@ def test_downgrade_refuses_any_rows_before_revoking_or_dropping(monkeypatch) -> 
     assert op.statements == []
 
 
-def test_empty_downgrade_revokes_grants_and_drops_tables_in_fk_order(monkeypatch) -> None:
+def test_empty_downgrade_revokes_grants_and_drops_tables_in_fk_order(
+    monkeypatch,
+) -> None:
     migration = _migration()
     connection = _Connection()
     op = _Op(connection)
     monkeypatch.setattr(migration, "op", op)
     migration.downgrade()
     assert op.statements[0].startswith("\n    DO $$")
-    assert "REVOKE SELECT, INSERT ON TABLE public.chart_pattern_events FROM at_barlab_writer;" in op.statements[0]
+    assert (
+        "REVOKE SELECT, INSERT ON TABLE public.chart_pattern_events FROM at_barlab_writer;"
+        in op.statements[0]
+    )
     assert op.statements[1:] == [
         "DROP TABLE public.chart_pattern_stats",
         "DROP TABLE public.chart_pattern_events",
