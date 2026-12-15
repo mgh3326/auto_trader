@@ -24,6 +24,21 @@ reject UPDATE, DELETE and TRUNCATE for every role, so stored rows and
 `first_captured_at` cannot be rewritten through this login.
 `public.kr_signal_provisional` and every other table stay unwritable.
 
+hk 9044 adds `SELECT, INSERT` on `public.daily_indicators`,
+`public.kr_screener_runs`, `public.kr_screener_rows`, `public.kr_grade_runs`
+and `public.kr_grade_rows`. These five tables have no identity or serial
+columns, so no sequence grants are needed. `public.daily_indicators` already
+has reader `SELECT`; the same revision gives `at_barlab_reader` `SELECT` on the
+four KR screener and grade tables when both the group and `barlab_reader_login`
+exist.
+
+hk 9044에서는 `public.daily_indicators`, `public.kr_screener_runs`,
+`public.kr_screener_rows`, `public.kr_grade_runs`, `public.kr_grade_rows`에
+`SELECT, INSERT`만 추가합니다. 다섯 표에는 identity 또는 serial 열이 없어
+시퀀스 권한은 필요하지 않습니다. `public.daily_indicators`는 reader 권한이
+이미 있으므로 같은 revision은 `at_barlab_reader` 그룹과 `barlab_reader_login`이
+모두 있을 때 KR screener 및 grade 네 표에만 `SELECT`를 추가합니다.
+
 Connect for the administrator steps (PostgreSQL runs in the `at-pg` container
 on pi, port 25432):
 
@@ -105,11 +120,15 @@ block for `20261214_hk9005_barlab_pub:20261214_hk9031_barlab_rating`.
 The KR swing revision `20261214_hk9036_barlab_swing` follows the same rule;
 render its grant block for
 `20261214_hk9031_barlab_rating:20261214_hk9036_barlab_swing`.
+Revision `20261215_hk9044_barlab_grants` follows the same conditional role
+checks for both writer and reader; render its grant block for
+`20261214_hk9039_barlab_swingread:20261215_hk9044_barlab_grants`.
 
 Review the block before applying it. It grants schema `USAGE` on `public`
 (the `20261214_hk8967_barlab_writer` block only), `SELECT, INSERT` on the
-approved tables (the three signal tables, the two rating tables and the four
-KR swing tables) and `USAGE, SELECT` on the five identity sequences, with no
+approved tables (the three signal tables, the two rating tables, four KR swing
+tables, `public.daily_indicators`, two KR screener tables and two KR grade
+tables) and `USAGE, SELECT` on the five identity sequences, with no
 update, delete, truncate, schema-wide or default privilege.
 
 ## 3. Bind the login
@@ -141,7 +160,8 @@ SELECT line_number, error FROM pg_catalog.pg_hba_file_rules WHERE error IS NOT N
 ## 5. Verify before barlab uses it
 
 As the administrator, `\dp` on each approved table (the three signal tables,
-the two rating tables and the four KR swing tables) must show `at_barlab_writer=ar/...` — `r` for SELECT, `a` for INSERT — and no
+the two rating tables, four KR swing tables, `public.daily_indicators`, two KR
+screener tables and two KR grade tables) must show `at_barlab_writer=ar/...` — `r` for SELECT, `a` for INSERT — and no
 `w`, `d` or other letter for that group. `\du barlab_writer_login` must show no
 special attribute.
 
