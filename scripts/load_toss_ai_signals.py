@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import datetime as dt
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -336,6 +337,20 @@ def _incremental_file(
     stat = path.stat()
     identity = {"inode": stat.st_ino, "size": stat.st_size}
     compressed = path.suffix == ".gz"
+    digest: str | None = None
+    if compressed:
+        checksum = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                checksum.update(chunk)
+        digest = checksum.hexdigest()
+        if (
+            previous is not None
+            and previous.get("inode") == stat.st_ino
+            and previous.get("size") == stat.st_size
+            and previous.get("sha256") == digest
+        ):
+            return previous, [], False, None
     full_read = (
         compressed
         or previous is None
@@ -440,6 +455,7 @@ def _incremental_file(
         "path": str(path),
         **identity,
         "offset": complete_end,
+        **({"sha256": digest} if digest is not None else {}),
         "stats": {
             **cumulative,
             "last_ok_received_at": (
@@ -456,8 +472,53 @@ def _load_state(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {"version": 1, "files": {}, "deferred_parts": [], "ready": {}}
     value = json.loads(path.read_text(encoding="utf-8"), object_hook=_json_object_hook)
-    if value.get("version") != 1:
+    if (
+        not isinstance(value, dict)
+        or value.get("version") != 1
+        or not isinstance(value.get("files"), dict)
+        or not isinstance(value.get("deferred_parts"), list)
+        or not isinstance(value.get("ready"), dict)
+        or not isinstance(value["ready"].get("signals"), list)
+        or not isinstance(value["ready"].get("news"), list)
+        or not all(isinstance(row, dict) for row in value["ready"]["signals"])
+        or not all(isinstance(row, dict) for row in value["ready"]["news"])
+    ):
         raise ValueError("unsupported_state_version")
+    for key, record in value["files"].items():
+        stats = record.get("stats") if isinstance(record, dict) else None
+        if (
+            not isinstance(key, str)
+            or not isinstance(record, dict)
+            or not all(
+                isinstance(record.get(field), int)
+                for field in ("inode", "size", "offset")
+            )
+            or not isinstance(stats, dict)
+            or not all(
+                isinstance(stats.get(field), int)
+                for field in ("lines", "parsed", "skipped", "http_200_lines")
+            )
+            or not isinstance(stats.get("http_status_counts"), dict)
+            or not all(
+                isinstance(count, int) for count in stats["http_status_counts"].values()
+            )
+            or (
+                stats.get("last_ok_received_at") is not None
+                and not isinstance(stats.get("last_ok_received_at"), str)
+            )
+        ):
+            raise ValueError("invalid_file_watermark")
+    for part in value["deferred_parts"]:
+        if (
+            not isinstance(part, dict)
+            or not isinstance(part.get("_state_path"), str)
+            or not isinstance(part.get("received_at"), str)
+        ):
+            raise ValueError("invalid_deferred_part")
+        try:
+            dt.datetime.fromisoformat(part["received_at"])
+        except ValueError as exc:
+            raise ValueError("invalid_deferred_part") from exc
     return value
 
 

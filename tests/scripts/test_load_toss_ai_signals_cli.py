@@ -448,6 +448,77 @@ def test_incremental_append_joins_cached_detail_to_later_feed(
     assert second["signals"][0]["investment_type"] == "단기"
 
 
+@pytest.mark.asyncio
+async def test_incremental_unchanged_gzip_skips_decode_and_commit(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _write_lines(
+        tmp_path / "2026-11-30" / "signals.jsonl.gz", [_detail("trace-gzip-state")]
+    )
+    state_file = tmp_path / "state" / "loader.json"
+    parse_calls: list[dict[str, Any]] = []
+    original_parse = cli.parse_capture_line
+
+    def counting_parse(line):
+        parse_calls.append(line)
+        return original_parse(line)
+
+    monkeypatch.setattr(cli, "parse_capture_line", counting_parse)
+    commit_calls: list[tuple[list[Any], list[Any]]] = []
+
+    async def fake_commit(signals, news):
+        commit_calls.append((signals, news))
+        return {
+            "toss_ai_signals": len(signals) if len(commit_calls) == 1 else 0,
+            "toss_ai_signal_news": len(news) if len(commit_calls) == 1 else 0,
+        }
+
+    monkeypatch.setattr(cli, "_commit", fake_commit)
+    args = cli.parse_args(
+        [
+            "--from-date",
+            "2026-11-30",
+            "--to-date",
+            "2026-11-30",
+            "--capture-dir",
+            str(tmp_path),
+            "--state-file",
+            str(state_file),
+            "--commit",
+        ]
+    )
+    now = dt.datetime(2026, 12, 1, 0, 30, tzinfo=dt.UTC)
+    assert await cli.run(args, now=now) == cli.EXIT_OK
+    capsys.readouterr()
+    assert await cli.run(args, now=now) == cli.EXIT_OK
+    second = json.loads(capsys.readouterr().out)
+    assert len(parse_calls) == 1
+    assert commit_calls[1] == ([], [])
+    assert second["inserted"] == {"toss_ai_signals": 0, "toss_ai_signal_news": 0}
+    record = json.loads(state_file.read_text(encoding="utf-8"))["files"][
+        str(tmp_path / "2026-11-30" / "signals.jsonl.gz")
+    ]
+    assert record["sha256"]
+
+
+@pytest.mark.parametrize("raw_state", ["[]", "null", '{"version":1}'])
+def test_malformed_state_falls_back_to_fresh_capture_read(
+    tmp_path: Path, raw_state: str
+) -> None:
+    _write_lines(tmp_path / "2026-11-30" / "signals.jsonl", [_detail("state-reset")])
+    state_file = tmp_path / "loader-state.json"
+    state_file.write_text(raw_state, encoding="utf-8")
+    loaded = load_dates(
+        tmp_path,
+        dt.date(2026, 11, 30),
+        dt.date(2026, 11, 30),
+        now=dt.datetime(2026, 12, 1, 0, 30, tzinfo=dt.UTC),
+        state_file=state_file,
+    )
+    assert loaded["summary"]["failed"] is False
+    assert [signal["trace_id"] for signal in loaded["signals"]] == ["state-reset"]
+
+
 @pytest.mark.parametrize("replacement", ["compressed", "truncated"])
 def test_incremental_file_replacement_is_read_from_start(
     tmp_path: Path, replacement: str

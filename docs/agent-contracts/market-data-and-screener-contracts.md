@@ -3643,10 +3643,15 @@ overrides its path; by default it is
 `load_toss_ai_signals.json`). The state is outside the capture tree and repo.
 It stores each file's inode, size, last complete JSONL byte offset, cumulative
 health counts, and deferred trace parts. Appended plain JSONL starts at its last
-complete line; a new inode, a shortened file, or a `.gz` file is read in full.
+complete line; a new inode, a shortened file, or changed `.gz` contents are read
+in full. An unchanged `.gz` file is fingerprinted to skip decompression and line
+parsing.
 The state also retains uncommitted rows across dry-runs so a later `--commit`
 does not skip them. State advances only after a successful read; commit mode
 advances it after the store transaction succeeds.
+The unregistered loader DAG mounts `/var/lib/at-capture/toss-ai-state` as its
+persistent writable state directory and passes that file with `--state-file`;
+its capture mount remains read-only.
 
 - Any line whose `status` is not `200`/`ok`/absent, or that carries an `error`
   key, is skipped before parsing — an error response with an object body is
