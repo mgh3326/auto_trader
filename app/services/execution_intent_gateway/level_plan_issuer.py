@@ -664,6 +664,11 @@ def check_row(
         raise LevelPlanRefused("row_not_v2")
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
+    if row.scoring_link_error is not None:
+        # hk 9129: the batch does not prove this run (closed reason in detail).
+        raise LevelPlanRefused(
+            "scoring_run_missing", {"batch_link": row.scoring_link_error}
+        )
     _check_account_type(row, account)
     scope = scope_for(account, row.market)
     if row.market != scope.market:
@@ -1027,6 +1032,11 @@ def check_reduce_row(
         raise LevelPlanRefused("row_not_v2")
     if row.scoring_run_id is None:
         raise LevelPlanRefused("scoring_run_missing")
+    if row.scoring_link_error is not None:
+        # hk 9129: the batch does not prove this run (closed reason in detail).
+        raise LevelPlanRefused(
+            "scoring_run_missing", {"batch_link": row.scoring_link_error}
+        )
     _check_account_type(row, account)
     scope = scope_for(account, row.market)
     if row.market != scope.market or scope.p2_pilot:
@@ -2060,6 +2070,16 @@ async def _prepare(
         # that restates the same version is the same plan and the same intent.
         if existing.plan_version != row.plan_version or existing.symbol != row.symbol:
             raise LevelPlanRefused("intent_conflict")
+        # hk 9129: the reused intent binds its own first row; that row's batch
+        # must prove its scoring run too, not only the row asked for now.
+        if existing.level_plan_id is not None and existing.level_plan_id != row.plan_id:
+            bound = await source.plan(existing.level_plan_id)
+            if bound is None or bound.scoring_run_id is None:
+                raise LevelPlanRefused("scoring_run_missing")
+            if bound.scoring_link_error is not None:
+                raise LevelPlanRefused(
+                    "scoring_run_missing", {"batch_link": bound.scoring_link_error}
+                )
         if reduce and existing.level_plan_delivery != delivery:
             # The version was delivered the other way first: not this way too.
             raise LevelPlanRefused(

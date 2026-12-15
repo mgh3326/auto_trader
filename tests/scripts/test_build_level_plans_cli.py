@@ -441,3 +441,79 @@ async def test_a_symbol_declared_twice_is_a_refusal() -> None:
         args, session_factory=_Factory(), now=NOW
     )
     assert (code, report["reason"]) == (2, "invalid_long_term_thesis")
+
+
+# ---- hk 9129: a scoring-based CLI build never falls back --------------------
+
+
+async def test_cli_latest_older_than_six_hours_fails_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from app.core import db as db_module
+    from app.services.level_plans import readers, store
+
+    stored: list = []
+    since: list = []
+
+    async def scoring_run(db, *, market=None, run_id=None, since=None):
+        # The only run is 7 hours old: the 6-hour bound finds nothing.
+        seen_since.append(since)
+        return None
+
+    seen_since = since
+
+    async def build_market(db, market, **kwargs):
+        raise AssertionError("no unscored batch may be built")
+
+    async def insert_batch(db, batch):
+        stored.append(batch)
+        return 1
+
+    monkeypatch.setattr(readers, "scoring_run", scoring_run)
+    monkeypatch.setattr(producer, "build_market", build_market)
+    monkeypatch.setattr(store, "insert_batch", insert_batch)
+    monkeypatch.setattr(db_module, "AsyncSessionLocal", _Factory())
+    args = build_level_plans.parse_args(
+        ["--markets", "kr,kr_nxt", "--commit", "--from-scoring-run", "latest"]
+    )
+
+    code = await build_level_plans._main(args)
+
+    assert code == 1
+    assert stored == []
+    report = __import__("json").loads(capsys.readouterr().out)
+    assert report["failures"] == {
+        "kr": "no_recent_scoring_run",
+        "kr_nxt": "no_recent_scoring_run",
+    }
+    assert report["stored_batches"] == {}
+    assert since and all(s is not None for s in since)
+
+
+async def test_an_explicit_run_id_must_resolve_to_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = "33333333-3333-3333-3333-333333333333"
+
+    async def resolve(db, market, selection, now):
+        run = scoring.parse_run(
+            {
+                "id": other,
+                "market": market,
+                "cutoff_at": NOW,
+                "stored_at": NOW,
+                "payload": {"buy": [], "sell": []},
+            }
+        )
+        return scoring.Resolution(status="used", reason=None, run=run)
+
+    monkeypatch.setattr(scoring, "resolve", resolve)
+    args = build_level_plans.parse_args(
+        ["--markets", "kr", "--commit", "--from-scoring-run", RUN_ID]
+    )
+    code, report = await build_level_plans.run(
+        args, session_factory=_Factory(), now=NOW, require_scoring_run=True
+    )
+    assert code == 1
+    assert report["failures"] == {"kr": "scoring_run_id_mismatch"}
+    assert report["stored_batches"] == {}

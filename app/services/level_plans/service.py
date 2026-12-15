@@ -17,6 +17,7 @@ __all__ = [
     "read_current",
     "read_current_v2",
     "read_derived_for_run",
+    "read_batch_v2",
     "read_plan_v2",
     "read_row_kinds",
 ]
@@ -222,6 +223,18 @@ async def read_current_v2(
     if batch is None:
         return None
     return await _payload_v2(db, batch, state=state, symbol=symbol)
+
+
+async def read_batch_v2(db: AsyncSession, batch_id: int) -> dict[str, Any] | None:
+    """One stored batch by id in the v2 shape, or ``None`` (hk 9129).
+
+    A batch is append-only, so a consumer that was handed a batch id reads the
+    same rows whatever another producer stores afterwards.
+    """
+    batch = (await db.execute(_BATCH_BY_ID, {"batch_id": batch_id})).first()
+    if batch is None:
+        return None
+    return await _payload_v2(db, batch, state=None, symbol=None)
 
 
 _ROW_KINDS = text(

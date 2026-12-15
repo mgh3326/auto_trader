@@ -423,8 +423,23 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> dict:
     async def read_row_kinds(_db, _batch_id):
         return current["row_kinds"]
 
+    async def verify(_db, _batch_id, _market, run_id):
+        # hk 9129: the fake batch's link is judged from its params only.
+        stored = (current["params"] or {}).get("scoring_run_id")
+        if not stored:
+            return "batch_unscored"
+        if run_id is not None and run_id != stored:
+            return "run_id_mismatch"
+        return None
+
     monkeypatch.setattr(generator, "read_current_v2", read_current_v2)
     monkeypatch.setattr(generator, "read_row_kinds", read_row_kinds)
+
+    async def newest_scored(_db, _market):
+        return current.get("newest_scored", current["batch_id"])
+
+    monkeypatch.setattr(generator, "_verify_batch", verify)
+    monkeypatch.setattr(generator, "_newest_scored_batch", newest_scored)
     return current
 
 
@@ -714,11 +729,10 @@ async def test_a_batch_without_a_scoring_run_withdraws_nothing_as_absent(
     batch["plans"], batch["params"] = rows, {"top_n": 20}  # screener fallback
     events = len(fake.events)
 
-    result = await _run()
+    # hk 9129: an unscored batch makes, changes and withdraws no draft at all.
+    with pytest.raises(generator.BatchLinkRefused, match="batch_unscored"):
+        await _run()
 
-    assert result["withdrawals"] == []
-    assert result["kept_unproven_batch"] == 6
-    assert result["kept_holdings_unread"] == 0
     assert len(fake.events) == events
     for key in SELL_KEYS + ADD_ON_KEYS + BUY_KEYS:
         assert await _is_open(key)
@@ -746,6 +760,10 @@ async def test_a_present_row_still_withdraws_in_an_unproven_batch(
     await _run()
     batch["plans"], batch["params"] = [row], params
 
+    if "scoring_run_id" not in params:  # hk 9129: unscored, nothing is touched
+        with pytest.raises(generator.BatchLinkRefused):
+            await _run()
+        return
     result = await _run()
 
     assert [(w["draft_key"], w["reason"]) for w in result["withdrawals"]] == [
@@ -790,6 +808,11 @@ async def test_an_opposite_side_row_keeps_reduce_drafts_in_an_unproven_batch(
     batch["plans"], batch["params"] = [row], params
     before = _writes(fake)
 
+    if "scoring_run_id" not in params:  # hk 9129: unscored, nothing is touched
+        with pytest.raises(generator.BatchLinkRefused):
+            await _run()
+        assert _writes(fake) == before
+        return
     result = await _run()
 
     assert result["withdrawals"] == []
@@ -832,6 +855,10 @@ async def test_a_same_side_watch_row_still_withdraws_a_reduce_draft(
     held_back = reduce_plan(state="watch", reason_code="long_horizon_hold")
     batch["plans"], batch["params"] = [held_back], params
 
+    if "scoring_run_id" not in params:  # hk 9129: unscored, nothing is touched
+        with pytest.raises(generator.BatchLinkRefused):
+            await _run()
+        return
     result = await _run()
 
     assert [(w["draft_key"], w["reason"]) for w in result["withdrawals"]] == [
@@ -1345,3 +1372,119 @@ async def test_the_report_counts_unmapped_held_accounts(
     assert len(report["saves"]) == 1
     assert report["held_account_unmapped"] == 1
     assert report["held_account_unmapped_accounts"] == ["234567:bogus:1234567890abcdef"]
+
+
+# ---- hk 9129: the batch/run link and the pinned batch ------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_batch_is_read_by_id_not_the_newest(
+    fake: FakeStore, batch: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Race: an unscored batch stored right after the plan commit is the newest,
+    yet the pinned run drafts from the committed batch."""
+    batch["params"] = {"top_n": 20}  # the newest batch: a screener fallback
+    pinned = {"batch_id": 4, "market": "kr", "plans": [plan()], "params": _scoring()}
+    batch["newest_scored"] = 4  # the unscored newest batch is not a scored one
+    read: list = []
+
+    async def read_batch_v2(_db, batch_id):
+        read.append(batch_id)
+        return pinned
+
+    async def verify(_db, batch_id, _market, run_id):
+        return None if batch_id == 4 and run_id == RUN_ID else "run_id_mismatch"
+
+    monkeypatch.setattr(generator, "read_batch_v2", read_batch_v2)
+    monkeypatch.setattr(generator, "_verify_batch", verify)
+
+    result = await generator.generate_market(
+        _db(), "kr", now=NOW, commit=True, batch_id=4, run_id=RUN_ID
+    )
+
+    assert read == [4]
+    assert result["batch_id"] == 4
+    assert result["saves"]
+    # The unpinned (standalone CLI) path reads the newest batch and refuses it.
+    monkeypatch.setattr(generator, "_verify_batch", lambda *_a: _refuse())
+    with pytest.raises(generator.BatchLinkRefused):
+        await generator.generate_market(_db(), "kr", now=NOW, commit=True)
+
+
+async def _refuse() -> str:
+    return "batch_unscored"
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_run_id_writes_nothing(fake: FakeStore, batch: dict) -> None:
+    before = _writes(fake)
+    with pytest.raises(generator.BatchLinkRefused, match="run_id_mismatch"):
+        await generator.generate_market(
+            _db(),
+            "kr",
+            now=NOW,
+            commit=True,
+            run_id="33333333-3333-3333-3333-333333333333",
+        )
+    assert _writes(fake) == before
+
+
+@pytest.mark.asyncio
+async def test_a_batch_a_newer_scored_batch_supersedes_is_refused(
+    fake: FakeStore, batch: dict
+) -> None:
+    """Even when the newer batch only withdrew drafts or changed nothing: the
+    check reads the batches, not what the drafts recorded."""
+    await _run()
+    batch["batch_id"], batch["newest_scored"] = 4, 5
+    before = _writes(fake)
+
+    with pytest.raises(generator.BatchLinkRefused, match="batch_superseded"):
+        await _run()
+    assert _writes(fake) == before
+
+
+@pytest.mark.asyncio
+async def test_generate_pins_each_market_and_refuses_unpinned_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list = []
+
+    async def per_market(_db, market, *, now, commit, batch_id=None, run_id=None):
+        seen.append((market, batch_id, run_id))
+        if market == "us":
+            raise generator.BatchLinkRefused("run_missing")
+        return {"batch_id": batch_id}
+
+    monkeypatch.setattr(generator, "generate_market", per_market)
+    report = await generator.generate(
+        _Factory,
+        ("kr", "kr_nxt", "us"),
+        commit=True,
+        now=NOW,
+        batches={"kr": 7, "us": 8},
+        runs={"kr": RUN_ID, "us": RUN_ID},
+    )
+
+    assert seen == [("kr", 7, RUN_ID), ("us", 8, RUN_ID)]
+    assert report["markets"] == {"kr": {"batch_id": 7}}
+    assert report["failures"] == {
+        "kr_nxt": "batch_link:batch_not_pinned",
+        "us": "batch_link:run_missing",
+    }
+
+
+class _Factory:
+    """A session whose ``begin`` and context do nothing."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    def begin(self):
+        return self
+
+    async def execute(self, *_a, **_k):
+        return None

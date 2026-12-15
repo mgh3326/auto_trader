@@ -392,6 +392,18 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
     키를 써도 마찬가지다). 시장별 advisory lock 으로 실행을 직렬화하고, 쓰기 전에 대상
     `draft_key` 를 잠근 뒤 다시 읽는다. `save_draft`·`withdraw_draft` 거부(와
     `reduce_basis_unknown`)는 종목별로 보고하고 실행은 계속하며, 그 키의 이전 버전은 그대로 둔다.
+  - 🔴 **배치·회차 고정 (hk 9129)**: 생성기는 시장 잠금을 잡은 같은 트랜잭션에서 배치를 읽고
+    `app/services/level_plans/batch_link.py` 로 검증한 뒤에만 저장·철회한다: 배치 `params.scoring_run_id`,
+    모든 plan 행의 `scoring_run_id`, `review.candidate_scoring_runs` 의 같은 id(매핑된 점수 시장)가
+    모두 일치해야 하고, 같은 시장의 generator 초안이 이미 쓴 배치보다 오래된 배치는 거부한다
+    (`batch_older_than_processed`). 실패하면 그 시장은 아무것도 쓰지 않고 `failures` 에
+    `batch_link:<사유>` 로 남는다. 그래서 점수 회차 없는 배치(스크리너 폴백, `--from-scoring-run` 없는
+    빌드)로는 초안을 만들거나 철회하지 않는다. 팔로워는 plan 커밋에 성공한 시장만 그 `batch_id` 와 실제
+    `run_id` 로 고정해 넘기고, 독립 CLI는 그 시점의 최신 배치를 같은 규칙으로 검증한다.
+    `build_level_plans --from-scoring-run` CLI 는 쓸 수 있는 회차가 없으면(6시간 초과 `latest` 포함)
+    스크리너로 폴백하지 않고 그 시장을 실패로 끝내며 배치를 저장하지 않는다. 명시 id 는 같은 id 로
+    해석돼야 한다. E1 레벨 플랜 발급도 같은 링크가 깨진 행을 `scoring_run_missing`
+    (`detail.batch_link`)로 거부한다.
   - **한계**: live 행의 감축 초안 수량은 계획의 총 보유 수량이며 계좌별 몫이 아니다(보유 계좌
     예외 초안은 계좌별 몫) — 제출 단계(hk 8544)가 계좌의 실제 매도 가능 수량을 확인해야 한다.
 - **파생 상태·현금·선택 기록 (hk 8577)**: 목록 응답이 읽을 때 계산하고 저장하지 않는다.

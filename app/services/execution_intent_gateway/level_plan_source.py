@@ -31,6 +31,7 @@ from app.services.execution_intent_gateway.store import (
     _child_snapshot,
     _intent_snapshot,
 )
+from app.services.level_plans import batch_link
 
 #: The level plan markets an E1 v3 intent can bind, by the plan venue it stores.
 #: ``US`` is the Toss live regular session (hk 8354). ``NXT`` (market ``kr_nxt``)
@@ -108,6 +109,10 @@ class LevelPlanRow:
     price_params: dict[str, Any] | None = None
     stop_price: Decimal | None = None
     sell_target_price: Decimal | None = None
+    #: hk 9129: why the row's batch is not a verified scoring batch (a closed
+    #: :data:`app.services.level_plans.batch_link.LINK_ERRORS` code), read in the
+    #: issuance read; ``None`` when the batch, its rows and the stored run agree.
+    scoring_link_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +146,25 @@ def _json_object(value: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+async def _scoring_link_error(
+    session: AsyncSession, row: Mapping[str, Any]
+) -> str | None:
+    """hk 9129: the batch/run link of the plan row's batch (mock sets included).
+
+    Read only for a row that names a run, so a plan set without scoring (binance
+    spot) never touches the scoring table.
+    """
+    if row["scoring_run_id"] is None:
+        return None  # the issuer already refuses it as ``scoring_run_missing``
+    facts = await batch_link.read_facts(session, int(row["batch_id"]))
+    return batch_link.link_error(
+        facts,
+        plan_market=row["market"],
+        expected_run_id=str(row["scoring_run_id"]),
+        live_only=False,
+    )
+
+
 async def latest_level_plan_version(
     session: AsyncSession, *, market: str, symbol: str
 ) -> int | None:
@@ -162,6 +186,9 @@ class SqlLevelPlanSource:
             await session.execute(text("SET TRANSACTION READ ONLY"))
             row = (
                 (await session.execute(_PLAN, {"plan_id": plan_id})).mappings().first()
+            )
+            link_error = (
+                None if row is None else await _scoring_link_error(session, row)
             )
             await session.rollback()
         if row is None:
@@ -202,6 +229,7 @@ class SqlLevelPlanSource:
             price_params=_json_object(row["price_params"]),
             stop_price=_decimal(row["stop_price"]),
             sell_target_price=_decimal(row["sell_target_price"]),
+            scoring_link_error=link_error,
         )
 
     async def latest_version(self, *, market: str, symbol: str) -> int | None:

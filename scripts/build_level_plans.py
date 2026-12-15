@@ -6,7 +6,7 @@ the ``binance`` market, public Binance daily klines) and prints the plans it
 would store. ``--commit`` runs the same build and stores one append-only batch
 per market. ``--from-scoring-run`` names a stored candidate-scoring run
 (``latest`` by default) and takes the candidates from its boards; when no
-recent run exists the screener candidates are used unchanged. ``--account
+recent run exists the market fails and stores nothing (hk 9129). ``--account
 kis_mock`` (hk 8051) builds the KIS mock account's plan set instead: its held
 positions come from the mock balance (else the in-effect mock ledger rows), every
 row is a mock row bound to the scoring run, and live output is unchanged without
@@ -73,7 +73,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="latest|RUN_ID",
         help="Take candidates from a candidate-scoring run (value defaults to "
         "latest: the newest run of the mapped market within 6 hours). Without "
-        "a recent run the screener candidates are used unchanged.",
+        "a usable run the market fails and stores no batch (hk 9129).",
     )
     parser.add_argument(
         "--long-term-thesis",
@@ -239,7 +239,16 @@ async def run(
                 fallbacks[market] = resolution.reason or ""
             else:
                 run = resolution.run
-                runs[market] = run.run_id if run is not None else ""
+                if run is None:
+                    failures[market] = "scoring_run_unresolved"
+                    continue
+                # hk 9129: an explicit id must resolve to itself.
+                if selection != "latest" and str(UUID(run.run_id)) != str(
+                    UUID(selection)
+                ):
+                    failures[market] = "scoring_run_id_mismatch"
+                    continue
+                runs[market] = run.run_id
         mock_account: mock_rules.MockAccount | None = None
         if account is not None:
             if run is None:
@@ -329,6 +338,9 @@ async def _main(args: argparse.Namespace) -> int:
             args,
             session_factory=AsyncSessionLocal,
             top_n=settings.LEVEL_PLANS_TOP_N,
+            # hk 9129: a scoring-based build never falls back to the screener;
+            # without a usable run the market fails and stores no batch.
+            require_scoring_run=args.from_scoring_run is not None,
         )
     except ValueError as exc:
         print(json.dumps({"status": "refused", "reason": str(exc)}, sort_keys=True))

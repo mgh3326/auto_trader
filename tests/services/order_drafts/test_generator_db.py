@@ -96,6 +96,24 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
     minute = 0
     # a proving batch (hk 8581): without it nothing is withdrawn as plan_absent
     proving = {"scoring_run_id": str(uuid4()), "holdings_state": "ok"}
+    # hk 9129: the generator verifies the batch's run is a stored kr run.
+    await conn.execute(
+        text("DROP TABLE IF EXISTS review.candidate_scoring_runs CASCADE")
+    )
+    await conn.execute(
+        text("DROP FUNCTION IF EXISTS review.reject_candidate_scoring_mutation()")
+    )
+    await conn.run_sync(_migrate_scoring)
+    await conn.execute(
+        text(
+            """
+            INSERT INTO review.candidate_scoring_runs
+                (id, market, venue, session, cutoff_at, payload)
+            VALUES (CAST(:id AS uuid), 'kr', 'KRX', 'closed', now(), '{}'::jsonb)
+            """
+        ),
+        {"id": proving["scoring_run_id"]},
+    )
 
     async def publish(*plans, params: dict | None = None) -> None:
         nonlocal minute
@@ -190,6 +208,28 @@ async def test_generator_round_trip_on_stored_plans(conn) -> None:
     assert changed["kept_withdrawn"] == [buy_keys[0]]
     assert [line["draft_key"] for line in changed["saves"]] == [buy_keys[1]]
     assert changed["saves"][0]["plan_version"] == 2
+
+    # hk 9129 race: the follower pinned the committed batch, then a screener
+    # build stores an unscored batch. The pin still drafts from the scored one;
+    # the unpinned read of the newest batch refuses and writes nothing.
+    pinned_id = await conn.scalar(
+        text("SELECT max(id) FROM public.level_plan_batches WHERE market = 'kr'")
+    )
+    run_id = proving.pop("scoring_run_id")
+    await publish(buy)
+    before = await count()
+    report = await generator.generate(factory, ("kr",), commit=True, now=now)
+    assert report["failures"] == {"kr": "batch_link:batch_unscored"}
+    pinned = await generator.generate(
+        factory,
+        ("kr",),
+        commit=True,
+        now=now,
+        batches={"kr": pinned_id},
+        runs={"kr": run_id},
+    )
+    assert pinned["failures"] == {}
+    assert await count() == before
 
 
 async def test_sell_board_symbols_of_a_stored_scoring_run(conn) -> None:

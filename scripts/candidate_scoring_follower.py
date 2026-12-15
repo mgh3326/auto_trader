@@ -137,11 +137,34 @@ async def _build_plans(
             "level plans failed run_id=%s error=%s", run_id, type(exc).__name__
         )
         return
-    await _generate_drafts(session_factory, markets, run_id)
+    # hk 9129: only markets whose plan batch was committed from this run go on,
+    # pinned to that batch and run; a failed market makes no drafts.
+    stored = report.get("stored_batches") or {}
+    runs = (report.get("from_scoring_run") or {}).get("runs") or {}
+    pinned = {
+        market: batch_id
+        for market, batch_id in stored.items()
+        if market in markets
+        and runs.get(market)
+        and str(UUID(str(runs[market]))) == str(run_id)
+    }
+    if pinned:
+        await _generate_drafts(
+            session_factory,
+            list(pinned),
+            run_id,
+            batches=pinned,
+            runs={market: str(run_id) for market in pinned},
+        )
 
 
 async def _generate_drafts(
-    session_factory: Callable[[], AsyncSession], markets: list[str], run_id: UUID
+    session_factory: Callable[[], AsyncSession],
+    markets: list[str],
+    run_id: UUID,
+    *,
+    batches: dict[str, int] | None = None,
+    runs: dict[str, str] | None = None,
 ) -> None:
     """Fill the order draft box from the plans just built (hk 8546), gated."""
     try:
@@ -153,6 +176,8 @@ async def _generate_drafts(
             session_factory,
             [m for m in markets if m in order_draft_generator.GENERATOR_MARKETS],
             commit=True,
+            batches=batches,
+            runs=runs,
         )
         for market, result in report["markets"].items():
             logger.info(
