@@ -70,7 +70,9 @@ def test_refresh_refuses_when_either_regular_session_is_open(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_us_refresh_skips_before_database_access_when_disabled(monkeypatch, caplog):
+async def test_us_refresh_skips_before_database_access_when_disabled(
+    monkeypatch, caplog
+):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "daily_indicators_refresh_enabled", False)

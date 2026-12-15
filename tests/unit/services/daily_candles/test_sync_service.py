@@ -298,13 +298,15 @@ async def test_default_crypto_sync_adds_only_held_krw_markets(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_default_indicator_builder_respects_refresh_switch(monkeypatch, enabled):
-    from app.core import db, config
+    from app.core import config, db
     from app.services import daily_indicators
     from app.services.brokers.kis import client as kis
     from app.services.daily_candles.sync_service import _build_default_service
 
     session = AsyncMock()
-    assert config.Settings.model_fields["daily_indicators_refresh_enabled"].default is True
+    assert (
+        config.Settings.model_fields["daily_indicators_refresh_enabled"].default is True
+    )
     monkeypatch.setattr(db, "AsyncSessionLocal", lambda: session)
     monkeypatch.setattr(kis, "KISClient", lambda: SimpleNamespace(close=AsyncMock()))
     monkeypatch.setattr(config.settings, "daily_indicators_refresh_enabled", enabled)

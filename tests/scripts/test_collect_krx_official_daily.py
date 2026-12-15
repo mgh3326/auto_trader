@@ -202,12 +202,14 @@ def test_commit_passes_one_session_to_the_collector(monkeypatch, capsys) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("corrected,enabled", [(0, True), (1, True), (1, False)])
-async def test_candle_reconcile_gates_full_indicator_refresh(monkeypatch, corrected, enabled):
+async def test_candle_reconcile_gates_full_indicator_refresh(
+    monkeypatch, corrected, enabled
+):
     from datetime import date
     from unittest.mock import AsyncMock
 
-    from app.services import daily_indicators
     from app.core.config import settings
+    from app.services import daily_indicators
     from app.services.daily_candles.repository import (
         DailyCandlesRepository,
         OfficialReconcileResult,
