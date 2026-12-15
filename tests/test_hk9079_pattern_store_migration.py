@@ -82,13 +82,18 @@ def test_tables_store_the_closed_chart_pattern_shape() -> None:
     for timeframe in ("1d", "4h", "1h"):
         assert f"'{timeframe}'" in sql
     assert {kind for kind in KINDS if f"'{kind}'" in sql} == KINDS
-    for state in ("forming", "broke_up", "broke_down", "target_reached", "stopped"):
+    for state in (
+        "forming", "squeeze", "broke_up", "broke_down", "retest", "failed",
+        "target_reached", "stopped",
+    ):
         assert f"'{state}'" in sql
     assert "computed_at TIMESTAMPTZ NOT NULL DEFAULT now()" in sql
     assert "FOREIGN KEY" not in migration._CREATE_EVENTS  # inline FK to runs
     assert "REFERENCES public.chart_pattern_runs (id)" in migration._CREATE_EVENTS
     assert "REFERENCES public.chart_pattern_runs (id)" in migration._CREATE_STATS
     assert "breakout_at IS NULL" in migration._CREATE_EVENTS
+    assert "state IN ('forming', 'squeeze')" in migration._CREATE_EVENTS
+    assert "state NOT IN ('forming', 'squeeze')" in migration._CREATE_EVENTS
     assert "uq_chart_pattern_events UNIQUE" in migration._CREATE_EVENTS
     for column in (
         "breakout_level", "target", "stop_tight", "stop_wide", "height",

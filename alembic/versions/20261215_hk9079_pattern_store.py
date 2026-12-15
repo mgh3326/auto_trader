@@ -52,7 +52,10 @@ CREATE TABLE {EVENTS} (
     venue TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ({_KIND_SQL})),
     direction TEXT NOT NULL CHECK (direction IN ('up', 'down')),
-    state TEXT NOT NULL CHECK (state IN ('forming', 'broke_up', 'broke_down', 'target_reached', 'stopped')),
+    state TEXT NOT NULL CHECK (state IN (
+        'forming', 'squeeze', 'broke_up', 'broke_down', 'retest', 'failed',
+        'target_reached', 'stopped'
+    )),
     start_at TIMESTAMPTZ NOT NULL,
     breakout_at TIMESTAMPTZ,
     breakout_level NUMERIC,
@@ -64,8 +67,8 @@ CREATE TABLE {EVENTS} (
     definition_version TEXT NOT NULL,
     first_captured_at TIMESTAMPTZ NOT NULL,
     CONSTRAINT ck_chart_pattern_event_breakout_at CHECK (
-        (state = 'forming' AND breakout_at IS NULL)
-        OR (state <> 'forming' AND breakout_at IS NOT NULL)
+        (state IN ('forming', 'squeeze') AND breakout_at IS NULL)
+        OR (state NOT IN ('forming', 'squeeze') AND breakout_at IS NOT NULL)
     ),
     CONSTRAINT uq_chart_pattern_events UNIQUE
         (market, timeframe, symbol, venue, kind, start_at, state, definition_version)
