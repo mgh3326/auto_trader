@@ -997,6 +997,50 @@ async def db_session(_bootstrap_test_schema):
 
 
 @pytest_asyncio.fixture
+async def snapshot_partition_session(_bootstrap_test_schema):
+    """Rollback-isolated session for tests that need a market-wide latest date.
+
+    Snapshot partition tests must see one coherent table history even when the
+    persistent test database contains rows from other suites. Delete the KR
+    partitions inside an outer transaction, allow test commits through
+    SAVEPOINTs, then roll the outer transaction back to restore the shared DB.
+    """
+    import sqlalchemy as sa
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.core.db import engine
+    from app.models.invest_screener_snapshot import InvestScreenerSnapshot
+    from app.models.investor_flow_snapshot import InvestorFlowSnapshot
+    from app.models.market_valuation_snapshot import MarketValuationSnapshot
+
+    async with engine.connect() as connection:
+        outer = await connection.begin()
+        try:
+            await connection.execute(
+                sa.delete(InvestorFlowSnapshot).where(
+                    InvestorFlowSnapshot.market == "kr"
+                )
+            )
+            await connection.execute(
+                sa.delete(InvestScreenerSnapshot).where(
+                    InvestScreenerSnapshot.market == "kr"
+                )
+            )
+            await connection.execute(
+                sa.delete(MarketValuationSnapshot).where(
+                    MarketValuationSnapshot.market == "kr"
+                )
+            )
+            async with AsyncSession(
+                bind=connection, join_transaction_mode="create_savepoint"
+            ) as session:
+                yield session
+        finally:
+            if outer.is_active:
+                await outer.rollback()
+
+
+@pytest_asyncio.fixture
 async def investment_reports_cleanup_lock(db_session):
     """Isolate committed investment-report rows for global ``db_session`` tests.
 
