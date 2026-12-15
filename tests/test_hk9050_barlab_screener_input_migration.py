@@ -87,7 +87,9 @@ def test_grants_require_both_roles_and_warn_when_missing() -> None:
     )
 
     assert both_roles
-    skip = "RAISE WARNING 'barlab reader public grants skipped: group or login is absent';"
+    skip = (
+        "RAISE WARNING 'barlab reader public grants skipped: group or login is absent';"
+    )
     assert skip in upgrade
     first_grant = upgrade.index("GRANT SELECT")
     assert both_roles.end() < first_grant < upgrade.index(skip)
