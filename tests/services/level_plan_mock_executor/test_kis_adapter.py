@@ -1516,12 +1516,14 @@ async def test_a_sell_balance_proof_is_refused_when_it_cannot_be_exact(case):
     complete = True
     if case == "two_sells_same_day":
         orders.append(SymbolOrder("0000000003", "sell", "accepted", day))
+        journal.append(_journal_row("t0", "sell", "canceled", order_no="0000000003"))
     elif case == "incomplete_balance":
         complete = False
     elif case == "later_order":
         orders.append(
             SymbolOrder("0000000003", "buy", "accepted", day + timedelta(days=1))
         )
+        journal.append(_journal_row("b1", "buy", "canceled", order_no="0000000003"))
     elif case == "unaccounted_order":
         orders.append(SymbolOrder("0000000003", "buy", "accepted", day))
     elif case == "another_open_leg":
@@ -1541,6 +1543,10 @@ async def test_a_sell_balance_proof_is_refused_when_it_cannot_be_exact(case):
         lines = {"005930": _line(held_qty=D("2"), prior_sell_qty=D("3"))}
     elif case == "older_than_previous_session":
         venue.orders["cid"]["trade_day"] = day - timedelta(days=5)
+        orders = [
+            SymbolOrder(o.order_no, o.side, o.status, day - timedelta(days=5))
+            for o in orders
+        ]
     adapter = _sell_adapter(
         venue, journal=journal, lines=lines, orders=orders, complete=complete
     )
@@ -1741,3 +1747,21 @@ async def test_the_production_daily_read_keeps_the_response_code(monkeypatch):
     )
     rows = await reads.daily_order("005930", order)
     assert (list(rows), rows.msg_cd) == ([], "70070000")
+
+
+@pytest.mark.asyncio
+async def test_a_fill_already_journaled_is_never_overwritten_by_a_stale_close():
+    venue = _sell_venue()
+    venue.now = MONDAY  # no ledger notice, but the journal proved one share
+    adapter = _sell_adapter(
+        venue,
+        lines={"005930": _line()},
+        journal=[
+            _proven_entry(),
+            _journal_row(
+                "cid", "sell", "partially_filled", order_no=TARGET_NO, filled="1"
+            ),
+        ],
+    )
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
