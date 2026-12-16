@@ -37,6 +37,12 @@ def test_practice_overlay_declares_indicator_and_nonrepainting_security() -> Non
     assert text.count("calcHtfTrend()[1]") == 2
     assert text.count("lookahead=barmerge.lookahead_off") == 2
     assert "varip" not in text
+    compact = _compact(text)
+    assert "lastSwingHigh > prevSwingHigh" in compact
+    assert "lastSwingLow > prevSwingLow" in compact
+    assert "lastSwingHigh < prevSwingHigh" in compact
+    assert "lastSwingLow < prevSwingLow" in compact
+    assert 'state == 1 ? "up" : state == -1 ? "down" : "range"' in compact
 
 
 def test_practice_overlay_has_balanced_delimiters() -> None:
@@ -131,6 +137,10 @@ def test_practice_overlay_implements_fakeouts_evidence_and_plan() -> None:
     assert (
         "close[1] <= levelPrice and high > levelPrice and close < levelPrice" in compact
     )
+    assert (
+        "close[1] >= levelPrice and low < levelPrice and close > levelPrice" in compact
+    )
+    assert "close[1] > levelPrice and close < levelPrice" in compact
     assert "close[1] < levelPrice and close > levelPrice" in compact
     assert "f_near_unbroken_level" in compact
     assert "evidenceCountShown" in compact
@@ -143,6 +153,10 @@ def test_practice_overlay_implements_fakeouts_evidence_and_plan() -> None:
     assert "100.0 / (1.0 + value)" in compact
     assert "r1 < 1.5" in compact
     assert "r2 < 1.5" in compact
+    assert "plot(showPlan and entryPrice > 0 ? entryPrice : na" in compact
+    assert "plot(showPlan and stopPrice > 0 ? stopPrice : na" in compact
+    assert "plot(showPlan and target1Price > 0 ? target1Price : na" in compact
+    assert "plot(showPlan and target2Price > 0 ? target2Price : na" in compact
 
 
 def test_practice_overlay_drawings_are_gated_to_confirmed_bars() -> None:
