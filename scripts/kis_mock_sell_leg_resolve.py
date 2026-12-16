@@ -6,7 +6,9 @@ through ``MockStrategyRecorder``. It never sends, cancels or amends an order.
 
     python -m scripts.kis_mock_sell_leg_resolve [--legs CLIENT_ID ...] [--commit]
 
-A leg it refuses stays unresolved, with the reason and the values read.
+Preview and ``--commit`` both read the journal and the mock order ledger, so both
+need a database session (``DATABASE_URL``), the executor gate and the KIS mock
+settings. A leg it refuses stays unresolved, with the reason and the values read.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -149,9 +151,18 @@ async def run(*, commit: bool, legs: Sequence[str] = ()) -> dict[str, object]:
     # confirm=False: the adapter's order gates refuse every place and cancel.
     adapter = await build_kis_mock_adapter(confirm=False, read_only=True)
     try:
-        return await resolve(adapter, MockStrategyRecorder(), commit=commit, legs=legs)
-    finally:
+        report = await resolve(
+            adapter, MockStrategyRecorder(), commit=commit, legs=legs
+        )
+    except BaseException:
+        with suppress(Exception):  # the first failure is the one to report
+            await adapter.aclose()
+        raise
+    try:
         await adapter.aclose()
+    except Exception as exc:  # the journal may already be written: keep the report
+        report["cleanup_error"] = type(exc).__name__
+    return report
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -173,7 +184,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"status": "refused", "reason": str(exc)}))
         return 2
     print(json.dumps(report, default=str, ensure_ascii=False))
-    return 1 if report["refused"] or report["write_errors"] else 0
+    failed = report["refused"] or report["write_errors"] or "cleanup_error" in report
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

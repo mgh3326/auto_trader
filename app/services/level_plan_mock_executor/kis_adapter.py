@@ -293,6 +293,9 @@ class JournalLeg:
     #: KST day the send was claimed (legacy rows: the day the leg was recorded).
     sent_day: date | None
     pre_send: PreSendBalance | None = None
+    #: ``entry``/``target``/``stop`` and the ``(arm, plan version)`` it belongs to.
+    kind: str = ""
+    episode: tuple[object, object] = (None, None)
 
 
 def journal_leg(row: Any) -> JournalLeg:
@@ -316,6 +319,8 @@ def journal_leg(row: Any) -> JournalLeg:
         if stamp
         else None,
         pre_send=pre_send_record(meta),
+        kind=str(meta.get("leg") or ""),
+        episode=(meta.get("arm"), meta.get("plan_version")),
     )
 
 
@@ -1298,12 +1303,15 @@ class KisMockLimitAdapter:
         """Sold quantity as the drop from the holding recorded before the send.
 
         This must be the symbol's one non-rejected ledger sell of its day, with
-        no order on a later day. A remaining holding also needs the broker's own
+        no order on a later day, and the ledger's baseline, when present, must
+        agree with the record. A remaining holding also needs the broker's own
         sold quantity of that day to equal the drop. A holding of zero has no
         balance line, so only a recorded holding equal to the order explains it.
         """
         if record.hold is None or record.day != order.trade_day:
             return None
+        if order.baseline_qty not in (None, record.hold):
+            return None  # the two reads before the POST disagree
         facts = await self._holding_facts(symbol, order.trade_day, client_order_id)
         if facts is None:
             return None
@@ -1374,11 +1382,13 @@ class KisMockLimitAdapter:
         one complete balance. The order day must be over, so the DAY order can no
         longer fill, and this must be the symbol's one non-rejected sell since.
         The holding before the send is the leg's record, else the order
-        ledger's baseline. ``filled`` needs a zero holding and a pre-send (or
-        proven) holding equal to the order. ``unfilled`` needs a holding still
-        equal to the one before the send and to the proven position, no order of
-        the symbol outside this executor's settled legs, and, for the previous
-        session, a sold column of zero. Else refused.
+        ledger's baseline; when both exist they must agree. ``filled`` needs a
+        zero holding and a pre-send (or proven) holding equal to the order.
+        ``unfilled`` needs a holding still equal to the one before the send and
+        to the proven position, and no order of the symbol outside this
+        executor's settled legs. The previous session also needs a sold column
+        of zero; an older order has none, so no later buy may have filled.
+        Else refused.
         """
         facts: dict[str, object] = {}
 
@@ -1449,6 +1459,8 @@ class KisMockLimitAdapter:
             return refuse("other_sell_orders")
         if record is not None and (record.hold is None or record.day != row.trade_day):
             return refuse("pre_send_record_unusable")
+        if record is not None and row.baseline_qty not in (None, record.hold):
+            return refuse("holdings_before_send_disagree")
         if line is None:
             # A zero holding: every share held before the send left with it.
             known = proven if record is None else record.hold
@@ -1469,8 +1481,11 @@ class KisMockLimitAdapter:
                 # Shares of an order outside this executor could stand in for
                 # the ones this sell delivered.
                 return refuse("orders_outside_this_executor")
-            if previous and sold != 0:
-                return refuse("sold_column_does_not_show_zero")
+            if previous:
+                if sold != 0:
+                    return refuse("sold_column_does_not_show_zero")
+            elif any(self._may_refill(other, leg, row.trade_day) for other in others):
+                return refuse("a_later_buy_could_hide_the_fill")
             filled = Decimal(0)
             status, basis = "EXPIRED", PRIOR_DAY_INFERENCE_BASIS
         floor = max(leg.filled, (await self._read_filled(row))[0])
@@ -1489,6 +1504,20 @@ class KisMockLimitAdapter:
                 basis=basis,
             ),
             facts,
+        )
+
+    @staticmethod
+    def _may_refill(buy: JournalLeg, sell: JournalLeg, order_day: date) -> bool:
+        """Whether ``buy`` could have replaced shares ``sell`` delivered (hk 9179).
+
+        The sell's own entry is excluded: it is terminal before any sell of its
+        episode is sent.
+        """
+        return (
+            buy.side == "buy"
+            and buy.received > 0
+            and (buy.sent_day is None or buy.sent_day >= order_day)
+            and not (buy.kind == "entry" and buy.episode == sell.episode)
         )
 
     def _stale_due(self, sent_day: date | None) -> bool:

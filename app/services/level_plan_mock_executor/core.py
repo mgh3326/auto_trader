@@ -247,6 +247,9 @@ class Place:
     price: Decimal
     qty: Decimal
     reason: str
+    #: Fresh best bid when a never-sent stop is resumed; ``price`` stays the
+    #: saved one, and a venue that reprices reads this (hk 9179).
+    bid: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,7 +575,11 @@ def _decide_stop(episode: Episode, bid: Decimal | None, stop_hit: bool) -> Decis
     if stops and stops[-1].status == "planned":
         leg = stops[-1]
         return Decision(
-            (Place("stop", leg.seq, "sell", leg.price, leg.qty, "stop_resume"),),
+            (
+                Place(
+                    "stop", leg.seq, "sell", leg.price, leg.qty, "stop_resume", bid=bid
+                ),
+            ),
             "stop_resume",
         )
     if any(leg.working for leg in stops):

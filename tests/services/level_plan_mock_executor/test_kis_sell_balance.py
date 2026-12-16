@@ -410,6 +410,20 @@ def _row(cid, side, status, *, leg=None, qty="3", price=None, **options):
     return row
 
 
+def _with_baseline(adapter, baseline):
+    """``adapter`` with the order ledger's holding before the POST."""
+    read_order = adapter._read_order
+
+    async def read(client_order_id):
+        row = await read_order(client_order_id)
+        if row is None:
+            return None
+        return replace(row, baseline_qty=None if baseline is None else D(baseline))
+
+    adapter._read_order = read
+    return adapter
+
+
 def _stuck(
     *,
     held,
@@ -431,15 +445,7 @@ def _stuck(
         complete=complete,
         orders=_sell_ledger() if orders is None else orders,
     )
-    read_order = adapter._read_order
-
-    async def with_baseline(client_order_id):
-        row = await read_order(client_order_id)
-        if row is None:
-            return None
-        return replace(row, baseline_qty=None if baseline is None else D(baseline))
-
-    adapter._read_order = with_baseline
+    _with_baseline(adapter, baseline)
     recorder = FakeRecorder()
     for row in rows_ or [
         _row("buy0", "buy", "filled"),
@@ -780,3 +786,184 @@ def test_the_lever_writes_through_the_recorder_alone():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
     }
     assert called.isdisjoint({"place_limit", "cancel", "record", "claim"})
+
+
+# ----- two readings before the send ------------------------------------------
+
+
+def _record(hold):
+    return {
+        PRE_SEND_HOLD_KEY: hold,
+        PRE_SEND_COMPLETE_KEY: "true",
+        PRE_SEND_AT_KEY: THURSDAY.isoformat(),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [None, "3"])  # would read filled, then unfilled
+async def test_a_ledger_baseline_that_contradicts_the_record_proves_nothing(held):
+    rows_ = [
+        _row("buy0", "buy", "filled"),
+        _row("cid", "sell", "uncertain", **_record("3")),
+    ]
+    _, adapter, recorder = _stuck(
+        held=held, rows_=rows_, baseline="6", prior_sell_qty=D("0")
+    )
+    leg = _only(await lever.resolve(adapter, recorder, commit=True))
+
+    assert leg["refusal"] == "holdings_before_send_disagree"
+    assert recorder.writes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("baseline", "filled"), [("6", None), ("3", D("3")), (None, D("3"))]
+)
+async def test_the_runtime_proof_also_needs_the_two_readings_to_agree(baseline, filled):
+    adapter = _adapter(record=_recorded("3", day=NOW), held=None)
+    assert await _filled(_with_baseline(adapter, baseline)) == filled
+
+
+# ----- a later buy -----------------------------------------------------------
+
+_LATER_NO = "0000000007"
+
+
+def _later_buy(filled, sent):
+    """An entry of another plan version of the same symbol."""
+    return _row(
+        "buy1",
+        "buy",
+        "filled" if filled != "0" else "canceled",
+        order_no=_LATER_NO,
+        filled=filled,
+        sent=sent,
+        plan_version=2,
+    )
+
+
+def _after_later_buy(filled, *, held, sent=NOW, now=MONDAY, **columns):
+    venue = _sell_venue()
+    venue.now = now
+    order = SymbolOrder(_LATER_NO, "buy", "accepted", sent.astimezone(KST).date())
+    return _stuck(
+        held=held,
+        baseline=held,
+        venue=venue,
+        orders=[*_sell_ledger(), order],
+        rows_=[
+            _row("buy0", "buy", "filled"),
+            _row("cid", "sell", "uncertain"),
+            _later_buy(filled, sent),
+        ],
+        **columns,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [NOW, THURSDAY])  # a later day, the sell's day
+async def test_another_episodes_buy_can_hide_an_older_sells_fill(sent):
+    # 3 proven and 5 held before the sell for 3; it filled 2 and a buy of 2
+    # refilled them, so the holding and the proven position both read 5.
+    _, adapter, recorder = _after_later_buy("2", held="5", sent=sent)
+    leg = _only(await lever.resolve(adapter, recorder, commit=True))
+
+    assert leg["refusal"] == "a_later_buy_could_hide_the_fill"
+    assert recorder.writes == 0
+
+
+@pytest.mark.asyncio
+async def test_a_later_buy_that_filled_nothing_hides_nothing():
+    _, adapter, recorder = _after_later_buy("0", held="3")
+    leg = _only(await lever.resolve(adapter, recorder, commit=False))
+    assert (leg["outcome"], leg["filled_qty"]) == ("EXPIRED", "0")
+
+
+@pytest.mark.asyncio
+async def test_the_previous_session_sold_column_settles_it_despite_a_later_buy():
+    _, adapter, recorder = _after_later_buy(
+        "2", held="5", now=NOW, prior_sell_qty=D("0")
+    )
+    leg = _only(await lever.resolve(adapter, recorder, commit=False))
+    assert (leg["outcome"], leg["filled_qty"]) == ("EXPIRED", "0")
+
+
+# ----- a stop that was not sent ----------------------------------------------
+
+
+def _stop_rows(recorder):
+    return [row for row in rows(recorder) if row.meta["leg"] == "stop"]
+
+
+async def _deferred_stop(venue, recorder):
+    """A stop saved at 65,000 and not sent: the balance read was incomplete."""
+    venue.auto_fill = False
+    await _sender(venue, recorder, _balance("0")).run()
+    venue.fill(rows(recorder)[0].client_order_id)
+    venue.bid = D("65000")
+    await _sender(venue, recorder, _balance(complete=False)).run()
+    (stop,) = _stop_rows(recorder)
+    assert (stop.status, stop.meta["limit_price"]) == ("planned", "65000")
+    assert _sells(venue) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("bid", "price"), [("62000", "62000"), ("69900", "65000")])
+async def test_a_deferred_stop_is_never_sent_above_the_current_bid(bid, price):
+    venue, recorder = KisVenue(), FakeRecorder()
+    await _deferred_stop(venue, recorder)
+    venue.bid = D(bid)
+
+    await _sender(venue, recorder, _balance("3")).run()
+
+    (sent,) = _sells(venue)
+    (stop,) = _stop_rows(recorder)
+    assert sent["price"] == D(price)
+    assert stop.meta["limit_price"] == price
+    assert stop.meta[PRE_SEND_HOLD_KEY] == "3"
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_stop_waits_for_a_fresh_quote():
+    venue, recorder = KisVenue(), FakeRecorder()
+    await _deferred_stop(venue, recorder)
+    venue.book_at = NOW - timedelta(seconds=30)
+
+    await _sender(venue, recorder, _balance("3")).run()
+
+    assert _sells(venue) == []
+    (stop,) = _stop_rows(recorder)
+    assert stop.status == "planned"
+
+
+# ----- closing the lever -----------------------------------------------------
+
+
+def _lever_with(monkeypatch, *, resolve_error=None):
+    async def build(*, confirm, read_only):
+        async def close():
+            raise RuntimeError("socket")
+
+        return SimpleNamespace(aclose=close)
+
+    async def resolve(adapter, recorder, *, commit, legs):
+        if resolve_error is not None:
+            raise resolve_error
+        return {"mode": "commit", "legs": [], "refused": 0, "write_errors": 0}
+
+    monkeypatch.setattr(lever, "build_kis_mock_adapter", build)
+    monkeypatch.setattr(lever, "resolve", resolve)
+    monkeypatch.setattr(lever, "MockStrategyRecorder", FakeRecorder)
+
+
+def test_a_failed_close_keeps_the_report_of_what_was_written(monkeypatch, capsys):
+    _lever_with(monkeypatch)
+    assert lever.main(["--commit"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert (report["mode"], report["cleanup_error"]) == ("commit", "RuntimeError")
+
+
+def test_a_failed_resolve_stays_the_reported_error(monkeypatch):
+    _lever_with(monkeypatch, resolve_error=RunAborted("429"))
+    with pytest.raises(RunAborted):
+        lever.main(["--commit"])

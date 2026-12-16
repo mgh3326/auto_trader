@@ -810,6 +810,16 @@ class Executor:
                 price, qty = rules.price_down(action.price), row.qty
             else:
                 price, qty = Decimal(row.meta["limit_price"]), row.qty
+                if (
+                    action.reason == "stop_resume"
+                    and self.adapter.venue == VENUE_KIS_MOCK
+                ):
+                    # Never sent, so priced as a first stop would be now: the saved
+                    # limit may sit above a bid that has since fallen (hk 9179).
+                    if action.bid is None:
+                        raise ValueError("stop_waiting_for_fresh_quote")
+                    rules = await self._venue_rules(plan.symbol)
+                    price = min(price, rules.price_down(action.bid))
             if style == "marketable" and price != action.price:
                 raise ValueError("ask_off_tick")
         except BelowVenueMinimum:
@@ -868,6 +878,8 @@ class Executor:
                 claim_meta = getattr(self.adapter, "claim_meta", None)
                 if claim_meta is not None:
                     dispatch.update(claim_meta(cid))
+                if price != Decimal(row.meta["limit_price"]):
+                    dispatch["limit_price"] = str(price)
             claimed = await self.recorder.claim(
                 cid, **({"entry_dispatch": dispatch} if dispatch else {})
             )
