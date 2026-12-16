@@ -79,7 +79,9 @@ async def resolve(
     """Judge each leg from one journal snapshot, then journal the proven ones.
 
     Every leg is judged against the journal as it was at the start, so a preview
-    and a commit reach the same verdicts.
+    and a commit reach the same verdicts. All reads happen before the first
+    write: a read that aborts leaves the journal untouched, and a failed write is
+    reported per leg.
     """
     lock = (
         recorder.account_lock(venue=VENUE_KIS_MOCK, account_ref=adapter.account_ref)
@@ -96,6 +98,7 @@ async def resolve(
             row.client_order_id for row in rows if _is_unresolved_sell(row)
         ]
         report: list[dict[str, object]] = []
+        proven: list[tuple[dict[str, object], SellJudgement]] = []
         for client_order_id in wanted:
             row = by_id.get(client_order_id)
             if row is None or not is_executor_leg(row):
@@ -122,15 +125,21 @@ async def resolve(
                     price=None if evidence.price is None else str(evidence.price),
                     evidence_basis=evidence.basis,
                 )
-                if commit:
-                    await _commit(recorder, judgement)
-                    entry["written"] = True
+                proven.append((entry, judgement))
             report.append(entry)
+        for entry, judgement in proven if commit else []:
+            try:
+                await _commit(recorder, judgement)
+            except Exception as exc:  # the report must still say what was written
+                entry.update(written=False, write_error=type(exc).__name__)
+            else:
+                entry["written"] = True
     return {
         "mode": "commit" if commit else "preview",
         "legs": report,
         "resolvable": sum(1 for e in report if e["refusal"] is None),
         "refused": sum(1 for e in report if e["refusal"] is not None),
+        "write_errors": sum(1 for e in report if "write_error" in e),
     }
 
 
@@ -164,7 +173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"status": "refused", "reason": str(exc)}))
         return 2
     print(json.dumps(report, default=str, ensure_ascii=False))
-    return 1 if report["refused"] else 0
+    return 1 if report["refused"] or report["write_errors"] else 0
 
 
 if __name__ == "__main__":

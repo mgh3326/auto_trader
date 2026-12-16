@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -28,6 +29,7 @@ from app.services.level_plan_mock_executor.kis_adapter import (
     BalanceView,
     KisMockFinalFillUnproven,
     SymbolOrder,
+    read_mock_order,
 )
 from app.services.level_plan_mock_executor.runner import RunAborted
 from scripts import kis_mock_sell_leg_resolve as lever
@@ -408,8 +410,20 @@ def _row(cid, side, status, *, leg=None, qty="3", price=None, **options):
     return row
 
 
-def _stuck(*, held, orders=None, complete=True, rows_=None, venue=None, **columns):
-    """A stuck Thursday target after a proven 3-share entry."""
+def _stuck(
+    *,
+    held,
+    orders=None,
+    complete=True,
+    rows_=None,
+    venue=None,
+    baseline="3",
+    **columns,
+):
+    """A stuck Thursday target after a proven 3-share entry.
+
+    ``baseline`` is the order ledger's holding before the POST.
+    """
     venue = venue or _sell_venue()
     adapter = _balance_adapter(
         venue,
@@ -417,6 +431,15 @@ def _stuck(*, held, orders=None, complete=True, rows_=None, venue=None, **column
         complete=complete,
         orders=_sell_ledger() if orders is None else orders,
     )
+    read_order = adapter._read_order
+
+    async def with_baseline(client_order_id):
+        row = await read_order(client_order_id)
+        if row is None:
+            return None
+        return replace(row, baseline_qty=None if baseline is None else D(baseline))
+
+    adapter._read_order = with_baseline
     recorder = FakeRecorder()
     for row in rows_ or [
         _row("buy0", "buy", "filled"),
@@ -481,12 +504,107 @@ async def test_an_unchanged_holding_after_the_order_day_expires_unfilled():
 
 
 @pytest.mark.asyncio
-async def test_an_older_order_has_no_sold_column_and_needs_only_the_holding():
+async def test_an_older_order_rests_on_the_holding_before_the_send():
     venue = _sell_venue()
     venue.now = MONDAY  # Thursday is two sessions back
     _, adapter, recorder = _stuck(held="3", venue=venue)
     leg = _only(await lever.resolve(adapter, recorder, commit=False))
     assert (leg["outcome"], leg["filled_qty"]) == ("EXPIRED", "0")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "baseline", "reason"),
+    [
+        # 3 shares the executor never saw: the sell took 6 to 3, not 3 to 3.
+        ("3", "6", "holding_differs_from_pre_send"),
+        ("3", None, "no_holding_before_the_send"),
+        # 6 were held and none are now: 3 left some other way.
+        (None, "6", "zero_holding_does_not_match_the_order"),
+    ],
+)
+async def test_unseen_shares_never_make_a_filled_sell_look_unfilled(
+    held, baseline, reason
+):
+    venue = _sell_venue()
+    venue.now = MONDAY
+    _, adapter, recorder = _stuck(held=held, venue=venue, baseline=baseline)
+    leg = _only(await lever.resolve(adapter, recorder, commit=True))
+
+    assert leg["refusal"] == reason
+    assert recorder.writes == 0
+    assert recorder.rows["cid"].status == "uncertain"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "expected"), [(Decimal("6.00000000"), Decimal("6")), (None, None)]
+)
+async def test_the_ledger_row_carries_the_holding_read_before_the_post(
+    monkeypatch, stored, expected
+):
+    from app.core import db
+
+    row = SimpleNamespace(
+        order_no=TARGET_NO,
+        status="accepted",
+        lifecycle_state="accepted",
+        side="sell",
+        quantity=3,
+        price=75000,
+        trade_date=THURSDAY,
+        last_reconcile_detail=None,
+        holdings_baseline_qty=stored,
+    )
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def execute(self, _statement):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: row))
+
+    monkeypatch.setattr(db, "AsyncSessionLocal", _Session)
+    assert (await read_mock_order("cid")).baseline_qty == expected
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_aborts_on_a_later_leg_writes_nothing():
+    other = _row("cid2", "sell", "sending", order_no="0000000009")
+    other.symbol = "000660"
+    _, adapter, recorder = _stuck(
+        held=None,
+        rows_=[_row("buy0", "buy", "filled"), _row("cid", "sell", "uncertain"), other],
+    )
+    read_order = adapter._read_order
+
+    async def throttled(client_order_id):
+        if client_order_id == "cid2":
+            raise RunAborted("429")
+        return await read_order(client_order_id)
+
+    adapter._read_order = throttled
+    with pytest.raises(RunAborted):
+        await lever.resolve(adapter, recorder, commit=True)
+    assert recorder.writes == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_is_reported_with_the_rest_of_the_report():
+    _, adapter, recorder = _stuck(held=None)
+
+    async def refused_update(*_args, **_kwargs):
+        raise ValueError("terminal row")
+
+    recorder.update = refused_update
+    report = await lever.resolve(adapter, recorder, commit=True)
+
+    leg = _only(report)
+    assert (leg["written"], leg["write_error"]) == (False, "ValueError")
+    assert report["write_errors"] == 1
 
 
 @pytest.mark.asyncio

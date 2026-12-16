@@ -173,6 +173,9 @@ class MockOrderRow:
     #: ``last_reconcile_detail.broker_cancel_confirmed``: a soft cancel is False
     #: (the broker order may still be resting) and never closes the leg.
     broker_cancel_confirmed: bool = False
+    #: ``holdings_baseline_qty``: the holding the order service read before the
+    #: POST; ``None`` when that best-effort read failed.
+    baseline_qty: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1370,10 +1373,12 @@ class KisMockLimitAdapter:
         Sources are the journal (``observe_journal``), the mock order ledger and
         one complete balance. The order day must be over, so the DAY order can no
         longer fill, and this must be the symbol's one non-rejected sell since.
-        ``filled`` needs a zero holding and a pre-send (or proven) holding equal
-        to the order. ``unfilled`` needs a holding still equal to the proven
-        position, no order of the symbol outside this executor's settled legs,
-        and, for the previous session, a sold column of zero. Else refused.
+        The holding before the send is the leg's record, else the order
+        ledger's baseline. ``filled`` needs a zero holding and a pre-send (or
+        proven) holding equal to the order. ``unfilled`` needs a holding still
+        equal to the one before the send and to the proven position, no order of
+        the symbol outside this executor's settled legs, and, for the previous
+        session, a sold column of zero. Else refused.
         """
         facts: dict[str, object] = {}
 
@@ -1420,12 +1425,16 @@ class KisMockLimitAdapter:
         record = leg.pre_send
         previous = previous_trading_session("kr", today) == row.trade_day
         sold = None if line is None or not previous else line.prior_sell_qty
+        before = row.baseline_qty if record is None else record.hold
         facts.update(
             held_now=str(held),
             proven_position_without_this_leg=str(proven),
             pre_send_hold=None
             if record is None or record.hold is None
             else str(record.hold),
+            ledger_holding_before_send=None
+            if row.baseline_qty is None
+            else str(row.baseline_qty),
             previous_session_sold=None if sold is None else str(sold),
             other_orders_of_symbol=sorted(
                 f"{side}:{number}:{day.isoformat()}"
@@ -1441,15 +1450,20 @@ class KisMockLimitAdapter:
         if record is not None and (record.hold is None or record.day != row.trade_day):
             return refuse("pre_send_record_unusable")
         if line is None:
-            baseline = proven if record is None else record.hold
-            if baseline != row.quantity:
+            # A zero holding: every share held before the send left with it.
+            known = proven if record is None else record.hold
+            if known != row.quantity or before not in (None, row.quantity):
                 return refuse("zero_holding_does_not_match_the_order")
             filled = row.quantity
             status, basis = "FILLED", BALANCE_PROOF_BASIS
         else:
             if held != proven or proven < row.quantity:
                 return refuse("holding_does_not_decide")
-            if record is not None and record.hold != held:
+            # The proven position alone cannot show "unchanged": shares it
+            # never saw can stand in for the ones this sell delivered.
+            if before is None:
+                return refuse("no_holding_before_the_send")
+            if before != held:
                 return refuse("holding_differs_from_pre_send")
             if any(key != this and key not in self._accounted(others) for key in keys):
                 # Shares of an order outside this executor could stand in for
@@ -1739,6 +1753,9 @@ async def read_mock_order(client_order_id: str) -> MockOrderRow | None:
         price=Decimal(str(row.price)),
         trade_day=row.trade_date.astimezone(KST).date(),
         broker_cancel_confirmed=confirmed,
+        baseline_qty=None
+        if row.holdings_baseline_qty is None
+        else Decimal(str(row.holdings_baseline_qty)),
     )
 
 
