@@ -108,6 +108,7 @@ tests/research/toss_phase2/test_toss_phase2_reader.py
 tests/research/trade_retro/test_positions.py
 tests/research/tradingview/test_compare_exports.py
 tests/research/tradingview/test_pine_headers.py
+tests/research/tradingview/test_practice_overlay_static.py
 tests/research/us_etf_taa/test_us_etf_taa.py
 tests/research/us_universe/test_us_universe_symdir.py
 tests/research/usdm_trend_baseline/test_usdm_data.py
