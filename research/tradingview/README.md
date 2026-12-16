@@ -1,9 +1,9 @@
 # TradingView mirrors of AT rules (hk 7914)
 
 The operator's TradingView subscription can backtest hypotheses that AT already
-implements. This directory holds one Pine v6 strategy per AT rule and a tool
-that compares a TradingView trade export with an AT replay of the same rule on
-the same bars.
+implements. This directory holds one Pine v6 strategy per mirrored AT rule, a
+chart-only practice overlay indicator, and a tool that compares a TradingView
+trade export with an AT replay of the same rule on the same bars.
 
 TradingView `strategy.*` results are **backtester simulation (virtual fills)**.
 They are never broker fills, never appear in an AT ledger, and are not evidence
@@ -17,6 +17,7 @@ measure where Pine and AT disagree.
 | `pine/rsi_band_reentry.pine` | Upbit pullback family (RSI band re-entry, hk 7255) | `app/services/upbit_krw_strategy/{signals,exits,constants}.py` |
 | `pine/kr_swing_200d.pine` | `kr-swing-200d-v1` (hk 8230, KR 200-session breakout swing) | `research/kr_swing/{config,signals,outcomes}.py` |
 | `pine/upbit_support_ladder.pine` | `upbit-support-ladder-v1` (hk 8590, Upbit dip support-ladder arms a/b/d; 15m chart, Bar Magnifier on) | `research/upbit_support_ladder/{config,events,arms}.py` |
+| `pine/practice_overlay.pine` | practice evidence overlay indicator (no orders, no backtest) | none; chart-only drawing rules |
 | `compare_exports.py` | replay + export comparison | the same modules, no reimplementation |
 
 Nothing here opens a database, calls a broker, sends an order, reads a clock or
@@ -47,6 +48,73 @@ registers a schedule. The comparison reads two CSV files the caller provides.
 
 The RSI band rule is crypto-only in AT (its R60 window needs one close per
 calendar day with no gap).
+
+## Practice overlay with Bar Replay
+
+`pine/practice_overlay.pine` is an **indicator**, not a strategy. It places no
+orders and has no broker, database, webhook, scheduler or ledger path. Use it as
+a chart checklist while stepping through Bar Replay:
+
+1. Open the instrument and timeframe you want to practise, then paste the whole
+   file in Pine Editor and choose **Add to chart**.
+2. Open **Bar Replay**, choose the starting bar, and step forward one bar at a
+   time. New structure, order-block, gap and fakeout drawings appear only after
+   the chart bar that confirms them. A drawing can be anchored at the candle
+   that formed the pattern, but it is not created before confirmation.
+3. Read the small table at the top right before planning the trade. The first
+   row is the higher-timeframe state (`up`, `down` or `range`) for the two
+   selected timeframes. The evidence row counts the active directional layers
+   at the last confirmed close.
+4. Set entry, stop and target prices before judging a plan. `0` turns a price
+   line off. The table shows reward/risk (`R`) and the break-even win rate for
+   each target; an `R` below `1.5` has a red cell.
+
+The overlay uses these plain chart rules:
+
+- Higher-timeframe trend compares the last two confirmed swing highs and lows:
+  higher highs plus higher lows is `up`; lower highs plus lower lows is `down`;
+  anything else is `range`. Higher-timeframe values come from the previous
+  closed higher-timeframe bar using the `[1]` shift with `lookahead_on`.
+- A structure level is a confirmed swing high or low. A close through it turns
+  its line grey; the line is kept until it falls outside the retained last-N
+  levels.
+- A bullish order block is the body of a bearish candle when the next candle
+  closes above that candle's open; the bearish version is mirrored. A
+  fair-value gap is the three-bar gap between the first bar's extreme and the
+  third bar's opposite extreme. A zone is treated as mitigated when a later
+  confirmed bar's range first re-enters it, and mitigated zones are removed.
+- A one-bar fakeout starts inside a level, trades beyond it and closes back
+  inside on the same bar. A two-bar fakeout closes beyond the level and closes
+  back inside on the next bar.
+- Evidence direction `Auto` uses the entry/stop direction when both are set;
+  otherwise it uses the first non-range higher-timeframe state. The count is
+  directional: for a long it checks bullish order blocks/gaps, nearby support
+  and higher-timeframe `up` states; short flips those checks. Each enabled
+  order-block, gap, structure and distinct higher-timeframe layer counts once.
+- `R` is reward divided by risk in the direction implied by entry and stop.
+  The break-even win rate is `100 / (1 + R)` before costs. A target on the
+  wrong side can produce a negative `R`, which is shown rather than hidden.
+
+### Practice overlay inputs
+
+| Input | Default | Meaning |
+|---|---:|---|
+| Show HTF trend | on | draw the higher-timeframe trend cells |
+| HTF 1 / HTF 2 | `D` / `W` | higher timeframes used for trend and evidence |
+| HTF pivot bars each side | `2` | confirmation width for higher-timeframe swings |
+| Show structure levels | on | draw confirmed swing highs/lows |
+| Structure pivot bars each side | `2` | confirmation width for chart-timeframe swings |
+| Levels per side | `5` | retained highs and lows separately; maximum `5` |
+| At-level tolerance % | `0.10` | distance from an unbroken level that counts as “at level” |
+| Show order blocks | on | draw unmitigated order-block bodies |
+| Order blocks per side | `5` | retained bullish and bearish blocks separately; maximum `5` |
+| Show fair-value gaps | on | draw unmitigated three-bar gaps |
+| FVGs per side | `5` | retained bullish and bearish gaps separately; maximum `5` |
+| Show fakeout markers | on | draw one-bar and two-bar fakeout markers |
+| Show evidence count | on | show the active directional evidence count |
+| Evidence direction | `Auto` | `Auto`, `Long` or `Short` |
+| Show trade plan | on | draw plan price lines and show plan R cells |
+| Entry / Stop / Target 1 / Target 2 | `0` | plan prices; `0` disables that line |
 
 ## Export CSV contract
 

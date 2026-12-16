@@ -1,0 +1,362 @@
+//@version=6
+// Practice evidence overlay for Bar Replay.
+// This is an indicator, not a strategy: it places no orders and has no broker,
+// database, scheduler, webhook, or ledger path. Prices and zones on the chart
+// are practice annotations only, never fill evidence.
+// NON-REPAINT: higher-timeframe values are requested from the previous closed
+// higher-timeframe bar using the [1] shift with lookahead_on. Pine evaluates
+// the shifted expression on the current higher-timeframe bar, so the value is
+// the last confirmed bar's trend. Swing pivots are used only after
+// their right-side confirmation; order blocks, fair-value gaps, fakeouts and
+// the evidence count update only on confirmed chart bars.
+// UNVERIFIED: this file was written without a TradingView compiler available to
+// the author. Treat the first compile in TradingView as part of validation.
+indicator("Practice evidence overlay", shorttitle="Practice overlay", overlay=true, max_lines_count=500, max_boxes_count=500, max_labels_count=500)
+
+string G_HTF = "Higher-timeframe trend"
+string G_STRUCTURE = "Structure levels"
+string G_ZONES = "Order blocks and gaps"
+string G_FAKEOUT = "Fakeouts"
+string G_EVIDENCE = "Evidence count"
+string G_PLAN = "Trade plan"
+
+bool showHtf = input.bool(true, "Show HTF trend", group=G_HTF)
+string htfTf1 = input.timeframe("D", "HTF 1", group=G_HTF)
+string htfTf2 = input.timeframe("W", "HTF 2", group=G_HTF)
+int htfPivotLen = input.int(2, "HTF pivot bars each side", minval=1, maxval=10, group=G_HTF)
+
+bool showStructure = input.bool(true, "Show structure levels", group=G_STRUCTURE)
+int structurePivotLen = input.int(2, "Structure pivot bars each side", minval=1, maxval=10, group=G_STRUCTURE)
+int maxStructure = input.int(5, "Levels per side", minval=1, maxval=5, group=G_STRUCTURE)
+float levelTolerancePct = input.float(0.10, "At-level tolerance %", minval=0.0, step=0.05, group=G_STRUCTURE)
+
+bool showOrderBlocks = input.bool(true, "Show order blocks", group=G_ZONES)
+int maxOrderBlocks = input.int(5, "Order blocks per side", minval=1, maxval=5, group=G_ZONES)
+bool showFvgs = input.bool(true, "Show fair-value gaps", group=G_ZONES)
+int maxFvgs = input.int(5, "FVGs per side", minval=1, maxval=5, group=G_ZONES)
+
+bool showFakeouts = input.bool(true, "Show fakeout markers", group=G_FAKEOUT)
+
+bool showEvidence = input.bool(true, "Show evidence count", group=G_EVIDENCE)
+string evidenceMode = input.string("Auto", "Evidence direction", options=["Auto", "Long", "Short"], group=G_EVIDENCE)
+
+bool showPlan = input.bool(true, "Show trade plan", group=G_PLAN)
+float entryPrice = input.price(0.0, "Entry (0 = off)", group=G_PLAN)
+float stopPrice = input.price(0.0, "Stop (0 = off)", group=G_PLAN)
+float target1Price = input.price(0.0, "Target 1 (0 = off)", group=G_PLAN)
+float target2Price = input.price(0.0, "Target 2 (0 = off)", group=G_PLAN)
+
+color resistanceColor = color.new(color.red, 15)
+color supportColor = color.new(color.teal, 15)
+color brokenColor = color.new(color.gray, 45)
+color bullObColor = color.new(color.green, 35)
+color bearObColor = color.new(color.red, 35)
+color bullFvgColor = color.new(color.aqua, 35)
+color bearFvgColor = color.new(color.orange, 35)
+
+// A function instance is kept by each request.security call below. The state
+// therefore belongs to that higher timeframe, not to the chart timeframe.
+calcHtfTrend() =>
+    float pivotHigh = ta.pivothigh(high, htfPivotLen, htfPivotLen)
+    float pivotLow = ta.pivotlow(low, htfPivotLen, htfPivotLen)
+    var float prevSwingHigh = na
+    var float lastSwingHigh = na
+    var float prevSwingLow = na
+    var float lastSwingLow = na
+    if not na(pivotHigh)
+        prevSwingHigh := lastSwingHigh
+        lastSwingHigh := pivotHigh
+    if not na(pivotLow)
+        prevSwingLow := lastSwingLow
+        lastSwingLow := pivotLow
+    bool higherHighs = not na(prevSwingHigh) and not na(lastSwingHigh) and lastSwingHigh > prevSwingHigh
+    bool higherLows = not na(prevSwingLow) and not na(lastSwingLow) and lastSwingLow > prevSwingLow
+    bool lowerHighs = not na(prevSwingHigh) and not na(lastSwingHigh) and lastSwingHigh < prevSwingHigh
+    bool lowerLows = not na(prevSwingLow) and not na(lastSwingLow) and lastSwingLow < prevSwingLow
+    higherHighs and higherLows ? 1 : lowerHighs and lowerLows ? -1 : 0
+
+// The expression is shifted by one higher-timeframe bar with lookahead on:
+// the chart sees the previous closed bar's state, not the still-open bar's.
+int htfTrend1 = request.security(syminfo.tickerid, htfTf1, calcHtfTrend()[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+int htfTrend2 = request.security(syminfo.tickerid, htfTf2, calcHtfTrend()[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+
+f_trend_text(int state) =>
+    state == 1 ? "up" : state == -1 ? "down" : "range"
+
+f_inside_any_box(array<box> boxes, float price) =>
+    bool result = false
+    int i = 0
+    while i < array.size(boxes)
+        box item = array.get(boxes, i)
+        if price >= box.get_bottom(item) and price <= box.get_top(item)
+            result := true
+        i := i + 1
+    result
+
+f_near_unbroken_level(array<line> levels, array<bool> broken, float price, float tolerancePct) =>
+    bool result = false
+    int i = 0
+    while i < array.size(levels)
+        if not array.get(broken, i)
+            float levelPrice = line.get_y1(array.get(levels, i))
+            float tolerance = math.abs(levelPrice) * tolerancePct / 100.0
+            if math.abs(price - levelPrice) <= tolerance
+                result := true
+        i := i + 1
+    result
+
+f_one_bar_resistance_fakeout(array<line> levels) =>
+    bool result = false
+    int i = 0
+    while i < array.size(levels)
+        float levelPrice = line.get_y1(array.get(levels, i))
+        if not na(close[1]) and close[1] <= levelPrice and high > levelPrice and close < levelPrice
+            result := true
+        i := i + 1
+    result
+
+f_one_bar_support_fakeout(array<line> levels) =>
+    bool result = false
+    int i = 0
+    while i < array.size(levels)
+        float levelPrice = line.get_y1(array.get(levels, i))
+        if not na(close[1]) and close[1] >= levelPrice and low < levelPrice and close > levelPrice
+            result := true
+        i := i + 1
+    result
+
+f_two_bar_resistance_fakeout(array<line> levels) =>
+    bool result = false
+    int i = 0
+    while i < array.size(levels)
+        float levelPrice = line.get_y1(array.get(levels, i))
+        if not na(close[1]) and close[1] > levelPrice and close < levelPrice
+            result := true
+        i := i + 1
+    result
+
+f_two_bar_support_fakeout(array<line> levels) =>
+    bool result = false
+    int i = 0
+    while i < array.size(levels)
+        float levelPrice = line.get_y1(array.get(levels, i))
+        if not na(close[1]) and close[1] < levelPrice and close > levelPrice
+            result := true
+        i := i + 1
+    result
+
+f_close_broke_since(float levelPrice, bool isResistance, int rightBars) =>
+    bool result = false
+    for k = 0 to rightBars
+        if (isResistance and close[k] > levelPrice) or ((not isResistance) and close[k] < levelPrice)
+            result := true
+    result
+
+f_delete_mitigated_boxes(array<box> boxes, bool bullishSide) =>
+    int i = array.size(boxes) - 1
+    while i >= 0
+        box item = array.get(boxes, i)
+        bool mitigated = bullishSide ? low <= box.get_top(item) : high >= box.get_bottom(item)
+        if mitigated
+            box.delete(item)
+            array.remove(boxes, i)
+        i := i - 1
+    0
+
+f_mark_broken_levels(array<line> levels, array<bool> broken, bool isResistance) =>
+    int i = 0
+    while i < array.size(levels)
+        if not array.get(broken, i)
+            line item = array.get(levels, i)
+            float levelPrice = line.get_y1(item)
+            bool brokenNow = isResistance ? close > levelPrice : close < levelPrice
+            if brokenNow
+                array.set(broken, i, true)
+                line.set_color(item, brokenColor)
+        i := i + 1
+    0
+
+f_r_multiple(float entry, float stop, float target) =>
+    float result = na
+    if entry > 0 and stop > 0 and target > 0 and entry != stop
+        float risk = math.abs(entry - stop)
+        float reward = entry > stop ? target - entry : entry - target
+        result := reward / risk
+    result
+
+f_fmt_r(float value) =>
+    na(value) ? "-" : str.tostring(value, "0.00")
+
+f_fmt_break_even(float value) =>
+    na(value) or value <= 0 ? "-" : str.tostring(100.0 / (1.0 + value), "0.0") + "%"
+
+float structurePivotHigh = ta.pivothigh(high, structurePivotLen, structurePivotLen)
+float structurePivotLow = ta.pivotlow(low, structurePivotLen, structurePivotLen)
+
+var array<line> resistanceLines = array.new_line()
+var array<bool> resistanceBroken = array.new_bool()
+var array<line> supportLines = array.new_line()
+var array<bool> supportBroken = array.new_bool()
+
+var array<box> bullObBoxes = array.new_box()
+var array<box> bearObBoxes = array.new_box()
+var array<box> bullFvgBoxes = array.new_box()
+var array<box> bearFvgBoxes = array.new_box()
+
+var int htf1Shown = 0
+var int htf2Shown = 0
+var int evidenceCountShown = 0
+var int evidenceMaxShown = 0
+var int evidenceDirectionShown = 1
+var float evidencePriceShown = na
+
+bool insideBullObNow = false
+bool insideBearObNow = false
+bool insideBullFvgNow = false
+bool insideBearFvgNow = false
+bool nearSupportNow = false
+bool nearResistanceNow = false
+bool resistanceFakeoutOneNow = false
+bool supportFakeoutOneNow = false
+bool resistanceFakeoutTwoNow = false
+bool supportFakeoutTwoNow = false
+
+if barstate.isconfirmed
+    insideBullObNow := showOrderBlocks and f_inside_any_box(bullObBoxes, close)
+    insideBearObNow := showOrderBlocks and f_inside_any_box(bearObBoxes, close)
+    insideBullFvgNow := showFvgs and f_inside_any_box(bullFvgBoxes, close)
+    insideBearFvgNow := showFvgs and f_inside_any_box(bearFvgBoxes, close)
+    nearSupportNow := showStructure and f_near_unbroken_level(supportLines, supportBroken, close, levelTolerancePct)
+    nearResistanceNow := showStructure and f_near_unbroken_level(resistanceLines, resistanceBroken, close, levelTolerancePct)
+
+    resistanceFakeoutOneNow := showStructure and showFakeouts and f_one_bar_resistance_fakeout(resistanceLines)
+    supportFakeoutOneNow := showStructure and showFakeouts and f_one_bar_support_fakeout(supportLines)
+    resistanceFakeoutTwoNow := showStructure and showFakeouts and f_two_bar_resistance_fakeout(resistanceLines)
+    supportFakeoutTwoNow := showStructure and showFakeouts and f_two_bar_support_fakeout(supportLines)
+
+    bool validLongPlan = entryPrice > 0 and stopPrice > 0 and entryPrice > stopPrice
+    bool validShortPlan = entryPrice > 0 and stopPrice > 0 and entryPrice < stopPrice
+    int fallbackDirection = htfTrend1 != 0 ? htfTrend1 : (htfTrend2 != 0 ? htfTrend2 : 1)
+    int planDirection = validLongPlan ? 1 : validShortPlan ? -1 : fallbackDirection
+    int evidenceDirection = evidenceMode == "Long" ? 1 : evidenceMode == "Short" ? -1 : planDirection
+
+    int evidenceCount = 0
+    int evidenceMax = 0
+    if showOrderBlocks
+        evidenceMax += 1
+        evidenceCount += (evidenceDirection == 1 ? insideBullObNow : insideBearObNow) ? 1 : 0
+    if showFvgs
+        evidenceMax += 1
+        evidenceCount += (evidenceDirection == 1 ? insideBullFvgNow : insideBearFvgNow) ? 1 : 0
+    if showStructure
+        evidenceMax += 1
+        evidenceCount += (evidenceDirection == 1 ? nearSupportNow : nearResistanceNow) ? 1 : 0
+    if showHtf
+        evidenceMax += 1
+        bool htf1Agrees = evidenceDirection == 1 ? htfTrend1 == 1 : htfTrend1 == -1
+        evidenceCount += htf1Agrees ? 1 : 0
+        if htfTf2 != htfTf1
+            evidenceMax += 1
+            bool htf2Agrees = evidenceDirection == 1 ? htfTrend2 == 1 : htfTrend2 == -1
+            evidenceCount += htf2Agrees ? 1 : 0
+
+    htf1Shown := htfTrend1
+    htf2Shown := htfTrend2
+    evidenceCountShown := evidenceCount
+    evidenceMaxShown := evidenceMax
+    evidenceDirectionShown := evidenceDirection
+    evidencePriceShown := close
+
+    if showOrderBlocks
+        f_delete_mitigated_boxes(bullObBoxes, true)
+        f_delete_mitigated_boxes(bearObBoxes, false)
+    if showFvgs
+        f_delete_mitigated_boxes(bullFvgBoxes, true)
+        f_delete_mitigated_boxes(bearFvgBoxes, false)
+
+    if showStructure
+        f_mark_broken_levels(resistanceLines, resistanceBroken, true)
+        f_mark_broken_levels(supportLines, supportBroken, false)
+
+        if not na(structurePivotHigh)
+            bool bornBrokenHigh = f_close_broke_since(structurePivotHigh, true, structurePivotLen)
+            newResistance = line.new(x1=bar_index - structurePivotLen, y1=structurePivotHigh, x2=bar_index, y2=structurePivotHigh, xloc=xloc.bar_index, extend=extend.right, color=bornBrokenHigh ? brokenColor : resistanceColor, width=1)
+            array.push(resistanceLines, newResistance)
+            array.push(resistanceBroken, bornBrokenHigh)
+            while array.size(resistanceLines) > maxStructure
+                line.delete(array.shift(resistanceLines))
+                array.shift(resistanceBroken)
+
+        if not na(structurePivotLow)
+            bool bornBrokenLow = f_close_broke_since(structurePivotLow, false, structurePivotLen)
+            newSupport = line.new(x1=bar_index - structurePivotLen, y1=structurePivotLow, x2=bar_index, y2=structurePivotLow, xloc=xloc.bar_index, extend=extend.right, color=bornBrokenLow ? brokenColor : supportColor, width=1)
+            array.push(supportLines, newSupport)
+            array.push(supportBroken, bornBrokenLow)
+            while array.size(supportLines) > maxStructure
+                line.delete(array.shift(supportLines))
+                array.shift(supportBroken)
+
+    if showOrderBlocks
+        bool bullObForms = close[1] < open[1] and close > open[1]
+        bool bearObForms = close[1] > open[1] and close < open[1]
+        if bullObForms
+            newBullOb = box.new(left=bar_index - 1, top=open[1], right=bar_index, bottom=close[1], xloc=xloc.bar_index, extend=extend.right, border_color=bullObColor, border_width=1, bgcolor=color.new(bullObColor, 82))
+            array.push(bullObBoxes, newBullOb)
+            while array.size(bullObBoxes) > maxOrderBlocks
+                box.delete(array.shift(bullObBoxes))
+        if bearObForms
+            newBearOb = box.new(left=bar_index - 1, top=close[1], right=bar_index, bottom=open[1], xloc=xloc.bar_index, extend=extend.right, border_color=bearObColor, border_width=1, bgcolor=color.new(bearObColor, 82))
+            array.push(bearObBoxes, newBearOb)
+            while array.size(bearObBoxes) > maxOrderBlocks
+                box.delete(array.shift(bearObBoxes))
+
+    if showFvgs
+        bool bullFvgForms = low > high[2]
+        bool bearFvgForms = high < low[2]
+        if bullFvgForms
+            newBullFvg = box.new(left=bar_index - 2, top=low, right=bar_index, bottom=high[2], xloc=xloc.bar_index, extend=extend.right, border_color=bullFvgColor, border_width=1, bgcolor=color.new(bullFvgColor, 86))
+            array.push(bullFvgBoxes, newBullFvg)
+            while array.size(bullFvgBoxes) > maxFvgs
+                box.delete(array.shift(bullFvgBoxes))
+        if bearFvgForms
+            newBearFvg = box.new(left=bar_index - 2, top=low[2], right=bar_index, bottom=high, xloc=xloc.bar_index, extend=extend.right, border_color=bearFvgColor, border_width=1, bgcolor=color.new(bearFvgColor, 86))
+            array.push(bearFvgBoxes, newBearFvg)
+            while array.size(bearFvgBoxes) > maxFvgs
+                box.delete(array.shift(bearFvgBoxes))
+
+plotshape(showFakeouts and resistanceFakeoutOneNow, "One-bar resistance fakeout", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 0))
+plotshape(showFakeouts and supportFakeoutOneNow, "One-bar support fakeout", style=shape.triangleup, location=location.belowbar, color=color.new(color.teal, 0))
+plotshape(showFakeouts and resistanceFakeoutTwoNow, "Two-bar resistance fakeout", style=shape.diamond, location=location.abovebar, color=color.new(color.orange, 0))
+plotshape(showFakeouts and supportFakeoutTwoNow, "Two-bar support fakeout", style=shape.diamond, location=location.belowbar, color=color.new(color.aqua, 0))
+
+plot(showPlan and entryPrice > 0 ? entryPrice : na, "Plan entry", color=color.new(color.blue, 0), linewidth=1)
+plot(showPlan and stopPrice > 0 ? stopPrice : na, "Plan stop", color=color.new(color.red, 0), linewidth=1)
+plot(showPlan and target1Price > 0 ? target1Price : na, "Plan target 1", color=color.new(color.green, 0), linewidth=1)
+plot(showPlan and target2Price > 0 ? target2Price : na, "Plan target 2", color=color.new(color.lime, 0), linewidth=1)
+
+float r1 = f_r_multiple(entryPrice, stopPrice, target1Price)
+float r2 = f_r_multiple(entryPrice, stopPrice, target2Price)
+
+var table infoTable = table.new(position.top_right, 4, 4, border_width=1)
+if barstate.islast
+    table.cell(infoTable, 0, 0, htfTf1, text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 1, 0, showHtf ? f_trend_text(htf1Shown) : "off", text_color=color.white, bgcolor=showHtf ? (htf1Shown == 1 ? color.new(color.green, 65) : htf1Shown == -1 ? color.new(color.red, 65) : color.new(color.gray, 65)) : color.new(color.gray, 85), text_size=size.small)
+    table.cell(infoTable, 2, 0, htfTf2, text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 3, 0, showHtf ? f_trend_text(htf2Shown) : "off", text_color=color.white, bgcolor=showHtf ? (htf2Shown == 1 ? color.new(color.green, 65) : htf2Shown == -1 ? color.new(color.red, 65) : color.new(color.gray, 65)) : color.new(color.gray, 85), text_size=size.small)
+
+    string directionText = evidenceDirectionShown == 1 ? "long" : "short"
+    string evidenceText = showEvidence ? str.tostring(evidenceCountShown) + "/" + str.tostring(evidenceMaxShown) + " " + directionText : "off"
+    table.cell(infoTable, 0, 1, "Evidence", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 1, 1, evidenceText, text_color=color.white, bgcolor=color.new(color.blue, 75), text_size=size.small)
+    table.cell(infoTable, 2, 1, "Close", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 3, 1, str.tostring(evidencePriceShown, format.mintick), text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
+
+    table.cell(infoTable, 0, 2, "R1", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 1, 2, showPlan ? f_fmt_r(r1) : "off", text_color=color.white, bgcolor=showPlan ? (na(r1) ? color.new(color.gray, 85) : r1 < 1.5 ? color.new(color.red, 55) : color.new(color.green, 65)) : color.new(color.gray, 85), text_size=size.small)
+    table.cell(infoTable, 2, 2, "BE1", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 3, 2, showPlan ? f_fmt_break_even(r1) : "off", text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
+
+    table.cell(infoTable, 0, 3, "R2", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 1, 3, showPlan ? f_fmt_r(r2) : "off", text_color=color.white, bgcolor=showPlan ? (na(r2) ? color.new(color.gray, 85) : r2 < 1.5 ? color.new(color.red, 55) : color.new(color.green, 65)) : color.new(color.gray, 85), text_size=size.small)
+    table.cell(infoTable, 2, 3, "BE2", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
+    table.cell(infoTable, 3, 3, showPlan ? f_fmt_break_even(r2) : "off", text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
