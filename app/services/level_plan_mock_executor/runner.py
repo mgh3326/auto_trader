@@ -25,6 +25,7 @@ from app.services.brokers.binance.demo.errors import BinanceDemoOrderNotFound
 from app.services.level_plan_mock_executor import core
 from app.services.level_plan_mock_executor.adapter import VenueAdapter, VenueRules
 from app.services.level_plan_mock_executor.constants import (
+    ABORT_STATUS_CODES,
     ARMS,
     ENTRY_STYLES,
     FULL_SCORE,
@@ -49,6 +50,7 @@ from app.services.level_plan_mock_executor.journal import (
     validate_arm,
 )
 from app.services.level_plan_mock_executor.kis_adapter import (
+    STALE_BASIS,
     KisMockFinalFillUnproven,
     KisMockOrderNotFound,
 )
@@ -56,7 +58,6 @@ from app.services.level_plan_mock_executor.ranking import price_only_ranks
 from app.services.mock_strategy.crypto_orders import BelowVenueMinimum
 
 MAX_PASSES = 3
-ABORT_STATUS_CODES = frozenset({401, 403, 418, 429})
 OPEN_STATES = frozenset(
     {"planned", "sending", "uncertain", "accepted", "partially_filled"}
 )
@@ -504,29 +505,101 @@ class Executor:
             }:
                 continue
             try:
-                evidence = await self.adapter.evidence(
-                    symbol=episode.plan.symbol,
-                    side=leg.side,
-                    qty=leg.qty,
-                    price=leg.price,
-                    client_order_id=leg.client_order_id,
-                )
+                evidence = await self._evidence(episode.plan, leg)
             except KisMockFinalFillUnproven:
                 self._note_unproven_kis_fill(episode.plan, leg)
                 continue
             except NOT_FOUND_ERRORS[self.adapter.venue]:
                 if leg.status in {"sending", "uncertain"}:
+                    if self.adapter.venue == VENUE_KIS_MOCK and leg.side == "sell":
+                        # never closed for lack of evidence: operator follow-up
+                        self._note_unproven_kis_fill(
+                            episode.plan, leg, KisMockOrderNotFound
+                        )
                     rows = rows or await self._journal_rows()
                     await self._close_absent(leg, rows)
                 continue
             await self._save(leg.client_order_id, leg, evidence)
+            self._note_stale_close(episode.plan, leg, evidence)
 
-    def _note_unproven_kis_fill(self, plan: core.PlanView, leg: core.LegView) -> None:
+    async def _evidence(self, plan: core.PlanView, leg: core.LegView) -> Any:
+        """One leg's venue evidence, journaling what the venue read for it."""
+        observe = getattr(self.adapter, "observe_journal", None)
+        if observe is not None:
+            observe(await self._journal_rows())
+        try:
+            return await self.adapter.evidence(
+                symbol=plan.symbol,
+                side=leg.side,
+                qty=leg.qty,
+                price=leg.price,
+                client_order_id=leg.client_order_id,
+            )
+        finally:
+            await self._record_daily_read(plan, leg.client_order_id)
+
+    async def _record_daily_read(self, plan: core.PlanView, cid: str) -> None:
+        """Append the read's closed record; earlier ones are never overwritten.
+
+        It is audit only: a failed write is reported and never replaces the venue
+        outcome or the venue's own error.
+        """
+        take_error = getattr(self.adapter, "take_read_error", None)
+        read_error = None if take_error is None else take_error(cid)
+        if read_error is not None:
+            self._note_read_error(plan, cid, "daily_read", read_error)
+        take = getattr(self.adapter, "take_daily_read", None)
+        record = None if take is None else take(cid)
+        if record is None:
+            return
+        try:
+            row = next(
+                r for r in await self._journal_rows() if r.client_order_id == cid
+            )
+            reads = row.meta.get("daily_reads", [])
+            if record not in reads:
+                await self.recorder.update(
+                    cid, status=row.status, meta={"daily_reads": [*reads, record]}
+                )
+        except Exception as exc:
+            self._note_read_error(plan, cid, "daily_read_record", type(exc).__name__)
+
+    def _note_read_error(
+        self, plan: core.PlanView, cid: str, stage: str, error_class: str
+    ) -> None:
+        error = {
+            "symbol": plan.symbol,
+            "plan_version": plan.version,
+            "client_order_id": cid,
+            "stage": stage,
+            "error_class": error_class,
+        }
+        if error not in self.report.errors:
+            self.report.errors.append(error)
+
+    def _note_stale_close(
+        self, plan: core.PlanView, leg: core.LegView, evidence: Any
+    ) -> None:
+        if getattr(evidence, "basis", None) == STALE_BASIS:
+            self._note(
+                plan,
+                leg.leg,
+                "stale_closed",
+                reason=STALE_BASIS,
+                client_order_id=leg.client_order_id,
+            )
+
+    def _note_unproven_kis_fill(
+        self,
+        plan: core.PlanView,
+        leg: core.LegView,
+        reason: type[Exception] = KisMockFinalFillUnproven,
+    ) -> None:
         error = {
             "symbol": plan.symbol,
             "plan_version": plan.version,
             "client_order_id": leg.client_order_id,
-            "error_class": KisMockFinalFillUnproven.__name__,
+            "error_class": reason.__name__,
         }
         if error not in self.report.errors:
             self.report.errors.append(error)
@@ -683,17 +756,12 @@ class Executor:
             )
             await self.recorder.update(cid, status=leg.status, meta=marker)
         try:
-            evidence = await self.adapter.evidence(
-                symbol=plan.symbol,
-                side=leg.side,
-                qty=leg.qty,
-                price=leg.price,
-                client_order_id=cid,
-            )
+            evidence = await self._evidence(plan, leg)
         except KisMockFinalFillUnproven:
             self._note_unproven_kis_fill(plan, leg)
             return False
         await self._save(cid, leg, evidence)
+        self._note_stale_close(plan, leg, evidence)
         return send and outcome is not False
 
     async def _order_shape(
@@ -790,7 +858,16 @@ class Executor:
             )
             return False
         if style is None:
-            claimed = await self.recorder.claim(cid)
+            # The KIS mock stale rule counts sessions from the send, not from the
+            # day the leg was first recorded.
+            claimed = await self.recorder.claim(
+                cid,
+                **(
+                    {"entry_dispatch": {"claimed_at": self._now().isoformat()}}
+                    if self.adapter.venue == VENUE_KIS_MOCK
+                    else {}
+                ),
+            )
         else:
             claimed = await self.recorder.claim(
                 cid,
@@ -823,6 +900,7 @@ class Executor:
             leg = core.LegView(
                 action.leg, action.seq, cid, "sending", action.side, qty, price
             )
+            await self._record_daily_read(plan, cid)
             await self._save(cid, leg, evidence)
         except BaseException as exc:
             no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
@@ -860,6 +938,7 @@ class Executor:
             # The committed sending fence survives; nothing grants a resend.
             try:
                 await self.recorder.update(cid, status="uncertain")
+                await self._record_daily_read(plan, cid)
             except Exception:
                 pass
             self._note(plan, action.leg, "uncertain", **note)

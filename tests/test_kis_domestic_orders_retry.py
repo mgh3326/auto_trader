@@ -501,3 +501,26 @@ async def test_p2_transport_refuses_another_account_before_post(monkeypatch):
             await instance.order_korea_stock("005930", "buy", 1, 70000)
     parent._request_with_rate_limit.assert_not_awaited()
     claim.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_daily_order_read_reports_the_response_code_on_request():
+    instance, parent = _make_domestic_orders()
+    parent._request_with_rate_limit = AsyncMock(
+        return_value={
+            "rt_cd": "0",
+            "msg_cd": "70070000",
+            "output1": [],
+            "ctx_area_fk100": "",
+            "ctx_area_nk100": "",
+        }
+    )
+    meta: dict = {}
+
+    rows = await instance.inquire_daily_order_domestic(
+        start_date="20261207", end_date="20261207", response_meta=meta
+    )
+
+    assert rows == []
+    assert meta == {"msg_cd": "70070000"}

@@ -12,6 +12,8 @@ VENUE_ALPACA_PAPER: Final = "alpaca_paper"
 VENUE_KIS_MOCK: Final = "kis_mock"
 STRATEGY_PREFIX: Final = "level_plan."
 CLIENT_ID_PREFIX: Final = "lpm"
+#: A venue answer with one of these statuses stops the whole run.
+ABORT_STATUS_CODES: Final = frozenset({401, 403, 418, 429})
 FULL_SCORE: Final = "full_score"
 PRICE_ONLY: Final = "price_only"
 ARMS_NOT_APPLICABLE: Final = "arms not applicable (no scoring run)"

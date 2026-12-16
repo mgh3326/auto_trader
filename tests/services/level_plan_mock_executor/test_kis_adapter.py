@@ -4,16 +4,22 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from app.services.level_plan_mock_executor import constants
 from app.services.level_plan_mock_executor.kis_adapter import (
     BALANCE_PROOF_BASIS,
     PRIOR_DAY_INFERENCE_BASIS,
+    SIGNAL_ONLY,
+    STALE_BASIS,
+    STALE_STATUS,
     BalanceLine,
     BalanceView,
+    DailyHistory,
     KisMockEvidencePending,
     KisMockFinalFillUnproven,
     KisMockLimitAdapter,
@@ -25,7 +31,9 @@ from app.services.level_plan_mock_executor.kis_adapter import (
     build_kis_mock_adapter,
     kr_tick,
     krx_session,
+    merge_order_view,
     parse_kis_book,
+    read_symbol_orders,
 )
 from app.services.mock_strategy.us_broker import PreDispatchRefusal
 
@@ -1344,4 +1352,619 @@ async def test_balance_proof_is_refused_outside_an_opened_trading_session(now):
     venue.orders["cid"]["trade_day"] = datetime(2026, 12, 3).date()
     adapter = _balance_adapter(venue, lines={"005930": _line(prior_buy_qty=D("3"))})
     with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_REQUEST)
+
+
+# ----- SELL balance proof, stale close, daily-read record (hk 8682) -----------
+
+THURSDAY = datetime(2026, 12, 3, 2, 0, tzinfo=UTC)  # 11:00 KST, previous session
+MONDAY = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)  # two sessions after Thursday
+ENTRY_NO, TARGET_NO = "0000000001", "0000000002"
+
+
+def _journal_row(
+    cid, side, status, *, order_no=None, filled="0", sent=THURSDAY, leg=None
+):
+    return SimpleNamespace(
+        strategy_id="level_plan.level-plan-v2-rule-1",
+        client_order_id=cid,
+        symbol="005930",
+        side=side,
+        status=status,
+        broker_order_id=order_no,
+        meta={
+            "executor": "level_plan_mock",
+            "leg": leg or ("entry" if side == "buy" else "target"),
+            "seq": 0,
+            "filled_qty": filled,
+            "recorded_at": sent.isoformat(),
+        },
+    )
+
+
+def _proven_entry():
+    return _journal_row("buy0", "buy", "filled", order_no=ENTRY_NO, filled="3")
+
+
+def _sell_venue():
+    venue = KisVenue()
+    venue.orders["cid"] = {
+        "broker_order_id": TARGET_NO,
+        "side": "sell",
+        "qty": D("3"),
+        "price": D("75000"),
+        "status": "accepted",
+        "lifecycle": "accepted",
+        "filled": D("0"),
+        "trade_day": THURSDAY.astimezone(KST).date(),
+    }
+    return venue
+
+
+def _sell_ledger():
+    day = THURSDAY.astimezone(KST).date()
+    return [
+        SymbolOrder(ENTRY_NO, "buy", "accepted", day),
+        SymbolOrder(TARGET_NO, "sell", "accepted", day),
+    ]
+
+
+def _sell_adapter(venue, *, journal=None, lines=None, orders=None, complete=True):
+    adapter = _balance_adapter(
+        venue,
+        lines=lines,
+        complete=complete,
+        orders=_sell_ledger() if orders is None else orders,
+    )
+    adapter.observe_journal(
+        journal
+        if journal is not None
+        else [
+            _proven_entry(),
+            _journal_row("cid", "sell", "accepted", order_no=TARGET_NO),
+        ]
+    )
+    return adapter
+
+
+_SELL = {
+    "symbol": "005930",
+    "side": "sell",
+    "qty": D("3"),
+    "price": D("75000"),
+    "client_order_id": "cid",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "status", "filled"),
+    [("0", "FILLED", "3"), ("1", "EXPIRED", "2"), ("3", "EXPIRED", "0")],
+)
+async def test_a_previous_session_sell_is_the_decrease_of_the_proven_position(
+    held, status, filled
+):
+    lines = {} if held == "0" else {"005930": _line(held_qty=D(held))}
+    lines = {
+        symbol: _line(held_qty=line.held_qty, prior_sell_qty=D(filled))
+        for symbol, line in lines.items()
+    }
+    evidence = await _sell_adapter(_sell_venue(), lines=lines).evidence(**_SELL)
+    assert (evidence.status, evidence.terminal, evidence.filled_qty) == (
+        status,
+        True,
+        D(filled),
+    )
+    assert evidence.basis == BALANCE_PROOF_BASIS
+    # the balance states no sale price: the limit is the conservative one
+    assert evidence.price == (D("75000") if D(filled) else None)
+
+
+@pytest.mark.asyncio
+async def test_a_same_day_sell_stays_working_until_the_position_drops():
+    venue = _sell_venue()
+    venue.orders["cid"]["trade_day"] = NOW.astimezone(KST).date()
+    day = NOW.astimezone(KST).date()
+    orders = [
+        SymbolOrder(ENTRY_NO, "buy", "accepted", day),
+        SymbolOrder(TARGET_NO, "sell", "accepted", day),
+    ]
+    journal = [
+        _journal_row("buy0", "buy", "filled", order_no=ENTRY_NO, filled="3", sent=NOW),
+        _journal_row("cid", "sell", "accepted", order_no=TARGET_NO, sent=NOW),
+    ]
+    unfilled = await _sell_adapter(
+        venue, lines={"005930": _line()}, journal=journal, orders=orders
+    ).evidence(**_SELL)
+    assert (unfilled.status, unfilled.terminal, unfilled.basis) == (
+        "ACCEPTED",
+        False,
+        None,
+    )
+    partial = await _sell_adapter(
+        venue,
+        lines={"005930": _line(held_qty=D("2"), today_sell_qty=D("1"))},
+        journal=journal,
+        orders=orders,
+    ).evidence(**_SELL)
+    assert (partial.status, partial.terminal, partial.filled_qty) == (
+        "PARTIALLY_FILLED",
+        False,
+        D("1"),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "two_sells_same_day",
+        "incomplete_balance",
+        "balance_read_fails",
+        "later_order",
+        "unaccounted_order",
+        "another_open_leg",
+        "holding_above_the_proven_position",
+        "decrease_above_the_order",
+        "sold_column_disagrees",
+        "sold_column_missing",
+        "shares_the_executor_never_bought",
+        "no_journal",
+        "older_than_previous_session",
+    ],
+)
+async def test_a_sell_balance_proof_is_refused_when_it_cannot_be_exact(case):
+    venue = _sell_venue()
+    day = venue.orders["cid"]["trade_day"]
+    lines = {"005930": _line(held_qty=D("1"), prior_sell_qty=D("2"))}
+    orders = _sell_ledger()
+    journal = [
+        _proven_entry(),
+        _journal_row("cid", "sell", "accepted", order_no=TARGET_NO),
+    ]
+    complete = True
+    if case == "two_sells_same_day":
+        orders.append(SymbolOrder("0000000003", "sell", "accepted", day))
+        journal.append(_journal_row("t0", "sell", "canceled", order_no="0000000003"))
+    elif case == "incomplete_balance":
+        complete = False
+    elif case == "later_order":
+        orders.append(
+            SymbolOrder("0000000003", "buy", "accepted", day + timedelta(days=1))
+        )
+        journal.append(_journal_row("b1", "buy", "canceled", order_no="0000000003"))
+    elif case == "unaccounted_order":
+        orders.append(SymbolOrder("0000000003", "buy", "accepted", day))
+    elif case == "another_open_leg":
+        journal.append(_journal_row("other", "buy", "uncertain"))
+    elif case == "holding_above_the_proven_position":
+        lines = {"005930": _line(held_qty=D("4"), prior_sell_qty=D("0"))}
+    elif case == "decrease_above_the_order":
+        journal[0] = _journal_row(
+            "buy0", "buy", "filled", order_no=ENTRY_NO, filled="9"
+        )
+    elif case == "sold_column_disagrees":
+        lines = {"005930": _line(held_qty=D("1"), prior_sell_qty=D("1"))}
+    elif case == "sold_column_missing":
+        lines = {"005930": _line(held_qty=D("1"))}
+    elif case == "shares_the_executor_never_bought":
+        # all 3 sold, 2 older shares remain: the decrease alone would read 1
+        lines = {"005930": _line(held_qty=D("2"), prior_sell_qty=D("3"))}
+    elif case == "older_than_previous_session":
+        venue.orders["cid"]["trade_day"] = day - timedelta(days=5)
+        orders = [
+            SymbolOrder(o.order_no, o.side, o.status, day - timedelta(days=5))
+            for o in orders
+        ]
+    adapter = _sell_adapter(
+        venue, journal=journal, lines=lines, orders=orders, complete=complete
+    )
+    if case == "no_journal":
+        adapter.observe_journal([])
+    if case == "balance_read_fails":
+
+        async def boom():
+            raise RuntimeError("timeout")
+
+        adapter._read_balance = boom
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+async def test_a_sell_balance_proof_is_refused_before_the_session_opens():
+    venue = _sell_venue()
+    venue.now = datetime(2026, 12, 3, 23, 30, tzinfo=UTC)  # Friday 08:30 KST
+    adapter = _sell_adapter(venue, lines={})
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+def _unbound_adapter(
+    *, side="buy", journal=None, lines=None, orders=(), history=None, complete=True
+):
+    """A leg whose send never produced an order number or a ledger row."""
+    venue = KisVenue()
+    venue.now = MONDAY
+
+    async def read(symbol, order):
+        if history is None:
+            return DailyHistory([], "70070000")
+        return history(order)
+
+    async def balance():
+        return BalanceView(complete, lines or {})
+
+    async def symbol_orders(symbol, since):
+        return list(orders)
+
+    adapter = venue.adapter(read_daily_order=read)
+    adapter._read_balance = balance
+    adapter._read_symbol_orders = symbol_orders
+    adapter.observe_journal(
+        journal if journal is not None else [_journal_row("cid", side, "uncertain")]
+    )
+    return venue, adapter
+
+
+@pytest.mark.asyncio
+async def test_an_old_leg_without_a_trace_is_closed_unfilled_and_logged(caplog):
+    _, adapter = _unbound_adapter()
+    evidence = await adapter.evidence(**_REQUEST)
+    assert (evidence.status, evidence.terminal, evidence.filled_qty) == (
+        STALE_STATUS,
+        True,
+        D("0"),
+    )
+    assert evidence.basis == STALE_BASIS
+    assert evidence.broker_order_id is None
+    assert "closed unfilled (stale_no_evidence)" in caplog.text
+    assert adapter.take_daily_read("cid") == {
+        "msg_cd": "70070000",
+        "rows": 0,
+        "complete": True,
+        "reason": "no_rows",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "before_session_open",
+        "one_session_old",
+        "incomplete_balance",
+        "holding_differs",
+        "unaccounted_sell",
+        "open_opposite_leg",
+        "matching_history_row",
+        "no_journal",
+        "shares_held_as_proven",
+        "in_flight_sell",
+        "executor_sell_with_a_fill",
+    ],
+)
+async def test_a_stale_close_is_refused_when_the_leg_may_have_filled(case):
+    kwargs: dict = {}
+    journal = [_journal_row("cid", "buy", "uncertain")]
+    if case == "incomplete_balance":
+        kwargs["complete"] = False
+    elif case == "holding_differs":
+        kwargs["lines"] = {"005930": _line(held_qty=D("3"))}
+    elif case == "shares_held_as_proven":
+        # the holding equals the other arm's proven buy: it could still be ours
+        journal.append(
+            _journal_row("o", "buy", "filled", order_no=ENTRY_NO, filled="3")
+        )
+        kwargs["lines"] = {"005930": _line()}
+    elif case == "in_flight_sell":
+        kwargs["orders"] = [
+            SymbolOrder("", "sell", SIGNAL_ONLY, MONDAY.date(), "another-client")
+        ]
+    elif case == "executor_sell_with_a_fill":
+        journal += [
+            _journal_row("o", "buy", "filled", order_no=ENTRY_NO, filled="3"),
+            _journal_row("t", "sell", "filled", order_no=TARGET_NO, filled="3"),
+        ]
+        kwargs["orders"] = [
+            SymbolOrder(TARGET_NO, "sell", "accepted", MONDAY.date(), "t")
+        ]
+    elif case == "unaccounted_sell":
+        kwargs["orders"] = [
+            SymbolOrder("0000000007", "sell", "accepted", MONDAY.date())
+        ]
+    elif case == "open_opposite_leg":
+        journal.append(_journal_row("t", "sell", "uncertain"))
+    elif case == "one_session_old":
+        friday = datetime(2026, 12, 4, 2, 0, tzinfo=UTC)
+        journal = [_journal_row("cid", "buy", "uncertain", sent=friday)]
+    elif case == "matching_history_row":
+        kwargs["history"] = lambda order: DailyHistory(
+            [_history_row(order, odno="55", ord_qty="3")]
+        )
+    venue, adapter = _unbound_adapter(journal=journal, **kwargs)
+    if case == "before_session_open":
+        venue.now = datetime(2026, 12, 6, 23, 30, tzinfo=UTC)  # Monday 08:30 KST
+    if case == "no_journal":
+        adapter.observe_journal([])
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_history_read_never_closes_a_stale_leg():
+    def boom(order):
+        exc = RuntimeError("incomplete")
+        exc.msg_cd = "90020000"  # type: ignore[attr-defined]
+        raise exc
+
+    _, adapter = _unbound_adapter(history=boom)
+    # the leg stays "not found", which the runner skips without dropping the
+    # episode's other legs
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(**_REQUEST)
+    assert adapter.take_daily_read("cid") == {
+        "msg_cd": "90020000",
+        "rows": None,
+        "complete": False,
+        "reason": "read_failed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_an_old_bound_leg_with_a_proven_partial_fill_stays_unproven():
+    venue = _sell_venue()
+    venue.orders["cid"]["filled"] = D("1")  # the ledger already shows a fill
+    venue.now = MONDAY
+    adapter = _sell_adapter(venue, lines={"005930": _line()})
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({}, "matched"),
+        ({"ord_qty": "4"}, "identity_mismatch"),
+        ({"odno": "9"}, "no_matching_row"),
+    ],
+)
+async def test_each_daily_read_records_a_closed_reason(overrides, reason):
+    venue = _prior_day_venue()
+
+    async def history(symbol, order):
+        return DailyHistory([_history_row(order, **overrides)], "MCA00000")
+
+    adapter = venue.adapter(read_daily_order=history)
+    try:
+        await adapter.evidence(**_REQUEST)
+    except KisMockFinalFillUnproven:
+        pass
+    assert adapter.take_daily_read("cid") == {
+        "msg_cd": "MCA00000",
+        "rows": 1,
+        "complete": True,
+        "reason": reason,
+    }
+
+
+@pytest.mark.asyncio
+async def test_duplicate_rows_that_disagree_are_recorded_as_ambiguous():
+    venue = _prior_day_venue()
+
+    async def history(symbol, order):
+        return [_history_row(order), _history_row(order, rmn_qty="0")]
+
+    adapter = venue.adapter(read_daily_order=history)
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_REQUEST)
+    assert adapter.take_daily_read("cid")["reason"] == "ambiguous_rows"
+
+
+@pytest.mark.asyncio
+async def test_the_production_daily_read_keeps_the_response_code(monkeypatch):
+    from app.services.level_plan_mock_executor.kis_adapter import _KisMockReads
+
+    class Client:
+        async def inquire_daily_order_domestic(self, **kwargs):
+            assert kwargs["is_mock"] is True and kwargs["require_complete"] is True
+            kwargs["response_meta"]["msg_cd"] = "70070000"
+            return []
+
+    reads = _KisMockReads()
+    reads._client = Client()
+    order = MockOrderRow(
+        "1", "accepted", "accepted", "buy", D("1"), D("100"), THURSDAY.date()
+    )
+    rows = await reads.daily_order("005930", order)
+    assert (list(rows), rows.msg_cd) == ([], "70070000")
+
+
+@pytest.mark.asyncio
+async def test_a_fill_already_journaled_is_never_overwritten_by_a_stale_close():
+    venue = _sell_venue()
+    venue.now = MONDAY  # no ledger notice, but the journal proved one share
+    adapter = _sell_adapter(
+        venue,
+        lines={"005930": _line()},
+        journal=[
+            _proven_entry(),
+            _journal_row(
+                "cid", "sell", "partially_filled", order_no=TARGET_NO, filled="1"
+            ),
+        ],
+    )
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+async def test_shares_of_another_strategy_never_close_a_sold_target_as_unfilled():
+    """Executor bought 3, someone else holds 3, the target sold ours."""
+    venue = _sell_venue()
+    venue.now = MONDAY
+    adapter = _sell_adapter(venue, lines={"005930": _line()})
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+async def test_a_sell_without_an_order_number_is_never_closed_as_unfilled():
+    _, adapter = _unbound_adapter(side="sell")
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(**(_REQUEST | {"side": "sell"}))
+
+
+@pytest.mark.asyncio
+async def test_an_order_sent_while_the_balance_is_read_blocks_the_proof():
+    venue = _sell_venue()
+    adapter = _sell_adapter(venue, lines={})
+    competitor: list[SymbolOrder] = []
+    day = venue.orders["cid"]["trade_day"]
+
+    async def balance():
+        # another client sends and fills while the balance is being read
+        competitor.append(SymbolOrder("0000000007", "sell", "accepted", day))
+        return BalanceView(True, {})
+
+    async def symbol_orders(symbol, since):
+        return _sell_ledger() + competitor
+
+    adapter._read_balance = balance
+    adapter._read_symbol_orders = symbol_orders
+    with pytest.raises(KisMockFinalFillUnproven):
+        await adapter.evidence(**_SELL)
+
+
+@pytest.mark.asyncio
+async def test_signals_of_settled_executor_legs_are_not_competitors():
+    venue = _sell_venue()
+    day = venue.orders["cid"]["trade_day"]
+    adapter = _sell_adapter(
+        venue,
+        lines={},
+        orders=[
+            *_sell_ledger(),
+            SymbolOrder("", "sell", SIGNAL_ONLY, day, "refused"),
+        ],
+        journal=[
+            _proven_entry(),
+            _journal_row("refused", "sell", "rejected"),
+            _journal_row("cid", "sell", "accepted", order_no=TARGET_NO),
+        ],
+    )
+    evidence = await adapter.evidence(**_SELL)
+    assert (evidence.status, evidence.filled_qty) == ("FILLED", D("3"))
+
+
+@pytest.mark.asyncio
+async def test_the_production_order_view_adds_signals_without_a_ledger_row(
+    monkeypatch,
+):
+    from app.core import db as core_db
+
+    ledger = [("0000000001", "buy", "accepted", THURSDAY, "sent")]
+    signals = [("buy", "2026-12-03", "sent"), ("sell", "2026-12-03", "in-flight")]
+    results = iter([ledger, signals])
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def execute(self, statement):
+            rows = next(results)
+            return SimpleNamespace(all=lambda: rows)
+
+    monkeypatch.setattr(core_db, "AsyncSessionLocal", Session)
+    found = await read_symbol_orders("005930", THURSDAY.date())
+
+    assert [(o.order_no, o.side, o.status, o.correlation_id) for o in found] == [
+        ("0000000001", "buy", "accepted", "sent"),
+        ("", "sell", SIGNAL_ONLY, "in-flight"),
+    ]
+    assert merge_order_view([], found) == found
+
+
+@pytest.mark.asyncio
+async def test_a_journaled_partial_fill_is_never_lowered_by_a_later_pass():
+    venue = _sell_venue()
+    day = NOW.astimezone(KST).date()
+    venue.orders["cid"]["trade_day"] = day
+    adapter = _sell_adapter(
+        venue,
+        lines={"005930": _line(held_qty=D("2"), today_sell_qty=D("1"))},
+        orders=[
+            SymbolOrder(ENTRY_NO, "buy", "accepted", day),
+            SymbolOrder(TARGET_NO, "sell", "accepted", day),
+        ],
+        journal=[
+            _proven_entry(),
+            _journal_row(
+                "cid", "sell", "partially_filled", order_no=TARGET_NO, filled="1"
+            ),
+            # a second unsettled leg makes the balance proof unavailable
+            _journal_row("other", "buy", "accepted", order_no="0000000009"),
+        ],
+    )
+    evidence = await adapter.evidence(**_SELL)
+    assert (evidence.status, evidence.filled_qty, evidence.terminal) == (
+        "PARTIALLY_FILLED",
+        D("1"),
+        False,
+    )
+
+
+def _denied(*_args):
+    request = httpx.Request("GET", "https://kis.invalid/balance")
+    raise httpx.HTTPStatusError(
+        "denied", request=request, response=httpx.Response(403, request=request)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_control_status_on_the_balance_read_is_not_swallowed():
+    _, adapter = _unbound_adapter()
+
+    async def balance():
+        _denied()
+
+    adapter._read_balance = balance
+    with pytest.raises(httpx.HTTPStatusError):
+        await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_a_reused_order_number_on_another_day_is_not_the_old_unfilled_sell():
+    """Somebody else's later sell carries the number of our cancelled target."""
+    friday = (THURSDAY + timedelta(days=1)).astimezone(KST).date()
+    _, adapter = _unbound_adapter(
+        journal=[
+            _journal_row("cid", "buy", "uncertain"),
+            _journal_row("old-sell", "sell", "canceled", order_no="0000000009"),
+        ],
+        orders=[SymbolOrder("0000000009", "sell", "accepted", friday)],
+    )
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_a_history_row_with_an_older_legs_number_may_be_this_leg():
+    wednesday = THURSDAY - timedelta(days=1)
+    _, adapter = _unbound_adapter(
+        journal=[
+            _journal_row("cid", "buy", "uncertain"),
+            _journal_row(
+                "old-buy", "buy", "canceled", order_no="0000000009", sent=wednesday
+            ),
+        ],
+        history=lambda order: DailyHistory(
+            [_history_row(order, odno="0000000009")], "20000000"
+        ),
+    )
+    with pytest.raises(KisMockOrderNotFound):
         await adapter.evidence(**_REQUEST)
