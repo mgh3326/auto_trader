@@ -14,7 +14,9 @@ PINE_PATH = (
     / "pine"
     / "practice_overlay.pine"
 )
-README_PATH = Path(__file__).resolve().parents[3] / "research" / "tradingview" / "README.md"
+README_PATH = (
+    Path(__file__).resolve().parents[3] / "research" / "tradingview" / "README.md"
+)
 
 
 def _source() -> str:
@@ -113,7 +115,10 @@ def test_practice_overlay_implements_order_blocks_gaps_and_mitigation() -> None:
     assert "high < low[2]" in compact
     assert "box.new(left=bar_index - 2, top=low" in compact
     assert "box.new(left=bar_index - 2, top=low[2]" in compact
-    assert "bullishSide ? low <= box.get_top(item) : high >= box.get_bottom(item)" in compact
+    assert (
+        "bullishSide ? low <= box.get_top(item) : high >= box.get_bottom(item)"
+        in compact
+    )
     assert "while array.size(bullObBoxes) > maxOrderBlocks" in compact
     assert "while array.size(bearFvgBoxes) > maxFvgs" in compact
 
@@ -123,7 +128,9 @@ def test_practice_overlay_implements_fakeouts_evidence_and_plan() -> None:
     assert "f_one_bar_resistance_fakeout" in compact
     assert "f_two_bar_support_fakeout" in compact
     assert compact.count("plotshape(") == 4
-    assert "close[1] <= levelPrice and high > levelPrice and close < levelPrice" in compact
+    assert (
+        "close[1] <= levelPrice and high > levelPrice and close < levelPrice" in compact
+    )
     assert "close[1] < levelPrice and close > levelPrice" in compact
     assert "f_near_unbroken_level" in compact
     assert "evidenceCountShown" in compact
