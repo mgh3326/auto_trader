@@ -860,13 +860,16 @@ class Executor:
         if style is None:
             # The KIS mock stale rule counts sessions from the send, not from the
             # day the leg was first recorded.
+            dispatch = {}
+            if self.adapter.venue == VENUE_KIS_MOCK:
+                dispatch["claimed_at"] = self._now().isoformat()
+                # A sell's pre-send balance is committed with the send fence, so
+                # it is in the journal before the broker is called (hk 9179).
+                claim_meta = getattr(self.adapter, "claim_meta", None)
+                if claim_meta is not None:
+                    dispatch.update(claim_meta(cid))
             claimed = await self.recorder.claim(
-                cid,
-                **(
-                    {"entry_dispatch": {"claimed_at": self._now().isoformat()}}
-                    if self.adapter.venue == VENUE_KIS_MOCK
-                    else {}
-                ),
+                cid, **({"entry_dispatch": dispatch} if dispatch else {})
             )
         else:
             claimed = await self.recorder.claim(
