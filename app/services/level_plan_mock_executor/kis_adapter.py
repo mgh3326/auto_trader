@@ -87,10 +87,21 @@ BALANCE_PROOF_BASIS = "balance_inference"
 #: two or more later XKRX sessions left no broker trace of it (hk 8682).
 STALE_BASIS = "stale_no_evidence"
 STALE_STATUS = "STALE_NO_EVIDENCE"
+#: Leg-meta keys of the complete balance recorded before a sell's POST (hk 9179):
+#: the symbol's holding, that the read was complete, and when it was read.
+PRE_SEND_HOLD_KEY = "pre_send_hold_qty"
+PRE_SEND_COMPLETE_KEY = "pre_send_balance_complete"
+PRE_SEND_AT_KEY = "pre_send_balance_at"
 #: Status of an order known only from its pre-send signal row: it may be in flight.
 SIGNAL_ONLY = "signal_only"
 #: A journal row of these statuses can no longer change the account's holding.
 _SETTLED = TERMINAL | {"planned"}
+#: Journal statuses of a sent leg whose fill is still open (hk 9179 cleanup).
+UNRESOLVED_STATUSES = frozenset(
+    {"sending", "uncertain", "accepted", "partially_filled"}
+)
+#: ``since`` that covers every mock order of a symbol.
+_ALL_ORDERS_SINCE = date(2000, 1, 1)
 _MSG_CODE = re.compile(r"[A-Z0-9]{1,16}")
 #: ``free_balance`` sentinel: the account's KRW orderable cash.
 CASH_KRW = "cash:KRW"
@@ -162,6 +173,9 @@ class MockOrderRow:
     #: ``last_reconcile_detail.broker_cancel_confirmed``: a soft cancel is False
     #: (the broker order may still be resting) and never closes the leg.
     broker_cancel_confirmed: bool = False
+    #: ``holdings_baseline_qty``: the holding the order service read before the
+    #: POST; ``None`` when that best-effort read failed.
+    baseline_qty: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +228,57 @@ def _control_status(exc: BaseException) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class PreSendBalance:
+    """The holding a complete balance showed before a sell was sent (hk 9179).
+
+    ``hold``/``read_at`` are ``None`` when the journaled record is unusable: the
+    leg then has a record, so the weaker position rule must not stand in for it.
+    """
+
+    hold: Decimal | None
+    read_at: datetime | None
+
+    @property
+    def day(self) -> date | None:
+        return None if self.read_at is None else self.read_at.astimezone(KST).date()
+
+    def meta(self) -> dict[str, str]:
+        assert self.hold is not None and self.read_at is not None
+        return {
+            PRE_SEND_HOLD_KEY: str(self.hold),
+            PRE_SEND_COMPLETE_KEY: "true",
+            PRE_SEND_AT_KEY: self.read_at.isoformat(),
+        }
+
+
+def pre_send_record(meta: Mapping[str, Any]) -> PreSendBalance | None:
+    """The leg's pre-send record; ``None`` when the leg never had one."""
+    if PRE_SEND_HOLD_KEY not in meta:
+        return None
+    unusable = PreSendBalance(None, None)
+    hold = _decimal(meta.get(PRE_SEND_HOLD_KEY))
+    if hold is None or str(meta.get(PRE_SEND_COMPLETE_KEY)) != "true":
+        return unusable
+    try:
+        read_at = datetime.fromisoformat(str(meta.get(PRE_SEND_AT_KEY)))
+    except ValueError:
+        return unusable
+    return unusable if read_at.utcoffset() is None else PreSendBalance(hold, read_at)
+
+
+@dataclass(frozen=True, slots=True)
+class SellJudgement:
+    """The cleanup verdict of one unresolved sell (hk 9179): proof or refusal."""
+
+    client_order_id: str
+    #: Closed refusal reason; ``None`` when ``evidence`` is set.
+    refusal: str | None
+    evidence: FillEvidence | None
+    #: What was read, for the operator; holds no account identity or raw payload.
+    facts: Mapping[str, object]
+
+
+@dataclass(frozen=True, slots=True)
 class JournalLeg:
     """One executor journal row, as the balance proofs need it."""
 
@@ -227,6 +292,10 @@ class JournalLeg:
     received: Decimal
     #: KST day the send was claimed (legacy rows: the day the leg was recorded).
     sent_day: date | None
+    pre_send: PreSendBalance | None = None
+    #: ``entry``/``target``/``stop`` and the ``(arm, plan version)`` it belongs to.
+    kind: str = ""
+    episode: tuple[object, object] = (None, None)
 
 
 def journal_leg(row: Any) -> JournalLeg:
@@ -249,6 +318,9 @@ def journal_leg(row: Any) -> JournalLeg:
         sent_day=datetime.fromisoformat(stamp).astimezone(KST).date()
         if stamp
         else None,
+        pre_send=pre_send_record(meta),
+        kind=str(meta.get("leg") or ""),
+        episode=(meta.get("arm"), meta.get("plan_version")),
     )
 
 
@@ -510,6 +582,8 @@ class KisMockLimitAdapter:
         #: client order id -> record of the last daily-history read for it.
         self._reads: dict[str, dict[str, object]] = {}
         self._read_errors: dict[str, str] = {}
+        #: Balances read for a sell that is about to be claimed and sent.
+        self._pre_send: dict[str, PreSendBalance] = {}
 
     def observe_journal(self, rows: Iterable[Any]) -> None:
         """Every journal row of this venue account (all arms, all versions)."""
@@ -591,7 +665,32 @@ class KisMockLimitAdapter:
                     return "quote_unavailable"
                 problem = self._authorization_problem(symbol)
             return problem
+        if side == "sell" and self._read_balance is not None:
+            return await self._read_pre_send_balance(symbol, client_order_id)
         return None
+
+    async def _read_pre_send_balance(
+        self, symbol: str, client_order_id: str
+    ) -> str | None:
+        """The complete holding of ``symbol`` before a sell (hk 9179).
+
+        Without it the sell's fill could never be proven, so it is not sent. A
+        failed read raises and the runner refuses the send with its class name.
+        """
+        assert self._read_balance is not None
+        self._pre_send.pop(client_order_id, None)
+        view = await self._read_balance()
+        if not view.complete:
+            return "pre_send_balance_incomplete"
+        line = view.lines.get(symbol)
+        held = Decimal(0) if line is None else line.held_qty
+        self._pre_send[client_order_id] = PreSendBalance(held, self._clock())
+        return None
+
+    def claim_meta(self, client_order_id: str) -> dict[str, str]:
+        """Leg meta the send claim commits with it: a sell's pre-send balance."""
+        record = self._pre_send.get(client_order_id)
+        return {} if record is None else record.meta()
 
     # ----- orders -------------------------------------------------------
     async def place_limit(
@@ -1133,13 +1232,12 @@ class KisMockLimitAdapter:
         *,
         prior_day: bool,
     ) -> FillEvidence | None:
-        """Sell fill as the decrease of the executor's own proven position.
+        """Sell fill proven by the complete balance when the daily history is empty.
 
-        Valid only when nothing else could have moved the holding: every other
-        journal leg of the symbol is settled, this is the one non-rejected ledger
-        sell of its day, every other ledger order since that day is a settled
-        journal leg of the same day, and the order day is today or the previous
-        XKRX session. Anything else, and any failed read, is unproven (``None``).
+        A leg with a pre-send record (hk 9179) is judged by that record alone; a
+        leg without one by the executor's proven position (hk 8682). The order
+        day must be today or the previous XKRX session, judged inside an opened
+        session. Anything else, and any failed read, is unproven (``None``).
         """
         if (
             not self._balance_proof_enabled
@@ -1154,6 +1252,92 @@ class KisMockLimitAdapter:
             previous_trading_session("kr", today),
         ):
             return None
+        record = self._journal[client_order_id].pre_send or self._pre_send.get(
+            client_order_id
+        )
+        if record is None:
+            filled = await self._position_sell_fill(
+                symbol, order, client_order_id, today=today
+            )
+        else:
+            filled = await self._recorded_sell_fill(
+                symbol, order, record, client_order_id, today=today
+            )
+        if (
+            filled is None
+            or not 0 <= filled <= order.quantity
+            or filled != filled.to_integral_value()
+        ):
+            return None
+        if filled < floor:
+            raise KisMockFinalFillUnproven("broker cumulative fill below ledger floor")
+        terminal = prior_day or filled == order.quantity
+        if filled == order.quantity:
+            status = "FILLED"
+        elif prior_day:
+            status = "EXPIRED"
+        else:
+            status = "PARTIALLY_FILLED" if filled else "ACCEPTED"
+        if not terminal and not filled:
+            return None
+        # The balance states no sale price; the limit is the worst a sell gets.
+        return FillEvidence(
+            order.broker_order_id,
+            status,
+            filled,
+            order.price if filled else None,
+            terminal,
+            held_qty=filled,
+            basis=BALANCE_PROOF_BASIS,
+        )
+
+    async def _recorded_sell_fill(
+        self,
+        symbol: str,
+        order: MockOrderRow,
+        record: PreSendBalance,
+        client_order_id: str,
+        *,
+        today: date,
+    ) -> Decimal | None:
+        """Sold quantity as the drop from the holding recorded before the send.
+
+        This must be the symbol's one non-rejected ledger sell of its day, with
+        no order on a later day, and the ledger's baseline, when present, must
+        agree with the record. A remaining holding also needs the broker's own
+        sold quantity of that day to equal the drop. A holding of zero has no
+        balance line, so only a recorded holding equal to the order explains it.
+        """
+        if record.hold is None or record.day != order.trade_day:
+            return None
+        if order.baseline_qty not in (None, record.hold):
+            return None  # the two reads before the POST disagree
+        facts = await self._holding_facts(symbol, order.trade_day, client_order_id)
+        if facts is None:
+            return None
+        live, view = facts
+        sells = [item.order_no.lstrip("0") for item in live if item.side == "sell"]
+        if sells != [order.broker_order_id.lstrip("0")] or any(
+            item.trade_day != order.trade_day for item in live
+        ):
+            return None
+        line = view.lines.get(symbol)
+        if line is None:
+            return order.quantity if record.hold == order.quantity else None
+        filled = record.hold - line.held_qty
+        sold = line.today_sell_qty if order.trade_day == today else line.prior_sell_qty
+        return filled if sold == filled else None
+
+    async def _position_sell_fill(
+        self, symbol: str, order: MockOrderRow, client_order_id: str, *, today: date
+    ) -> Decimal | None:
+        """Sold quantity as the decrease of the executor's own proven position.
+
+        Valid only when nothing else could have moved the holding: every other
+        journal leg of the symbol is settled, this is the one non-rejected ledger
+        sell of its day, and every other ledger order since that day is a settled
+        journal leg of the same day.
+        """
         others = self._other_legs(symbol, client_order_id)
         if any(leg.status not in _SETTLED for leg in others):
             return None
@@ -1177,8 +1361,6 @@ class KisMockLimitAdapter:
         line = view.lines.get(symbol)
         held = line.held_qty if line is not None else Decimal(0)
         filled = self._proven_position(others) - held
-        if not 0 <= filled <= order.quantity or filled != filled.to_integral_value():
-            return None
         if line is not None:
             # A remaining holding may include shares the executor never proved
             # (older orders of other strategies), which would understate the
@@ -1189,26 +1371,153 @@ class KisMockLimitAdapter:
             )
             if sold != filled:
                 return None
-        if filled < floor:
-            raise KisMockFinalFillUnproven("broker cumulative fill below ledger floor")
-        terminal = prior_day or filled == order.quantity
-        if filled == order.quantity:
-            status = "FILLED"
-        elif prior_day:
-            status = "EXPIRED"
+        return filled
+
+    async def judge_unresolved_sell(
+        self, client_order_id: str, *, qty: Decimal, price: Decimal
+    ) -> SellJudgement:
+        """Cleanup verdict of one stuck sell; reads only, never sends (hk 9179).
+
+        Sources are the journal (``observe_journal``), the mock order ledger and
+        one complete balance. The order day must be over, so the DAY order can no
+        longer fill, and this must be the symbol's one non-rejected sell since.
+        The holding before the send is the leg's record, else the order
+        ledger's baseline; when both exist they must agree. ``filled`` needs a
+        zero holding and a pre-send (or proven) holding equal to the order.
+        ``unfilled`` needs a holding still equal to the one before the send and
+        to the proven position, and no order of the symbol outside this
+        executor's settled legs. The previous session also needs a sold column
+        of zero; an older order has none, so no later buy may have filled.
+        Else refused.
+        """
+        facts: dict[str, object] = {}
+
+        def refuse(reason: str) -> SellJudgement:
+            return SellJudgement(client_order_id, reason, None, facts)
+
+        leg = self._journal.get(client_order_id)
+        if leg is None or leg.side != "sell":
+            return refuse("not_a_journaled_sell")
+        facts.update(symbol=leg.symbol, journal_status=leg.status)
+        if leg.status not in UNRESOLVED_STATUSES:
+            return refuse("leg_not_unresolved")
+        row = await self._read_order(client_order_id)
+        if row is None or not row.broker_order_id:
+            return refuse("no_ledger_order")
+        facts.update(
+            order_no=row.broker_order_id,
+            order_day=row.trade_day.isoformat(),
+            ledger_status=row.status,
+            qty=str(row.quantity),
+            limit_price=str(row.price),
+        )
+        if row.side != "sell" or row.quantity != qty or row.price != price:
+            return refuse("order_identity_mismatch")
+        today = self._opened_session_day()
+        if today is None:
+            return refuse("krx_session_not_opened")
+        if row.trade_day >= today:
+            return refuse("order_day_not_closed")
+        others = self._other_legs(leg.symbol, client_order_id)
+        if any(other.status not in _SETTLED for other in others):
+            return refuse("other_leg_unsettled")
+        if not self._balance_proof_enabled:
+            return refuse("balance_reads_unavailable")
+        read = await self._holding_facts(leg.symbol, _ALL_ORDERS_SINCE, client_order_id)
+        if read is None:
+            return refuse("balance_unreadable_or_incomplete")
+        live, view = read
+        this = (row.broker_order_id.lstrip("0"), "sell", row.trade_day)
+        keys = [(item.order_no.lstrip("0"), item.side, item.trade_day) for item in live]
+        line = view.lines.get(leg.symbol)
+        held = Decimal(0) if line is None else line.held_qty
+        proven = self._proven_position(others)
+        record = leg.pre_send
+        previous = previous_trading_session("kr", today) == row.trade_day
+        sold = None if line is None or not previous else line.prior_sell_qty
+        before = row.baseline_qty if record is None else record.hold
+        facts.update(
+            held_now=str(held),
+            proven_position_without_this_leg=str(proven),
+            pre_send_hold=None
+            if record is None or record.hold is None
+            else str(record.hold),
+            ledger_holding_before_send=None
+            if row.baseline_qty is None
+            else str(row.baseline_qty),
+            previous_session_sold=None if sold is None else str(sold),
+            other_orders_of_symbol=sorted(
+                f"{side}:{number}:{day.isoformat()}"
+                for number, side, day in keys
+                if (number, side, day) != this
+            ),
+        )
+        sells_since = [
+            key for key in keys if key[1] == "sell" and key[2] >= row.trade_day
+        ]
+        if sells_since != [this]:
+            return refuse("other_sell_orders")
+        if record is not None and (record.hold is None or record.day != row.trade_day):
+            return refuse("pre_send_record_unusable")
+        if record is not None and row.baseline_qty not in (None, record.hold):
+            return refuse("holdings_before_send_disagree")
+        if line is None:
+            # A zero holding: every share held before the send left with it.
+            known = proven if record is None else record.hold
+            if known != row.quantity or before not in (None, row.quantity):
+                return refuse("zero_holding_does_not_match_the_order")
+            filled = row.quantity
+            status, basis = "FILLED", BALANCE_PROOF_BASIS
         else:
-            status = "PARTIALLY_FILLED" if filled else "ACCEPTED"
-        if not terminal and not filled:
-            return None
-        # The balance states no sale price; the limit is the worst a sell gets.
-        return FillEvidence(
-            order.broker_order_id,
-            status,
-            filled,
-            order.price if filled else None,
-            terminal,
-            held_qty=filled,
-            basis=BALANCE_PROOF_BASIS,
+            if held != proven or proven < row.quantity:
+                return refuse("holding_does_not_decide")
+            # The proven position alone cannot show "unchanged": shares it
+            # never saw can stand in for the ones this sell delivered.
+            if before is None:
+                return refuse("no_holding_before_the_send")
+            if before != held:
+                return refuse("holding_differs_from_pre_send")
+            if any(key != this and key not in self._accounted(others) for key in keys):
+                # Shares of an order outside this executor could stand in for
+                # the ones this sell delivered.
+                return refuse("orders_outside_this_executor")
+            if previous:
+                if sold != 0:
+                    return refuse("sold_column_does_not_show_zero")
+            elif any(self._may_refill(other, leg, row.trade_day) for other in others):
+                return refuse("a_later_buy_could_hide_the_fill")
+            filled = Decimal(0)
+            status, basis = "EXPIRED", PRIOR_DAY_INFERENCE_BASIS
+        floor = max(leg.filled, (await self._read_filled(row))[0])
+        if filled < floor:
+            return refuse("below_already_proven_fill")
+        return SellJudgement(
+            client_order_id,
+            None,
+            FillEvidence(
+                row.broker_order_id,
+                status,
+                filled,
+                row.price if filled else None,
+                True,
+                held_qty=filled,
+                basis=basis,
+            ),
+            facts,
+        )
+
+    @staticmethod
+    def _may_refill(buy: JournalLeg, sell: JournalLeg, order_day: date) -> bool:
+        """Whether ``buy`` could have replaced shares ``sell`` delivered (hk 9179).
+
+        The sell's own entry is excluded: it is terminal before any sell of its
+        episode is sent.
+        """
+        return (
+            buy.side == "buy"
+            and buy.received > 0
+            and (buy.sent_day is None or buy.sent_day >= order_day)
+            and not (buy.kind == "entry" and buy.episode == sell.episode)
         )
 
     def _stale_due(self, sent_day: date | None) -> bool:
@@ -1473,6 +1782,9 @@ async def read_mock_order(client_order_id: str) -> MockOrderRow | None:
         price=Decimal(str(row.price)),
         trade_day=row.trade_date.astimezone(KST).date(),
         broker_cancel_confirmed=confirmed,
+        baseline_qty=None
+        if row.holdings_baseline_qty is None
+        else Decimal(str(row.holdings_baseline_qty)),
     )
 
 
@@ -1700,10 +2012,16 @@ __all__ = [
     "KrxVenueRules",
     "MockOrderRow",
     "PRIOR_DAY_INFERENCE_BASIS",
+    "PRE_SEND_AT_KEY",
+    "PRE_SEND_COMPLETE_KEY",
+    "PRE_SEND_HOLD_KEY",
+    "PreSendBalance",
+    "SellJudgement",
     "SIGNAL_ONLY",
     "STALE_BASIS",
     "STALE_STATUS",
     "SymbolOrder",
+    "UNRESOLVED_STATUSES",
     "build_kis_mock_adapter",
     "build_reason",
     "book_time",
