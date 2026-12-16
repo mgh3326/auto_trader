@@ -936,6 +936,57 @@ async def test_a_deferred_stop_waits_for_a_fresh_quote():
     assert stop.status == "planned"
 
 
+def _slow_balance_sender(venue, recorder, *, bid):
+    """A run whose balance read before the sell takes 10 s while the bid moves."""
+
+    async def read():
+        venue.now += timedelta(seconds=10)
+        venue.bid = D(bid)
+        return BalanceView(True, {SYMBOL: _line(held_qty=D("3"))})
+
+    manager = _sender(venue, recorder, read)
+    manager._clock = venue.clock  # one clock for the decision and the book
+    return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deferred", [False, True])  # a first stop, a resumed one
+async def test_a_stop_is_priced_from_a_quote_read_after_the_balance_read(deferred):
+    venue, recorder = KisVenue(), FakeRecorder()
+    if deferred:
+        await _deferred_stop(venue, recorder)
+    else:
+        venue.auto_fill = False
+        await _sender(venue, recorder, _balance("0")).run()
+        venue.fill(rows(recorder)[0].client_order_id)
+    venue.bid = D("64000")  # what the run decides on
+
+    report = await _slow_balance_sender(venue, recorder, bid="61000").run()
+
+    (sent,) = _sells(venue)
+    (stop,) = _stop_rows(recorder)
+    assert sent["price"] == D("61000")
+    assert stop.meta["limit_price"] == "61000"
+    assert report["preflight_refusals"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_stop_waits_when_the_quote_is_stale_after_the_balance_read():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    await _sender(venue, recorder, _balance("0")).run()
+    venue.fill(rows(recorder)[0].client_order_id)
+    venue.bid = D("64000")
+    venue.book_at = venue.now - timedelta(seconds=1)  # the book stops updating
+
+    report = await _slow_balance_sender(venue, recorder, bid="64000").run()
+
+    assert _sells(venue) == []
+    (stop,) = _stop_rows(recorder)
+    assert stop.status == "planned"
+    assert report["preflight_refusals"] == {"stop_waiting_for_fresh_quote": 1}
+
+
 # ----- closing the lever -----------------------------------------------------
 
 

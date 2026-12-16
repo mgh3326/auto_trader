@@ -810,16 +810,6 @@ class Executor:
                 price, qty = rules.price_down(action.price), row.qty
             else:
                 price, qty = Decimal(row.meta["limit_price"]), row.qty
-                if (
-                    action.reason == "stop_resume"
-                    and self.adapter.venue == VENUE_KIS_MOCK
-                ):
-                    # Never sent, so priced as a first stop would be now: the saved
-                    # limit may sit above a bid that has since fallen (hk 9179).
-                    if action.bid is None:
-                        raise ValueError("stop_waiting_for_fresh_quote")
-                    rules = await self._venue_rules(plan.symbol)
-                    price = min(price, rules.price_down(action.bid))
             if style == "marketable" and price != action.price:
                 raise ValueError("ask_off_tick")
         except BelowVenueMinimum:
@@ -860,6 +850,13 @@ class Executor:
             self._note(plan, action.leg, "replayed", **note)
             return False
         refusal = await self._preflight(plan, action.side, qty, price, cid)
+        if (
+            refusal is None
+            and action.leg == "stop"
+            and self.adapter.venue == VENUE_KIS_MOCK
+        ):
+            price, refusal = await self._stop_price(plan, price)
+            note["price"] = price
         if refusal is not None:
             counts = self.report.preflight_refusals
             counts[refusal] = counts.get(refusal, 0) + 1
@@ -989,6 +986,25 @@ class Executor:
     async def _preflight_options(self, plan: core.PlanView, side: str) -> dict:
         """Extra inputs of the venue's ``send_preflight`` (none by default)."""
         return {}
+
+    async def _stop_price(
+        self, plan: core.PlanView, price: Decimal
+    ) -> tuple[Decimal, str | None]:
+        """A KIS mock stop's limit from a quote read after the preflight.
+
+        The preflight's balance read can outlast the seconds a quote is good
+        for, and a resumed stop's saved limit is older still, so either bid may
+        be gone (hk 9179). The limit only goes down; without a fresh bid the
+        stop waits.
+        """
+        rules = await self._venue_rules(plan.symbol)
+        quote = await self._quote(plan.symbol)  # the last read before the claim
+        if (
+            core.quote_problem(quote, plan, self._now()) is not None
+            or quote.best_bid is None
+        ):
+            return price, "stop_waiting_for_fresh_quote"
+        return min(price, rules.price_down(quote.best_bid)), None
 
     async def _preflight(
         self,
