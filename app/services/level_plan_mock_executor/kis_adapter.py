@@ -509,6 +509,7 @@ class KisMockLimitAdapter:
         self._journal: dict[str, JournalLeg] = {}
         #: client order id -> record of the last daily-history read for it.
         self._reads: dict[str, dict[str, object]] = {}
+        self._read_errors: dict[str, str] = {}
 
     def observe_journal(self, rows: Iterable[Any]) -> None:
         """Every journal row of this venue account (all arms, all versions)."""
@@ -752,6 +753,7 @@ class KisMockLimitAdapter:
                     raise
                 # An optional same-day lookup: the order stays working evidence,
                 # so its stop can still be judged and cancel it.
+                self._swallow_read(client_order_id, exc)
                 observed = None
             if observed is not None and (observed.terminal or not needs_final):
                 return observed
@@ -803,6 +805,19 @@ class KisMockLimitAdapter:
             "no_matching_row" if rows else "no_rows",
         )
         return rows
+
+    def _swallow_read(self, client_order_id: str, exc: BaseException) -> None:
+        """A failed history read the pass survives is never silent."""
+        error = type(exc).__name__
+        logger.warning(
+            "kis_mock daily history read failed, no proof: id=%s error=%s",
+            client_order_id,
+            error,
+        )
+        self._read_errors[client_order_id] = error
+
+    def take_read_error(self, client_order_id: str) -> str | None:
+        return self._read_errors.pop(client_order_id, None)
 
     def _read_reason(self, client_order_id: str, reason: str) -> None:
         self._reads[client_order_id]["reason"] = reason
@@ -1064,8 +1079,10 @@ class KisMockLimitAdapter:
         try:
             view = await self._read_balance()
             orders = await self._read_symbol_orders(symbol, since)
-        except Exception:  # noqa: BLE001 - a failed read is simply no proof
-            return None
+        except Exception as exc:
+            if _control_status(exc):
+                raise
+            return None  # an unreadable view is simply no proof
         if not view.complete:
             return None
         closed = {client_order_id} | {
@@ -1096,10 +1113,13 @@ class KisMockLimitAdapter:
         )
 
     @staticmethod
-    def _accounted(legs: list[JournalLeg]) -> set[tuple[str, str]]:
-        """``(order number, side)`` of the settled journal legs."""
+    def _accounted(legs: list[JournalLeg]) -> set[tuple[str, str, date | None]]:
+        """``(order number, side, send day)`` of the settled journal legs.
+
+        KIS order numbers are reused across dates, so the day is part of the key.
+        """
         return {
-            (leg.order_no, leg.side)
+            (leg.order_no, leg.side, leg.sent_day)
             for leg in legs
             if leg.order_no and leg.status in _SETTLED
         }
@@ -1141,8 +1161,8 @@ class KisMockLimitAdapter:
         if facts is None:
             return None
         live, view = facts
-        this = (order.broker_order_id.lstrip("0"), "sell")
-        keys = [(item.order_no.lstrip("0"), item.side) for item in live]
+        this = (order.broker_order_id.lstrip("0"), "sell", order.trade_day)
+        keys = [(item.order_no.lstrip("0"), item.side, item.trade_day) for item in live]
         if (
             [
                 key
@@ -1221,9 +1241,16 @@ class KisMockLimitAdapter:
         except Exception as exc:
             if _control_status(exc):
                 raise
+            self._swallow_read(client_order_id, exc)
             return None  # no proof: the leg stays not found, others go on
         # Any row of this symbol and side that no settled leg owns could be it.
-        owned = self._accounted(self._other_legs(symbol, client_order_id))
+        owned = {
+            (number, leg_side)
+            for number, leg_side, day in self._accounted(
+                self._other_legs(symbol, client_order_id)
+            )
+            if day == leg.sent_day
+        }
         code = "02" if side == "buy" else "01"
         if any(
             row.get("pdno") == symbol
@@ -1270,7 +1297,8 @@ class KisMockLimitAdapter:
         live, view = facts
         unfilled = self._accounted([o for o in others if not o.filled])
         if any(
-            item.side == "sell" and (item.order_no.lstrip("0"), "sell") not in unfilled
+            item.side == "sell"
+            and (item.order_no.lstrip("0"), "sell", item.trade_day) not in unfilled
             for item in live
         ):
             return None

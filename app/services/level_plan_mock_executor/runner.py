@@ -511,6 +511,11 @@ class Executor:
                 continue
             except NOT_FOUND_ERRORS[self.adapter.venue]:
                 if leg.status in {"sending", "uncertain"}:
+                    if self.adapter.venue == VENUE_KIS_MOCK and leg.side == "sell":
+                        # never closed for lack of evidence: operator follow-up
+                        self._note_unproven_kis_fill(
+                            episode.plan, leg, KisMockOrderNotFound
+                        )
                     rows = rows or await self._journal_rows()
                     await self._close_absent(leg, rows)
                 continue
@@ -531,20 +536,46 @@ class Executor:
                 client_order_id=leg.client_order_id,
             )
         finally:
-            await self._record_daily_read(leg.client_order_id)
+            await self._record_daily_read(plan, leg.client_order_id)
 
-    async def _record_daily_read(self, cid: str) -> None:
-        """Append the read's closed record; earlier ones are never overwritten."""
+    async def _record_daily_read(self, plan: core.PlanView, cid: str) -> None:
+        """Append the read's closed record; earlier ones are never overwritten.
+
+        It is audit only: a failed write is reported and never replaces the venue
+        outcome or the venue's own error.
+        """
+        take_error = getattr(self.adapter, "take_read_error", None)
+        read_error = None if take_error is None else take_error(cid)
+        if read_error is not None:
+            self._note_read_error(plan, cid, "daily_read", read_error)
         take = getattr(self.adapter, "take_daily_read", None)
         record = None if take is None else take(cid)
         if record is None:
             return
-        row = next(r for r in await self._journal_rows() if r.client_order_id == cid)
-        reads = row.meta.get("daily_reads", [])
-        if record not in reads:
-            await self.recorder.update(
-                cid, status=row.status, meta={"daily_reads": [*reads, record]}
+        try:
+            row = next(
+                r for r in await self._journal_rows() if r.client_order_id == cid
             )
+            reads = row.meta.get("daily_reads", [])
+            if record not in reads:
+                await self.recorder.update(
+                    cid, status=row.status, meta={"daily_reads": [*reads, record]}
+                )
+        except Exception as exc:
+            self._note_read_error(plan, cid, "daily_read_record", type(exc).__name__)
+
+    def _note_read_error(
+        self, plan: core.PlanView, cid: str, stage: str, error_class: str
+    ) -> None:
+        error = {
+            "symbol": plan.symbol,
+            "plan_version": plan.version,
+            "client_order_id": cid,
+            "stage": stage,
+            "error_class": error_class,
+        }
+        if error not in self.report.errors:
+            self.report.errors.append(error)
 
     def _note_stale_close(
         self, plan: core.PlanView, leg: core.LegView, evidence: Any
@@ -558,12 +589,17 @@ class Executor:
                 client_order_id=leg.client_order_id,
             )
 
-    def _note_unproven_kis_fill(self, plan: core.PlanView, leg: core.LegView) -> None:
+    def _note_unproven_kis_fill(
+        self,
+        plan: core.PlanView,
+        leg: core.LegView,
+        reason: type[Exception] = KisMockFinalFillUnproven,
+    ) -> None:
         error = {
             "symbol": plan.symbol,
             "plan_version": plan.version,
             "client_order_id": leg.client_order_id,
-            "error_class": KisMockFinalFillUnproven.__name__,
+            "error_class": reason.__name__,
         }
         if error not in self.report.errors:
             self.report.errors.append(error)
@@ -864,7 +900,7 @@ class Executor:
             leg = core.LegView(
                 action.leg, action.seq, cid, "sending", action.side, qty, price
             )
-            await self._record_daily_read(cid)
+            await self._record_daily_read(plan, cid)
             await self._save(cid, leg, evidence)
         except BaseException as exc:
             no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
@@ -902,7 +938,7 @@ class Executor:
             # The committed sending fence survives; nothing grants a resend.
             try:
                 await self.recorder.update(cid, status="uncertain")
-                await self._record_daily_read(cid)
+                await self._record_daily_read(plan, cid)
             except Exception:
                 pass
             self._note(plan, action.leg, "uncertain", **note)

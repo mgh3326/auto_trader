@@ -7,6 +7,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from app.services.level_plan_mock_executor import constants
@@ -1468,8 +1469,12 @@ async def test_a_same_day_sell_stays_working_until_the_position_drops():
         SymbolOrder(ENTRY_NO, "buy", "accepted", day),
         SymbolOrder(TARGET_NO, "sell", "accepted", day),
     ]
+    journal = [
+        _journal_row("buy0", "buy", "filled", order_no=ENTRY_NO, filled="3", sent=NOW),
+        _journal_row("cid", "sell", "accepted", order_no=TARGET_NO, sent=NOW),
+    ]
     unfilled = await _sell_adapter(
-        venue, lines={"005930": _line()}, orders=orders
+        venue, lines={"005930": _line()}, journal=journal, orders=orders
     ).evidence(**_SELL)
     assert (unfilled.status, unfilled.terminal, unfilled.basis) == (
         "ACCEPTED",
@@ -1479,6 +1484,7 @@ async def test_a_same_day_sell_stays_working_until_the_position_drops():
     partial = await _sell_adapter(
         venue,
         lines={"005930": _line(held_qty=D("2"), today_sell_qty=D("1"))},
+        journal=journal,
         orders=orders,
     ).evidence(**_SELL)
     assert (partial.status, partial.terminal, partial.filled_qty) == (
@@ -1910,3 +1916,55 @@ async def test_a_journaled_partial_fill_is_never_lowered_by_a_later_pass():
         D("1"),
         False,
     )
+
+
+def _denied(*_args):
+    request = httpx.Request("GET", "https://kis.invalid/balance")
+    raise httpx.HTTPStatusError(
+        "denied", request=request, response=httpx.Response(403, request=request)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_control_status_on_the_balance_read_is_not_swallowed():
+    _, adapter = _unbound_adapter()
+
+    async def balance():
+        _denied()
+
+    adapter._read_balance = balance
+    with pytest.raises(httpx.HTTPStatusError):
+        await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_a_reused_order_number_on_another_day_is_not_the_old_unfilled_sell():
+    """Somebody else's later sell carries the number of our cancelled target."""
+    friday = (THURSDAY + timedelta(days=1)).astimezone(KST).date()
+    _, adapter = _unbound_adapter(
+        journal=[
+            _journal_row("cid", "buy", "uncertain"),
+            _journal_row("old-sell", "sell", "canceled", order_no="0000000009"),
+        ],
+        orders=[SymbolOrder("0000000009", "sell", "accepted", friday)],
+    )
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_a_history_row_with_an_older_legs_number_may_be_this_leg():
+    wednesday = THURSDAY - timedelta(days=1)
+    _, adapter = _unbound_adapter(
+        journal=[
+            _journal_row("cid", "buy", "uncertain"),
+            _journal_row(
+                "old-buy", "buy", "canceled", order_no="0000000009", sent=wednesday
+            ),
+        ],
+        history=lambda order: DailyHistory(
+            [_history_row(order, odno="0000000009")], "20000000"
+        ),
+    )
+    with pytest.raises(KisMockOrderNotFound):
+        await adapter.evidence(**_REQUEST)

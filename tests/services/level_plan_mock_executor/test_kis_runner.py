@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from app.services.level_plan_mock_executor import runner as runner_module
@@ -1140,9 +1141,14 @@ async def test_a_failed_same_day_history_read_still_lets_the_stop_cancel():
             venue, recorder, batch, "3", now=NOW + timedelta(minutes=1)
         )
     )
-    await manager.run()
+    report = await manager.run()
 
     assert venue.cancels == [order["broker_order_id"]]
+    assert {
+        (e.get("stage"), e["error_class"])
+        for e in report["errors"]
+        if e.get("stage") == "daily_read"
+    } == {("daily_read", "RuntimeError")}
     # the remainder still waits for terminal evidence: no stop sell yet
     assert len(_sells(venue)) == 1
     assert recorder.rows[target.client_order_id].meta["daily_reads"] == [
@@ -1179,3 +1185,71 @@ async def test_every_distinct_daily_read_stays_journaled():
     reads = recorder.rows[target.client_order_id].meta["daily_reads"]
     assert [read["reason"] for read in reads] == ["no_rows", "read_failed"]
     assert reads[0]["msg_cd"] == "70070000"
+
+
+async def test_a_failed_audit_write_never_replaces_the_order_outcome():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    update = recorder.update
+
+    async def failing_update(cid, **kwargs):
+        if "daily_reads" in (kwargs.get("meta") or {}):
+            raise ConnectionError("journal unavailable")
+        return await update(cid, **kwargs)
+
+    recorder.update = failing_update
+    record = {"msg_cd": "70070000", "rows": 0, "complete": True, "reason": "no_rows"}
+
+    def run():
+        manager = executor(venue, recorder, batch)
+        manager.adapter.take_daily_read = lambda cid: dict(record)
+        return manager.run()
+
+    placed = await run()
+    entry = rows(recorder)[0]
+    assert entry.status == "accepted"  # placed, not marked uncertain
+    assert [(e["stage"], e["error_class"]) for e in placed["errors"]] == [
+        ("daily_read_record", "ConnectionError")
+    ]
+
+    venue.fill(entry.client_order_id)
+    await run()
+    assert recorder.rows[entry.client_order_id].status == "filled"
+    assert recorder.rows[entry.client_order_id].meta["filled_qty"] != "0"
+
+
+async def test_a_denied_balance_read_stops_the_run():
+    venue, recorder, batch, _ = await _bought_and_targeted()
+    manager = _empty_history_executor(
+        venue, recorder, batch, "3", now=NOW + timedelta(minutes=1)
+    )
+
+    async def balance():
+        request = httpx.Request("GET", "https://kis.invalid/balance")
+        raise httpx.HTTPStatusError(
+            "denied", request=request, response=httpx.Response(403, request=request)
+        )
+
+    manager.adapter._read_balance = balance
+    with pytest.raises(RunAborted):
+        await manager.run()
+
+
+async def test_a_stuck_uncertain_target_is_named_in_the_run_report():
+    venue, recorder = KisVenue(), FakeRecorder()
+    venue.auto_fill = False
+    batch = kr_batch(kr_plan())
+    await executor(venue, recorder, batch).run()
+    venue.fill(rows(recorder)[0].client_order_id)
+    venue.refuse_next_place = [("sell", {})]  # the target send answered nothing
+    await executor(venue, recorder, batch).run()
+    target = next(row for row in rows(recorder) if row.meta["leg"] == "target")
+
+    report = await _empty_history_executor(
+        venue, recorder, batch, "3", now=NOW + timedelta(days=4)
+    ).run()
+
+    assert (target.client_order_id, "KisMockOrderNotFound") in {
+        (e.get("client_order_id"), e["error_class"]) for e in report["errors"]
+    }
