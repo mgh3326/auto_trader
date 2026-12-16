@@ -164,7 +164,6 @@ tests/scripts/test_dagu_daily_plan_bundle_dag.py
 tests/scripts/test_dagu_execution_ledger_reconcile_dag.py
 tests/scripts/test_dagu_gate_inputs_dag.py
 tests/scripts/test_dagu_kr_news_timing_dag.py
-tests/scripts/test_dagu_kr_signals.py
 tests/scripts/test_dagu_krx_official_daily.py
 tests/scripts/test_dagu_news_shadow_dag.py
 tests/scripts/test_dagu_official_events_dags.py

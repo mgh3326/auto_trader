@@ -1,18 +1,21 @@
-"""The only writer of the KR signal tables (hk 8600).
+"""Writer for the remaining AT signal tables (hk 8600, 8773, 8968).
 
-``public.kr_signal_definitions``, ``public.kr_signal_runs`` and
-``public.kr_signal_events`` are insert-only: UPDATE, DELETE and TRUNCATE are
-refused by triggers for every role. Definitions and events are written with
-``ON CONFLICT DO NOTHING`` on their natural keys, so a re-run never rewrites a
-first capture. A definition whose stored content hash differs from the code's
-is refused (``DefinitionDrift``): changing a definition means a new version.
+``public.kr_signal_definitions`` and ``public.kr_signal_provisional`` still take
+AT rows (the intraday provisional path verifies the ``vol`` definition). The
+KR confirmed ``public.kr_signal_runs``/``events`` are written by barlab only;
+the coin confirmed ``research.coin_signal_*`` tables remain AT's write surface
+until the coin rules move (decision/2026-12-14, next phase). All signal tables
+are insert-only: UPDATE, DELETE and TRUNCATE are refused by triggers for every
+role. Definitions and events are written with ``ON CONFLICT DO NOTHING`` on
+their natural keys, so a re-run never rewrites a first capture. A definition
+whose stored content hash differs from the code's is refused
+(``DefinitionDrift``): changing a definition means a new version.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -43,7 +46,7 @@ _LOAD_DEFINITION = text(
 
 _INSERT_RUN = text(
     """
-    INSERT INTO public.kr_signal_runs (
+    INSERT INTO research.coin_signal_runs (
         session_date, computed_at, input_basis_at, last_good_receipt_at,
         definition_versions, backfilled, universe_basis, counts, undeterminable
     ) VALUES (
@@ -57,7 +60,7 @@ _INSERT_RUN = text(
 
 _INSERT_EVENT = text(
     """
-    INSERT INTO public.kr_signal_events (
+    INSERT INTO research.coin_signal_events (
         run_id, session_date, symbol, signal, stage, definition_version,
         signal_values, first_captured_at
     ) VALUES (
@@ -85,13 +88,6 @@ def signal_statement(statement: TextClause, market: SignalMarket) -> TextClause:
 
 class DefinitionDrift(RuntimeError):
     """The code's definition differs from the stored one of the same version."""
-
-
-@dataclass(frozen=True)
-class RunWritten:
-    run_id: int
-    computed_at: datetime
-    events_inserted: int
 
 
 def _dumps(value: object) -> str:
@@ -137,7 +133,6 @@ async def insert_run(
     session: AsyncSession,
     *,
     session_date: date,
-    market: SignalMarket = "kr",
     input_basis_at: datetime | None,
     last_good_receipt_at: datetime | None,
     definition_versions: Mapping[str, str],
@@ -148,7 +143,7 @@ async def insert_run(
 ) -> tuple[int, datetime]:
     row = (
         await session.execute(
-            signal_statement(_INSERT_RUN, market),
+            _INSERT_RUN,
             {
                 "session_date": session_date,
                 "input_basis_at": input_basis_at,
@@ -169,14 +164,13 @@ async def insert_events(
     *,
     run_id: int,
     session_date: date,
-    market: SignalMarket = "kr",
     first_captured_at: datetime,
     definition_versions: Mapping[str, str],
     events: Sequence[Event],
 ) -> int:
     """Insert events not already captured. Returns the number actually inserted."""
     inserted = 0
-    statement = signal_statement(_INSERT_EVENT, market)
+    statement = _INSERT_EVENT
     for event in events:
         result = await session.execute(
             statement,
