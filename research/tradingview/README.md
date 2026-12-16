@@ -113,7 +113,7 @@ The overlay uses these plain chart rules:
 | Show fakeout markers | on | draw one-bar and two-bar fakeout markers |
 | Show evidence count | on | show the active directional evidence count |
 | Evidence direction | `Auto` | `Auto`, `Long` or `Short` |
-| Show trade plan | on | draw plan price lines |
+| Show trade plan | on | draw plan price lines and show plan R cells |
 | Entry / Stop / Target 1 / Target 2 | `0` | plan prices; `0` disables that line |
 
 ## Export CSV contract

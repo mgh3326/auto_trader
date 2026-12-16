@@ -97,7 +97,7 @@ f_near_unbroken_level(array<line> levels, array<bool> broken, float price, float
     while i < array.size(levels)
         if not array.get(broken, i)
             float levelPrice = line.get_y1(array.get(levels, i))
-            float tolerance = math.max(math.abs(levelPrice) * tolerancePct / 100.0, syminfo.mintick)
+            float tolerance = math.abs(levelPrice) * tolerancePct / 100.0
             if math.abs(price - levelPrice) <= tolerance
                 result := true
         i := i + 1
@@ -350,11 +350,11 @@ if barstate.islast
     table.cell(infoTable, 3, 1, str.tostring(evidencePriceShown, format.mintick), text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
 
     table.cell(infoTable, 0, 2, "R1", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
-    table.cell(infoTable, 1, 2, f_fmt_r(r1), text_color=color.white, bgcolor=na(r1) ? color.new(color.gray, 85) : r1 < 1.5 ? color.new(color.red, 55) : color.new(color.green, 65), text_size=size.small)
+    table.cell(infoTable, 1, 2, showPlan ? f_fmt_r(r1) : "off", text_color=color.white, bgcolor=showPlan ? (na(r1) ? color.new(color.gray, 85) : r1 < 1.5 ? color.new(color.red, 55) : color.new(color.green, 65)) : color.new(color.gray, 85), text_size=size.small)
     table.cell(infoTable, 2, 2, "BE1", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
-    table.cell(infoTable, 3, 2, f_fmt_break_even(r1), text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
+    table.cell(infoTable, 3, 2, showPlan ? f_fmt_break_even(r1) : "off", text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
 
     table.cell(infoTable, 0, 3, "R2", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
-    table.cell(infoTable, 1, 3, f_fmt_r(r2), text_color=color.white, bgcolor=na(r2) ? color.new(color.gray, 85) : r2 < 1.5 ? color.new(color.red, 55) : color.new(color.green, 65), text_size=size.small)
+    table.cell(infoTable, 1, 3, showPlan ? f_fmt_r(r2) : "off", text_color=color.white, bgcolor=showPlan ? (na(r2) ? color.new(color.gray, 85) : r2 < 1.5 ? color.new(color.red, 55) : color.new(color.green, 65)) : color.new(color.gray, 85), text_size=size.small)
     table.cell(infoTable, 2, 3, "BE2", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
-    table.cell(infoTable, 3, 3, f_fmt_break_even(r2), text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
+    table.cell(infoTable, 3, 3, showPlan ? f_fmt_break_even(r2) : "off", text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
