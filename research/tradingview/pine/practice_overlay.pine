@@ -206,6 +206,7 @@ var int htf2Shown = 0
 var int evidenceCountShown = 0
 var int evidenceMaxShown = 0
 var int evidenceDirectionShown = 1
+var float evidencePriceShown = na
 
 bool insideBullObNow = false
 bool insideBearObNow = false
@@ -262,6 +263,7 @@ if barstate.isconfirmed
     evidenceCountShown := evidenceCount
     evidenceMaxShown := evidenceMax
     evidenceDirectionShown := evidenceDirection
+    evidencePriceShown := close
 
     if showOrderBlocks
         f_delete_mitigated_boxes(bullObBoxes, true)
@@ -345,7 +347,7 @@ if barstate.islast
     table.cell(infoTable, 0, 1, "Evidence", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
     table.cell(infoTable, 1, 1, evidenceText, text_color=color.white, bgcolor=color.new(color.blue, 75), text_size=size.small)
     table.cell(infoTable, 2, 1, "Close", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
-    table.cell(infoTable, 3, 1, str.tostring(close, format.mintick), text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
+    table.cell(infoTable, 3, 1, str.tostring(evidencePriceShown, format.mintick), text_color=color.white, bgcolor=color.new(color.gray, 80), text_size=size.small)
 
     table.cell(infoTable, 0, 2, "R1", text_color=color.white, bgcolor=color.new(color.gray, 75), text_size=size.small)
     table.cell(infoTable, 1, 2, f_fmt_r(r1), text_color=color.white, bgcolor=na(r1) ? color.new(color.gray, 85) : r1 < 1.5 ? color.new(color.red, 55) : color.new(color.green, 65), text_size=size.small)

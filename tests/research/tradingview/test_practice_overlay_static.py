@@ -128,6 +128,8 @@ def test_practice_overlay_implements_fakeouts_evidence_and_plan() -> None:
     assert "f_near_unbroken_level" in compact
     assert "evidenceCountShown" in compact
     assert "evidenceMaxShown" in compact
+    assert "evidencePriceShown := close" in compact
+    assert "str.tostring(evidencePriceShown, format.mintick)" in compact
     assert "table.new(position.top_right, 4, 4" in compact
     assert "f_r_multiple(entryPrice, stopPrice, target1Price)" in compact
     assert "f_r_multiple(entryPrice, stopPrice, target2Price)" in compact
