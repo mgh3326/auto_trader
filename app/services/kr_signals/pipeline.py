@@ -1,19 +1,20 @@
-"""Plan one KR signal run from settled bars (hk 8600). Reads only.
+"""Shared settled-bar helpers for the KR signal rules (hk 8600, 8968).
 
-Inputs are the active KOSPI/KOSDAQ ``STOCK`` universe and settled KRX daily bars
-(``public.kr_candles_1d``). A stored bar counts as settled when its latest write
-falls on a KST date after its session (hk 7647: a same-day bar is an after-hours
-print, never a settled close). A bar written on its own session day is still
-accepted when the KRX official daily row for that session, received after the
-session, carries the same close and volume (hk 8568 reconciliation); otherwise it
-stays unsettled and the symbol is undeterminable (``unsettled_bar``). For
-each settled bar, valid KRX official OHLC takes precedence when its open
-matches the stored open, as in hk 8568 reconciliation. A positive official close
-that disagrees on that same basis without coherent OHLC makes the bar unusable.
+``assemble_universe`` folds loaded rows into per-symbol inputs for
+``daily_indicators`` and the coin confirmed planner. A stored bar counts as
+settled when its latest write falls on a KST date after its session (hk 7647:
+a same-day bar is an after-hours print, never a settled close). A bar written
+on its own session day is still accepted when the KRX official daily row for
+that session, received after the session, carries the same close and volume
+(hk 8568 reconciliation); otherwise it stays unsettled and the symbol is
+undeterminable (``unsettled_bar``). For each settled bar, valid KRX official
+OHLC takes precedence when its open matches the stored open, as in hk 8568
+reconciliation. A positive official close that disagrees on that same basis
+without coherent OHLC makes the bar unusable.
 
-The run is refused as ``collection_incomplete`` when too few symbols have a
-settled bar for the session, so a partial collection never fixes first-capture
-times or an RS percentile computed over a partial universe.
+The KR confirmed daily run itself moved to barlab
+(``decision/2026-12-14/at-signals-screeners-to-barlab``, hk 8968); this module
+keeps only the shared pieces the provisional path's neighbours still use.
 """
 
 from __future__ import annotations
@@ -22,32 +23,22 @@ from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.core.timezone import KST, today_kst
 from app.services.daily_candles.kr_daily_bars import kr_daily_bar_kst_date
 from app.services.kr_signals import rules
 from app.services.kr_signals.definitions import (
     DEFINITIONS_V1,
     HIGH52,
-    MIN_SESSION_COVERAGE,
     RS,
     VOL,
     Definition,
 )
-from app.services.market_events.session_calendar import (
-    is_trading_session,
-    previous_trading_session,
-    trading_sessions_in_range,
-)
+from app.services.market_events.session_calendar import trading_sessions_in_range
 
 MARKET = "kr"
-UNIVERSE_BASIS = "kr_symbol_universe:current_row_at_record(STOCK,KOSPI|KOSDAQ,active)"
 #: Calendar lookback for the 252-session high and calendar-year RS anchor.
 LOOKBACK_DAYS = 420
 
@@ -68,38 +59,6 @@ class RunPlan:
     counts: dict[str, Any]
     backfilled: bool
     definitions: dict[str, Definition]
-
-
-_UNIVERSE_SQL = text(
-    """
-    SELECT symbol, exchange, krx_trading_suspended, delist_date
-    FROM public.kr_symbol_universe
-    WHERE is_active AND security_type = 'STOCK'
-      AND exchange IN ('KOSPI', 'KOSDAQ')
-    ORDER BY symbol
-    """
-)
-
-_BARS_SQL = text(
-    """
-    SELECT symbol, time, open, high, low, close, volume,
-           first_received_at, ingested_at
-    FROM public.kr_candles_1d
-    WHERE venue = 'KRX' AND symbol = ANY(:symbols)
-      AND time >= :start AND time < :end
-    ORDER BY symbol, time
-    """
-)
-
-_OFFICIAL_SQL = text(
-    """
-    SELECT symbol, session_date, open_price, high_price, low_price, close_price,
-           volume, first_received_at
-    FROM public.krx_official_daily
-    WHERE session_date >= :start AND session_date <= :end
-      AND close_price IS NOT NULL AND first_received_at IS NOT NULL
-    """
-)
 
 
 @dataclass(frozen=True)
@@ -123,10 +82,6 @@ class OfficialEvidence:
         ):
             return self.high, self.low, self.close
         return None
-
-
-def _kst_midnight(day: date) -> datetime:
-    return datetime.combine(day, time(0), tzinfo=KST)
 
 
 def _kst_date(moment: datetime) -> date:
@@ -272,60 +227,3 @@ def coverage(inputs: Sequence[rules.SymbolInput], day: date) -> Decimal | None:
         return None
     have = sum(1 for i in expected if day in i.bars and i.bars[day].settled)
     return Decimal(have) / Decimal(len(expected))
-
-
-def is_backfilled(day: date, run_day: date) -> bool:
-    """True unless ``day`` is the latest settled KRX session as of ``run_day``."""
-    return previous_trading_session(MARKET, run_day) != day
-
-
-async def plan_session(
-    session: AsyncSession,
-    day: date,
-    *,
-    run_day: date | None = None,
-    definitions: dict[str, Definition] | None = None,
-) -> RunPlan:
-    """Plan one run for a settled KRX session. Reads only."""
-    current = run_day if run_day is not None else today_kst()
-    defs = definitions if definitions is not None else DEFINITIONS_V1
-    if not is_trading_session(MARKET, day):
-        raise SignalsRefused("not_a_session")
-    if day >= current:
-        raise SignalsRefused("session_not_settled")
-    sessions = session_window(day, defs)
-
-    universe = (await session.execute(_UNIVERSE_SQL)).all()
-    symbols = [row.symbol for row in universe]
-    bar_rows = (
-        (
-            await session.execute(
-                _BARS_SQL,
-                {
-                    "symbols": symbols,
-                    "start": _kst_midnight(sessions[0]),
-                    "end": _kst_midnight(day + timedelta(days=1)),
-                },
-            )
-        ).all()
-        if symbols
-        else []
-    )
-    official_rows = (
-        await session.execute(_OFFICIAL_SQL, {"start": sessions[0], "end": day})
-    ).all()
-    inputs, stats = assemble_universe(universe, bar_rows, official_rows, day)
-    share = coverage(inputs, day)
-    if share is None or share < MIN_SESSION_COVERAGE:
-        raise SignalsRefused("collection_incomplete")
-    result = rules.compute_session(inputs, sessions, defs)
-    counts = dict(result.counts)
-    counts["inputs"] = {**stats, "session_coverage": format(share, ".4f")}
-    return RunPlan(
-        session_date=day,
-        sessions=tuple(sessions),
-        result=result,
-        counts=counts,
-        backfilled=is_backfilled(day, current),
-        definitions=dict(defs),
-    )

@@ -259,13 +259,6 @@ def test_coverage_counts_settled_bars_of_the_expected_symbols_only() -> None:
     assert pipeline.coverage([], DAY) is None
 
 
-def test_backfilled_unless_the_session_is_the_latest_settled_one() -> None:
-    assert not pipeline.is_backfilled(date(2026, 12, 8), date(2026, 12, 9))
-    assert pipeline.is_backfilled(date(2026, 12, 7), date(2026, 12, 9))
-    # Monday morning: the previous session is Friday.
-    assert not pipeline.is_backfilled(date(2026, 12, 4), date(2026, 12, 7))
-
-
 def test_the_session_window_covers_the_deepest_anchor() -> None:
     assert pipeline.required_sessions() == 255
     window = pipeline.session_window(date(2026, 12, 7))

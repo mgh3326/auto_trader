@@ -1,15 +1,19 @@
-"""CI-only PostgreSQL contracts for the KR signal tables (hk 8600).
+"""CI-only PostgreSQL contracts for the signal tables (hk 8600, 8773, 8968).
 
-The tables come from the migration's own DDL, installed once per database when
-they are missing. Every test uses fresh definition versions, so rows committed by
-earlier tests (the tables are insert-only) never collide with it. Refusals run in
-their own savepoint, so the seeded row survives each one and every trigger is
-exercised against a real target.
+The KR tables come from the hk 8600 migration's own DDL, installed once per
+database when they are missing; barlab writes ``public.kr_signal_runs`` and
+``public.kr_signal_events`` now, so tests seed those two with plain INSERTs.
+The coin tables come from the hk 8773 DDL and stay in ``research``; they are
+still AT's confirmed-signal write surface. Every test uses fresh definition
+versions, so rows committed by earlier tests (the tables are insert-only) never
+collide with it. Refusals run in their own savepoint, so the seeded row
+survives each one and every trigger is exercised against a real target.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -32,6 +36,12 @@ _MIGRATION = (
     / "alembic"
     / "versions"
     / "20261209_hk8600_kr_signals.py"
+)
+_COIN_MIGRATION = (
+    Path(__file__).resolve().parents[3]
+    / "alembic"
+    / "versions"
+    / "20261212_hk8773_coin_signals.py"
 )
 SESSION = date(2090, 1, 5)
 
@@ -77,6 +87,64 @@ async def signal_tables(db_session):
 
 
 @pytest_asyncio.fixture
+async def coin_tables(db_session, signal_tables):
+    """``research.coin_signal_*`` from the hk 8773 DDL; they stay in research."""
+    spec = importlib.util.spec_from_file_location(
+        "hk8773_coin_signals_db", _COIN_MIGRATION
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    connection = await db_session.connection()
+    names = (
+        "coin_signal_definitions",
+        "coin_signal_runs",
+        "coin_signal_events",
+    )
+    present = [
+        (
+            await db_session.execute(
+                text("SELECT to_regclass(:ref) IS NOT NULL"),
+                {"ref": f"research.{name}"},
+            )
+        ).scalar_one()
+        for name in names
+    ]
+    if not all(present):
+        for name in names:
+            await adrop_relation(connection, f"research.{name}")
+        for statement in (
+            module._CREATE_DEFINITIONS,
+            module._CREATE_RUNS,
+            module._CREATE_EVENTS,
+            module._CREATE_INDEX,
+            module._CREATE_RUN_INDEX,
+        ):
+            await connection.exec_driver_sql(statement)
+        # The insert-only guard function is hk 8600's; signal_tables installed it.
+        await connection.exec_driver_sql(signal_tables.GUARD_DDL[0])
+        for name in names:
+            await connection.exec_driver_sql(
+                f"DROP TRIGGER IF EXISTS trg_{name}_insert_only ON research.{name}"
+            )
+            await connection.exec_driver_sql(
+                f"CREATE TRIGGER trg_{name}_insert_only BEFORE UPDATE OR DELETE "
+                f"ON research.{name} FOR EACH ROW EXECUTE FUNCTION "
+                "research.kr_signals_reject_mutation()"
+            )
+            await connection.exec_driver_sql(
+                f"DROP TRIGGER IF EXISTS trg_{name}_no_truncate ON research.{name}"
+            )
+            await connection.exec_driver_sql(
+                f"CREATE TRIGGER trg_{name}_no_truncate BEFORE TRUNCATE "
+                f"ON research.{name} FOR EACH STATEMENT EXECUTE FUNCTION "
+                "research.kr_signals_reject_mutation()"
+            )
+    await db_session.commit()
+    return module
+
+
+@pytest_asyncio.fixture
 async def candidate_scoring_table(db_session):
     def ensure_table(connection):
         if connection.scalar(
@@ -114,7 +182,7 @@ def _definitions(version: str, *, near_pct: str | None = None) -> dict[str, Defi
     return defs
 
 
-async def _run(db_session, version: str) -> tuple[int, object]:
+async def _coin_run(db_session, version: str) -> tuple[int, object]:
     return await store.insert_run(
         db_session,
         session_date=SESSION,
@@ -128,8 +196,83 @@ async def _run(db_session, version: str) -> tuple[int, object]:
     )
 
 
-def _event(symbol: str = "000001") -> Event:
+def _coin_event(symbol: str = "KRW-BTC") -> Event:
     return Event(symbol, "high52", "near", {"pct": "-0.0100"})
+
+
+_INSERT_KR_RUN = text(
+    """
+    INSERT INTO public.kr_signal_runs (
+        session_date, computed_at, input_basis_at, last_good_receipt_at,
+        definition_versions, backfilled, universe_basis, counts, undeterminable
+    ) VALUES (
+        :session_date, clock_timestamp(), :input_basis_at, :last_good_receipt_at,
+        CAST(:definition_versions AS jsonb), :backfilled, 'test',
+        CAST(:counts AS jsonb), CAST(:undeterminable AS jsonb)
+    )
+    RETURNING id, computed_at
+    """
+)
+
+
+async def _seed_kr_run(
+    db_session,
+    *,
+    session_date: date,
+    definition_versions: dict[str, str],
+    backfilled: bool,
+    input_basis_at: datetime | None = None,
+    last_good_receipt_at: datetime | None = None,
+) -> tuple[int, datetime]:
+    """What barlab's writer stores; AT has no kr run/event writer any more."""
+    row = (
+        await db_session.execute(
+            _INSERT_KR_RUN,
+            {
+                "session_date": session_date,
+                "input_basis_at": input_basis_at,
+                "last_good_receipt_at": last_good_receipt_at,
+                "definition_versions": json.dumps(definition_versions),
+                "backfilled": backfilled,
+                "counts": json.dumps({"universe": 1}),
+                "undeterminable": json.dumps({"high52": {}, "vol": {}, "rs": {}}),
+            },
+        )
+    ).one()
+    return int(row.id), row.computed_at
+
+
+async def _seed_kr_event(
+    db_session,
+    *,
+    run_id: int,
+    session_date: date,
+    symbol: str,
+    definition_version: str,
+    first_captured_at: datetime,
+) -> None:
+    await db_session.execute(
+        text(
+            """
+            INSERT INTO public.kr_signal_events (
+                run_id, session_date, symbol, signal, stage, definition_version,
+                signal_values, first_captured_at
+            ) VALUES (
+                :run_id, :session_date, :symbol, 'high52', 'near',
+                :definition_version, CAST(:signal_values AS jsonb),
+                :first_captured_at
+            )
+            """
+        ),
+        {
+            "run_id": run_id,
+            "session_date": session_date,
+            "symbol": symbol,
+            "definition_version": definition_version,
+            "signal_values": json.dumps({"pct": "-0.0100"}),
+            "first_captured_at": first_captured_at,
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -156,12 +299,12 @@ async def test_definitions_are_idempotent_and_drift_is_refused(
 
 @pytest.mark.asyncio
 async def test_a_rerun_keeps_the_first_capture_and_inserts_zero_events(
-    db_session, signal_tables
+    db_session, coin_tables
 ) -> None:
     version = _version()
-    await store.ensure_definitions(db_session, _definitions(version))
+    await store.ensure_definitions(db_session, _definitions(version), market="coin")
     versions = dict.fromkeys(("high52", "vol", "rs"), version)
-    first_run, first_at = await _run(db_session, version)
+    first_run, first_at = await _coin_run(db_session, version)
     assert (
         await store.insert_events(
             db_session,
@@ -169,11 +312,11 @@ async def test_a_rerun_keeps_the_first_capture_and_inserts_zero_events(
             session_date=SESSION,
             first_captured_at=first_at,
             definition_versions=versions,
-            events=[_event()],
+            events=[_coin_event()],
         )
         == 1
     )
-    second_run, second_at = await _run(db_session, version)
+    second_run, second_at = await _coin_run(db_session, version)
     assert (
         await store.insert_events(
             db_session,
@@ -181,14 +324,14 @@ async def test_a_rerun_keeps_the_first_capture_and_inserts_zero_events(
             session_date=SESSION,
             first_captured_at=second_at,
             definition_versions=versions,
-            events=[_event()],
+            events=[_coin_event()],
         )
         == 0
     )
     row = (
         await db_session.execute(
             text(
-                "SELECT run_id, first_captured_at FROM public.kr_signal_events "
+                "SELECT run_id, first_captured_at FROM research.coin_signal_events "
                 "WHERE definition_version = :v"
             ),
             {"v": version},
@@ -200,18 +343,34 @@ async def test_a_rerun_keeps_the_first_capture_and_inserts_zero_events(
 
 @pytest.mark.asyncio
 async def test_update_delete_and_truncate_are_refused_on_every_table(
-    db_session, signal_tables
+    db_session, signal_tables, coin_tables
 ) -> None:
     version = _version()
     await store.ensure_definitions(db_session, _definitions(version))
-    run_id, at = await _run(db_session, version)
-    await store.insert_events(
+    versions = dict.fromkeys(("high52", "vol", "rs"), version)
+    run_id, at = await _seed_kr_run(
+        db_session,
+        session_date=SESSION,
+        definition_versions=versions,
+        backfilled=True,
+    )
+    await _seed_kr_event(
         db_session,
         run_id=run_id,
         session_date=SESSION,
+        symbol="000001",
+        definition_version=version,
         first_captured_at=at,
-        definition_versions=dict.fromkeys(("high52", "vol", "rs"), version),
-        events=[_event()],
+    )
+    await store.ensure_definitions(db_session, _definitions(version), market="coin")
+    coin_run, coin_at = await _coin_run(db_session, version)
+    await store.insert_events(
+        db_session,
+        run_id=coin_run,
+        session_date=SESSION,
+        first_captured_at=coin_at,
+        definition_versions=versions,
+        events=[_coin_event()],
     )
     await db_session.commit()
     attempts = (
@@ -226,29 +385,43 @@ async def test_update_delete_and_truncate_are_refused_on_every_table(
         "TRUNCATE public.kr_signal_events",
         "TRUNCATE public.kr_signal_runs CASCADE",
         "TRUNCATE public.kr_signal_definitions CASCADE",
+        "UPDATE research.coin_signal_definitions SET basis = 'specified' "
+        "WHERE version = :v",
+        "DELETE FROM research.coin_signal_definitions WHERE version = :v",
+        "UPDATE research.coin_signal_runs SET backfilled = false WHERE id = :cr",
+        "DELETE FROM research.coin_signal_runs WHERE id = :cr",
+        "UPDATE research.coin_signal_events SET stage = 'breakout' "
+        "WHERE definition_version = :v",
+        "DELETE FROM research.coin_signal_events WHERE definition_version = :v",
+        "TRUNCATE research.coin_signal_events",
+        "TRUNCATE research.coin_signal_runs CASCADE",
+        "TRUNCATE research.coin_signal_definitions CASCADE",
     )
     for statement in attempts:
         with pytest.raises(DBAPIError, match="insert-only") as refused:
             async with db_session.begin_nested():
-                await db_session.execute(text(statement), {"v": version, "r": run_id})
+                await db_session.execute(
+                    text(statement),
+                    {"v": version, "r": run_id, "cr": coin_run},
+                )
         assert refused.value.orig.sqlstate == "23001"
-    remaining = (
-        await db_session.execute(
-            text(
-                "SELECT count(*) FROM public.kr_signal_events "
-                "WHERE definition_version = :v"
-            ),
-            {"v": version},
-        )
-    ).scalar_one()
-    assert remaining == 1
+    for events_table in ("public.kr_signal_events", "research.coin_signal_events"):
+        remaining = (
+            await db_session.execute(
+                text(
+                    f"SELECT count(*) FROM {events_table} WHERE definition_version = :v"
+                ),
+                {"v": version},
+            )
+        ).scalar_one()
+        assert remaining == 1
 
 
 @pytest.mark.asyncio
 async def test_an_event_needs_a_stored_definition_version(
-    db_session, signal_tables
+    db_session, coin_tables
 ) -> None:
-    run_id, at = await _run(db_session, _version())
+    run_id, at = await _coin_run(db_session, _version())
     with pytest.raises(DBAPIError):
         async with db_session.begin_nested():
             await store.insert_events(
@@ -257,7 +430,7 @@ async def test_an_event_needs_a_stored_definition_version(
                 session_date=SESSION,
                 first_captured_at=at,
                 definition_versions=dict.fromkeys(("high52", "vol", "rs"), "v1999999"),
-                events=[_event()],
+                events=[_coin_event()],
             )
 
 
@@ -272,25 +445,21 @@ async def test_old_events_stay_readable_after_a_definition_change(
     previous_basis = datetime(2090, 2, 5, 22, tzinfo=UTC)
     previous_receipt = datetime(2090, 2, 5, 21, tzinfo=UTC)
     for version, symbol in ((old, "000001"), (new, "000002")):
-        versions = dict.fromkeys(("high52", "vol", "rs"), version)
-        run_id, at = await store.insert_run(
+        run_id, at = await _seed_kr_run(
             db_session,
             session_date=day,
+            definition_versions=dict.fromkeys(("high52", "vol", "rs"), version),
+            backfilled=False,
             input_basis_at=previous_basis if version == old else None,
             last_good_receipt_at=previous_receipt if version == old else None,
-            definition_versions=versions,
-            backfilled=False,
-            universe_basis="test",
-            counts={"universe": 1},
-            undeterminable={"high52": {}, "vol": {}, "rs": {}},
         )
-        await store.insert_events(
+        await _seed_kr_event(
             db_session,
             run_id=run_id,
             session_date=day,
+            symbol=symbol,
+            definition_version=version,
             first_captured_at=at,
-            definition_versions=versions,
-            events=[_event(symbol)],
         )
     # By default the date's latest run decides which version is shown.
     latest = await reader.read_signals(db_session, day)

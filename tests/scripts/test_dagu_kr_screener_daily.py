@@ -43,9 +43,3 @@ def test_steps_pass_an_explicit_cutoff_and_commit():
         assert '--cutoff "$cutoff"' in step["script"]
         assert "--commit" in step["script"]
     assert grades["depends"] == ["screener"]
-
-
-def test_temperature_does_not_share_the_kr_signals_slot():
-    temperature = _load("at-kr-market-temperature/at-kr-market-temperature.yaml")
-    signals = _load("at-kr-signals/at-kr-signals.yaml")
-    assert temperature["schedule"] != signals["schedule"]

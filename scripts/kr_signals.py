@@ -1,20 +1,21 @@
-"""Manual KR confirmed daily signals (hk 8600).
+"""Manual coin confirmed daily signals and KR intraday provisional signals.
 
-    python -m scripts.kr_signals [--market {kr,coin}] [--date YYYY-MM-DD] [--commit]
+    python -m scripts.kr_signals --market coin [--date YYYY-MM-DD] [--commit]
     python -m scripts.kr_signals --provisional [--as-of ISO8601_WITH_OFFSET] [--commit]
 
-Computes the three v1 signals (52-week-high proximity, volume surge, relative
-strength) for one settled KRX session over every active KOSPI/KOSDAQ ``STOCK``
-and prints a JSON summary. The default is a dry run that writes nothing. A
-commit appends one run row, any definition not yet stored, and the events not
-already captured for that session; a re-run never rewrites a first capture.
+KR confirmed daily signals moved to barlab (hk 8968,
+``decision/2026-12-14/at-signals-screeners-to-barlab``): ``--market kr`` is
+accepted only with ``--provisional``. Coin confirmed signals still run here —
+their rules move in a later phase. A commit appends one run row, any definition
+not yet stored, and the events not already captured for that session; a re-run
+never rewrites a first capture.
 
-``--date`` defaults to the latest settled KRX session. A past session may be
+``--date`` defaults to the previous UTC day for coin. A past session may be
 named for a comparison run; such a run is marked ``backfilled``. A session that
-is not yet settled, not a trading day, or whose collection is too incomplete is
-refused with a closed reason (exit code 2).
+is not yet settled or whose collection is too incomplete is refused with a
+closed reason (exit code 2).
 
-The schedule is not registered here; see deploy/dagu/at-kr-signals/.
+The schedule is not registered here.
 """
 
 from __future__ import annotations
@@ -26,24 +27,18 @@ import sys
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
-from app.core.timezone import KST, today_kst
+from app.core.timezone import KST
 from app.services.kr_signals import coin
 from app.services.kr_signals.definitions import DEFINITIONS_V1
 from app.services.kr_signals.intraday import COLLECTION_GRACE, plan_intraday
-from app.services.kr_signals.pipeline import (
-    UNIVERSE_BASIS,
-    SignalsRefused,
-    plan_session,
-)
+from app.services.kr_signals.pipeline import SignalsRefused
 from app.services.kr_signals.store import (
     DefinitionDrift,
-    SignalMarket,
     ensure_definitions,
     insert_events,
     insert_provisional,
     insert_run,
 )
-from app.services.market_events.session_calendar import previous_trading_session
 
 
 def _refusal(reason: str, day: date | None) -> int:
@@ -54,26 +49,14 @@ def _refusal(reason: str, day: date | None) -> int:
     return 2
 
 
-async def _run(day: date | None, *, commit: bool, market: SignalMarket = "kr") -> int:
+async def _run(day: date | None, *, commit: bool) -> int:
     from app.core.db import AsyncSessionLocal
 
-    if market == "coin":
-        run_day = datetime.now(UTC).date()
-        target = day or run_day - timedelta(days=1)
-        universe_basis = coin.UNIVERSE_BASIS
-    else:
-        run_day = today_kst()
-        target = day or previous_trading_session("kr", run_day)
-        universe_basis = UNIVERSE_BASIS
-    if target is None:
-        return _refusal("calendar_unknown", None)
+    run_day = datetime.now(UTC).date()
+    target = day or run_day - timedelta(days=1)
     async with AsyncSessionLocal() as session:
         try:
-            plan = (
-                await coin.plan_session(session, target, today=run_day)
-                if market == "coin"
-                else await plan_session(session, target, run_day=run_day)
-            )
+            plan = await coin.plan_session(session, target, today=run_day)
         except SignalsRefused as exc:
             return _refusal(exc.code, target)
         versions = {
@@ -87,7 +70,7 @@ async def _run(day: date | None, *, commit: bool, market: SignalMarket = "kr") -
             "session_date": target.isoformat(),
             "backfilled": plan.backfilled,
             "definition_versions": versions,
-            "universe_basis": universe_basis,
+            "universe_basis": coin.UNIVERSE_BASIS,
             "input_basis_at": _iso(plan.result.input_basis_at),
             "last_good_receipt_at": _iso(plan.result.last_good_receipt_at),
             "counts": plan.counts,
@@ -95,19 +78,18 @@ async def _run(day: date | None, *, commit: bool, market: SignalMarket = "kr") -
         }
         if commit:
             try:
-                await ensure_definitions(session, plan.definitions, market=market)
+                await ensure_definitions(session, plan.definitions, market="coin")
             except DefinitionDrift as exc:
                 await session.rollback()
                 return _refusal(f"definition_drift: {exc}", target)
             run_id, computed_at = await insert_run(
                 session,
                 session_date=target,
-                market=market,
                 input_basis_at=plan.result.input_basis_at,
                 last_good_receipt_at=plan.result.last_good_receipt_at,
                 definition_versions=versions,
                 backfilled=plan.backfilled,
-                universe_basis=universe_basis,
+                universe_basis=coin.UNIVERSE_BASIS,
                 counts=plan.counts,
                 undeterminable=plan.result.undeterminable,
             )
@@ -115,7 +97,6 @@ async def _run(day: date | None, *, commit: bool, market: SignalMarket = "kr") -
                 session,
                 run_id=run_id,
                 session_date=target,
-                market=market,
                 first_captured_at=computed_at,
                 definition_versions=versions,
                 events=plan.result.events,
@@ -184,6 +165,11 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     group.add_argument("--commit", action="store_true")
     group.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if not args.provisional and args.market == "kr":
+        parser.error(
+            "KR confirmed signals are written by barlab (hk 8968); "
+            "use --provisional or --market coin"
+        )
     if args.provisional and args.market == "coin":
         parser.error("--provisional requires --market kr")
     if args.provisional and args.date is not None:
@@ -203,7 +189,7 @@ def main(argv: list[str] | None = None) -> int:
         if cutoff > now:
             return _refusal("future_cutoff", cutoff.date())
         return asyncio.run(_run_provisional(cutoff, commit=args.commit))
-    return asyncio.run(_run(args.date, commit=bool(args.commit), market=args.market))
+    return asyncio.run(_run(args.date, commit=bool(args.commit)))
 
 
 if __name__ == "__main__":
