@@ -126,7 +126,9 @@ def _pine_files() -> list[Path]:
 
 
 def test_the_expected_pine_files_exist() -> None:
-    assert [path.name for path in _pine_files()] == sorted(HEADERS)
+    assert [path.name for path in _pine_files()] == sorted(
+        [*HEADERS, "practice_overlay.pine"]
+    )
 
 
 @pytest.mark.parametrize("name", sorted(HEADERS))
