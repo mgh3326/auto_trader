@@ -4,7 +4,9 @@
 // database, scheduler, webhook, or ledger path. Prices and zones on the chart
 // are practice annotations only, never fill evidence.
 // NON-REPAINT: higher-timeframe values are requested from the previous closed
-// higher-timeframe bar with lookahead_off. Swing pivots are used only after
+// higher-timeframe bar using the [1] shift with lookahead_on. Pine evaluates
+// the shifted expression on the current higher-timeframe bar, so the value is
+// the last confirmed bar's trend. Swing pivots are used only after
 // their right-side confirmation; order blocks, fair-value gaps, fakeouts and
 // the evidence count update only on confirmed chart bars.
 // UNVERIFIED: this file was written without a TradingView compiler available to
@@ -73,10 +75,10 @@ calcHtfTrend() =>
     bool lowerLows = not na(prevSwingLow) and not na(lastSwingLow) and lastSwingLow < prevSwingLow
     higherHighs and higherLows ? 1 : lowerHighs and lowerLows ? -1 : 0
 
-// The expression is shifted by one higher-timeframe bar and lookahead stays
-// off, so the chart never sees the still-open higher-timeframe bar.
-int htfTrend1 = request.security(syminfo.tickerid, htfTf1, calcHtfTrend()[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
-int htfTrend2 = request.security(syminfo.tickerid, htfTf2, calcHtfTrend()[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+// The expression is shifted by one higher-timeframe bar with lookahead on:
+// the chart sees the previous closed bar's state, not the still-open bar's.
+int htfTrend1 = request.security(syminfo.tickerid, htfTf1, calcHtfTrend()[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+int htfTrend2 = request.security(syminfo.tickerid, htfTf2, calcHtfTrend()[1], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
 
 f_trend_text(int state) =>
     state == 1 ? "up" : state == -1 ? "down" : "range"

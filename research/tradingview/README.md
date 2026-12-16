@@ -74,7 +74,7 @@ The overlay uses these plain chart rules:
 - Higher-timeframe trend compares the last two confirmed swing highs and lows:
   higher highs plus higher lows is `up`; lower highs plus lower lows is `down`;
   anything else is `range`. Higher-timeframe values come from the previous
-  closed higher-timeframe bar with `lookahead_off`.
+  closed higher-timeframe bar using the `[1]` shift with `lookahead_on`.
 - A structure level is a confirmed swing high or low. A close through it turns
   its line grey; the line is kept until it falls outside the retained last-N
   levels.

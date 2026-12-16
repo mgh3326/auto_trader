@@ -32,10 +32,10 @@ def test_practice_overlay_declares_indicator_and_nonrepainting_security() -> Non
     assert text.splitlines()[0] == "//@version=6"
     assert re.search(r"^indicator\(", text, flags=re.MULTILINE)
     assert not re.search(r"^strategy\(", text, flags=re.MULTILINE)
-    assert "lookahead_on" not in text
+    assert "lookahead_off" not in text
     assert text.count("request.security(") == 2
     assert text.count("calcHtfTrend()[1]") == 2
-    assert text.count("lookahead=barmerge.lookahead_off") == 2
+    assert text.count("lookahead=barmerge.lookahead_on") == 2
     assert "varip" not in text
     compact = _compact(text)
     assert "lastSwingHigh > prevSwingHigh" in compact
@@ -178,7 +178,7 @@ def test_readme_documents_bar_replay_and_input_table() -> None:
         "FVGs per side",
         "Evidence direction",
         "Entry / Stop / Target 1 / Target 2",
-        "lookahead_off",
+        "lookahead_on",
         "break-even win rate",
     ]:
         assert token in text
