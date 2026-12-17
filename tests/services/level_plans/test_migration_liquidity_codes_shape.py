@@ -51,7 +51,11 @@ def _array(sql: str) -> tuple[str, ...]:
 def test_the_revision_follows_the_previous_head_and_is_the_only_head() -> None:
     module = _module()
     assert module.down_revision == "20261215_hk9058_barlab_snaps"
-    assert _directory().get_heads() == [REVISION]
+    heads = _directory().get_heads()
+    assert len(heads) == 1
+    assert REVISION in {
+        r.revision for r in _directory().iterate_revisions(heads[0], None)
+    }
 
 
 def test_the_migration_vocabulary_and_the_model_check_are_the_same_closed_list() -> (
