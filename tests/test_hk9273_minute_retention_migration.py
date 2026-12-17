@@ -105,6 +105,30 @@ def test_downgrade_restores_365_day_retention_on_those_three_tables_only() -> No
         assert width not in downgrade
 
 
+def test_downgrade_refuses_to_restore_when_chunks_older_than_365_days_exist() -> None:
+    downgrade = _downgrade_sql(_module())
+
+    assert "timescaledb_information.chunks" in downgrade
+    assert "range_end < now() - INTERVAL '365 days'" in downgrade
+    assert (
+        "RAISE EXCEPTION 'hk 9273: refusing to restore 365-day retention" in downgrade
+    )
+    for name in ("kr_candles_1m", "us_candles_1m", "crypto_candles_1m"):
+        assert f"'{name}'" in downgrade
+    assert downgrade.index("RAISE EXCEPTION 'hk 9273") < downgrade.index(
+        "PERFORM add_retention_policy"
+    )
+
+
+def test_contract_marker_allows_the_migration_shape() -> None:
+    path = VERSIONS / "20261217_hk9273_minute_retention.py"
+    source = path.read_text(encoding="utf-8")
+    assert "\n# expand-contract: contract-step 9273\n" in source
+    assert source.index("# expand-contract: contract-step 9273") < source.index(
+        "from alembic import op"
+    )
+
+
 def test_contract_bullet_states_no_deletion_and_aggregate_retention() -> None:
     contract = (
         ROOT / "docs/agent-contracts/market-data-and-screener-contracts.md"

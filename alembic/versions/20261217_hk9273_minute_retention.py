@@ -3,7 +3,14 @@
 Decision dr-8714-1 (hk 8714, 2026-12-17): minute chunks are compressed after
 seven days and never dropped. Compression policies are untouched. The public
 KR/US continuous aggregates keep their 365-day retention.
+
+Downgrade restores 365-day retention on the three 1m tables, which would let
+the retention job delete chunks older than 365 days. It refuses when such
+chunks exist so restoring the policy cannot silently drop retained history;
+export or archive them first.
 """
+
+# expand-contract: contract-step 9273
 
 from alembic import op
 
@@ -48,13 +55,26 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    names = ", ".join(f"'{table.split('.')[1]}'" for table in MINUTES)
+    guard = (
+        "IF EXISTS (SELECT 1 FROM timescaledb_information.chunks "
+        "WHERE hypertable_schema = 'public' "
+        f"AND hypertable_name IN ({names}) "
+        "AND range_end < now() - INTERVAL '365 days') THEN "
+        "RAISE EXCEPTION 'hk 9273: refusing to restore 365-day retention over "
+        "chunks older than 365 days; export or archive them first'; "
+        "END IF"
+    )
     _apply(
         [
-            f"PERFORM remove_retention_policy('{table}', if_exists => TRUE)"
-            for table in MINUTES
-        ]
-        + [
-            f"PERFORM add_retention_policy('{table}', INTERVAL '365 days')"
-            for table in MINUTES
+            guard,
+            *(
+                f"PERFORM remove_retention_policy('{table}', if_exists => TRUE)"
+                for table in MINUTES
+            ),
+            *(
+                f"PERFORM add_retention_policy('{table}', INTERVAL '365 days')"
+                for table in MINUTES
+            ),
         ]
     )
