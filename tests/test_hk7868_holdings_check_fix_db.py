@@ -23,15 +23,24 @@ the writer.
 from __future__ import annotations
 
 import importlib.util
+import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
+import pytest_asyncio
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.core.db import engine
 from app.models.base import Base
+from tests._scoring_tables_lock import (
+    SCORING_TABLES_TEST_LOCK_ID,
+    scoring_tables_lock,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -126,64 +135,179 @@ async def _insert(conn, broker: str, market: str):
     )
 
 
-async def test_stale_check_blocks_usdm_and_fix_unblocks_it(db_session) -> None:
-    async with db_session.begin():
-        conn = await db_session.connection()
-        await conn.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
+_DROP_TABLES = (
+    "DROP TABLE IF EXISTS"
+    " review.candidate_scoring_holdings_publications,"
+    " review.candidate_scoring_holdings,"
+    " review.candidate_scoring_runs"
+)
+_DROP_FUNCTION = "DROP FUNCTION IF EXISTS review.reject_candidate_scoring_mutation()"
+
+
+async def _reset_owned_objects(conn) -> None:
+    """Start from an empty slate even if an earlier test committed objects."""
+    await conn.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
+    await conn.execute(text(_DROP_TABLES))
+    await conn.execute(text(_DROP_FUNCTION))
+
+
+async def _drop_scoring_objects() -> None:
+    """Clean up on a fresh committed transaction after the test rolls back."""
+    async with engine.begin() as cleanup:
+        await cleanup.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
+        await cleanup.execute(text(_DROP_TABLES))
+        await cleanup.execute(text(_DROP_FUNCTION))
+
+
+async def _run_owned_tx(
+    db_session: Any, body: Callable[[Any], Awaitable[None]]
+) -> None:
+    """Run ``body`` in one transaction the test owns, then clean up safely.
+
+    The test's DDL is always rolled back.  Cleanup runs after that rollback on a
+    separate connection so an aborted transaction cannot turn the cleanup into
+    another error (which used to mask the failure inside ``body``).
+    """
+    first_error: BaseException | None = None
+    try:
+        async with db_session.begin():
+            conn = await db_session.connection()
+            await _reset_owned_objects(conn)
+            await body(conn)
+            await db_session.rollback()
+    except BaseException as error:
+        first_error = error
+        raise
+    finally:
         try:
-            for name in CHAIN:
-                await conn.run_sync(_upgrade, name)
+            await db_session.rollback()
+            await _drop_scoring_objects()
+        except Exception:
+            if first_error is None:
+                raise
+            logging.getLogger(__name__).warning(
+                "hk 7868 cleanup failed after the test error", exc_info=True
+            )
 
-            # The broken middle state hk 7850 left behind: two CHECKs, the
-            # stale one under its doubled/truncated production name.
-            checks = await _checks(conn)
-            assert len(checks) == 2, checks
-            by_name = dict(checks)
-            assert WIDENED in by_name
-            assert "binance-usdm" in by_name[WIDENED]
-            stale = [n for n in by_name if n != WIDENED]
-            assert len(stale) == 1
-            assert stale[0] != WIDENED
-            assert "binance-usdm" not in by_name[stale[0]]
 
-            # Pre-fix writer failure from the brief.
-            with pytest.raises(IntegrityError):
-                async with conn.begin_nested():
-                    await _insert(conn, "binance-usdm", "binance")
+async def _seed_committed_chain() -> None:
+    """Leave committed scoring objects behind, as the sibling test file did."""
+    await _drop_scoring_objects()
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
+        for name in CHAIN:
+            await conn.run_sync(_upgrade, name)
 
-            await conn.run_sync(_upgrade, FIX)
 
-            # Exactly the widened CHECK remains; the writer unblocks.
-            checks = await _checks(conn)
-            assert [n for n, _ in checks] == [WIDENED], checks
+async def _assert_no_scoring_objects() -> None:
+    async with engine.connect() as conn:
+        for table in (
+            "review.candidate_scoring_holdings_publications",
+            "review.candidate_scoring_holdings",
+            "review.candidate_scoring_runs",
+        ):
+            assert (
+                await conn.scalar(text("SELECT to_regclass(:table)"), {"table": table})
+                is None
+            )
+        functions = await conn.scalar(
+            text(
+                "SELECT count(*)"
+                " FROM pg_proc p"
+                " JOIN pg_namespace n ON n.oid = p.pronamespace"
+                " WHERE n.nspname = 'review'"
+                " AND p.proname = 'reject_candidate_scoring_mutation'"
+            )
+        )
+        assert functions == 0
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _serialize_scoring_tables():
+    async with scoring_tables_lock():
+        yield
+
+
+async def _exercise_chain(conn) -> None:
+    for name in CHAIN:
+        await conn.run_sync(_upgrade, name)
+
+    # The broken middle state hk 7850 left behind: two CHECKs, the
+    # stale one under its doubled/truncated production name.
+    checks = await _checks(conn)
+    assert len(checks) == 2, checks
+    by_name = dict(checks)
+    assert WIDENED in by_name
+    assert "binance-usdm" in by_name[WIDENED]
+    stale = [n for n in by_name if n != WIDENED]
+    assert len(stale) == 1
+    assert stale[0] != WIDENED
+    assert "binance-usdm" not in by_name[stale[0]]
+
+    # Pre-fix writer failure from the brief.
+    with pytest.raises(IntegrityError):
+        async with conn.begin_nested():
             await _insert(conn, "binance-usdm", "binance")
 
-            # Pre-existing vocabularies still accepted, others still refused.
-            for broker, market in (
-                ("kis", "kr"),
-                ("toss", "us"),
-                ("upbit", "crypto"),
-            ):
-                await _insert(conn, broker, market)
-            with pytest.raises(IntegrityError):
-                async with conn.begin_nested():
-                    await _insert(conn, "kis", "binance")
+    await conn.run_sync(_upgrade, FIX)
 
-            # Downgrade is a documented no-op: the widened CHECK stays.
-            await conn.run_sync(_downgrade, FIX)
-            assert [n for n, _ in await _checks(conn)] == [WIDENED]
-        finally:
-            await conn.execute(
-                text(
-                    "DROP TABLE IF EXISTS"
-                    " review.candidate_scoring_holdings_publications,"
-                    " review.candidate_scoring_holdings,"
-                    " review.candidate_scoring_runs"
-                )
+    # Exactly the widened CHECK remains; the writer unblocks.
+    checks = await _checks(conn)
+    assert [n for n, _ in checks] == [WIDENED], checks
+    await _insert(conn, "binance-usdm", "binance")
+
+    # Pre-existing vocabularies still accepted, others still refused.
+    for broker, market in (
+        ("kis", "kr"),
+        ("toss", "us"),
+        ("upbit", "crypto"),
+    ):
+        await _insert(conn, broker, market)
+    with pytest.raises(IntegrityError):
+        async with conn.begin_nested():
+            await _insert(conn, "kis", "binance")
+
+    # Downgrade is a documented no-op: the widened CHECK stays.
+    await conn.run_sync(_downgrade, FIX)
+    assert [n for n, _ in await _checks(conn)] == [WIDENED]
+
+
+async def test_stale_check_blocks_usdm_and_fix_unblocks_it(db_session) -> None:
+    await _run_owned_tx(db_session, _exercise_chain)
+
+
+async def test_chain_does_not_depend_on_leftover_committed_scoring_objects(
+    db_session,
+) -> None:
+    await _seed_committed_chain()
+    await _run_owned_tx(db_session, _exercise_chain)
+    await _assert_no_scoring_objects()
+
+
+async def _abort_on_stale_check(conn) -> None:
+    for name in CHAIN:
+        await conn.run_sync(_upgrade, name)
+    # No savepoint here: the stale CHECK violation aborts the transaction.
+    await _insert(conn, "binance-usdm", "binance")
+
+
+async def test_cleanup_survives_aborted_transaction_and_reports_first_error(
+    db_session,
+) -> None:
+    with pytest.raises(IntegrityError):
+        await _run_owned_tx(db_session, _abort_on_stale_check)
+    await _assert_no_scoring_objects()
+
+
+async def test_scoring_tables_lock_is_held_for_the_whole_test(db_session) -> None:
+    async with engine.connect() as other:
+        acquired = await other.scalar(
+            text("SELECT pg_try_advisory_lock(CAST(:lock_id AS bigint))"),
+            {"lock_id": SCORING_TABLES_TEST_LOCK_ID},
+        )
+        if acquired:
+            await other.execute(
+                text("SELECT pg_advisory_unlock(CAST(:lock_id AS bigint))"),
+                {"lock_id": SCORING_TABLES_TEST_LOCK_ID},
             )
-            await conn.execute(
-                text(
-                    "DROP FUNCTION IF EXISTS review.reject_candidate_scoring_mutation()"
-                )
-            )
-        await db_session.rollback()
+    assert acquired is False
