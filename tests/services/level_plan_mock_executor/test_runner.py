@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from datetime import timedelta
 
 import httpx
@@ -399,6 +400,46 @@ async def test_per_run_new_entry_cap():
     assert any(
         d["reason"] == "entry_budget_exhausted" for d in decisions(report, "hold")
     )
+
+
+@pytest.mark.asyncio
+async def test_journal_reads_per_tick_for_five_plans(monkeypatch):
+    plans = [
+        plan(plan_id=100 + i, symbol=f"C{i}USDT", scoring_rank=i) for i in range(5)
+    ]
+    env = Env(batch_payload(*plans))
+    env.venue.auto_fill = False
+    reads_at_write_count = []
+    list_orders = env.recorder.list_orders
+
+    async def read_snapshot(**kwargs):
+        reads_at_write_count.append(env.recorder.writes)
+        return deepcopy(await list_orders(**kwargs))
+
+    monkeypatch.setattr(env.recorder, "list_orders", read_snapshot)
+    executor = env.executor()
+    placed = await executor.run()
+    assert [d["symbol"] for d in decisions(placed, "placed")] == [
+        p.symbol for p in plans
+    ]
+    assert len(env.venue.sent) == 5
+    placement_reads = reads_at_write_count[:]
+
+    reads_at_write_count.clear()
+    await executor.run()
+    steady_reads = reads_at_write_count[:]
+    assert len(env.venue.sent) == 5
+    assert env.recorder.writes == 15
+
+    assert (placement_reads, steady_reads) == ([0, 3, 6, 9, 12, 15], [15])
+
+    reads_at_write_count.clear()
+    env.venue.fill(env.venue.sent[0])
+    reconciled = await executor.run()
+    target = env.cid("target", plan_id=plans[0].plan_id)
+    assert env.venue.sent[5:] == [target]
+    assert decisions(reconciled, "placed")[-1]["client_order_id"] == target
+    assert reads_at_write_count == [15, 16, 19]
 
 
 @pytest.mark.asyncio

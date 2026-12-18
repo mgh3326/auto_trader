@@ -222,6 +222,11 @@ class RunReport:
         }
 
 
+@dataclass
+class _JournalSnapshot:
+    rows: list | None
+
+
 class Executor:
     def __init__(
         self,
@@ -247,6 +252,7 @@ class Executor:
         self._clock = clock or (lambda: datetime.now(UTC))
         self.report = RunReport(mode="dry_run" if dry_run else "confirm")
         self._rules: dict[str, VenueRules] = {}
+        self._journal_snapshot: _JournalSnapshot | None = None
         #: Per-order entry cap in the plan's quote currency (A KRW venue states
         #: its own cap; every other venue keeps the locked USDT figure).
         self._notional_cap = getattr(
@@ -286,9 +292,23 @@ class Executor:
         return record
 
     async def _journal_rows(self) -> list:
-        return await self.recorder.list_orders(
+        snapshot = self._journal_snapshot
+        if snapshot is not None and snapshot.rows is not None:
+            return snapshot.rows
+        rows = await self.recorder.list_orders(
             venue=self.adapter.venue, account_ref=self.adapter.account_ref
         )
+        if snapshot is not None:
+            snapshot.rows = rows
+        return rows
+
+    def _journal_changed(self) -> None:
+        if self._journal_snapshot is not None:
+            self._journal_snapshot.rows = None
+
+    async def _update_journal(self, cid: str, **outcome: Any) -> None:
+        await self.recorder.update(cid, **outcome)
+        self._journal_changed()
 
     async def _episodes(self) -> dict[tuple[str, int], core.Episode]:
         return build_episodes(await self._journal_rows(), self.arm)
@@ -558,7 +578,7 @@ class Executor:
             )
             reads = row.meta.get("daily_reads", [])
             if record not in reads:
-                await self.recorder.update(
+                await self._update_journal(
                     cid, status=row.status, meta={"daily_reads": [*reads, record]}
                 )
         except Exception as exc:
@@ -628,6 +648,7 @@ class Executor:
                 # (``confirm_absence`` is always False), so the leg stays.
                 return
             await close(row.client_order_id, account_ref=row.account_ref)
+            self._journal_changed()
 
     async def _save(self, cid: str, leg: core.LegView, evidence: Any) -> None:
         if evidence.filled_qty < leg.filled_qty:
@@ -640,7 +661,7 @@ class Executor:
         ):
             return  # unchanged evidence: no journal write
         buy = leg.side == "buy"
-        await self.recorder.update(
+        await self._update_journal(
             cid,
             status=status,
             broker_order_id=evidence.broker_order_id,
@@ -700,9 +721,12 @@ class Executor:
             for leg in episode.legs
             if leg.leg == action.leg and leg.seq == action.seq
         )
-        return await self.recorder.retire_planned_exit(
+        retired = await self.recorder.retire_planned_exit(
             leg.client_order_id, reason=action.reason
         )
+        if retired:
+            self._journal_changed()
+        return retired
 
     async def _cancel(self, episode: core.Episode, action: core.Cancel) -> bool:
         plan = episode.plan
@@ -715,7 +739,7 @@ class Executor:
         if action.reason == "stop" and leg.status != "planned":
             # Persist the stop trigger first: if the cancel or the quote is lost
             # before a stop row exists, the next pass still sees a latched stop.
-            await self.recorder.update(
+            await self._update_journal(
                 cid, status=leg.status, meta={"stop_cancel": True}
             )
         once = (
@@ -754,7 +778,7 @@ class Executor:
                 if outcome
                 else {"cancel_failed": f"{day_key}:{failed + 1}"}
             )
-            await self.recorder.update(cid, status=leg.status, meta=marker)
+            await self._update_journal(cid, status=leg.status, meta=marker)
         try:
             evidence = await self._evidence(plan, leg)
         except KisMockFinalFillUnproven:
@@ -846,6 +870,7 @@ class Executor:
                     order_style=style,
                 )
             )
+            self._journal_changed()
         if row.status != "planned":
             self._note(plan, action.leg, "replayed", **note)
             return False
@@ -895,6 +920,7 @@ class Executor:
         if not claimed:
             self._note(plan, action.leg, "replayed", **note)
             return False
+        self._journal_changed()
         self.report.entries_started += action.leg == "entry"
         try:
             check_entry = getattr(self.adapter, "check_entry_after_claim", None)
@@ -920,7 +946,7 @@ class Executor:
                 # Positively proven to have stopped before the POST: closed as a
                 # zero-fill no-order leg, never left ambiguous. A later stop attempt
                 # gets a fresh indexed id; the committed fence is never reset.
-                await self.recorder.update(
+                await self._update_journal(
                     cid,
                     status="rejected",
                     meta={
@@ -949,7 +975,7 @@ class Executor:
                 return False
             # The committed sending fence survives; nothing grants a resend.
             try:
-                await self.recorder.update(cid, status="uncertain")
+                await self._update_journal(cid, status="uncertain")
                 await self._record_daily_read(plan, cid)
             except Exception:
                 pass
@@ -1067,10 +1093,30 @@ async def _run_book(
 ) -> None:
     """Evaluate account-wide entry candidates before releasing same-plan targets."""
     plans = plan_views(batch)
-    latest = {plan.symbol: plan.version for plan in plans}
     rows = await arms[0]._journal_rows()
     retired = arms[0]._legacy_books(rows)
     books = [(book, build_episodes(rows, book.arm)) for book in (*retired, *arms)]
+    # A write by any arm invalidates the account view for every arm. Clear
+    # it at the tick boundary, including when execution aborts.
+    snapshot = _JournalSnapshot(rows)
+    for book, _ in books:
+        book._journal_snapshot = snapshot
+    try:
+        await _run_books(arms, retired, books, plans, batch, ranks)
+    finally:
+        for book, _ in books:
+            book._journal_snapshot = None
+
+
+async def _run_books(
+    arms: list[Executor],
+    retired: list[Executor],
+    books: list[tuple[Executor, dict[tuple[str, int], core.Episode]]],
+    plans: list[core.PlanView],
+    batch: dict | None,
+    ranks: dict[str, int] | None,
+) -> None:
+    latest = {plan.symbol: plan.version for plan in plans}
     owned = {
         key
         for book, episodes in books
