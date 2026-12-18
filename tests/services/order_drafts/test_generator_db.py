@@ -24,6 +24,7 @@ from app.services.level_plans import held, rules, store
 from app.services.level_plans.producer import MarketPlans
 from app.services.level_plans.service import read_sell_board_symbols
 from app.services.order_drafts import service
+from tests._scoring_tables_lock import scoring_tables_lock
 from tests.services.candidate_scoring.test_runs_db import _migrate as _migrate_scoring
 from tests.services.level_plans.test_held import _held, _peak_bars, _request
 from tests.services.level_plans.test_store_db import _newest_now, _symbol
@@ -38,18 +39,19 @@ async def conn(_bootstrap_test_schema):
     from tests._run_owned_database import validate_run_owned_database_url
 
     validate_run_owned_database_url(engine.url)
-    async with engine.connect() as connection:
-        try:
-            await connection.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
-            await connection.execute(text(f"DROP TABLE IF EXISTS {EVENTS} CASCADE"))
-            await connection.execute(text(f"DROP TABLE IF EXISTS {DRAFTS} CASCADE"))
-            await connection.execute(
-                text("DROP FUNCTION IF EXISTS review.reject_order_draft_mutation()")
-            )
-            await connection.run_sync(_run_step, "upgrade")
-            yield connection
-        finally:
-            await connection.rollback()
+    async with scoring_tables_lock():
+        async with engine.connect() as connection:
+            try:
+                await connection.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
+                await connection.execute(text(f"DROP TABLE IF EXISTS {EVENTS} CASCADE"))
+                await connection.execute(text(f"DROP TABLE IF EXISTS {DRAFTS} CASCADE"))
+                await connection.execute(
+                    text("DROP FUNCTION IF EXISTS review.reject_order_draft_mutation()")
+                )
+                await connection.run_sync(_run_step, "upgrade")
+                yield connection
+            finally:
+                await connection.rollback()
 
 
 def _plans(symbols: tuple[str, str], now: datetime):

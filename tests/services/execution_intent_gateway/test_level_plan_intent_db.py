@@ -52,6 +52,7 @@ from app.services.level_plans import store as level_store
 from app.services.level_plans import v2 as level_v2
 from app.services.level_plans.producer import MarketPlans
 from tests._run_owned_database import validate_run_owned_database_url
+from tests._scoring_tables_lock import scoring_tables_lock
 from tests.services.execution_intent_gateway.support import (
     ENABLED,
     FakeBroker,
@@ -69,12 +70,20 @@ RUN_ID = uuid4()
 
 @pytest_asyncio.fixture(autouse=True)
 async def _cleanup() -> Any:
-    async with journal_tables_lock():
+    async with scoring_tables_lock(), journal_tables_lock():
         yield
         async with AsyncSessionLocal() as session:
             await session.execute(
                 text(
                     "TRUNCATE review.execution_child_requests, review.execution_intents"
+                )
+            )
+            await session.execute(
+                text("DROP TABLE IF EXISTS review.candidate_scoring_runs")
+            )
+            await session.execute(
+                text(
+                    "DROP FUNCTION IF EXISTS review.reject_candidate_scoring_mutation()"
                 )
             )
             await session.commit()
