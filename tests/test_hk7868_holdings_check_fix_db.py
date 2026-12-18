@@ -37,6 +37,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.db import engine
 from app.models.base import Base
+from tests._run_owned_database import validate_run_owned_database_url
 from tests._scoring_tables_lock import (
     SCORING_TABLES_TEST_LOCK_ID,
     scoring_tables_lock,
@@ -153,6 +154,7 @@ async def _reset_owned_objects(conn) -> None:
 
 async def _drop_scoring_objects() -> None:
     """Clean up on a fresh committed transaction after the test rolls back."""
+    validate_run_owned_database_url(engine.url)
     async with engine.begin() as cleanup:
         await cleanup.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
         await cleanup.execute(text(_DROP_TABLES))
@@ -193,6 +195,7 @@ async def _run_owned_tx(
 async def _seed_committed_chain() -> None:
     """Leave committed scoring objects behind, as the sibling test file did."""
     await _drop_scoring_objects()
+    validate_run_owned_database_url(engine.url)
     async with engine.begin() as conn:
         await conn.execute(text("CREATE SCHEMA IF NOT EXISTS review"))
         for name in CHAIN:
@@ -200,6 +203,7 @@ async def _seed_committed_chain() -> None:
 
 
 async def _assert_no_scoring_objects() -> None:
+    validate_run_owned_database_url(engine.url)
     async with engine.connect() as conn:
         for table in (
             "review.candidate_scoring_holdings_publications",
