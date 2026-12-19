@@ -12,6 +12,7 @@ binance_demo_list_orders	spec:binance-demo-orders
 binance_demo_preview_order	spec:binance-demo-orders
 binance_demo_reconcile_orders	spec:binance-demo-orders
 binance_demo_submit_order	spec:binance-demo-orders
+binance_live_get_account	spec:binance-live-account-read
 cancel_order	prompt
 forecast_resolve	prompt
 forecast_save	prompt

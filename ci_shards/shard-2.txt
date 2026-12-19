@@ -37,6 +37,7 @@ tests/mcp_server/test_mirror_counterfactual_tool.py
 tests/mcp_server/test_nh_mock_tools.py
 tests/mcp_server/test_ohlcv_fillwire_chart.py
 tests/mcp_server/test_profile_tool_snapshot.py
+tests/mcp_server/test_binance_live_account.py
 tests/mcp_server/test_proposal_revalidate.py
 tests/mcp_server/test_protected_positions_tool.py
 tests/mcp_server/test_rob1382_rsi_single_source.py
