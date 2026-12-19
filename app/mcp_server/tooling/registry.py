@@ -503,6 +503,10 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
             )
 
             register_binance_demo_order_tools(mcp)
+        if settings.BINANCE_LIVE_ACCOUNT_READ_ENABLED:
+            from app.services.brokers.binance.live_account_tool import register
+
+            register(mcp)
         if settings.binance_demo_scalping_enabled:
             # ROB-1147: the mutation-path scalping submit-decision tool was
             # removed with the rest of the demo-scalping auto-order

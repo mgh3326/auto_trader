@@ -1192,6 +1192,7 @@ class Settings(BaseSettings):
     # nothing — every call still goes through the client's own fail-closed
     # construction (credentials, host allowlist, per-call confirm).
     BINANCE_SPOT_DEMO_ENABLED: bool = False
+    BINANCE_LIVE_ACCOUNT_READ_ENABLED: bool = False
 
     # TradingView webhook ingest uses an in-body token because TradingView
     # alert webhooks cannot configure arbitrary authentication headers.
@@ -1221,6 +1222,7 @@ class Settings(BaseSettings):
         "ORDER_REQUESTS_ENABLED",
         "ORDER_DRAFTS_ENABLED",
         "BINANCE_SPOT_DEMO_ENABLED",
+        "BINANCE_LIVE_ACCOUNT_READ_ENABLED",
         "BENZINGA_PRO_INGEST_ENABLED",
         "SESSION_MINUTES_BENZINGA_PRO_MOVERS_ENABLED",
         "LEVEL_PLANS_ENABLED",

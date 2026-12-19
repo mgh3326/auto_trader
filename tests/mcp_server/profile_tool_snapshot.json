@@ -1178,6 +1178,7 @@
       "binance_demo_preview_order",
       "binance_demo_reconcile_orders",
       "binance_demo_submit_order",
+      "binance_live_get_account",
       "buy_ladder_fill_preview",
       "cancel_order",
       "daily_plan_confirm_links",

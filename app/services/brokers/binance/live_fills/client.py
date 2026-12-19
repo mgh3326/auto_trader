@@ -25,6 +25,13 @@ class Feed(Enum):
     USD_BALANCE = (FUTURES_HOST, "/fapi/v3/balance")
 
 
+class AccountFeed(Enum):
+    SPOT_OPEN_ORDERS = (PERMISSION_HOST, "/api/v3/openOrders")
+    USD_OPEN_ORDERS = (FUTURES_HOST, "/fapi/v1/openOrders")
+    USD_OPEN_ALGO_ORDERS = (FUTURES_HOST, "/fapi/v1/openAlgoOrders")
+    USD_SYMBOL_CONFIG = (FUTURES_HOST, "/fapi/v1/symbolConfig")
+
+
 class BadSymbol(ReadinessError):
     """Binance rejected the requested market identifier."""
 
@@ -43,8 +50,8 @@ class FillClient:
             transport=transport, follow_redirects=False, trust_env=False, timeout=10
         )
 
-    async def get(self, feed: Feed, **fields: str) -> object:
-        if type(feed) is not Feed:
+    async def get(self, feed: Feed | AccountFeed, **fields: str) -> object:
+        if type(feed) not in (Feed, AccountFeed):
             raise ReadinessError("unexpected_fill_endpoint")
         host, path = feed.value
         request = self._http.build_request(

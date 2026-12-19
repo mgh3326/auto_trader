@@ -39,7 +39,7 @@ LANE_PROFILES: dict[str, tuple[str, ...]] = {
 }
 LANE_COUNTS = {
     "claude-mock": 10,
-    "crypto": 74,
+    "crypto": 75,
     "fill-handoff": 55,
     "kr": 84,
     "orch-live": 54,
@@ -50,7 +50,7 @@ LANE_COUNTS = {
 }
 LANE_SHA256 = {
     "claude-mock": "e942cf3f43f184fb6c5893e53582ad027d2e9abd50a19126d6e52c1fd905cd36",
-    "crypto": "36089cea3700d337dc81e22527a4a3c4372cd59969a50998bfe040ae93c10f17",
+    "crypto": "8cc2ec0170d738a8b571e536734296840d37b7a69d37a0da47a7ed823c174d0d",
     "fill-handoff": "67540b76dabb9f4f6c957fcde0f8c437d1f189802f119ca0da5cc4c25057fad4",
     "kr": "c693711b7633326bd7bf156be1376b6ab794666318e5b2a46069eefb76d932d1",
     "orch-live": "7ed64733f151151a62acdb2bb73ec2dbc9ee29416826b69383e4b87de9e6e268",
@@ -66,7 +66,7 @@ LANE_SHA256 = {
 # row addition updates this digest too.
 AUDITED_ROWS_SHA256 = {
     "claude-mock": "6f5072d656d6aa671f80268c91423fcfa5140194c8dbd8ecc56f8706eeb3fd83",
-    "crypto": "854208300c550565adf06f9efd577c622a1edfd3f7dfd21647c588736aed02a8",
+    "crypto": "70582681a094066c645af3e45aad42b6d0b79253987d8639824d75292ed0152b",
     "fill-handoff": "35b3aeddfd08342fb85be412a40974c316e7dd3a94cdf4e19d975252a9d1bc30",
     "kr": "92510b43ae730fd424267920f9fb6a3ca73662587dde15bac3ded7e190e0599a",
     "orch-live": "9fa243f3443a135c9c9d3626328c6376a0f34ade1303032e73b78b45fbf2d2cf",

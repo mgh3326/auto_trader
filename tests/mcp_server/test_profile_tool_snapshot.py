@@ -210,6 +210,7 @@ def test_remaining_surface_matches_audit_and_reviewed_exceptions(monkeypatch):
     )
 
     expected["default"].update(BINANCE_DEMO_ORDER_TOOL_NAMES)
+    expected["default"].add("binance_live_get_account")
     # hk 6930: operator-retired external report composition tools.
     for names in expected.values():
         names -= OPERATOR_RETIRED_TOOL_NAMES

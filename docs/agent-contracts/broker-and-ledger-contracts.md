@@ -2600,6 +2600,15 @@ REST 수집기와 같은 귀속 함수 및 INSERT를 사용한다. 항목별 sav
 미해결 P4 claim으로 귀속을 판단할 수 없으면 `attribution_pending`으로 거부하며 저장하지 않는다.
 이후 재전송 또는 REST 대사에서 다시 판단한다.
 
+### Binance 실계좌 조회 MCP (hk 9342)
+
+`binance_live_get_account`는 `BINANCE_LIVE_ACCOUNT_READ_ENABLED`가 정확히 `true`일 때 DEFAULT에만 등록하는 읽기 전용 도구다. crypto 레인의 근거는 `spec:binance-live-account-read`다.
+
+- 동일한 `BINANCE_LIVE_API_KEY`와 `BINANCE_LIVE_API_SECRET`으로 USD-M balance의 USDT 계좌 별칭 해시를 `BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT`와 먼저 대조한다. 설정 오류에는 키 이름만 반환한다. 증명이 불가하거나 지문이 다르면 제품 데이터 없이 전체 조회를 거부한다. Spot 전용 대체 경로와 별도의 Spot 지문 설정은 없다.
+- 계좌 증명 후 Spot 잔고·일반 미체결 주문, USD-M 포지션·일반 미체결 주문·조건 주문은 독립 결과다. 성공 시 `status=ok`와 `data`, 실패 시 `status=error`와 고정 `reason`을 반환한다. 성공한 빈 목록은 확인된 결과다. `fetched_at`은 UTC 조회 완료 시각이며 원천 시각은 `time`·`updateTime`으로 보존한다. 금액과 수량은 정확한 decimal 문자열이다. USD-M 레버리지와 마진 유형은 기존 P4에서 사용하는 GET `symbolConfig`로 보강한다. Spot의 `reduceOnly`, Spot 주문 응답에 없는 `stopPrice`, 조건 주문 응답에 없는 `executedQty`는 null이다.
+- P4 저널의 같은 심볼·방향에서 증명된 진입 체결에서 연결된 청산 체결을 차감한다. 남은 단일 진입 수량과 포지션 수량이 일치하면 `owner=p4`, 미청산 후보가 없으면 `manual`, 미결 증거·수량 불일치·저널 조회 불가면 `unknown`이다.
+- 전송은 기존 Binance 체결 수집기의 서명 GET 클라이언트를 공유한다. MCP 도구가 사용하는 경로는 Spot `account`·`openOrders`, USD-M `balance`·`positionRisk`·`symbolConfig`·`openOrders`·`openAlgoOrders`다. 브로커 또는 저널 쓰기 경로가 없다.
+
 ### Binance spot manual pilot P7 core (hk 8926)
 
 설계 세션이 `consult-8926-root3` §3.1의 범위 축소를 승인했다(hk 8926 댓글 50870).
