@@ -214,9 +214,11 @@ def test_cutover_differs_only_in_the_two_binds() -> None:
 
 
 def test_env_files_and_network_match_at_swap_for_both_services() -> None:
+    # 의도된 차이(hk 9342): at-mcp 만 Binance 실계좌 읽기 키 파일을 마지막에 더 읽는다.
+    extra = {"at-api": [], "at-mcp": ["/srv/at/secrets/.env.binance-live"]}
     for name in ("at-api", "at-mcp"):
         svc = service(name)
-        assert svc["env_files"] == AT_SWAP_ENV_FILES  # 순서 포함: 두 번째가 이긴다
+        assert svc["env_files"] == AT_SWAP_ENV_FILES + extra[name]  # 순서 포함: 뒤가 이긴다
         assert svc["network"] == "host"
     assert load()["log"] == {
         "driver": "daemon"
@@ -243,6 +245,8 @@ def test_at_mcp_env_volumes_and_command_match_at_swap() -> None:
     assert env.pop("MCP_PORT") == "{port}" and AT_SWAP_MCP_ENV["MCP_PORT"] == str(
         bind_port
     )
+    # 의도된 차이(hk 9342): 읽기 전용 binance_live_get_account 게이트.
+    assert env.pop("BINANCE_LIVE_ACCOUNT_READ_ENABLED") == "true"
     expected = {
         k: v for k, v in AT_SWAP_MCP_ENV.items() if k not in ("MCP_HOST", "MCP_PORT")
     }
