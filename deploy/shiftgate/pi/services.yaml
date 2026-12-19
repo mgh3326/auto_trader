@@ -44,8 +44,9 @@ services:
     binds: ["100.90.137.33:8765"]
     ports: {blue: 18765, green: 28765}
     network: host
-    env_files: [/srv/at/secrets/.env.api, /srv/at/secrets/.env.scheduler]
+    env_files: [/srv/at/secrets/.env.api, /srv/at/secrets/.env.scheduler, /srv/at/secrets/.env.binance-live]
     env:
+      BINANCE_LIVE_ACCOUNT_READ_ENABLED: "true"   # hk 9342: read-only binance_live_get_account (signed GET only)
       MCP_PROFILE: default            # 명시 유지 (#1189: 빈 값·누락이면 기동 거부)
       MCP_HOST: 127.0.0.1             # 색 포트는 루프백. tailnet 노출은 HAProxy 바인드가 맡는다
       MCP_PORT: "{port}"
