@@ -218,7 +218,9 @@ def test_env_files_and_network_match_at_swap_for_both_services() -> None:
     extra = {"at-api": [], "at-mcp": ["/srv/at/secrets/.env.binance-live"]}
     for name in ("at-api", "at-mcp"):
         svc = service(name)
-        assert svc["env_files"] == AT_SWAP_ENV_FILES + extra[name]  # 순서 포함: 뒤가 이긴다
+        assert (
+            svc["env_files"] == AT_SWAP_ENV_FILES + extra[name]
+        )  # 순서 포함: 뒤가 이긴다
         assert svc["network"] == "host"
     assert load()["log"] == {
         "driver": "daemon"
