@@ -101,7 +101,11 @@ def _orders(body: object, *, algo: bool = False, spot: bool = False) -> dict:
                 "side": side,
                 "type": _string(row.get("orderType" if algo else "type")),
                 "price": _decimal(row.get("price")),
-                "stopPrice": _decimal(row.get("triggerPrice" if algo else "stopPrice")),
+                "stopPrice": (
+                    None
+                    if spot and "stopPrice" not in row
+                    else _decimal(row.get("triggerPrice" if algo else "stopPrice"))
+                ),
                 "origQty": _decimal(row.get("quantity" if algo else "origQty")),
                 # The open algo endpoint reports the trigger and child order ID
                 # but does not guarantee a child execution quantity.

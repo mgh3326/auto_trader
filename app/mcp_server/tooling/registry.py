@@ -504,7 +504,7 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
 
             register_binance_demo_order_tools(mcp)
         if settings.BINANCE_LIVE_ACCOUNT_READ_ENABLED:
-            from app.mcp_server.tooling.binance_live_account import register
+            from app.services.brokers.binance.live_account_tool import register
 
             register(mcp)
         if settings.binance_demo_scalping_enabled:

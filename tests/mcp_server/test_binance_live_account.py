@@ -8,8 +8,8 @@ import httpx
 import pytest
 
 from app.core.config import settings
-from app.mcp_server.tooling import binance_live_account as tool
 from app.services.brokers.binance import live_account
+from app.services.brokers.binance import live_account_tool as tool
 from app.services.brokers.binance.live_fills.client import FillClient
 from tests.mcp_server._registration_recorder import collect_profile_tools
 
@@ -91,7 +91,9 @@ def account(monkeypatch):
                 {"asset": "USDT", "free": "0.00", "locked": "0.00"},
             ],
         },
-        ("api.binance.com", "/api/v3/openOrders"): [ORDER],
+        ("api.binance.com", "/api/v3/openOrders"): [
+            {key: value for key, value in ORDER.items() if key != "stopPrice"}
+        ],
         ("fapi.binance.com", "/fapi/v1/openOrders"): [{**ORDER, "reduceOnly": True}],
         ("fapi.binance.com", "/fapi/v1/openAlgoOrders"): [ALGO],
     }
@@ -138,7 +140,7 @@ async def test_registered_handler_reads_live_account(account):
         "updateTime": 1766110500010,
     }
     assert response["spot"]["open_orders"]["data"] == [
-        {**ORDER, "reduceOnly": None, "updateTime": None}
+        {**ORDER, "stopPrice": None, "reduceOnly": None, "updateTime": None}
     ]
     assert response["usdm"]["positions"]["data"] == [
         {
@@ -306,7 +308,7 @@ def test_exact_env_gate_and_default_profile(monkeypatch, value):
 
 def test_broker_import_closure_has_only_get_transport():
     root = Path(__file__).resolve().parents[2]
-    pending = ["app.mcp_server.tooling.binance_live_account"]
+    pending = ["app.services.brokers.binance.live_account_tool"]
     visited = set()
     methods = []
     while pending:
