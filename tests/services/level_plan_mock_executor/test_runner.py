@@ -14,7 +14,11 @@ import pytest
 from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV, LOCKED_LIMITS
-from app.services.level_plan_mock_executor.journal import client_order_id
+from app.services.level_plan_mock_executor.journal import (
+    client_order_id,
+    leg_intent,
+    stop_cooldown_until,
+)
 from app.services.level_plan_mock_executor.runner import Executor, RunAborted
 
 from .helpers import (
@@ -932,3 +936,51 @@ async def test_stop_timestamp_rate_limit_commits_fill_then_aborts(monkeypatch):
     row = env.recorder.rows[env.cid("stop")]
     assert row.status == "filled"
     assert D(row.meta["filled_qty"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_stop_cooldown_scope_and_first_proven_fill():
+    recorder = FakeRecorder()
+    venue = "alpaca_paper"
+    account = "paper-A"
+    origin = plan()
+
+    async def stop(seq, quantity, stamp, *, broker_time=None, origin=origin):
+        row = await recorder.record(
+            leg_intent(
+                venue=venue,
+                account_ref=account,
+                plan=origin,
+                leg="stop",
+                seq=seq,
+                side="sell",
+                qty=D("2"),
+                price=D("95"),
+                recorded_at=NOW,
+                arm="full_score",
+            )
+        )
+        row.meta.update(filled_qty=quantity, fill_observed_at=stamp.isoformat())
+        if broker_time is not None:
+            row.meta["filled_at"] = broker_time.isoformat()
+
+    await stop(0, "0", NOW - timedelta(hours=2))
+    await stop(1, "1", NOW + timedelta(minutes=2), broker_time=NOW)
+    await stop(2, "1", NOW + timedelta(hours=1))
+    await stop(0, "2", NOW - timedelta(hours=1), origin=plan(plan_id=10, version=3))
+
+    scope = {
+        "venue": venue,
+        "account_ref": account,
+        "strategy_id": "level_plan.v1.full_score",
+        "symbol": origin.symbol,
+    }
+    rows = list(recorder.rows.values())
+    assert stop_cooldown_until(rows, **scope) == NOW + timedelta(hours=24)
+    for key, other in {
+        "venue": "binance_spot_demo",
+        "account_ref": "paper-B",
+        "strategy_id": "level_plan.v1.price_only",
+        "symbol": "BTCUSDT",
+    }.items():
+        assert stop_cooldown_until(rows, **{**scope, key: other}) is None
