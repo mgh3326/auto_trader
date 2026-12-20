@@ -53,6 +53,7 @@ LOCKED_LIMITS: Final = {
     "max_order_notional_krw": Decimal("5000000"),
     "max_new_entries_per_run": 5,
     "max_stop_attempts": 3,
+    "stop_cooldown_hours": 24,
 }
 
 
@@ -62,6 +63,7 @@ def assert_limits_locked() -> None:
         "max_order_notional_krw": Decimal("5000000"),
         "max_new_entries_per_run": 5,
         "max_stop_attempts": 3,
+        "stop_cooldown_hours": 24,
     }
     if LOCKED_LIMITS != expected:
         raise ValueError("level plan mock executor locked limits modified")

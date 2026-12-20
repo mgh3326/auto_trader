@@ -42,10 +42,12 @@ from app.services.level_plan_mock_executor.constants import (
     require_executor_enabled,
 )
 from app.services.level_plan_mock_executor.journal import (
+    StopCooldownUnknown,
     build_episodes,
     client_order_id,
     is_executor_leg,
     leg_intent,
+    stop_cooldown_until,
     strategy_for,
     validate_arm,
 )
@@ -295,12 +297,43 @@ class Executor:
         snapshot = self._journal_snapshot
         if snapshot is not None and snapshot.rows is not None:
             return snapshot.rows
-        rows = await self.recorder.list_orders(
-            venue=self.adapter.venue, account_ref=self.adapter.account_ref
-        )
+        try:
+            rows = await self.recorder.list_orders(
+                venue=self.adapter.venue, account_ref=self.adapter.account_ref
+            )
+        except Exception as exc:
+            raise StopCooldownUnknown from exc
         if snapshot is not None:
             snapshot.rows = rows
         return rows
+
+    def _entry_cooldown(self, plan: core.PlanView, rows: list) -> datetime | None:
+        return stop_cooldown_until(
+            rows,
+            venue=self.adapter.venue,
+            account_ref=self.adapter.account_ref,
+            strategy_id=strategy_for(self.adapter.venue, plan, self.arm),
+            symbol=plan.symbol,
+        )
+
+    def _note_cooldown(self, plan: core.PlanView, decision: core.Decision) -> None:
+        until = decision.stop_cooldown_until
+        assert until is not None
+        self._note(
+            plan,
+            "entry",
+            "hold",
+            reason=decision.reason,
+            stop_cooldown_until=until.isoformat(),
+        )
+
+    def _note_unknown_cooldown(
+        self, plans: list[core.PlanView], exc: StopCooldownUnknown
+    ) -> None:
+        self.report.errors.append({"error_class": type(exc.__cause__ or exc).__name__})
+        if not self.manage_only:
+            for plan in plans:
+                self._note(plan, "entry", "hold", reason="stop_cooldown_unknown")
 
     def _journal_changed(self) -> None:
         if self._journal_snapshot is not None:
@@ -435,6 +468,9 @@ class Executor:
             return await work
         except RunAborted:
             raise
+        except StopCooldownUnknown as exc:
+            self._note_unknown_cooldown([plan], exc)
+            return False
         except Exception as exc:
             code = abort_status(exc)
             if code is not None:
@@ -463,14 +499,31 @@ class Executor:
         key = (origin.symbol, origin.version)
         superseded = latest.get(origin.symbol, origin.version) > origin.version
         for _ in range(passes):
-            episode = (await self._episodes()).get(key) or core.Episode(origin)
+            rows = await self._journal_rows()
+            episode = build_episodes(rows, self.arm).get(key) or core.Episode(origin)
             if not self.dry_run:
                 await self._reconcile(episode)
-                episode = (await self._episodes()).get(key) or core.Episode(origin)
+                rows = await self._journal_rows()
+                episode = build_episodes(rows, self.arm).get(key) or core.Episode(
+                    origin
+                )
+            until = None
+            entry = episode.entry
+            if (
+                not self.manage_only
+                and entry_refusal is None
+                and (entry is None or entry.status == "planned")
+            ):
+                until = self._entry_cooldown(episode.plan, rows)
             quote = None
-            if not self.manage_only and (
-                episode.entry is not None
-                or core.entry_precheck(episode.plan, self._now(), superseded) is None
+            now = self._now()
+            if (
+                not self.manage_only
+                and core.stop_cooldown_hold(now, until) is None
+                and (
+                    entry is not None
+                    or core.entry_precheck(episode.plan, now, superseded) is None
+                )
             ):
                 quote = await self._quote(origin.symbol)
             now = self._now()
@@ -491,7 +544,11 @@ class Executor:
                 notional_cap=self._notional_cap,
                 replace_day_targets=self.adapter.venue == VENUE_KIS_MOCK,
                 manage_only=self.manage_only,
+                stop_cooldown_until=until,
             )
+            if decision.stop_cooldown_until is not None:
+                self._note_cooldown(episode.plan, decision)
+                return False
             if not decision.actions:
                 self._note(episode.plan, "-", "hold", reason=decision.reason)
                 return False
@@ -661,13 +718,20 @@ class Executor:
         ):
             return  # unchanged evidence: no journal write
         buy = leg.side == "buy"
+        observed = self._now()
+        first_stop_fill = {}
+        if leg.leg == "stop" and evidence.filled_qty > leg.filled_qty:
+            if leg.stop_fill_observed_at is not None:
+                first_stop_fill["first_stop_fill_observed_at"] = (
+                    leg.stop_fill_observed_at
+                )
+            elif leg.filled_qty == 0:
+                first_stop_fill["first_stop_fill_observed_at"] = observed.isoformat()
         await self._update_journal(
             cid,
             status=status,
             broker_order_id=evidence.broker_order_id,
-            opened_at=self._now()
-            if evidence.filled_qty and leg.leg == "entry"
-            else None,
+            opened_at=observed if evidence.filled_qty and leg.leg == "entry" else None,
             entry_price=evidence.price if buy else None,
             exit_price=None if buy else evidence.price,
             meta={
@@ -685,10 +749,11 @@ class Executor:
                     else {}
                 ),
                 **(
-                    {"fill_observed_at": self._now().isoformat()}
+                    {"fill_observed_at": observed.isoformat()}
                     if evidence.filled_qty > leg.filled_qty
                     else {}
                 ),
+                **first_stop_fill,
             },
         )
 
@@ -1093,7 +1158,14 @@ async def _run_book(
 ) -> None:
     """Evaluate account-wide entry candidates before releasing same-plan targets."""
     plans = plan_views(batch)
-    rows = await arms[0]._journal_rows()
+    try:
+        rows = await arms[0]._journal_rows()
+    except StopCooldownUnknown as exc:
+        for book in arms:
+            book.report.plans_read = len(plans)
+            book.report.batch_id = None if batch is None else batch.get("batch_id")
+            book._note_unknown_cooldown(plans, exc)
+        return
     retired = arms[0]._legacy_books(rows)
     books = [(book, build_episodes(rows, book.arm)) for book in (*retired, *arms)]
     # A write by any arm invalidates the account view for every arm. Clear

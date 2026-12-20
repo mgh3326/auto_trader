@@ -14,7 +14,11 @@ import pytest
 from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV, LOCKED_LIMITS
-from app.services.level_plan_mock_executor.journal import client_order_id
+from app.services.level_plan_mock_executor.journal import (
+    client_order_id,
+    leg_intent,
+    stop_cooldown_until,
+)
 from app.services.level_plan_mock_executor.runner import Executor, RunAborted
 
 from .helpers import (
@@ -27,6 +31,7 @@ from .helpers import (
     plan,
 )
 from .test_adapter import make as make_binance_adapter
+from .test_adapter import order_body
 
 pytestmark = pytest.mark.unit
 
@@ -773,3 +778,196 @@ async def test_level_plan_mock_loop_skips_alpaca_outside_et_window(monkeypatch):
         )
         == 0
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("planned", [False, True])
+async def test_stop_cooldown_blocks_new_version_until_exactly_24_hours(planned):
+    env = Env(batch_payload(plan()))
+    await env.run()
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    await env.run()
+    env.venue.ask, env.venue.bid = D("99.9"), D("99.5")
+    end = NOW + timedelta(hours=24)
+    new = plan(plan_id=12, version=5, expiry=end + timedelta(hours=1))
+    env.payloads = [batch_payload(new)]
+    env.now = end - timedelta(minutes=1)
+    if planned:
+        await env.recorder.record(
+            leg_intent(
+                venue=env.adapter.venue,
+                account_ref=env.adapter.account_ref,
+                plan=new,
+                leg="entry",
+                seq=0,
+                side="buy",
+                qty=D("2"),
+                price=D("100"),
+                recorded_at=env.now,
+            )
+        )
+    reads = env.adapter.quote_calls
+    report = await env.run(confirm=False)
+    assert report["entries_started"] == 0
+    assert env.adapter.quote_calls == reads
+    [hold] = decisions(report, "hold")
+    assert hold["reason"] == "stop_cooldown"
+    assert hold["stop_cooldown_until"] == end.isoformat()
+
+    env.now = end
+    assert (await env.run())["entries_started"] == 1
+
+
+@pytest.mark.asyncio
+async def test_unreadable_journal_holds_entry(monkeypatch):
+    env = Env(batch_payload(plan()))
+
+    async def unavailable(**_kwargs):
+        raise OSError("journal unavailable")
+
+    monkeypatch.setattr(env.recorder, "list_orders", unavailable)
+    report = await env.run()
+    assert [d["reason"] for d in decisions(report, "hold")] == ["stop_cooldown_unknown"]
+    assert env.venue.sent == []
+    assert env.recorder.writes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["sending", "uncertain"])
+async def test_unresolved_stop_holds_new_version_until_reconciled(monkeypatch, status):
+    env = Env(batch_payload(plan()))
+    await env.run()
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    env.venue.auto_fill = False
+    await env.run()
+    stop = env.cid("stop")
+    env.recorder.rows[stop].status = status
+    env.venue.fill(stop)
+    original = env.adapter.evidence
+
+    async def unavailable_stop(**kwargs):
+        if kwargs["client_order_id"] == stop:
+            raise OSError("stop lookup unavailable")
+        return await original(**kwargs)
+
+    monkeypatch.setattr(env.adapter, "evidence", unavailable_stop)
+    new = plan(plan_id=12, version=5)
+    other = plan(plan_id=13, symbol="BTCUSDT")
+    env.payloads = [batch_payload(new, other)]
+    env.venue.ask, env.venue.bid = D("99.9"), D("99.5")
+    report = await env.run()
+    assert env.cid("entry", plan_id=12, version=5) not in env.venue.sent
+    assert env.cid("entry", plan_id=13) in env.venue.sent
+    assert any(
+        row["plan_version"] == 5 and row["reason"] == "stop_cooldown_unknown"
+        for row in decisions(report, "hold")
+    )
+    assert env.recorder.rows[stop].status == status
+
+    monkeypatch.setattr(env.adapter, "evidence", original)
+    report = await env.run()
+    assert env.recorder.rows[stop].status == "filled"
+    assert any(
+        row["plan_version"] == 5 and row["reason"] == "stop_cooldown"
+        for row in decisions(report, "hold")
+    )
+
+
+@pytest.mark.asyncio
+async def test_later_stop_reconciliation_preserves_the_first_observation():
+    env = Env(batch_payload(plan()))
+    await env.run()
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    env.venue.auto_fill = False
+    await env.run()
+    stop = env.cid("stop")
+    env.venue.fill(stop, D("1"))
+    await env.run()
+    row = env.recorder.rows[stop]
+    assert row.meta["first_stop_fill_observed_at"] == NOW.isoformat()
+
+    env.now = NOW + timedelta(hours=1)
+    env.venue.fill(stop)
+    await env.run()
+    assert row.meta["fill_observed_at"] == env.now.isoformat()
+    assert row.meta["first_stop_fill_observed_at"] == NOW.isoformat()
+
+    end = NOW + timedelta(hours=24)
+    env.now = end
+    env.payloads = [
+        batch_payload(plan(plan_id=12, version=5, expiry=end + timedelta(hours=1)))
+    ]
+    env.venue.ask, env.venue.bid = D("99.9"), D("99.5")
+    assert (await env.run())["entries_started"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_marker", [False, True])
+async def test_stop_cooldown_scope_and_first_proven_fill(legacy_marker):
+    recorder = FakeRecorder()
+    venue = "alpaca_paper"
+    account = "paper-A"
+    origin = plan()
+
+    async def stop(seq, quantity, stamp, *, origin=origin):
+        row = await recorder.record(
+            leg_intent(
+                venue=venue,
+                account_ref=account,
+                plan=origin,
+                leg="stop",
+                seq=seq,
+                side="sell",
+                qty=D("2"),
+                price=D("95"),
+                recorded_at=NOW,
+                arm="full_score",
+            )
+        )
+        row.meta.update(filled_qty=quantity, fill_observed_at=stamp.isoformat())
+        return row
+
+    old_zero = await stop(0, "0", NOW - timedelta(hours=2))
+    old_zero.status = "canceled"
+    if legacy_marker:
+        old_zero.meta["stop_fill_pending"] = True  # code rolled back with a legacy flag
+    first = await stop(1, "1", NOW + timedelta(minutes=1))
+    first.meta["filled_at"] = (NOW - timedelta(minutes=5)).isoformat()
+    first.meta["first_stop_fill_observed_at"] = NOW.isoformat()
+    await stop(2, "1", NOW + timedelta(hours=1))
+    await stop(0, "2", NOW - timedelta(hours=1), origin=plan(plan_id=10, version=3))
+
+    scope = {
+        "venue": venue,
+        "account_ref": account,
+        "strategy_id": "level_plan.v1.full_score",
+        "symbol": origin.symbol,
+    }
+    rows = list(recorder.rows.values())
+    assert stop_cooldown_until(rows, **scope) == NOW + timedelta(hours=24)
+    for key, other in {
+        "venue": "binance_spot_demo",
+        "account_ref": "paper-B",
+        "strategy_id": "level_plan.v1.price_only",
+        "symbol": "BTCUSDT",
+    }.items():
+        assert stop_cooldown_until(rows, **{**scope, key: other}) is None
+
+
+@pytest.mark.asyncio
+async def test_binance_stop_evidence_does_not_read_trades_for_timestamps(monkeypatch):
+    cid = "lpm-s0-abcdefabcdefabcdefabcd"
+    adapter, client, _ = make_binance_adapter(
+        order_body(
+            status="FILLED", executed="2", quote="200", side="SELL", clientOrderId=cid
+        )
+    )
+
+    async def unexpected_trade_read(**kwargs):
+        pytest.fail("stop evidence must not make a timestamp-only trade request")
+
+    monkeypatch.setattr(client, "get_order_trades", unexpected_trade_read)
+    evidence = await adapter.evidence(
+        symbol="ETHUSDT", side="sell", qty=D("2"), price=D("100"), client_order_id=cid
+    )
+    assert evidence.terminal and evidence.filled_qty == D("2")

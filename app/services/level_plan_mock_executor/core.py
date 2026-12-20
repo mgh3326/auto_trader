@@ -192,6 +192,7 @@ class LegView:
     cancel_sent: str | None = None
     #: ``<KST date>:<filled qty>:<n>``: n cancels the service refused that day.
     cancel_failed: str | None = None
+    stop_fill_observed_at: str | None = None
 
     @property
     def working(self) -> bool:
@@ -273,10 +274,17 @@ class Decision:
     actions: tuple[Action, ...] = ()
     #: Why nothing (more) is done, or the rule that produced the actions.
     reason: str = ""
+    stop_cooldown_until: datetime | None = None
 
 
 def _hold(reason: str) -> Decision:
     return Decision((), reason)
+
+
+def stop_cooldown_hold(now: datetime, until: datetime | None) -> Decision | None:
+    if until is not None and now < until:
+        return Decision(reason="stop_cooldown", stop_cooldown_until=until)
+    return None
 
 
 #: Oldest quote that may start an order (the plan constant, one definition).
@@ -436,6 +444,7 @@ def decide(
     notional_cap: Decimal | None = None,
     replace_day_targets: bool = False,
     manage_only: bool = False,
+    stop_cooldown_until: datetime | None = None,
 ) -> Decision:
     """The next actions of one episode; empty means hold (reason says why)."""
     plan = episode.plan
@@ -456,6 +465,8 @@ def decide(
         return _hold("manage_only")
 
     if entry is None:
+        if blocked := stop_cooldown_hold(now, stop_cooldown_until):
+            return blocked
         if entries_left <= 0:
             return _hold("entry_budget_exhausted")
         price, reason = _entry_gate(
@@ -480,6 +491,8 @@ def decide(
     actions: list[Action] = []
     # A never-sent leg keeps its journaled size. Only marketable entries reprice.
     if entry.status == "planned":
+        if blocked := stop_cooldown_hold(now, stop_cooldown_until):
+            return blocked
         price, reason = _entry_gate(
             plan, quote, now, superseded, marketable, notional_cap
         )

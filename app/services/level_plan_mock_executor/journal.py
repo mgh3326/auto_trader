@@ -10,17 +10,19 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from app.services.level_plan_mock_executor.constants import (
     ARMS,
     CLIENT_ID_PREFIX,
+    LOCKED_LIMITS,
     STRATEGY_PREFIX,
     VENUE_ALPACA_PAPER,
 )
 from app.services.level_plan_mock_executor.core import (
+    UNRESOLVED,
     Episode,
     LegView,
     PlanView,
@@ -169,6 +171,57 @@ def is_executor_leg(row: Any) -> bool:
     )
 
 
+class StopCooldownUnknown(ValueError):
+    """The journal could not establish a safe entry time."""
+
+
+def stop_cooldown_until(
+    rows: Iterable[Any],
+    *,
+    venue: str,
+    account_ref: str,
+    strategy_id: str,
+    symbol: str,
+) -> datetime | None:
+    """Anchor each stopped episode at the first journaled observation of its stop fill."""
+    first_fills: dict[str, datetime] = {}
+    try:
+        for row in rows:
+            if (
+                row.venue != venue
+                or row.account_ref != account_ref
+                or row.strategy_id != strategy_id
+                or row.symbol != symbol
+                or row.side != "sell"
+                or not is_executor_leg(row)
+                or row.meta["leg"] != "stop"
+            ):
+                continue
+            if row.status in UNRESOLVED:
+                raise StopCooldownUnknown
+            if Decimal(row.meta.get("filled_qty", "0")) <= 0:
+                continue
+            stamp = row.meta.get("first_stop_fill_observed_at") or row.meta.get(
+                "fill_observed_at"
+            )
+            observed_at = datetime.fromisoformat(stamp)
+            if observed_at.utcoffset() is None:
+                raise ValueError("stop fill observation timestamp has no offset")
+            observed_at = observed_at.astimezone(UTC)
+            first_fills[row.episode_id] = min(
+                observed_at, first_fills.get(row.episode_id, observed_at)
+            )
+        if first_fills:
+            return max(first_fills.values()) + timedelta(
+                hours=LOCKED_LIMITS["stop_cooldown_hours"]
+            )
+    except StopCooldownUnknown:
+        raise
+    except (TypeError, ValueError, ArithmeticError) as exc:
+        raise StopCooldownUnknown from exc
+    return None
+
+
 def _leg_view(row: Any) -> LegView:
     meta = row.meta
     net = meta.get("net_qty")
@@ -188,6 +241,11 @@ def _leg_view(row: Any) -> LegView:
         or meta.get("retired_reason") == "stop",
         cancel_sent=meta.get("cancel_sent"),
         cancel_failed=meta.get("cancel_failed"),
+        stop_fill_observed_at=(
+            meta.get("first_stop_fill_observed_at") or meta.get("fill_observed_at")
+            if meta["leg"] == "stop"
+            else None
+        ),
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"

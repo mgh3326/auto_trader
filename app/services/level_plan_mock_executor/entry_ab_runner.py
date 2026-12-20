@@ -26,6 +26,7 @@ from app.services.level_plan_mock_executor.constants import (
     require_executor_enabled,
 )
 from app.services.level_plan_mock_executor.journal import (
+    StopCooldownUnknown,
     build_episodes,
     is_executor_leg,
     leg_intent,
@@ -153,12 +154,16 @@ class EntryStyleBook(Executor):
     ) -> bool:
         """One pass of this style for ``plan``; ``True`` when its entry was sent."""
         key = (plan.symbol, plan.version)
-        episode = (await self._episodes()).get(key)
+        rows = await self._journal_rows()
+        episode = build_episodes(rows, self.arm).get(key)
         entry = None if episode is None else episode.entry
         if entry is not None and entry.status != "planned":
             return self._hold(plan, "style_entry_used")
         origin = plan if episode is None else episode.plan
         now = self._now()
+        if cooldown := core.stop_cooldown_hold(now, self._entry_cooldown(origin, rows)):
+            self._note_cooldown(origin, cooldown)
+            return False
         blocked = core.entry_precheck(
             origin, now, latest.get(origin.symbol, origin.version) > origin.version
         )
@@ -366,12 +371,23 @@ async def run_entry_ab(
         for book in books:
             book.report.plans_read = len(plans)
             book.report.batch_id = None if batch is None else batch.get("batch_id")
-        await _manage_exits(books, await first._journal_rows(), latest)
+        try:
+            rows = await first._journal_rows()
+        except StopCooldownUnknown as exc:
+            rows = None
+            for book in books:
+                book._note_unknown_cooldown(
+                    [plan for plan in plans if plan.symbol in ENTRY_AB_SYMBOLS], exc
+                )
+        if rows is not None:
+            await _manage_exits(books, rows, latest)
         missing, sent = [], []
         for symbol in ENTRY_AB_SYMBOLS:
             plan = next((plan for plan in plans if plan.symbol == symbol), None)
             if plan is None:
                 missing.append(symbol)
+                continue
+            if rows is None:
                 continue
             for book in books:
                 if await book._guarded(
@@ -382,8 +398,12 @@ async def run_entry_ab(
                 ):
                     sent.append((book, plan))
         # sessions no evaluation closed (a superseded version, a missing plan)
-        for book in books:
-            await book.close_watches()
+        if rows is not None:
+            for book in books:
+                try:
+                    await book.close_watches()
+                except StopCooldownUnknown as exc:
+                    book._note_unknown_cooldown([], exc)
         # targets only after both styles decided on this pass
         for book, plan in sent:
             await book._guarded(
