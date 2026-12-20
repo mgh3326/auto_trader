@@ -145,6 +145,14 @@ def test_locked_limits_are_constants_and_asserted(monkeypatch):
         constants.assert_limits_locked()
 
 
+def test_stop_cooldown_duration_is_locked(monkeypatch):
+    assert constants.LOCKED_LIMITS["stop_cooldown_hours"] == 24
+    constants.assert_limits_locked()
+    monkeypatch.setitem(constants.LOCKED_LIMITS, "stop_cooldown_hours", 23)
+    with pytest.raises(ValueError, match="locked"):
+        constants.assert_limits_locked()
+
+
 # ----- import boundary --------------------------------------------------------
 
 #: The only repository modules the executor may import. Everything is the mock

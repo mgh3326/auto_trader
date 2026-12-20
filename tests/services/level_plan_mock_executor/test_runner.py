@@ -773,3 +773,39 @@ async def test_level_plan_mock_loop_skips_alpaca_outside_et_window(monkeypatch):
         )
         == 0
     )
+
+
+@pytest.mark.asyncio
+async def test_stop_cooldown_blocks_new_version_until_exactly_24_hours():
+    env = Env(batch_payload(plan()))
+    await env.run()
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    await env.run()
+    env.venue.ask, env.venue.bid = D("99.9"), D("99.5")
+    end = NOW + timedelta(hours=24)
+    env.payloads = [
+        batch_payload(plan(plan_id=12, version=5, expiry=end + timedelta(hours=1)))
+    ]
+    env.now = end - timedelta(minutes=1)
+    report = await env.run(confirm=False)
+    assert report["entries_started"] == 0
+    [hold] = decisions(report, "hold")
+    assert hold["reason"] == "stop_cooldown"
+    assert hold["stop_cooldown_until"] == end.isoformat()
+
+    env.now = end
+    assert (await env.run())["entries_started"] == 1
+
+
+@pytest.mark.asyncio
+async def test_unreadable_journal_holds_entry(monkeypatch):
+    env = Env(batch_payload(plan()))
+
+    async def unavailable(**_kwargs):
+        raise OSError("journal unavailable")
+
+    monkeypatch.setattr(env.recorder, "list_orders", unavailable)
+    report = await env.run()
+    assert [d["reason"] for d in decisions(report, "hold")] == ["stop_cooldown_unknown"]
+    assert env.venue.sent == []
+    assert env.recorder.writes == 0

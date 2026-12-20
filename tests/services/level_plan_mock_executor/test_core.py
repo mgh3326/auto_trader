@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -418,3 +419,33 @@ def test_a_target_cancelled_without_a_stop_trigger_does_not_latch_the_stop():
         target=leg("target", "canceled", side="sell"),
     )
     assert decide(episode, quote(bid="101", ask="101.5")).actions == ()
+
+
+def test_stop_cooldown_holds_new_plan_until_the_exact_end():
+    end = NOW + timedelta(hours=24)
+    episode = core.Episode(plan(version=5, expiry=end + timedelta(hours=1)))
+    before = end - timedelta(minutes=1)
+    q = replace(quote(), observed_at=before)
+    blocked = decide(episode, q, now=before, stop_cooldown_until=end)
+    assert blocked.reason == "stop_cooldown"
+    assert blocked.stop_cooldown_until == end
+    assert blocked.actions == ()
+    allowed = decide(
+        episode, replace(q, observed_at=end), now=end, stop_cooldown_until=end
+    )
+    assert kinds(allowed) == [("Place", "entry")]
+
+
+def test_stop_cooldown_leaves_targets_and_stop_retries_active():
+    end = NOW + timedelta(hours=24)
+    entry = leg("entry", "filled", filled="2")
+    position = core.Episode(plan(), entry=entry)
+    assert kinds(decide(position, quote(), stop_cooldown_until=end)) == [
+        ("Place", "target")
+    ]
+    partial_stop = core.Episode(
+        plan(), entry=entry, stops=(leg("stop", "filled", filled="0.5"),)
+    )
+    [retry] = decide(partial_stop, quote(), stop_cooldown_until=end).actions
+    assert isinstance(retry, core.Place)
+    assert (retry.leg, retry.seq, retry.qty) == ("stop", 1, D("1.5"))

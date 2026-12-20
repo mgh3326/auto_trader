@@ -236,6 +236,18 @@ def _order_evidence(
 class AlpacaFillEvidence(FillEvidence):
     activities: tuple[Fill, ...] = ()
 
+    @property
+    def first_fill_at(self) -> datetime | None:
+        times = []
+        for fill in self.activities:
+            if (
+                fill.transaction_time is None
+                or fill.transaction_time.utcoffset() is None
+            ):
+                return None
+            times.append(fill.transaction_time)
+        return min(times, default=None)
+
 
 class AlpacaPaperLimitAdapter:
     """Whole-share Alpaca paper limits over the gated ``UsPaperBroker``."""

@@ -24,7 +24,7 @@ from app.services.level_plan_mock_executor.entry_ab_runner import (
     EntryStyleBook,
     run_entry_ab,
 )
-from app.services.level_plan_mock_executor.journal import client_order_id
+from app.services.level_plan_mock_executor.journal import client_order_id, leg_intent
 from app.services.level_plan_mock_executor.runner import Executor, RunAborted
 from app.services.level_plans import trigger_rules
 from scripts import level_plan_arm_report as arm_report
@@ -1081,3 +1081,50 @@ async def test_the_loop_passes_the_entry_options_to_each_pass(monkeypatch):
     assert [(k["entry_ab"], k["recovery_lines"]) for k in seen] == [
         (True, {"SPY": D("729.75")})
     ]
+
+
+@pytest.mark.asyncio
+async def test_entry_ab_holds_only_the_stopped_style_on_a_new_version():
+    env = Env(spy(plan_id=12, version=5), ask="99.9", bid="99.8")
+    old = await env.recorder.record(
+        leg_intent(
+            venue=VENUE,
+            account_ref=env.adapter.account_ref,
+            plan=spy(),
+            leg="stop",
+            seq=0,
+            side="sell",
+            qty=D("1"),
+            price=D("95"),
+            recorded_at=at(15, 0),
+            arm=A,
+            bind_account=True,
+        )
+    )
+    old.status = "filled"
+    old.meta.update(filled_qty="1", filled_at=at(15, 0).isoformat())
+    report = await env.run()
+    assert holds(report, A) == ["stop_cooldown"]
+    assert holds(report, B) == ["waiting_for_signal"]
+    assert env.sent() == []
+    assert env.cid(A, plan_id=12, version=5) not in env.recorder.rows
+
+    dry = await env.run(confirm=False)
+    [decision] = dry["entry_styles"][A]["decisions"]
+    assert (
+        decision["stop_cooldown_until"] == (at(15, 0) + timedelta(hours=24)).isoformat()
+    )
+
+
+@pytest.mark.asyncio
+async def test_entry_ab_holds_both_styles_when_journal_is_unreadable(monkeypatch):
+    env = Env()
+
+    async def unavailable(**_kwargs):
+        raise OSError("journal unavailable")
+
+    monkeypatch.setattr(env.recorder, "list_orders", unavailable)
+    report = await env.run()
+    assert holds(report, A) == holds(report, B) == ["stop_cooldown_unknown"]
+    assert env.recorder.rows == {}
+    assert env.sent() == []
