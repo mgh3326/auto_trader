@@ -255,7 +255,6 @@ class Executor:
         self.report = RunReport(mode="dry_run" if dry_run else "confirm")
         self._rules: dict[str, VenueRules] = {}
         self._journal_snapshot: _JournalSnapshot | None = None
-        self._unrecorded_stop_fills: dict[str, tuple[str, str]] = {}
         #: Per-order entry cap in the plan's quote currency (A KRW venue states
         #: its own cap; every other venue keeps the locked USDT figure).
         self._notional_cap = getattr(
@@ -308,37 +307,14 @@ class Executor:
             snapshot.rows = rows
         return rows
 
-    async def _entry_cooldown(
-        self, plan: core.PlanView, rows: list, *, superseded: bool
-    ) -> datetime | None:
-        strategy = strategy_for(self.adapter.venue, plan, self.arm)
-        if (strategy, plan.symbol) in self._unrecorded_stop_fills.values():
-            raise StopCooldownUnknown
-        scope = {
-            "venue": self.adapter.venue,
-            "account_ref": self.adapter.account_ref,
-            "strategy_id": strategy,
-            "symbol": plan.symbol,
-        }
-        until = stop_cooldown_until(rows, **scope)
-        now = self._now()
-        if (
-            self.dry_run
-            or until is None
-            or now >= until
-            or core.entry_precheck(plan, now, superseded) is not None
-        ):
-            return until
-        # Exits have already reconciled. Refresh stopped older plans only when
-        # their observation-based timestamp can still block this entry.
-        for (symbol, version), episode in build_episodes(rows, self.arm).items():
-            if (
-                symbol == plan.symbol
-                and version < plan.version
-                and strategy_for(self.adapter.venue, episode.plan, self.arm) == strategy
-            ):
-                await self._refresh_stop_times(episode)
-        return stop_cooldown_until(await self._journal_rows(), **scope)
+    def _entry_cooldown(self, plan: core.PlanView, rows: list) -> datetime | None:
+        return stop_cooldown_until(
+            rows,
+            venue=self.adapter.venue,
+            account_ref=self.adapter.account_ref,
+            strategy_id=strategy_for(self.adapter.venue, plan, self.arm),
+            symbol=plan.symbol,
+        )
 
     def _note_cooldown(self, plan: core.PlanView, decision: core.Decision) -> None:
         until = decision.stop_cooldown_until
@@ -487,50 +463,6 @@ class Executor:
             episode.position > 0
         )
 
-    def _refreshable_stop(self, leg: core.LegView) -> bool:
-        if (
-            self.dry_run
-            or self.manage_only
-            or leg.status != "filled"
-            or leg.stop_broker_fill_recorded
-            or leg.stop_fill_observed_at is None
-        ):
-            return False
-        try:
-            observed = datetime.fromisoformat(leg.stop_fill_observed_at)
-            return self._now() < observed + timedelta(
-                hours=LOCKED_LIMITS["stop_cooldown_hours"]
-            )
-        except (TypeError, ValueError, OverflowError):
-            return False
-
-    async def _refresh_stop_times(self, episode: core.Episode) -> None:
-        for leg in episode.stops:
-            if not self._refreshable_stop(leg):
-                continue
-            try:
-                evidence = await self._evidence(episode.plan, leg)
-                if (
-                    _leg_status(evidence) == leg.status
-                    and evidence.filled_qty == leg.filled_qty
-                ):
-                    await self._save(episode.plan, leg.client_order_id, leg, evidence)
-                elif control_status := getattr(
-                    evidence, "stop_time_abort_status", None
-                ):
-                    raise RunAborted(f"stop_fill_time_http_{control_status}")
-            except RunAborted:
-                raise
-            except Exception as exc:
-                if code := abort_status(exc):
-                    raise RunAborted(f"stop_fill_time_http_{code}") from exc
-                self._note_read_error(
-                    episode.plan,
-                    leg.client_order_id,
-                    "stop_fill_time",
-                    type(exc).__name__,
-                )
-
     async def _guarded(self, work: Awaitable[bool], plan: core.PlanView) -> bool:
         try:
             return await work
@@ -576,21 +508,21 @@ class Executor:
                     origin
                 )
             until = None
+            entry = episode.entry
             if (
                 not self.manage_only
                 and entry_refusal is None
-                and (episode.entry is None or episode.entry.status == "planned")
+                and (entry is None or entry.status == "planned")
             ):
-                until = await self._entry_cooldown(
-                    episode.plan, rows, superseded=superseded
-                )
+                until = self._entry_cooldown(episode.plan, rows)
             quote = None
-            if not self.manage_only and (
-                episode.entry is not None
-                or (
-                    core.stop_cooldown_hold(self._now(), until) is None
-                    and core.entry_precheck(episode.plan, self._now(), superseded)
-                    is None
+            now = self._now()
+            if (
+                not self.manage_only
+                and core.stop_cooldown_hold(now, until) is None
+                and (
+                    entry is not None
+                    or core.entry_precheck(episode.plan, now, superseded) is None
                 )
             ):
                 quote = await self._quote(origin.symbol)
@@ -664,20 +596,11 @@ class Executor:
                     rows = rows or await self._journal_rows()
                     await self._close_absent(leg, rows)
                 continue
-            await self._save(episode.plan, leg.client_order_id, leg, evidence)
+            await self._save(leg.client_order_id, leg, evidence)
             self._note_stale_close(episode.plan, leg, evidence)
 
     async def _evidence(self, plan: core.PlanView, leg: core.LegView) -> Any:
         """One leg's venue evidence, journaling what the venue read for it."""
-        if leg.leg == "stop" and leg.filled_qty == 0 and not leg.stop_fill_pending:
-            self._unrecorded_stop_fills[leg.client_order_id] = (
-                strategy_for(self.adapter.venue, plan, self.arm),
-                plan.symbol,
-            )
-            # Commit before the read so a lost outcome write cannot lose the fence.
-            await self._update_journal(
-                leg.client_order_id, status=leg.status, meta={"stop_fill_pending": True}
-            )
         observe = getattr(self.adapter, "observe_journal", None)
         if observe is not None:
             observe(await self._journal_rows())
@@ -735,9 +658,6 @@ class Executor:
         self, plan: core.PlanView, leg: core.LegView, evidence: Any
     ) -> None:
         if getattr(evidence, "basis", None) == STALE_BASIS:
-            if leg.stop_fill_pending and not evidence.filled_qty:
-                self._note_unproven_kis_fill(plan, leg)
-                return
             self._note(
                 plan,
                 leg.leg,
@@ -784,70 +704,29 @@ class Executor:
                 # The KIS mock venue never proves absence from the journal
                 # (``confirm_absence`` is always False), so the leg stays.
                 return
-            closed = await close(row.client_order_id, account_ref=row.account_ref)
-            if closed.meta.get("no_order_proven"):
-                self._unrecorded_stop_fills.pop(row.client_order_id, None)
+            await close(row.client_order_id, account_ref=row.account_ref)
             self._journal_changed()
 
-    async def _save(
-        self, plan: core.PlanView, cid: str, leg: core.LegView, evidence: Any
-    ) -> None:
-        control_status = getattr(evidence, "stop_time_abort_status", None)
-        abort = (
-            RunAborted(f"stop_fill_time_http_{control_status}")
-            if control_status is not None
-            else None
-        )
-        try:
-            await self._save_evidence(plan, cid, leg, evidence)
-        except Exception as exc:
-            if abort is not None:
-                raise abort from exc
-            raise
-        if abort is not None:
-            raise abort
-
-    async def _save_evidence(
-        self, plan: core.PlanView, cid: str, leg: core.LegView, evidence: Any
-    ) -> None:
+    async def _save(self, cid: str, leg: core.LegView, evidence: Any) -> None:
         if evidence.filled_qty < leg.filled_qty:
             raise ValueError("broker cumulative fill quantity regressed")
-        basis = getattr(evidence, "basis", None)
-        if leg.stop_fill_pending and not evidence.filled_qty and basis == STALE_BASIS:
-            # A stale close cannot disprove a first fill observed before a crash.
-            return
         status = _leg_status(evidence)
-        stop_meta: dict[str, bool | str] = {}
-        if leg.leg == "stop":
-            filled_at = getattr(evidence, "first_fill_at", None)
-            if filled_at is not None and not leg.stop_broker_fill_recorded:
-                stop_meta["filled_at"] = filled_at.isoformat()
-            if leg.filled_qty == 0 and (
-                not leg.stop_fill_pending
-                or evidence.filled_qty > 0
-                or evidence.terminal
-            ):
-                stop_meta["stop_fill_pending"] = False
         if (
             leg.status == status
             and leg.filled_qty == evidence.filled_qty
             and leg.net_qty is not None
-            and not stop_meta
         ):
-            self._unrecorded_stop_fills.pop(cid, None)
             return  # unchanged evidence: no journal write
         buy = leg.side == "buy"
         observed = self._now()
+        first_stop_fill = {}
         if leg.leg == "stop" and evidence.filled_qty > leg.filled_qty:
-            # Keep the proven fill visible to later entry decisions if the write fails.
-            self._unrecorded_stop_fills[cid] = (
-                strategy_for(self.adapter.venue, plan, self.arm),
-                plan.symbol,
-            )
             if leg.stop_fill_observed_at is not None:
-                stop_meta["first_stop_fill_observed_at"] = leg.stop_fill_observed_at
+                first_stop_fill["first_stop_fill_observed_at"] = (
+                    leg.stop_fill_observed_at
+                )
             elif leg.filled_qty == 0:
-                stop_meta["first_stop_fill_observed_at"] = observed.isoformat()
+                first_stop_fill["first_stop_fill_observed_at"] = observed.isoformat()
         await self._update_journal(
             cid,
             status=status,
@@ -874,10 +753,9 @@ class Executor:
                     if evidence.filled_qty > leg.filled_qty
                     else {}
                 ),
-                **stop_meta,
+                **first_stop_fill,
             },
         )
-        self._unrecorded_stop_fills.pop(cid, None)
 
     # ----- actions ------------------------------------------------------
     async def _act(self, episode: core.Episode, action: core.Action, why: str) -> bool:
@@ -971,7 +849,7 @@ class Executor:
         except KisMockFinalFillUnproven:
             self._note_unproven_kis_fill(plan, leg)
             return False
-        await self._save(plan, cid, leg, evidence)
+        await self._save(cid, leg, evidence)
         self._note_stale_close(plan, leg, evidence)
         return send and outcome is not False
 
@@ -1079,7 +957,7 @@ class Executor:
         if style is None:
             # The KIS mock stale rule counts sessions from the send, not from the
             # day the leg was first recorded.
-            dispatch = {"stop_fill_pending": "true"} if action.leg == "stop" else {}
+            dispatch = {}
             if self.adapter.venue == VENUE_KIS_MOCK:
                 dispatch["claimed_at"] = self._now().isoformat()
                 # A sell's pre-send balance is committed with the send fence, so
@@ -1126,9 +1004,7 @@ class Executor:
                 action.leg, action.seq, cid, "sending", action.side, qty, price
             )
             await self._record_daily_read(plan, cid)
-            await self._save(plan, cid, leg, evidence)
-        except RunAborted:
-            raise
+            await self._save(cid, leg, evidence)
         except BaseException as exc:
             no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
             if no_post and isinstance(exc, no_post):

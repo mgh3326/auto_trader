@@ -1102,7 +1102,7 @@ async def test_entry_ab_holds_only_the_stopped_style_on_a_new_version():
         )
     )
     old.status = "filled"
-    old.meta.update(filled_qty="1", filled_at=at(15, 0).isoformat())
+    old.meta.update(filled_qty="1", fill_observed_at=at(15, 0).isoformat())
     report = await env.run()
     assert holds(report, A) == ["stop_cooldown"]
     assert holds(report, B) == ["waiting_for_signal"]

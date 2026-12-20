@@ -589,12 +589,6 @@ class AlpacaPaperLimitAdapter:
             total += fill.qty
         if total != evidence.filled_qty:
             raise ValueError("fill coverage incomplete")
-        times = [
-            fill.transaction_time
-            for fill in fills
-            if fill.transaction_time is not None
-            and fill.transaction_time.utcoffset() is not None
-        ]
         return AlpacaFillEvidence(
             evidence.broker_order_id,
             evidence.status,
@@ -602,9 +596,6 @@ class AlpacaPaperLimitAdapter:
             evidence.price,
             evidence.terminal,
             activities=tuple(fills),
-            first_fill_at=min(times, default=None)
-            if len(times) == len(fills)
-            else None,
         )
 
     async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:

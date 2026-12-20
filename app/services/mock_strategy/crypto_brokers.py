@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Protocol
@@ -51,8 +51,6 @@ class FillEvidence:
     #: How a terminal verdict was reached when it is not a direct broker
     #: statement (e.g. ``prior_day_day_order_inference``); ``None`` otherwise.
     basis: str | None = None
-    first_fill_at: datetime | None = field(default=None, kw_only=True)
-    stop_time_abort_status: int | None = field(default=None, kw_only=True)
 
 
 class CryptoBroker(Protocol):

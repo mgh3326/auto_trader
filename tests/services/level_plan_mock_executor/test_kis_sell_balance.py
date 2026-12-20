@@ -498,17 +498,27 @@ async def test_commit_journals_a_full_fill_through_the_recorder():
 
 
 @pytest.mark.asyncio
+async def test_recovery_preserves_the_first_journal_observation_of_a_stop_fill():
+    _, adapter, recorder = _stuck(held=None)
+    row = recorder.rows["cid"]
+    earlier = "2026-12-03T01:15:00+00:00"
+    row.meta.update(leg="stop", filled_qty="1", fill_observed_at=earlier)
+    report = await lever.resolve(adapter, recorder, commit=True)
+    assert _only(report)["written"] is True
+    assert row.meta["first_stop_fill_observed_at"] == earlier
+    assert row.meta["fill_observed_at"] != earlier
+
+
+@pytest.mark.asyncio
 async def test_an_unchanged_holding_after_the_order_day_expires_unfilled():
     _, adapter, recorder = _stuck(held="3", prior_sell_qty=D("0"))
-    row = recorder.rows["cid"]
-    row.meta.update(leg="stop", stop_fill_pending=True)
     report = await lever.resolve(adapter, recorder, commit=True)
 
     leg = _only(report)
     assert (leg["outcome"], leg["filled_qty"]) == ("EXPIRED", "0")
+    row = recorder.rows["cid"]
     assert row.status == "canceled"
     assert row.meta["evidence_basis"] == PRIOR_DAY_INFERENCE_BASIS
-    assert row.meta["stop_fill_pending"] is False
 
 
 @pytest.mark.asyncio

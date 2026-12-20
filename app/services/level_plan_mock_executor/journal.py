@@ -22,6 +22,7 @@ from app.services.level_plan_mock_executor.constants import (
     VENUE_ALPACA_PAPER,
 )
 from app.services.level_plan_mock_executor.core import (
+    UNRESOLVED,
     Episode,
     LegView,
     PlanView,
@@ -182,7 +183,7 @@ def stop_cooldown_until(
     strategy_id: str,
     symbol: str,
 ) -> datetime | None:
-    """Anchor each stopped episode at its first proven stop fill."""
+    """Anchor each stopped episode at the first journaled observation of its stop fill."""
     first_fills: dict[str, datetime] = {}
     try:
         for row in rows:
@@ -196,23 +197,19 @@ def stop_cooldown_until(
                 or row.meta["leg"] != "stop"
             ):
                 continue
+            if row.status in UNRESOLVED:
+                raise StopCooldownUnknown
             if Decimal(row.meta.get("filled_qty", "0")) <= 0:
-                if row.meta.get("stop_fill_pending") and not row.meta.get(
-                    "no_order_proven"
-                ):
-                    raise StopCooldownUnknown
                 continue
-            stamp = (
-                row.meta.get("filled_at")
-                or row.meta.get("first_stop_fill_observed_at")
-                or row.meta.get("fill_observed_at")
+            stamp = row.meta.get("first_stop_fill_observed_at") or row.meta.get(
+                "fill_observed_at"
             )
-            filled_at = datetime.fromisoformat(stamp)
-            if filled_at.utcoffset() is None:
-                raise ValueError("stop fill timestamp has no offset")
-            filled_at = filled_at.astimezone(UTC)
+            observed_at = datetime.fromisoformat(stamp)
+            if observed_at.utcoffset() is None:
+                raise ValueError("stop fill observation timestamp has no offset")
+            observed_at = observed_at.astimezone(UTC)
             first_fills[row.episode_id] = min(
-                filled_at, first_fills.get(row.episode_id, filled_at)
+                observed_at, first_fills.get(row.episode_id, observed_at)
             )
         if first_fills:
             return max(first_fills.values()) + timedelta(
@@ -249,8 +246,6 @@ def _leg_view(row: Any) -> LegView:
             if meta["leg"] == "stop"
             else None
         ),
-        stop_fill_pending=bool(meta.get("stop_fill_pending")),
-        stop_broker_fill_recorded=bool(meta.get("filled_at")),
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"
