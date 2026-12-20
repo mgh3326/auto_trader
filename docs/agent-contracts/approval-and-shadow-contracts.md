@@ -263,7 +263,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 
 운영자 요청 2026-12-07. dots·디자인 세션이 매수/추가매수/감축/현금확보 후보를 여러 개
 초안으로 저장하고, 운영자는 보드에서 비교해 고른 것만 제출한다. 이 절은 **초안 저장
-계층과 그 생성기(D4a hk 8546), 읽을 때 파생하는 상태·현금 뷰·선택 기록(D4b hk 8577)**을
+계층과 그 생성기(D4a hk 8546), 읽을 때 파생하는 상태·현금 뷰·선택 기록(D4b hk 8577),
+차트 주문표 저장(hk 8989)**을
 정한다 — 제출(D2 hk 8544)과 보드 화면(D3 hk 8545)은 범위 밖이다.
 
 🔴 **초안은 제안도 주문 요청도 아니다.** 저장은 주문·주문 제안·텔레그램 메시지·자동승인·
@@ -275,8 +276,10 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   (버전별 append-only 사실: `withdrawn`·`superseded`·`skipped`). 마이그레이션
   `20261207_hk8543_order_drafts`(추가형, 새 객체 2개와 트리거 함수 1개)와
   `20261209_hk8577_draft_skipped`(이벤트 CHECK에 `skipped` 추가, 새 객체 없음,
-  `skipped` 행이 있으면 downgrade 거부). 두 표 모두
-  UPDATE·DELETE·TRUNCATE를 모든 역할에 트리거가 거부하고, `at_app`은 조건부
+  `skipped` 행이 있으면 downgrade 거부). hk 8989는
+  `ck_order_drafts_source`에 `operator`를 `NOT VALID`로 추가한 뒤 후속 리비전에서
+  검증하며, `operator` 행이 있으면 출처 CHECK를 좁히는 downgrade를 거부한다.
+  두 표 모두 UPDATE·DELETE·TRUNCATE를 모든 역할에 트리거가 거부하고, `at_app`은 조건부
   SELECT·INSERT와 identity 시퀀스 USAGE만 받는다(하드룰 18). downgrade는 초안이나
   이벤트 행이 하나라도 있으면 거부한다.
 - **초안 행**: `draft_key`(후보의 안정 정체성, 버전 간 동일) + `version`(1..n, 함께
@@ -289,7 +292,7 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   없으면 가격 조건 없음), `limit_price`·`quantity`·`max_notional`·`currency`·
   `target_price`·`stop_price`·`reduce_basis`·`quote_price`·`quote_observed_at`(초안을
   쓴 시세), `valid_until`(필수 tz-aware), `group_key`(서로 대안인 초안이 공유; 없으면
-  `draft_key`), `source ∈ dots|design_session|generator`, `source_ref` jsonb, `note`,
+  `draft_key`), `source ∈ dots|design_session|generator|operator`, `source_ref` jsonb, `note`,
   `created_by`, DB 시계 `created_at`. 수량·금액·가격은 정확한 decimal이다
   (`quantity` numeric(38,18), 나머지 numeric(38,12)). `quantity`와 `max_notional` 중
   최소 하나가 필요하고, `reduce`·`cash_raise`는 `reduce_basis`가 필요하다.
@@ -314,7 +317,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 - **MCP**: `order_draft_save`·`order_draft_withdraw`·`order_draft_list`·
   `order_draft_skip`은 **DEFAULT 프로필에만**, 기본 off `ORDER_DRAFTS_ENABLED`(정확히
   `"true"`) 뒤에 등록된다. 출력은 저장된 행과 정확한 decimal 문자열이며 실패는 닫힌 거부
-  코드다. 레인 allowlist는 이 도구들을 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
+  코드다. MCP 저장에서 `source=operator`는 `invalid_source`로 거부한다.
+  레인 allowlist는 이 도구들을 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
 - **읽기 API**: `GET /trading/api/order-drafts?open=true&market=&account_mode=&group_key=`
   와 `GET /trading/api/order-drafts/{draft_key}`. 🔴 게이트는 DB 접근 전 `AuthMiddleware`
   에서: `ORDER_DRAFTS_ENABLED` 정확히 `"true"`(아니면 404) → hk 8469와 같은 보드 토큰·
@@ -322,6 +326,23 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   두 라우트는 `REPEATABLE READ READ ONLY` 트랜잭션(8초 statement timeout)에서 읽고
   `group_key`로 대안을 묶는다. 목록 응답은 아래 hk 8577 파생 필드를 함께 싣는다
   (단건 `/{draft_key}` 응답은 저장 행만이다).
+- **차트 주문표 저장 API (hk 8989)**: `POST /trading/api/order-drafts`에도 위
+  기본 off 게이트와 보드 토큰·`X-Operator-Email` 규칙이 DB 접근 전에 적용된다.
+  필수 JSON 필드는 `draft_key`(`^op:[A-Za-z0-9_.:-]{8,64}$`),
+  `kind`(`buy|add_on|reduce|cash_raise`), `market`(`kr|kr_nxt`),
+  `account_mode`(`kis_live|toss_live`), 시장에 맞는 `session`, 국내 단축코드
+  `symbol`, `limit_price`(양의 정확한 십진 문자열, 가격대별 KRX 주권 호가단위),
+  `quantity`(양의 JSON 정수), `valid_until`(시간대가 있는 미래 시각)이다.
+  선택 필드는 `target_price`·`stop_price`(양의 정확한 십진 문자열),
+  `reduce_basis`(매도에서만 사용, 기본 `operator_ticket`), `note`, `group_key`다.
+  `side`는 kind에서 정하고, `currency=KRW`, `source=operator`,
+  `created_by=board:<operator email>`은 서버에서 채운다.
+  성공 응답은 HTTP 200 `{success, draft, replayed}`이며, `draft`는 저장된 버전이다.
+  같은 키의 최신 열린 버전과 정규화 필드가 같으면 쓰기 없이 `replayed=true`를
+  반환한다. 그 외에는 기존 버전 규칙으로 새 버전을 저장한다.
+  잘못된 입력은 HTTP 422이고, 미정의 JSON 키는 `extra_forbidden`,
+  지원하지 않는 시장·계좌는 `market_not_supported`·`account_not_supported`다.
+  상태 충돌(`draft_not_open` 등)은 HTTP 409다.
 - 🔴 **무부작용**: `app/services/order_drafts` 패키지와 새 MCP·router 모듈은 브로커·주문·
   제안·dispatch·E1·원장·예약·Fillwire 모듈을 import하지 않는다(정적 import-closure
   테스트). DB 테스트는 여러 초안을 저장한 뒤 `review.order_proposals`·

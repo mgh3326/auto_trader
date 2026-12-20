@@ -271,3 +271,26 @@ async def test_skip_returns_a_closed_refusal_code(fake_session, monkeypatch):
     )
 
     assert result == {"success": False, "error": "draft_not_open", "field": "version"}
+
+
+@pytest.mark.asyncio
+async def test_save_rejects_operator_source_before_db(monkeypatch):
+    def unexpected_session():
+        pytest.fail("operator source must be refused before opening a session")
+
+    monkeypatch.setattr(registration, "_session", unexpected_session)
+    result = await registration.order_draft_save(
+        draft_key="op:chart-0001",
+        kind="buy",
+        account_mode="kis_live",
+        market="kr",
+        symbol="005930",
+        session="krx_regular",
+        side="buy",
+        valid_until="2040-01-01T00:00:00Z",
+        created_by="board:operator@example.com",
+        source="operator",
+        limit_price="70000",
+        quantity="10",
+    )
+    assert result == {"success": False, "error": "invalid_source", "field": "source"}
