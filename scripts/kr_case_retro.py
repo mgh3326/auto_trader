@@ -217,6 +217,7 @@ QUERIES: dict[str, str] = {
                payload ->> 'reason' AS reason
         FROM review.kis_live_p2_nxt_events
         WHERE signal_id LIKE :pattern AND at >= :start_at AND at < :end_at
+          AND (kind <> 'unresolved' OR payload->>'notice_delivered' IS DISTINCT FROM 'true')
         ORDER BY seq
     """,
 }

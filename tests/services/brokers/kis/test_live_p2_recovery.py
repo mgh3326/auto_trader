@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -126,10 +126,11 @@ async def test_unique_broker_order_without_independent_ownership_is_never_cancel
         journal, events, lambda: now, confirm=True, account_ref="a" * 64
     )
     assert result == "unresolved"
-    assert [event.kind for event in (await journal.snapshot(now)).events] == [
-        "claim",
-        "unresolved",
-    ]
+    assert [
+        event.kind
+        for event in (await journal.snapshot(now)).events
+        if event.payload.get("notice_delivered") is not True
+    ] == ["claim", "unresolved"]
     cancel.assert_not_awaited()
 
 
@@ -249,11 +250,17 @@ async def test_partial_fill_stays_unresolved_with_one_alert_record_and_no_order(
     assert status.startswith("unresolved")
     state = await journal.snapshot(now)
     assert state.unresolved == ("claim",)
-    assert [event.kind for event in state.events] == ["claim", "ack", "unresolved"]
-    assert state.events[-1].payload == {
+    observations = [
+        event
+        for event in state.events
+        if event.payload.get("notice_delivered") is not True
+    ]
+    assert [event.kind for event in observations] == ["claim", "ack", "unresolved"]
+    assert observations[-1].payload == {
         "reason": "partial_fill_unresolved",
         "filled_quantity": 3,
         "order_quantity": 14,
+        "notice_delivered": False,
     }
     ledger.assert_not_awaited()
     cancel.assert_not_awaited()
@@ -265,7 +272,7 @@ async def test_partial_fill_stays_unresolved_with_one_alert_record_and_no_order(
     )
     assert again.startswith("unresolved")
     state = await journal.snapshot(now)
-    assert [event.kind for event in state.events] == ["claim", "ack", "unresolved"]
+    assert state.events == tuple(events)
     cancel.assert_not_awaited()
     notify.assert_awaited_once()
 
@@ -296,63 +303,260 @@ async def test_partial_fill_after_an_earlier_unresolved_reason_is_persisted(
         == "unresolved"
     )
     state = await journal.snapshot(now)
-    assert state.events[-1].payload == {"reason": "complete_daily_history_unavailable"}
+    assert [
+        event.payload
+        for event in state.events
+        if event.kind == "unresolved"
+        and event.payload.get("notice_delivered") is not True
+    ] == [{"reason": "complete_daily_history_unavailable", "notice_delivered": False}]
     status = await recovery.recover_leg(
         journal, list(state.events), lambda: now, confirm=True, account_ref="a" * 64
     )
     assert status.startswith("unresolved")
     state = await journal.snapshot(now)
-    assert state.events[-1].payload == {
+    observations = [
+        event
+        for event in state.events
+        if event.payload.get("notice_delivered") is not True
+    ]
+    assert observations[-1].payload == {
         "reason": "partial_fill_unresolved",
         "filled_quantity": 3,
         "order_quantity": 14,
+        "notice_delivered": False,
     }
     assert notify.await_count == 2
     cancel.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_failed_partial_fill_notification_is_retried_then_suppressed(
+async def test_returning_reason_is_journaled_without_another_alert(
     journal, monkeypatch
 ):
     now = _CLAIMED.replace(minute=40)
     await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
-    partial = _OPEN | {
-        "tot_ccld_qty": "3",
-        "rmn_qty": "0",
-        "avg_prvs": "70000",
-        "tot_ccld_amt": "210000",
-    }
-    notify = AsyncMock(side_effect=[False, True, True])
-    monkeypatch.setattr(
-        recovery.broker, "daily_orders", AsyncMock(return_value=[partial])
+    history = AsyncMock(
+        side_effect=[
+            RuntimeError("history"),
+            [],
+            [],
+            RuntimeError("history"),
+            RuntimeError("history"),
+        ]
     )
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(recovery.broker, "daily_orders", history)
     monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
+    for _ in range(5):
+        events = list((await journal.snapshot(now)).events)
+        assert (
+            await recovery.recover_leg(
+                journal, events, lambda: now, confirm=True, account_ref="a" * 64
+            )
+            == "unresolved"
+        )
+
+    assert history.await_count == 5
+    assert notify.await_count == 2
+    assert [
+        event.payload["reason"]
+        for event in (await journal.snapshot(now)).events
+        if event.kind == "unresolved"
+        and event.payload.get("notice_delivered") is not True
+    ] == [
+        "complete_daily_history_unavailable",
+        "inconsistent_broker_order_evidence",
+        "complete_daily_history_unavailable",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failed_notification_persists_without_retry(journal, monkeypatch):
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    notify = AsyncMock(return_value=False)
+    history = AsyncMock(return_value=[])
+    monkeypatch.setattr(recovery.broker, "daily_orders", history)
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+    events = list((await journal.snapshot(now)).events)
+
+    async def readback():
+        return await recovery.recover_leg(
+            journal, events, lambda: now, confirm=True, account_ref="a" * 64
+        )
+
+    assert await readback() == "unresolved_notice_unconfirmed"
+    assert (await journal.snapshot(now)).events[-1].payload["notice_delivered"] is False
+    now += timedelta(minutes=10)
+    assert await readback() == "unresolved_notice_unconfirmed"
+    assert history.await_count == 2
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_notification_exception_is_durable_across_reason_changes(
+    journal, monkeypatch
+):
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    history = AsyncMock(side_effect=[[], RuntimeError("history"), [], []])
+    notify = AsyncMock(side_effect=[RuntimeError("telegram"), True, True])
+    monkeypatch.setattr(recovery.broker, "daily_orders", history)
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
+    async def readback():
+        events = list((await journal.snapshot(now)).events)
+        return await recovery.recover_leg(
+            journal, events, lambda: now, confirm=True, account_ref="a" * 64
+        )
+
+    assert await readback() == "unresolved_notice_unconfirmed"
+    assert await readback() == "unresolved"
+    assert await readback() == "unresolved_notice_unconfirmed"
+    assert notify.await_count == 2
+    now += timedelta(minutes=1)
+    assert await readback() == "unresolved_notice_unconfirmed"
+    assert notify.await_count == 2
+    assert [
+        event.payload["reason"]
+        for event in (await journal.snapshot(now)).events
+        if event.kind == "unresolved"
+        and event.payload.get("notice_delivered") is not True
+    ] == [
+        "inconsistent_broker_order_evidence",
+        "complete_daily_history_unavailable",
+        "inconsistent_broker_order_evidence",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_initial_notice_stays_unconfirmed_without_retry(
+    journal, monkeypatch
+):
+    from asyncio import CancelledError
+
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    notify = AsyncMock(side_effect=CancelledError)
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[]))
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
+    async def readback():
+        events = list((await journal.snapshot(now)).events)
+        return await recovery.recover_leg(
+            journal, events, lambda: now, confirm=True, account_ref="a" * 64
+        )
+
+    with pytest.raises(CancelledError):
+        await readback()
+    assert await readback() == "unresolved_notice_unconfirmed"
+    notify.assert_awaited_once()
+    now += timedelta(minutes=10)
+    assert await readback() == "unresolved_notice_unconfirmed"
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_initial_delivery_has_durable_confirmation_without_retry(
+    journal, monkeypatch
+):
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[]))
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
     events = list((await journal.snapshot(now)).events)
     assert (
         await recovery.recover_leg(
             journal, events, lambda: now, confirm=True, account_ref="a" * 64
         )
-        == "unresolved_notice_unconfirmed"
+        == "unresolved"
     )
     state = await journal.snapshot(now)
-    assert state.events[-1].payload == {
-        "reason": "partial_fill_unresolved",
-        "filled_quantity": 3,
-        "order_quantity": 14,
-        "notice_delivered": False,
-    }
-    status = await recovery.recover_leg(
-        journal, list(state.events), lambda: now, confirm=True, account_ref="a" * 64
+    assert state.events[-1].payload["notice_delivered"] is True
+    now += timedelta(minutes=1)
+    assert (
+        await recovery.recover_leg(
+            journal, list(state.events), lambda: now, confirm=True, account_ref="a" * 64
+        )
+        == "unresolved"
     )
-    assert status.startswith("unresolved")
-    state = await journal.snapshot(now)
-    assert state.events[-1].payload == {
-        "reason": "partial_fill_unresolved",
-        "filled_quantity": 3,
-        "order_quantity": 14,
-    }
-    await recovery.recover_leg(
-        journal, list(state.events), lambda: now, confirm=True, account_ref="a" * 64
-    )
-    assert notify.await_count == 2
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_late_initial_delivery_stays_authoritative_without_second_send(
+    journal, monkeypatch
+):
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[]))
+    calls = 0
+    overlapping_status = None
+
+    async def readback():
+        events = list((await journal.snapshot(now)).events)
+        return await recovery.recover_leg(
+            journal, events, lambda: now, confirm=True, account_ref="a" * 64
+        )
+
+    async def notify(*args):
+        nonlocal calls, now, overlapping_status
+        calls += 1
+        if calls > 1:
+            return False
+        now += timedelta(minutes=10)
+        overlapping_status = await readback()
+        return True
+
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+    assert await readback() == "unresolved"
+    assert overlapping_status == "unresolved_notice_unconfirmed"
+    assert await readback() == "unresolved"
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_unconfirmed", [False, True])
+async def test_legacy_notice_is_read_without_resending(
+    journal, monkeypatch, legacy_unconfirmed
+):
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    payload = {"reason": "inconsistent_broker_order_evidence"}
+    if legacy_unconfirmed:
+        payload["notice_delivered"] = False
+    await journal.append("claim", "unresolved", now, payload)
+    notify = AsyncMock()
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[]))
+    before = await journal.snapshot(now)
+    assert await recovery.recover_leg(
+        journal, list(before.events), lambda: now, confirm=True, account_ref="a" * 64
+    ) == ("unresolved_notice_unconfirmed" if legacy_unconfirmed else "unresolved")
+    assert await journal.snapshot(now) == before
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_readers_send_one_notice(journal, monkeypatch):
+    from asyncio import gather
+
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+    monkeypatch.setattr(recovery.broker, "daily_orders", AsyncMock(return_value=[]))
+    events = list((await journal.snapshot(now)).events)
+
+    async def readback():
+        return await recovery.recover_leg(
+            journal, events, lambda: now, confirm=True, account_ref="a" * 64
+        )
+
+    statuses = await gather(*(readback() for _ in range(5)))
+    assert all(status.startswith("unresolved") for status in statuses)
+    notify.assert_awaited_once()
+    assert await readback() == "unresolved"

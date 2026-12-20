@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 from app.services.brokers.kis.overseas_daytime import DaytimeBook, daytime_limit_price
 from app.services.kis_us_daymarket_pilot.broker import (
+    ExitCheckUnavailable,
     KisDaymarketBroker,
     PilotBroker,
 )
@@ -810,9 +811,23 @@ async def _manage_exit(
             book,
             position=position,
         )
-    except PilotJournalBlocked as exc:
-        await state.report_position(position, "exit_claim_blocked")
-        return {"status": "position_carried", "detail": str(exc)}
+    except ExitCheckUnavailable as exc:
+        await state.report_position(position, exc.reason, error_type=exc.error_type)
+        return {
+            "status": "position_carried",
+            "detail": exc.reason,
+            "signal_id": position.signal_id,
+        }
+    except (PilotJournalBlocked, PermissionError) as exc:
+        reason = exc.code if isinstance(exc, PilotJournalBlocked) else state.refusal
+        if reason is None:
+            raise
+        await state.report_position(position, reason)
+        return {
+            "status": "new_order_blocked",
+            "reason": reason,
+            "position_carried": True,
+        }
     if result.endswith("_not_sent") or result.endswith("_rejected"):
         await state.report_position(position, f"exit_{result}")
         return {"status": "position_carried", "detail": result}
@@ -894,8 +909,11 @@ async def _evaluate_entry(
         )
     try:
         result = await state.place(snapshot, "buy", symbol, exchange, bid, book)
-    except PilotJournalBlocked as exc:
-        return await state.block_entry(symbol, blocked, exc.code)
+    except (PilotJournalBlocked, PermissionError) as exc:
+        reason = exc.code if isinstance(exc, PilotJournalBlocked) else state.refusal
+        if reason is None:
+            raise
+        return await state.block_entry(symbol, blocked, reason)
     if result == "buy_not_sent":
         if state.refusal is not None:
             return await state.block_entry(symbol, blocked, state.refusal)
@@ -929,7 +947,10 @@ async def _loss_sell_block(
     if price < entry_price:
         return "exit_below_entry", detail
 
-    average = await broker.average_price(symbol)
+    try:
+        average = await broker.average_price(symbol)
+    except Exception as exc:
+        return "exit_holdings_unreadable", detail | {"error_type": type(exc).__name__}
     detail["account_average"] = str(average) if average is not None else None
     if average is None:
         return "loss_guard_average_unknown", detail

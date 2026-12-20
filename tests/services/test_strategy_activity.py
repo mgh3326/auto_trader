@@ -268,6 +268,11 @@ async def test_us_day_activity_queries_only_its_market_and_pilot_fills_follow_cl
     assert len(live_sql) == 2
     assert all("plan_entries" in sql and "tracked_signals" in sql for sql in live_sql)
     assert all("entry_signal_id" in sql for sql in live_sql)
+    p2_sql = next(sql for sql in live_sql if "review.kis_live_p2_nxt_events" in sql)
+    assert (
+        "e.payload->>'notice_delivered' IS DISTINCT FROM 'true'"
+        in p2_sql.split("LIMIT 100")[0]
+    )
 
 
 @pytest.mark.asyncio

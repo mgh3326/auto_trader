@@ -524,3 +524,157 @@ async def test_partial_fill_stays_unresolved_and_reports_once_per_claim(gate_on)
     snapshot = await journal.snapshot(clock())
     assert snapshot.pending == ("p6-20261130-NVDA-buy-01",)
     assert all(row.kind != "filled" for row in storage.rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("failure", ["claim", "window"])
+async def test_pre_send_hook_refusals_report_new_order_blocked(
+    gate_on, monkeypatch, side, failure
+):
+    from .test_broker import FakeClient, KisDaymarketBroker
+
+    journal, storage = memory_journal()
+    clock = Clock(START)
+    broker = FakeBroker(states={"0000000001": [filled_state("181.15")]})
+    client = FakeClient()
+    adapter = KisDaymarketBroker(client)
+    claim = journal.claim
+    fake_submit = broker.submit
+
+    async def claim_or_block(signal, now, payload):
+        if payload["side"] == side and failure == "claim":
+            raise runner.PilotJournalBlocked("order limit", "daily_order_limit")
+        await claim(signal, now, payload)
+
+    async def submit(**kwargs):
+        if kwargs["side"] != side:
+            return await fake_submit(**kwargs)
+        if failure == "window":
+            clock.now = WINDOW.new_order_cutoff
+        return await adapter.submit(**kwargs)
+
+    from app.services import protected_quantity_service
+
+    async def no_lease(**kwargs):
+        return None
+
+    monkeypatch.setattr(protected_quantity_service, "prepare_live_sell_lease", no_lease)
+    monkeypatch.setattr(journal, "claim", claim_or_block)
+    monkeypatch.setattr(broker, "submit", submit)
+    reason = "daily_order_limit" if failure == "claim" else "window_closed_at_dispatch"
+    expected: dict[str, str | bool] = {"status": "new_order_blocked", "reason": reason}
+    if side == "sell":
+        expected["position_carried"] = True
+    assert await _run(journal, broker, clock) == expected
+    assert client.posts == []
+    assert all(
+        event.payload["side"] != side for event in storage.rows if event.kind == "claim"
+    )
+    if side == "sell":
+        assert storage.rows[-1].kind == "position_report"
+        assert storage.rows[-1].payload["reason"] == reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["average_holdings", "holdings", "lease"])
+async def test_sell_check_error_reports_open_position(gate_on, monkeypatch, failure):
+    from unittest.mock import AsyncMock
+
+    from app.services import protected_quantity_service
+    from app.services.kis_us_daymarket_pilot import broker as broker_mod
+
+    from .test_broker import FakeClient, Lease
+
+    journal, storage = memory_journal()
+    broker = FakeBroker(states={"0000000001": [filled_state("181.15")]})
+    client = FakeClient()
+    adapter = broker_mod.KisDaymarketBroker(client)
+    lease = Lease(allowed=True)
+    holdings = AsyncMock(return_value={"total_quantity": 8})
+    error = RuntimeError("check unavailable")
+    if failure in {"average_holdings", "holdings"}:
+        holdings.side_effect = error
+    else:
+        monkeypatch.setattr(lease, "evaluate", AsyncMock(side_effect=error))
+    monkeypatch.setattr(broker_mod, "_holdings", holdings)
+    monkeypatch.setattr(
+        protected_quantity_service,
+        "prepare_live_sell_lease",
+        AsyncMock(return_value=lease),
+    )
+    fake_submit = broker.submit
+
+    async def submit(**kwargs):
+        if kwargs["side"] == "sell":
+            return await adapter.submit(**kwargs)
+        return await fake_submit(**kwargs)
+
+    monkeypatch.setattr(broker, "submit", submit)
+    if failure == "average_holdings":
+        monkeypatch.setattr(broker, "average_price", adapter.average_price)
+    reason = (
+        "exit_lease_unreadable" if failure == "lease" else "exit_holdings_unreadable"
+    )
+    assert await _run(journal, broker, Clock(START)) == {
+        "status": "position_carried",
+        "detail": reason,
+        "signal_id": "p6-20261130-NVDA-buy-01",
+    }
+    assert client.posts == []
+    assert lease.released is (failure != "average_holdings")
+    assert [event.kind for event in storage.rows] == [
+        "claim",
+        "ack",
+        "filled",
+        "position_report",
+    ]
+    assert storage.rows[-1].payload["reason"] == reason
+    assert storage.rows[-1].payload["error_type"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [RuntimeError("token refresh"), PermissionError("cache miss")]
+)
+async def test_token_failure_before_sell_hook_reports_position(
+    gate_on, monkeypatch, error
+):
+    from unittest.mock import AsyncMock
+
+    from app.services import protected_quantity_service
+
+    from .test_broker import FakeClient, KisDaymarketBroker
+
+    journal, storage = memory_journal()
+    broker = FakeBroker(states={"0000000001": [filled_state("181.15")]})
+    client = FakeClient()
+    token = AsyncMock(side_effect=error)
+    monkeypatch.setattr(client, "_ensure_token", token)
+    monkeypatch.setattr(
+        protected_quantity_service,
+        "prepare_live_sell_lease",
+        AsyncMock(return_value=None),
+    )
+    adapter = KisDaymarketBroker(client)
+    fake_submit = broker.submit
+
+    async def submit(**kwargs):
+        if kwargs["side"] == "sell":
+            return await adapter.submit(**kwargs)
+        return await fake_submit(**kwargs)
+
+    monkeypatch.setattr(broker, "submit", submit)
+    assert await _run(journal, broker, Clock(START)) == {
+        "status": "position_carried",
+        "detail": "sell_not_sent",
+    }
+    token.assert_awaited_once()
+    assert client.posts == []
+    assert [event.kind for event in storage.rows] == [
+        "claim",
+        "ack",
+        "filled",
+        "position_report",
+    ]
+    assert storage.rows[-1].payload["reason"] == "exit_sell_not_sent"

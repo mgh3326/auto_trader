@@ -39,6 +39,13 @@ US_NATION_NAMES = frozenset({"미국", "US", "USA"})
 BeforeSend = Callable[[], Awaitable[None]]
 
 
+class ExitCheckUnavailable(RuntimeError):
+    def __init__(self, reason: str, error: Exception) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.error_type = type(error).__name__
+
+
 @dataclass(frozen=True, slots=True)
 class SendAttempt:
     status: Literal["accepted", "rejected", "unknown"]
@@ -272,21 +279,37 @@ class KisDaymarketBroker:
         attempt: SendAttempt | None = None
         try:
             if lease is not None and lease.active:
-                holdings = await _holdings(symbol)
-                decision = await lease.evaluate(
-                    quantity=quantity,
-                    kind="new",
-                    fresh_broker_sellable=None
-                    if holdings is None
-                    else holdings.get("broker_sellable_quantity"),
-                    fresh_broker_held=None
-                    if holdings is None
-                    else holdings.get("total_quantity"),
-                    sellable_observed=holdings is not None
-                    and holdings.get("sellable_observed") is True,
-                )
+                try:
+                    holdings = await _holdings(symbol)
+                except Exception as exc:
+                    raise ExitCheckUnavailable("exit_holdings_unreadable", exc) from exc
+                try:
+                    decision = await lease.evaluate(
+                        quantity=quantity,
+                        kind="new",
+                        fresh_broker_sellable=None
+                        if holdings is None
+                        else holdings.get("broker_sellable_quantity"),
+                        fresh_broker_held=None
+                        if holdings is None
+                        else holdings.get("total_quantity"),
+                        sellable_observed=holdings is not None
+                        and holdings.get("sellable_observed") is True,
+                    )
+                except Exception as exc:
+                    raise ExitCheckUnavailable("exit_lease_unreadable", exc) from exc
                 if not decision.allowed:
                     return SendAttempt("rejected", None, "ProtectedQuantityFloor")
+            hook_error: Exception | None = None
+
+            async def run_hook() -> None:
+                nonlocal hook_error
+                try:
+                    await before_send()
+                except Exception as exc:
+                    hook_error = exc
+                    raise
+
             outcome = OrderSendOutcomeTracker()
             try:
                 result = await self._daytime.place_limit(
@@ -295,10 +318,14 @@ class KisDaymarketBroker:
                     exchange_code=exchange,
                     quantity=quantity,
                     price=price,
-                    pre_send_hook=before_send,
+                    pre_send_hook=run_hook,
                     outcome=outcome,
                 )
             except Exception as exc:  # noqa: BLE001 - classified by the boundary
+                if hook_error is exc:
+                    raise
+                if hook_error is not None:
+                    raise hook_error from exc
                 attempt = _attempt_from_exception(outcome, exc)
             else:
                 attempt = SendAttempt(result.status, result)

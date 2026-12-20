@@ -315,6 +315,7 @@ async def ensure_order_ledger(
         min_hold_days=None,
         notes=None,
         exit_reason=None,
+        indicators_snapshot=None,
         idempotency_key=claim.signal_id,
         trade_date=claim.sent_from,
     )

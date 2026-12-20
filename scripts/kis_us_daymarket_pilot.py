@@ -83,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(detail))
         return 2
     print(json.dumps(result, default=str))
+    if result.get("position_carried") is True:
+        return 2
     return 2 if str(result.get("status", "")).startswith(_FAILURE_PREFIXES) else 0
 
 
