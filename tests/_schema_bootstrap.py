@@ -3429,6 +3429,7 @@ def _hk7095_daily_receipt_ddl() -> tuple[str, ...]:
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7095_daily_receipt_ddl()
 
+
 _INTENT_CHECK_STATEMENT = re.compile(
     r"ALTER TABLE review\.execution_intents "
     r"(DROP CONSTRAINT IF EXISTS|ADD CONSTRAINT) (ck_\w+)\b"
