@@ -22,6 +22,36 @@ watch_checks:
 # hk 3487: a cancelled main push run leaves its commit without a watched result;
 # bisect dispatches this workflow for that commit and reads the statuses it posts.
 any_ref_workflow: test-any-ref.yml
+# mergewake hk 9491/9493: a review finding on a money or order path that is deferred
+# into an hk follow-up task sends the design lane one findings event; the merge is not held.
+defer_notice:
+  paths:
+    - 'app/services/brokers/**'
+    - 'app/mcp_server/tooling/orders_*.py'
+    - 'app/mcp_server/tooling/order_*.py'
+    - 'app/services/order_proposals/**'
+    - 'app/services/order_requests/**'
+    - 'app/services/order_send_intent_service.py'
+    - 'app/services/execution_intent_gateway/**'
+    - 'app/routers/execution_intent_gateway.py'
+    - 'app/execution_intent_gateway_server.py'
+    - 'app/schemas/execution_intent.py'
+    - 'app/services/kis_live_p2*.py'
+    - 'scripts/kis_live_p2_nxt.py'
+    - 'app/services/kis_trading_service.py'
+    - 'app/services/kis_us_daymarket_pilot/**'
+    - 'app/services/upbit_execution_pilot*.py'
+    - 'app/services/pilot_safety/**'
+    - 'app/services/mechanical_loss_cut/**'
+    - 'app/services/daily_loss_monitor/**'
+    - 'app/services/strategy_sleeves/**'
+    - 'app/services/execution_ledger/**'
+    - 'app/services/*ledger*.py'
+    - 'app/mcp_server/tooling/kis_live_ledger.py'
+    - 'app/mcp_server/tooling/live_order_ledger.py'
+    - 'app/mcp_server/tooling/toss_live_ledger.py'
+    - 'app/services/protected_quantity_service.py'
+    - 'app/services/protected_position*.py'
 blocking:
   - paths: ['contracts/retro/**']
     reason: The public retrospective contract controls data leaving the system.
