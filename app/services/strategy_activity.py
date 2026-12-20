@@ -319,6 +319,11 @@ async def strategy_activity(
         ("kis_live_p2_nxt_events", "review.kis_live_p2_nxt_events"),
         ("kis_us_daymarket_pilot_events", "review.kis_us_daymarket_pilot_events"),
     ):
+        exclude_receipts = (
+            "AND (e.kind <> 'unresolved' OR e.payload->>'notice_delivered' IS DISTINCT FROM 'true')"
+            if name == "kis_live_p2_nxt_events"
+            else ""
+        )
         rows, sources[name] = await _source(
             db,
             name,
@@ -349,6 +354,7 @@ async def strategy_activity(
             SELECT e.signal_id, e.kind, e.at, e.payload
               FROM {table} e
              WHERE e.signal_id IN (SELECT signal_id FROM tracked_signals)
+             {exclude_receipts}
              ORDER BY e.at DESC, e.signal_id DESC
              LIMIT 100
             """,

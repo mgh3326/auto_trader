@@ -52,7 +52,7 @@ async def recover_leg(
         notice = await journal.record_unresolved_observation(
             signal_id, observed_at, payload
         )
-        if notice == "skip":
+        if notice == "settled":
             return "unresolved"
         if notice == "unconfirmed":
             return "unresolved_notice_unconfirmed"
@@ -62,9 +62,10 @@ async def recover_leg(
         except Exception as exc:
             logger.warning("P2 unresolved notification failed: %s", type(exc).__name__)
             delivered = False
-        await journal.record_unresolved_notice_result(
-            signal_id, clock(), reason=reason, attempt=notice, delivered=delivered
-        )
+        if delivered:
+            await journal.record_unresolved_notice_delivered(
+                signal_id, clock(), payload
+            )
         return "unresolved" if delivered else "unresolved_notice_unconfirmed"
 
     try:

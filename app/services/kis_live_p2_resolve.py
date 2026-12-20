@@ -39,6 +39,7 @@ ALREADY_RESOLVED = "already_resolved"
 
 _TERMINAL_KINDS = frozenset({"filled", "cancelled", "rejected"})
 _BROKER_EVIDENCE_KINDS = frozenset({"ack", "cancel_claim", "cancel_ack", "cost_update"})
+_IGNORED_KINDS = frozenset({"kill", "buy_ceiling"})
 _ALLOWED_KINDS = frozenset({"claim", "unresolved"})
 
 
@@ -68,9 +69,11 @@ def evaluate_resolve(events: Any, *, signal_id: str, decision_ref: str) -> str:
         _refuse("claim_not_allowlisted")
     if decision_ref != expected:
         _refuse("decision_ref_not_allowed")
-    from app.services.kis_live_p2_journal import group_order_events
-
-    group = group_order_events(tuple(events)).get(signal_id, [])
+    group = [
+        event
+        for event in events
+        if event.signal_id == signal_id and event.kind not in _IGNORED_KINDS
+    ]
     if not group or group[0].kind != "claim":
         _refuse("claim_not_found")
     kinds = {event.kind for event in group}

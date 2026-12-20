@@ -307,26 +307,26 @@ async def test_exit_must_sell_exactly_the_entry_quantity(journal):
     assert state.pending == ("exit",)
 
 
-async def test_stale_unresolved_tick_reads_reserved_notice_without_writing(journal):
+async def test_stale_unresolved_tick_reads_unconfirmed_notice_without_writing(journal):
     await journal.claim("claim-1", NOW, BUY)
     observed = NOW + timedelta(seconds=10)
     payload = {"reason": "complete_daily_history_unavailable"}
     assert (
         await journal.record_unresolved_observation("claim-1", observed, payload)
-        == "initial"
-    )
-    await journal.append(
-        "claim-1", "unresolved", observed, payload | {"notice_state": "failed"}
+        == "send"
     )
     later = observed + timedelta(seconds=61)
     assert (
-        await journal.record_unresolved_observation("claim-1", later, payload)
-        == "retry"
+        await journal.record_unresolved_observation(
+            "claim-1", later, {"reason": "partial_fill_unresolved"}
+        )
+        == "send"
     )
     before = await journal.snapshot(later)
-    older = later - timedelta(seconds=1)
     assert (
-        await journal.record_unresolved_observation("claim-1", older, payload)
+        await journal.record_unresolved_observation(
+            "claim-1", later - timedelta(seconds=1), payload
+        )
         == "unconfirmed"
     )
     assert await journal.snapshot(later) == before
@@ -342,8 +342,34 @@ async def test_notice_result_does_not_make_acknowledged_order_unresolved(journal
         "claim-1",
         "unresolved",
         observed,
-        {"reason": reason, "notice_state": "failed"},
+        {"reason": reason, "notice_delivered": True},
     )
     snapshot = await journal.snapshot(observed)
     assert snapshot.pending == ("claim-1",)
     assert snapshot.unresolved == ()
+
+
+async def test_notice_receipt_does_not_make_newer_partial_fill_observation_stale(
+    journal,
+):
+    await journal.claim("claim-1", NOW, BUY)
+    observed = NOW + timedelta(seconds=10)
+    payload = {"reason": "complete_daily_history_unavailable"}
+    await journal.record_unresolved_observation("claim-1", observed, payload)
+    await journal.append(
+        "claim-1",
+        "unresolved",
+        observed + timedelta(seconds=9),
+        payload | {"notice_delivered": True},
+    )
+    await journal.record_unresolved_observation(
+        "claim-1",
+        observed + timedelta(seconds=5),
+        {
+            "reason": "partial_fill_unresolved",
+            "filled_quantity": 1,
+            "order_quantity": 5,
+        },
+    )
+    snapshot = await journal.snapshot(observed + timedelta(seconds=9))
+    assert snapshot.events[-1].payload.get("filled_quantity") == 1

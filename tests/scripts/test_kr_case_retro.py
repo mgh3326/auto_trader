@@ -34,6 +34,12 @@ def test_every_query_is_a_plain_select() -> None:
     assert retro.QUERIES  # the guard ran over something
 
 
+def test_pilot_query_excludes_notification_receipts():
+    assert (
+        "payload->>'notice_delivered' IS DISTINCT FROM 'true'" in retro.QUERIES["pilot"]
+    )
+
+
 @pytest.mark.parametrize(
     "sql",
     [
