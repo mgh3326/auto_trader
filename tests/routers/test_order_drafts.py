@@ -40,6 +40,15 @@ class _Rows:
     def mappings(self) -> _Rows:
         return self
 
+    def first(self) -> Any:
+        if self._rows:
+            return self._rows[0]
+        return None
+
+    def scalar_one_or_none(self) -> Any:
+        row = self.first()
+        return None if row is None else row["version"]
+
     def all(self) -> list[dict[str, Any]]:
         return self._rows
 
@@ -61,6 +70,9 @@ class FakeDb:
         self.rows: dict[str, list[dict[str, Any]]] = {}
         self.failing: set[str] = set()
         self.commits = 0
+
+    def begin(self) -> _Savepoint:
+        return _Savepoint()
 
     def begin_nested(self) -> _Savepoint:
         return _Savepoint()
@@ -90,10 +102,15 @@ class _World:
         self.list_calls: list[dict[str, Any]] = []
         self.get_calls: list[str] = []
 
-    def app(self) -> FastAPI:
-        app = FastAPI()
-        app.include_router(order_drafts.router)
-        app.add_middleware(AuthMiddleware)
+    def app(self, *, full_app: bool) -> FastAPI:
+        if full_app:
+            from app.main import create_app
+
+            app = create_app()
+        else:
+            app = FastAPI()
+            app.include_router(order_drafts.router)
+            app.add_middleware(AuthMiddleware)
 
         async def session():
             self.opened.append("db")
@@ -102,9 +119,12 @@ class _World:
         app.dependency_overrides[get_db] = session
         return app
 
-    async def call(self, method: str, path: str, **kwargs):
+    async def call(self, method: str, path: str, *, full_app: bool = False, **kwargs):
+        cookies = kwargs.pop("cookies", None)
         async with AsyncClient(
-            transport=ASGITransport(app=self.app()), base_url="https://test"
+            transport=ASGITransport(app=self.app(full_app=full_app)),
+            base_url="https://test",
+            cookies=cookies,
         ) as client:
             return await client.request(method, BASE + path, **kwargs)
 
@@ -164,27 +184,30 @@ def _draft(**overrides) -> store.StoredVersion:
         ),
     ],
 )
-@pytest.mark.parametrize("path", ["", "/draft-0001"])
+@pytest.mark.parametrize(
+    ("method", "path"), [("GET", ""), ("GET", "/draft-0001"), ("POST", "")]
+)
 @pytest.mark.asyncio
 async def test_draft_gates_refuse_before_db(
-    configured, monkeypatch, path, setting, headers, status
+    configured, monkeypatch, method, path, setting, headers, status
 ):
     if setting is not None:
         monkeypatch.setattr(settings, *setting)
     world = _World()
 
-    response = await world.call("GET", path, headers=headers)
+    response = await world.call(method, path, headers=headers)
 
     assert response.status_code == status
     assert world.opened == []
     assert world.db.statements == []
 
 
+@pytest.mark.parametrize("method", ["GET", "POST"])
 @pytest.mark.asyncio
-async def test_session_cookie_does_not_substitute(configured):
+async def test_session_cookie_does_not_substitute(configured, method):
     world = _World()
     response = await world.call(
-        "GET", "", headers={"X-Operator-Email": EMAIL}, cookies={"session": "any"}
+        method, "", headers={"X-Operator-Email": EMAIL}, cookies={"session": "any"}
     )
     assert response.status_code == 401 and world.opened == []
 
@@ -330,6 +353,7 @@ def test_draft_routes_are_registered_on_the_app():
         for method in getattr(route, "methods", ()) or ()
     }
     assert (BASE, "GET") in paths
+    assert (BASE, "POST") in paths
     assert (BASE + "/{draft_key}", "GET") in paths
 
 
@@ -610,3 +634,137 @@ async def test_a_failed_coverage_read_is_unknown(configured, monkeypatch):
         None,
         "coverage_gap",
     )
+
+
+def _ticket(**overrides: Any) -> dict[str, Any]:
+    return {
+        "draft_key": "op:chart-0001",
+        "kind": "reduce",
+        "market": "kr",
+        "account_mode": "kis_live",
+        "session": "krx_regular",
+        "symbol": "005930",
+        "limit_price": "70000",
+        "stop_price": "68500",
+        "quantity": 2,
+        "valid_until": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        **overrides,
+    }
+
+
+class _EventRow(dict):
+    @property
+    def version(self) -> int:
+        return self["version"]
+
+
+class DraftWriteDb(FakeDb):
+    """Model just the draft rows while recording the real service's SQL."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.drafts: list[dict[str, Any]] = []
+        self.events: list[dict[str, Any]] = []
+
+    async def execute(self, statement: Any, params: Any = None) -> _Rows:
+        await super().execute(statement, params)
+        sql = str(statement).strip()
+        if sql.startswith("INSERT INTO review.order_drafts "):
+            row = {**params, "created_at": NOW}
+            for field in ("limit_price", "target_price", "stop_price", "quantity"):
+                if row[field] is not None:
+                    scale = 18 if field == "quantity" else 12
+                    row[field] = row[field].quantize(Decimal(1).scaleb(-scale))
+            self.drafts.append(row)
+        if sql.startswith("INSERT INTO review.order_draft_events "):
+            self.events.append(_EventRow(**params, created_at=NOW))
+        if sql.startswith("SELECT * FROM review.order_drafts"):
+            rows = [r for r in self.drafts if r["draft_key"] == params["draft_key"]]
+            if "version" in params:
+                rows = [r for r in rows if r["version"] == params["version"]]
+            return _Rows(list(reversed(rows)))
+        if sql.startswith("SELECT max(version)"):
+            return _Rows(self.drafts[-1:])
+        if sql.startswith("SELECT draft_key, version, kind, actor, reason, created_at"):
+            return _Rows(
+                [e for e in self.events if e["draft_key"] == params["draft_key"]]
+            )
+        return _Rows([])
+
+
+@pytest.mark.asyncio
+async def test_post_saves_replays_and_supersedes_without_order_writes(configured):
+    world = _World()
+    db = DraftWriteDb()
+    world.db = db
+    ticket = _ticket()
+    first = await world.call("POST", "", full_app=True, headers=HEADERS, json=ticket)
+    assert first.status_code == 200
+    body = first.json()
+    assert body["success"] is True and body["replayed"] is False
+    for field, expected in {
+        "source": "operator",
+        "created_by": f"board:{EMAIL}",
+        "side": "sell",
+        "currency": "KRW",
+        "reduce_basis": "operator_ticket",
+        "version": 1,
+        "open": True,
+    }.items():
+        assert body["draft"][field] == expected
+    assert Decimal(body["draft"]["stop_price"]) == Decimal("68500")
+    assert first.headers["Cache-Control"] == "no-store"
+
+    for replay_body in (ticket, {**ticket, "limit_price": "70000.00"}):
+        repeat = await world.call("POST", "", headers=HEADERS, json=replay_body)
+        assert repeat.status_code == 200
+        assert repeat.json() == {**body, "replayed": True}
+        assert len(db.drafts) == 1 and db.events == []
+
+    changed = await world.call(
+        "POST", "", headers=HEADERS, json={**ticket, "limit_price": "70100"}
+    )
+    assert changed.status_code == 200
+    assert changed.json()["replayed"] is False
+    assert changed.json()["draft"]["version"] == 2
+    assert [row["version"] for row in db.drafts] == [1, 2]
+    assert [(event["version"], event["kind"]) for event in db.events] == [
+        (1, "superseded")
+    ]
+    assert [
+        sql.strip().split()[2]
+        for sql in db.statements
+        if sql.strip().startswith(("INSERT ", "UPDATE ", "DELETE "))
+    ] == ["review.order_drafts", "review.order_drafts", "review.order_draft_events"]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "code"),
+    [
+        ({"market": "us"}, "market_not_supported"),
+        ({"account_mode": "upbit_live"}, "account_not_supported"),
+        ({"limit_price": "70001"}, "invalid_number"),
+        ({"limit_price": 70000}, "invalid_number"),
+        ({"limit_price": "70000.000000000001"}, "invalid_number"),
+        ({"quantity": 1.5}, "invalid_number"),
+        ({"quantity": True}, "invalid_number"),
+        ({"quantity": 0}, "non_positive_size"),
+        ({"valid_until": NOW.isoformat()}, "valid_until_past"),
+        ({"valid_until": "2040-01-01T09:00:00"}, "invalid_valid_until"),
+        ({"session": "nxt_after"}, "session_market_mismatch"),
+        ({"draft_key": "op:too"}, "invalid_draft_key"),
+        ({"symbol": "AAPL"}, "invalid_symbol"),
+        ({"note": "nul\x00"}, "invalid_note"),
+        ({"source": "operator"}, "extra_forbidden"),
+        ({"unknown": "value"}, "extra_forbidden"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_post_invalid_tickets_are_refused_before_any_sql(
+    configured, overrides, code
+):
+    world = _World()
+    response = await world.call("POST", "", headers=HEADERS, json=_ticket(**overrides))
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == code
+    assert world.db.statements == []

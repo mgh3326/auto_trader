@@ -58,6 +58,9 @@ async def order_draft_save(
     note: str | None = None,
 ) -> dict[str, Any]:
     """Store one draft version. Saves nothing else."""
+    if source == "operator":
+        refusal = OrderDraftRefused("invalid_source", field="source")
+        return {"success": False, **refusal.to_detail()}
     command = DraftCommand(
         draft_key=draft_key,
         kind=kind,

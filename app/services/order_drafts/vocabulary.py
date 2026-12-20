@@ -32,7 +32,7 @@ from app.services.level_plans.vocabulary import (
 
 DRAFT_KINDS: Final[tuple[str, ...]] = ("buy", "add_on", "reduce", "cash_raise")
 SIDES: Final[tuple[str, ...]] = ("buy", "sell")
-SOURCES: Final[tuple[str, ...]] = ("dots", "design_session", "generator")
+SOURCES: Final[tuple[str, ...]] = ("dots", "design_session", "generator", "operator")
 EVENT_KINDS: Final[tuple[str, ...]] = ("withdrawn", "superseded", "skipped")
 #: Events after which a version is no longer open. hk 8577 adds ``skipped``.
 CLOSING_EVENT_KINDS: Final[frozenset[str]] = frozenset(
@@ -81,6 +81,8 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "kind_side_mismatch",
         "invalid_account_mode",
         "invalid_market",
+        "market_not_supported",
+        "account_not_supported",
         "market_account_mismatch",
         "invalid_session",
         "session_market_mismatch",
