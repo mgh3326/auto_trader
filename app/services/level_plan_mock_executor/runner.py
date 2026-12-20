@@ -255,6 +255,7 @@ class Executor:
         self.report = RunReport(mode="dry_run" if dry_run else "confirm")
         self._rules: dict[str, VenueRules] = {}
         self._journal_snapshot: _JournalSnapshot | None = None
+        self._unrecorded_stop_fills: dict[str, tuple[str, str]] = {}
         #: Per-order entry cap in the plan's quote currency (A KRW venue states
         #: its own cap; every other venue keeps the locked USDT figure).
         self._notional_cap = getattr(
@@ -308,11 +309,14 @@ class Executor:
         return rows
 
     def _entry_cooldown(self, plan: core.PlanView, rows: list) -> datetime | None:
+        strategy = strategy_for(self.adapter.venue, plan, self.arm)
+        if (strategy, plan.symbol) in self._unrecorded_stop_fills.values():
+            raise StopCooldownUnknown
         return stop_cooldown_until(
             rows,
             venue=self.adapter.venue,
             account_ref=self.adapter.account_ref,
-            strategy_id=strategy_for(self.adapter.venue, plan, self.arm),
+            strategy_id=strategy,
             symbol=plan.symbol,
         )
 
@@ -594,7 +598,7 @@ class Executor:
                     rows = rows or await self._journal_rows()
                     await self._close_absent(leg, rows)
                 continue
-            await self._save(leg.client_order_id, leg, evidence)
+            await self._save(episode.plan, leg.client_order_id, leg, evidence)
             self._note_stale_close(episode.plan, leg, evidence)
 
     async def _evidence(self, plan: core.PlanView, leg: core.LegView) -> Any:
@@ -705,7 +709,9 @@ class Executor:
             await close(row.client_order_id, account_ref=row.account_ref)
             self._journal_changed()
 
-    async def _save(self, cid: str, leg: core.LegView, evidence: Any) -> None:
+    async def _save(
+        self, plan: core.PlanView, cid: str, leg: core.LegView, evidence: Any
+    ) -> None:
         if evidence.filled_qty < leg.filled_qty:
             raise ValueError("broker cumulative fill quantity regressed")
         status = _leg_status(evidence)
@@ -714,11 +720,17 @@ class Executor:
             and leg.filled_qty == evidence.filled_qty
             and leg.net_qty is not None
         ):
+            self._unrecorded_stop_fills.pop(cid, None)
             return  # unchanged evidence: no journal write
         buy = leg.side == "buy"
         observed = self._now()
         first_stop_fill = {}
         if leg.leg == "stop" and evidence.filled_qty > leg.filled_qty:
+            # Keep the proven fill visible to later entry decisions if the write fails.
+            self._unrecorded_stop_fills[cid] = (
+                strategy_for(self.adapter.venue, plan, self.arm),
+                plan.symbol,
+            )
             if leg.stop_fill_observed_at is not None:
                 first_stop_fill["first_stop_fill_observed_at"] = (
                     leg.stop_fill_observed_at
@@ -757,6 +769,7 @@ class Executor:
                 **first_stop_fill,
             },
         )
+        self._unrecorded_stop_fills.pop(cid, None)
 
     # ----- actions ------------------------------------------------------
     async def _act(self, episode: core.Episode, action: core.Action, why: str) -> bool:
@@ -850,7 +863,7 @@ class Executor:
         except KisMockFinalFillUnproven:
             self._note_unproven_kis_fill(plan, leg)
             return False
-        await self._save(cid, leg, evidence)
+        await self._save(plan, cid, leg, evidence)
         self._note_stale_close(plan, leg, evidence)
         return send and outcome is not False
 
@@ -1005,7 +1018,7 @@ class Executor:
                 action.leg, action.seq, cid, "sending", action.side, qty, price
             )
             await self._record_daily_read(plan, cid)
-            await self._save(cid, leg, evidence)
+            await self._save(plan, cid, leg, evidence)
         except BaseException as exc:
             no_post = getattr(self.adapter, "pre_dispatch_refusal_types", ())
             if no_post and isinstance(exc, no_post):

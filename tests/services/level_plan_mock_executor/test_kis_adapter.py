@@ -172,12 +172,14 @@ class KisVenue:
             broker_cancel_confirmed=order.get("cancel_confirmed", False),
         )
 
-    async def read_filled(self, row: MockOrderRow) -> tuple[Decimal, Decimal | None]:
+    async def read_filled(
+        self, row: MockOrderRow
+    ) -> tuple[Decimal, Decimal | None, datetime | None]:
         for order in self.orders.values():
             if order["broker_order_id"] == row.broker_order_id:
                 filled = order["filled"]
-                return filled, (row.price if filled else None)
-        return D("0"), None
+                return filled, (row.price if filled else None), None
+        return D("0"), None, None
 
     async def read_daily_order(self, symbol: str, row: MockOrderRow) -> list[dict]:
         for order in self.orders.values():
@@ -896,7 +898,7 @@ async def test_duplicate_websocket_rows_keep_the_order_working_through_evidence(
     class FillSession:
         async def execute(self, statement):
             assert "sum(" not in str(statement).lower()
-            return [(D("1"), D("70000"), "websocket")] * 2
+            return [(D("1"), D("70000"), "websocket", None, None)] * 2
 
     @asynccontextmanager
     async def fill_session():
@@ -1968,3 +1970,59 @@ async def test_a_history_row_with_an_older_legs_number_may_be_this_leg():
     )
     with pytest.raises(KisMockOrderNotFound):
         await adapter.evidence(**_REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_kis_stop_evidence_carries_broker_fill_time(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.core import db
+    from app.services.level_plan_mock_executor.kis_adapter import read_mock_filled
+
+    class FillSession:
+        async def execute(self, statement):
+            assert "sum(" not in str(statement).lower()
+            return [
+                (D("1"), D("70000"), "websocket", broker_time, "broker_fill_time"),
+                (
+                    D("1"),
+                    D("70000"),
+                    "websocket",
+                    venue.now - timedelta(minutes=3),
+                    "observed_at",
+                ),
+            ]
+
+    @asynccontextmanager
+    async def fill_session():
+        yield FillSession()
+
+    async def read_order(_client_id):
+        return MockOrderRow(
+            broker_order_id="000123",
+            status="accepted",
+            lifecycle_state="accepted",
+            side="sell",
+            quantity=D("2"),
+            price=D("70000"),
+            trade_day=venue.now.astimezone(KST).date(),
+        )
+
+    venue = KisVenue()
+    broker_time = venue.now - timedelta(minutes=2)
+    monkeypatch.setattr(db, "AsyncSessionLocal", fill_session)
+    adapter = venue.adapter()
+    adapter._read_order = read_order
+    adapter._read_filled = read_mock_filled
+    result = await adapter.evidence(
+        symbol="005930",
+        side="sell",
+        qty=D("2"),
+        price=D("70000"),
+        client_order_id="lpm-s0-0123456789abcdef012345",
+    )
+    assert result.status == "PARTIALLY_FILLED"
+    assert result.filled_qty == D("1")
+    assert result.terminal is False
+
+    assert result.first_fill_at == broker_time

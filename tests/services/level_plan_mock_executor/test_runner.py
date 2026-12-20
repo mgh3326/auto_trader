@@ -809,3 +809,42 @@ async def test_unreadable_journal_holds_entry(monkeypatch):
     assert [d["reason"] for d in decisions(report, "hold")] == ["stop_cooldown_unknown"]
     assert env.venue.sent == []
     assert env.recorder.writes == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_stop_fill_write_holds_new_version_until_reconciled(monkeypatch):
+    env = Env(batch_payload(plan()))
+    await env.run()
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    env.venue.auto_fill = False
+    await env.run()
+    stop = env.cid("stop")
+    env.venue.fill(stop)
+
+    update = env.recorder.update
+
+    async def fail_stop_fill(cid, **outcome):
+        if cid == stop and outcome["status"] == "filled":
+            raise OSError("stop fill write unavailable")
+        return await update(cid, **outcome)
+
+    monkeypatch.setattr(env.recorder, "update", fail_stop_fill)
+    new = plan(plan_id=12, version=5)
+    other = plan(plan_id=13, symbol="BTCUSDT")
+    env.payloads = [batch_payload(new, other)]
+    env.venue.ask, env.venue.bid = D("99.9"), D("99.5")
+    report = await env.run()
+    assert env.cid("entry", plan_id=12, version=5) not in env.venue.sent
+    assert env.cid("entry", plan_id=13) in env.venue.sent
+    assert any(
+        row["plan_version"] == 5 and row["reason"] == "stop_cooldown_unknown"
+        for row in decisions(report, "hold")
+    )
+
+    monkeypatch.setattr(env.recorder, "update", update)
+    report = await env.run()
+    assert env.recorder.rows[stop].status == "filled"
+    assert any(
+        row["plan_version"] == 5 and row["reason"] == "stop_cooldown"
+        for row in decisions(report, "hold")
+    )

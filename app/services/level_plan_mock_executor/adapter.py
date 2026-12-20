@@ -13,13 +13,17 @@ orders are GTC limits; fills are proven from the venue's order query and
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Any, Protocol
 
 from app.services.brokers.binance.demo.quantity import venue_order_quantity
-from app.services.level_plan_mock_executor.constants import VENUE_BINANCE_SPOT_DEMO
+from app.services.level_plan_mock_executor.constants import (
+    ABORT_STATUS_CODES,
+    CLIENT_ID_PREFIX,
+    VENUE_BINANCE_SPOT_DEMO,
+)
 from app.services.level_plans import trigger_rules
 from app.services.mock_strategy.crypto_brokers import (
     BinanceCryptoDemo,
@@ -226,6 +230,47 @@ class BinanceSpotLimitAdapter:
             total - base_fee,
         )
 
+    async def _with_stop_fill_time(
+        self, evidence: FillEvidence, *, symbol: str, client_order_id: str
+    ) -> FillEvidence:
+        if not evidence.filled_qty or not client_order_id.startswith(
+            f"{CLIENT_ID_PREFIX}-s"
+        ):
+            return evidence
+        try:
+            trades = await self.client.get_order_trades(
+                symbol=symbol, order_id=evidence.broker_order_id
+            )
+            times: dict[int, datetime] = {}
+            total = Decimal(0)
+            for trade in trades:
+                trade_id = trade["id"]
+                millis = trade["time"]
+                if (
+                    type(trade_id) is not int
+                    or trade_id in times
+                    or trade.get("symbol") != symbol
+                    or str(trade.get("orderId")) != evidence.broker_order_id
+                    or trade.get("isBuyer") is not False
+                    or type(millis) is not int
+                    or millis <= 0
+                ):
+                    return evidence
+                total += positive(trade["qty"])
+                times[trade_id] = datetime.fromtimestamp(millis / 1000, UTC)
+        except Exception as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None) or getattr(
+                exc, "status_code", None
+            )
+            if status in ABORT_STATUS_CODES:
+                raise
+            # The order already proves the fill. Incomplete trade detail only loses its time.
+            return evidence
+        if total != evidence.filled_qty:
+            return evidence
+        return replace(evidence, first_fill_at=min(times.values()))
+
     async def place_limit(
         self,
         *,
@@ -259,6 +304,10 @@ class BinanceSpotLimitAdapter:
             price=price,
             cid=client_order_id,
         )
+        if side == "sell":
+            return await self._with_stop_fill_time(
+                evidence, symbol=symbol, client_order_id=client_order_id
+            )
         return await self._with_net_fill(evidence, symbol=symbol, side=side)
 
     async def evidence(
@@ -276,6 +325,10 @@ class BinanceSpotLimitAdapter:
         evidence = _limit_evidence(
             body, symbol=symbol, side=side, qty=qty, price=price, cid=client_order_id
         )
+        if side == "sell":
+            return await self._with_stop_fill_time(
+                evidence, symbol=symbol, client_order_id=client_order_id
+            )
         return await self._with_net_fill(evidence, symbol=symbol, side=side)
 
     async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:

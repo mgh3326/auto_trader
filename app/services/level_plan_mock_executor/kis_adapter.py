@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
@@ -551,7 +551,7 @@ class KisMockLimitAdapter:
         cancel: Callable[..., Awaitable[dict[str, Any]]],
         read_order: Callable[[str], Awaitable[MockOrderRow | None]],
         read_filled: Callable[
-            [MockOrderRow], Awaitable[tuple[Decimal, Decimal | None]]
+            [MockOrderRow], Awaitable[tuple[Decimal, Decimal | None, datetime | None]]
         ],
         gates: Callable[[], None],
         clock: Callable[[], datetime] | None = None,
@@ -808,7 +808,7 @@ class KisMockLimitAdapter:
             raise ValueError("broker order identity mismatch")
         if row.status == "rejected" and not row.broker_order_id:
             return FillEvidence(row.broker_order_id, "REJECTED", Decimal(0), None, True)
-        filled, average = await self._read_filled(row)
+        filled, average, first_fill_at = await self._read_filled(row)
         journaled = self._journal.get(client_order_id)
         if journaled is not None and journaled.filled > filled:
             # Never report less than the journal already proved: a later read may
@@ -822,7 +822,13 @@ class KisMockLimitAdapter:
             return FillEvidence(row.broker_order_id, "REJECTED", Decimal(0), None, True)
         if not prior_day and filled == qty:
             return FillEvidence(
-                row.broker_order_id, "FILLED", filled, average, True, filled
+                row.broker_order_id,
+                "FILLED",
+                filled,
+                average,
+                True,
+                filled,
+                first_fill_at=first_fill_at,
             )
 
         # Lifecycle flags indicate when a broker read may decide the leg. They
@@ -855,7 +861,7 @@ class KisMockLimitAdapter:
                 self._swallow_read(client_order_id, exc)
                 observed = None
             if observed is not None and (observed.terminal or not needs_final):
-                return observed
+                return replace(observed, first_fill_at=first_fill_at)
             # A read that showed no row for this order; a row that exists but
             # does not add up is never closed as stale.
             read = self._reads.get(client_order_id)
@@ -883,6 +889,7 @@ class KisMockLimitAdapter:
             average if filled else None,
             False,
             held_qty=filled,
+            first_fill_at=first_fill_at,
         )
 
     async def _read_history(
@@ -1648,7 +1655,7 @@ class KisMockLimitAdapter:
             or row.status == "rejected"
         ):
             return None  # Reconciliation still requires final order evidence.
-        filled, _ = await self._read_filled(row)
+        filled, _, _ = await self._read_filled(row)
         if filled == row.quantity:
             return None
         result = await self._cancel(order_no=row.broker_order_id, symbol=symbol)
@@ -1788,8 +1795,10 @@ async def read_mock_order(client_order_id: str) -> MockOrderRow | None:
     )
 
 
-async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None]:
-    """Return the duplicate-safe fill floor and its recorded price."""
+async def read_mock_filled(
+    order: MockOrderRow,
+) -> tuple[Decimal, Decimal | None, datetime | None]:
+    """Return the duplicate-safe fill floor, price and earliest broker fill time."""
     from sqlalchemy import func, select
 
     from app.core.db import AsyncSessionLocal
@@ -1799,7 +1808,7 @@ async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None
     )
 
     if not order.broker_order_id:
-        return Decimal(0), None
+        return Decimal(0), None, None
     day_start = datetime.combine(order.trade_day, time.min, tzinfo=KST)
     order_key = order.broker_order_id.strip().lstrip("0") or "0"
     async with AsyncSessionLocal() as db:
@@ -1808,6 +1817,8 @@ async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None
                 ExecutionLedger.filled_qty,
                 ExecutionLedger.filled_price,
                 ExecutionLedger.source,
+                ExecutionLedger.filled_at,
+                ExecutionLedger.filled_at_basis,
             )
             .where(
                 ExecutionLedger.broker == "kis",
@@ -1821,7 +1832,22 @@ async def read_mock_filled(order: MockOrderRow) -> tuple[Decimal, Decimal | None
             )
             .order_by(ExecutionLedger.fill_seq)
         )
-        return fill_lower_bound((qty, price, source) for qty, price, source in fills)
+        rows = list(fills)
+        filled, price = fill_lower_bound(
+            (qty, px, source) for qty, px, source, _, _ in rows
+        )
+        first_fill_at = min(
+            (
+                stamp
+                for qty, _, _, stamp, basis in rows
+                if qty > 0
+                and basis == "broker_fill_time"
+                and stamp is not None
+                and stamp.utcoffset() is not None
+            ),
+            default=None,
+        )
+        return filled, price, first_fill_at
 
 
 async def read_symbol_orders(symbol: str, since: date) -> list[SymbolOrder]:

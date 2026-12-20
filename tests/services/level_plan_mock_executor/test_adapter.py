@@ -268,3 +268,44 @@ async def test_cancel_and_balance_pass_through(gates):
 
 def test_module_exposes_the_builder():
     assert callable(adapter_module.build_binance_spot_adapter)
+
+
+@pytest.mark.asyncio
+async def test_stop_evidence_uses_earliest_verified_binance_trade_time(gates):
+    cid = CID.replace("lpm-e", "lpm-s")
+    adapter, client, _ = make(
+        order_body(
+            status="FILLED", executed="2", quote="200", side="SELL", clientOrderId=cid
+        )
+    )
+    client.trades = [
+        {
+            "symbol": "ETHUSDT",
+            "orderId": 77,
+            "isBuyer": False,
+            "qty": "1",
+            "id": 2,
+            "time": 1796301000000,
+        },
+        {
+            "symbol": "ETHUSDT",
+            "orderId": 77,
+            "isBuyer": False,
+            "qty": "1",
+            "id": 1,
+            "time": 1796300000000,
+        },
+    ]
+    options = {
+        "symbol": "ETHUSDT",
+        "side": "sell",
+        "qty": D("2"),
+        "price": D("100"),
+        "client_order_id": cid,
+    }
+    evidence = await adapter.evidence(**options)
+    assert evidence.first_fill_at == datetime.fromtimestamp(1796300000, UTC)
+    client.trades.pop()
+    evidence = await adapter.evidence(**options)
+    assert evidence.filled_qty == D("2")
+    assert getattr(evidence, "first_fill_at", None) is None

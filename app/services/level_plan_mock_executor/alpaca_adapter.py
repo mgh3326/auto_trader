@@ -236,18 +236,6 @@ def _order_evidence(
 class AlpacaFillEvidence(FillEvidence):
     activities: tuple[Fill, ...] = ()
 
-    @property
-    def first_fill_at(self) -> datetime | None:
-        times = []
-        for fill in self.activities:
-            if (
-                fill.transaction_time is None
-                or fill.transaction_time.utcoffset() is None
-            ):
-                return None
-            times.append(fill.transaction_time)
-        return min(times, default=None)
-
 
 class AlpacaPaperLimitAdapter:
     """Whole-share Alpaca paper limits over the gated ``UsPaperBroker``."""
@@ -601,6 +589,12 @@ class AlpacaPaperLimitAdapter:
             total += fill.qty
         if total != evidence.filled_qty:
             raise ValueError("fill coverage incomplete")
+        times = [
+            fill.transaction_time
+            for fill in fills
+            if fill.transaction_time is not None
+            and fill.transaction_time.utcoffset() is not None
+        ]
         return AlpacaFillEvidence(
             evidence.broker_order_id,
             evidence.status,
@@ -608,6 +602,9 @@ class AlpacaPaperLimitAdapter:
             evidence.price,
             evidence.terminal,
             activities=tuple(fills),
+            first_fill_at=min(times, default=None)
+            if len(times) == len(fills)
+            else None,
         )
 
     async def cancel(self, *, symbol: str, client_order_id: str, confirm: bool) -> None:
