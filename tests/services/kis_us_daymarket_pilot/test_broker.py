@@ -506,6 +506,8 @@ async def test_partial_fill_with_no_remainder_is_terminal_alert_evidence():
         "ft_ord_unpr3": "181.15000000",
         "ft_ccld_qty": "3",
         "nccs_qty": "0",
+        # Stale accepted status must not hide numeric no-remainder evidence.
+        "prcs_stat_name": "접수",
     }
     state = await KisDaymarketBroker(FakeClient([row])).order_state(
         order_no="4336",

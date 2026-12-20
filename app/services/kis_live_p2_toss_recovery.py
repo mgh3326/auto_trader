@@ -116,7 +116,11 @@ def read_toss_order(
                 "partial_fill", order_time, execution=execution, filled_qty=partial
             )
         return None
-    filled = Decimal(0) if raw_filled is None else raw_filled
+    if raw_filled is None:
+        if status in {"PENDING", "PENDING_CANCEL"}:
+            return TossReadback("open", order_time)
+        return None
+    filled = raw_filled
     if not isinstance(filled, Decimal) or not filled.is_finite():
         return None
     if filled == Decimal(0):
@@ -184,13 +188,43 @@ async def recover_toss_leg(
 
     async def unresolved(reason: str, **extra: Any) -> str:
         observed_at = clock()
-        if events[-1].kind != "unresolved":
+        payload = {"reason": reason} | extra
+        matching = None
+        if events[-1].kind == "unresolved":
+            previous = {
+                key: value
+                for key, value in events[-1].payload.items()
+                if key != "notice_delivered"
+            }
+            if previous == payload:
+                matching = events[-1]
+        if (
+            matching is not None
+            and matching.payload.get("notice_delivered") is not False
+        ):
+            return "unresolved"
+        try:
+            delivered = await toss.notify_unresolved(signal_id, first.at, observed_at)
+        except Exception:
+            if matching is None:
+                await journal.append(
+                    signal_id,
+                    "unresolved",
+                    observed_at,
+                    payload | {"notice_delivered": False},
+                )
+            raise
+        if delivered:
+            await journal.append(signal_id, "unresolved", observed_at, payload)
+            return "unresolved"
+        if matching is None:
             await journal.append(
-                signal_id, "unresolved", observed_at, {"reason": reason} | extra
+                signal_id,
+                "unresolved",
+                observed_at,
+                payload | {"notice_delivered": False},
             )
-        if not await toss.notify_unresolved(signal_id, first.at, observed_at):
-            return "unresolved_notice_unconfirmed"
-        return "unresolved"
+        return "unresolved_notice_unconfirmed"
 
     if ack is None:
         try:

@@ -196,13 +196,10 @@ def _terminal_state(
         ):
             return None
         return OrderState(status, quantity, 0, fill_price, dict(row))
-    if (
-        0 < filled < quantity
-        and status in {"filled", "cancelled", "expired"}
-        and not rejected
-    ):
-        # A partial fill with no remainder is terminal broker evidence, but it
-        # is never booked as a full fill; the caller alerts and stays unresolved.
+    if 0 < filled < quantity and not rejected:
+        # Numeric remaining=0 proves no open remainder even when the status
+        # name is stale (접수/미체결). Never book a partial fill as a full fill;
+        # the caller alerts and stays unresolved.
         return OrderState("partial_fill", int(filled), 0, None, dict(row))
     # Preserve the existing expiry rule for complete inquiries. A partial
     # inquiry needs affirmative cancellation or rejection evidence.

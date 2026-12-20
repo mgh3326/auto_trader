@@ -538,14 +538,16 @@ def test_bind_lost_ack_needs_one_matching_order_inside_the_claim():
         ("FILLED", _filled(70000), "filled"),
         ("FILLED", _filled(70100), None),
         ("CANCELED", {"filledQuantity": Decimal(0)}, "cancelled"),
-        ("CANCELED", {}, "cancelled"),
-        ("CANCELED", {"filledQuantity": None}, "cancelled"),
+        ("CANCELED", {}, None),
+        ("CANCELED", {"filledQuantity": None}, None),
         ("REJECTED", {"filledQuantity": Decimal(0)}, "rejected"),
-        ("REJECTED", {}, "rejected"),
+        ("REJECTED", {}, None),
         ("PENDING", {"filledQuantity": Decimal(0)}, "open"),
         ("PENDING", {}, "open"),
         ("PENDING_CANCEL", {"filledQuantity": Decimal(0)}, "open"),
+        ("PENDING_CANCEL", {}, "open"),
         ("REPLACED", {"filledQuantity": Decimal(0)}, "replaced"),
+        ("REPLACED", {}, None),
     ],
 )
 def test_read_toss_order_requires_positive_terminal_evidence(
@@ -948,6 +950,7 @@ async def test_toss_partial_fill_stays_unresolved_with_one_alert_record_and_no_o
     }
     ledger.assert_not_awaited()
     cancel.assert_not_awaited()
+    toss.notify_unresolved.assert_awaited_once()
     again = await recover_toss_leg(
         journal,
         list(state.events),
@@ -962,3 +965,96 @@ async def test_toss_partial_fill_stays_unresolved_with_one_alert_record_and_no_o
         "unresolved",
     ]
     cancel.assert_not_awaited()
+    toss.notify_unresolved.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_toss_partial_fill_after_an_earlier_unresolved_reason_is_persisted(
+    monkeypatch,
+):
+    _open_gates(monkeypatch)
+    _pre_trade(monkeypatch)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await _toss_claim(journal)
+    await journal.append(
+        "sig", "ack", _NOW, {"order_no": "o1", "client_order_id": "cid"}
+    )
+    order = FakeOrder(
+        "o1",
+        status="CANCELED",
+        execution={"filledQuantity": Decimal(3)},
+        client_order_id="cid",
+    )
+    get_order = AsyncMock(side_effect=[RuntimeError("detail"), order])
+    monkeypatch.setattr(toss, "get_order", get_order)
+    later = _NOW + timedelta(seconds=11)
+    events = list((await journal.snapshot(later)).events)
+    assert (
+        await recover_toss_leg(
+            journal, events, lambda: later, confirm=True, account_ref=_TOSS_REF
+        )
+        == "unresolved"
+    )
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {"reason": "order_detail_unavailable"}
+    status = await recover_toss_leg(
+        journal, list(state.events), lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    assert status.startswith("unresolved")
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+    }
+    assert toss.notify_unresolved.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_toss_failed_partial_fill_notification_is_retried_then_suppressed(
+    monkeypatch,
+):
+    _open_gates(monkeypatch)
+    _pre_trade(monkeypatch)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await _toss_claim(journal)
+    await journal.append(
+        "sig", "ack", _NOW, {"order_no": "o1", "client_order_id": "cid"}
+    )
+    order = FakeOrder(
+        "o1",
+        status="CANCELED",
+        execution={"filledQuantity": Decimal(3)},
+        client_order_id="cid",
+    )
+    monkeypatch.setattr(toss, "get_order", AsyncMock(return_value=order))
+    notify = AsyncMock(side_effect=[False, True, True])
+    monkeypatch.setattr(toss, "notify_unresolved", notify)
+    later = _NOW + timedelta(seconds=11)
+    events = list((await journal.snapshot(later)).events)
+    assert (
+        await recover_toss_leg(
+            journal, events, lambda: later, confirm=True, account_ref=_TOSS_REF
+        )
+        == "unresolved_notice_unconfirmed"
+    )
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+        "notice_delivered": False,
+    }
+    await recover_toss_leg(
+        journal, list(state.events), lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+    }
+    await recover_toss_leg(
+        journal, list(state.events), lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    assert notify.await_count == 2

@@ -45,13 +45,43 @@ async def recover_leg(
 
     async def unresolved(reason: str, **extra: Any) -> str:
         observed_at = clock()
-        if events[-1].kind != "unresolved":
+        payload = {"reason": reason} | extra
+        matching = None
+        if events[-1].kind == "unresolved":
+            previous = {
+                key: value
+                for key, value in events[-1].payload.items()
+                if key != "notice_delivered"
+            }
+            if previous == payload:
+                matching = events[-1]
+        if (
+            matching is not None
+            and matching.payload.get("notice_delivered") is not False
+        ):
+            return "unresolved"
+        try:
+            delivered = await broker.notify_unresolved(signal_id, first.at, observed_at)
+        except Exception:
+            if matching is None:
+                await journal.append(
+                    signal_id,
+                    "unresolved",
+                    observed_at,
+                    payload | {"notice_delivered": False},
+                )
+            raise
+        if delivered:
+            await journal.append(signal_id, "unresolved", observed_at, payload)
+            return "unresolved"
+        if matching is None:
             await journal.append(
-                signal_id, "unresolved", observed_at, {"reason": reason} | extra
+                signal_id,
+                "unresolved",
+                observed_at,
+                payload | {"notice_delivered": False},
             )
-        if not await broker.notify_unresolved(signal_id, first.at, observed_at):
-            return "unresolved_notice_unconfirmed"
-        return "unresolved"
+        return "unresolved_notice_unconfirmed"
 
     try:
         rows: list[dict[str, Any]] = await broker.daily_orders(
