@@ -17,10 +17,16 @@ import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.core.db import get_db
+from app.middleware.auth import AuthMiddleware
+from app.routers.order_drafts import router
 from app.services.order_drafts import service
 from app.services.order_drafts.vocabulary import DraftCommand, OrderDraftRefused
 
@@ -254,3 +260,84 @@ async def test_round_trip_append_rules_versions_and_zero_side_effects(conn) -> N
             await (await session.connection()).run_sync(_run_step, "downgrade")
 
     await session.close()
+
+
+async def test_operator_post_and_source_check(conn, monkeypatch) -> None:
+    revision = "20261221_hk8989_operator_draft"
+    await conn.run_sync(_run_step, "upgrade")
+    await conn.run_sync(_run_step, "upgrade", revision)
+    # Empty downgrade restores the old vocabulary and can be widened again.
+    await conn.run_sync(_run_step, "downgrade", revision)
+    previous_check = await conn.scalar(
+        text("""
+        SELECT pg_get_constraintdef(oid)
+        FROM pg_constraint
+        WHERE conrelid = 'review.order_drafts'::regclass
+          AND conname = 'ck_order_drafts_source'
+    """)
+    )
+    assert previous_check is not None and "operator" not in previous_check
+    await conn.run_sync(_run_step, "upgrade", revision)
+
+    email = "operator@example.com"
+    monkeypatch.setattr(settings, "ORDER_DRAFTS_ENABLED", True)
+    monkeypatch.setattr(settings, "ORDER_APPROVAL_BOARD_TOKEN", "board-test")
+    monkeypatch.setattr(settings, "ORDER_APPROVAL_OPERATOR_EMAILS", email)
+    app = FastAPI()
+    app.include_router(router)
+    app.add_middleware(AuthMiddleware)
+
+    async def session_override():
+        async with AsyncSession(
+            bind=conn, join_transaction_mode="create_savepoint"
+        ) as db:
+            yield db
+
+    app.dependency_overrides[get_db] = session_override
+    async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
+        before = await _counts(db)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="https://test",
+        headers={"X-Order-Approval-Token": "board-test", "X-Operator-Email": email},
+    ) as client:
+        ticket = {
+            "draft_key": "op:chart-0001",
+            "kind": "reduce",
+            "market": "kr_nxt",
+            "account_mode": "toss_live",
+            "session": "nxt_after",
+            "symbol": "005930",
+            "limit_price": "70000",
+            "stop_price": "68500",
+            "quantity": 2,
+            "valid_until": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        }
+        first = await client.post("/trading/api/order-drafts", json=ticket)
+        assert first.status_code == 200
+        assert first.json()["draft"]["source"] == "operator"
+        assert first.json()["replayed"] is False
+        repeat = await client.post("/trading/api/order-drafts", json=ticket)
+        assert repeat.status_code == 200
+        assert repeat.json() == {**first.json(), "replayed": True}
+        changed = await client.post(
+            "/trading/api/order-drafts", json={**ticket, "limit_price": "70100"}
+        )
+        assert changed.status_code == 200
+        assert changed.json()["draft"]["version"] == 2
+
+    async with AsyncSession(bind=conn, join_transaction_mode="create_savepoint") as db:
+        assert await _counts(db) == before
+        history = await service.get_draft(db, ticket["draft_key"])
+        assert history is not None
+        assert [(draft.version, draft.open) for draft in history] == [
+            (1, False),
+            (2, True),
+        ]
+        assert [event.kind for event in history[0].events] == ["superseded"]
+        with pytest.raises(
+            DBAPIError, match="cannot downgrade with operator order drafts"
+        ):
+            async with db.begin_nested():
+                await (await db.connection()).run_sync(_run_step, "downgrade", revision)

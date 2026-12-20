@@ -238,6 +238,9 @@ def test_every_refusal_code_is_reachable() -> None:
         "currency_market_mismatch",
         "invalid_created_by",
         "invalid_note",
+        # Operator ticket codes, tested through POST in test_order_drafts.py.
+        "market_not_supported",
+        "account_not_supported",
         # service-level codes, tested in test_service.py
         "invalid_actor",
         "draft_not_found",
