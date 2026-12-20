@@ -102,10 +102,15 @@ class _World:
         self.list_calls: list[dict[str, Any]] = []
         self.get_calls: list[str] = []
 
-    def app(self) -> FastAPI:
-        app = FastAPI()
-        app.include_router(order_drafts.router)
-        app.add_middleware(AuthMiddleware)
+    def app(self, *, full_app: bool) -> FastAPI:
+        if full_app:
+            from app.main import create_app
+
+            app = create_app()
+        else:
+            app = FastAPI()
+            app.include_router(order_drafts.router)
+            app.add_middleware(AuthMiddleware)
 
         async def session():
             self.opened.append("db")
@@ -114,9 +119,12 @@ class _World:
         app.dependency_overrides[get_db] = session
         return app
 
-    async def call(self, method: str, path: str, **kwargs):
+    async def call(self, method: str, path: str, *, full_app: bool = False, **kwargs):
+        cookies = kwargs.pop("cookies", None)
         async with AsyncClient(
-            transport=ASGITransport(app=self.app()), base_url="https://test"
+            transport=ASGITransport(app=self.app(full_app=full_app)),
+            base_url="https://test",
+            cookies=cookies,
         ) as client:
             return await client.request(method, BASE + path, **kwargs)
 
@@ -690,7 +698,7 @@ async def test_post_saves_replays_and_supersedes_without_order_writes(configured
     db = DraftWriteDb()
     world.db = db
     ticket = _ticket()
-    first = await world.call("POST", "", headers=HEADERS, json=ticket)
+    first = await world.call("POST", "", full_app=True, headers=HEADERS, json=ticket)
     assert first.status_code == 200
     body = first.json()
     assert body["success"] is True and body["replayed"] is False

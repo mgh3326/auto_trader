@@ -279,8 +279,7 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   `skipped` 행이 있으면 downgrade 거부). hk 8989는
   `ck_order_drafts_source`에 `operator`를 `NOT VALID`로 추가한 뒤 후속 리비전에서
   검증하며, `operator` 행이 있으면 출처 CHECK를 좁히는 downgrade를 거부한다.
-  두 표 모두
-  UPDATE·DELETE·TRUNCATE를 모든 역할에 트리거가 거부하고, `at_app`은 조건부
+  두 표 모두 UPDATE·DELETE·TRUNCATE를 모든 역할에 트리거가 거부하고, `at_app`은 조건부
   SELECT·INSERT와 identity 시퀀스 USAGE만 받는다(하드룰 18). downgrade는 초안이나
   이벤트 행이 하나라도 있으면 거부한다.
 - **초안 행**: `draft_key`(후보의 안정 정체성, 버전 간 동일) + `version`(1..n, 함께
@@ -318,7 +317,8 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
 - **MCP**: `order_draft_save`·`order_draft_withdraw`·`order_draft_list`·
   `order_draft_skip`은 **DEFAULT 프로필에만**, 기본 off `ORDER_DRAFTS_ENABLED`(정확히
   `"true"`) 뒤에 등록된다. 출력은 저장된 행과 정확한 decimal 문자열이며 실패는 닫힌 거부
-  코드다. MCP 저장에서 `source=operator`는 `invalid_source`로 거부한다. 레인 allowlist는 이 도구들을 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
+  코드다. MCP 저장에서 `source=operator`는 `invalid_source`로 거부한다.
+  레인 allowlist는 이 도구들을 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
 - **읽기 API**: `GET /trading/api/order-drafts?open=true&market=&account_mode=&group_key=`
   와 `GET /trading/api/order-drafts/{draft_key}`. 🔴 게이트는 DB 접근 전 `AuthMiddleware`
   에서: `ORDER_DRAFTS_ENABLED` 정확히 `"true"`(아니면 404) → hk 8469와 같은 보드 토큰·
