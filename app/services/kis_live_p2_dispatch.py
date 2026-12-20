@@ -82,7 +82,11 @@ def current_pilot_dispatch(
         or quantity < 1
         or type(price) is not int
         or not 0 < price <= P2_PRICE_CAP
-        or (side == "buy" and quantity != p2_order_quantity(price))
+        or (
+            order.order_no is None
+            and side == "buy"
+            and quantity != p2_order_quantity(price)
+        )
         or (symbol, side, price, order_no, branch_no)
         != (order.symbol, order.side, order.price, order.order_no, order.branch_no)
     ):

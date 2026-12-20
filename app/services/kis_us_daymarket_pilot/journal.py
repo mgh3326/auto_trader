@@ -600,6 +600,22 @@ class PilotJournal:
                 PilotEvent(signal_id, "position_report", _stamp(now), payload)
             )
 
+    async def report_position_once(
+        self, signal_id: str, now: datetime, payload: dict[str, Any]
+    ) -> None:
+        """Record a position_report once per signal and reason."""
+        async with self._storage.locked() as tx:
+            if any(
+                event.kind == "position_report"
+                and event.signal_id == signal_id
+                and event.payload.get("reason") == payload.get("reason")
+                for event in await tx.read()
+            ):
+                return
+            await tx.write(
+                PilotEvent(signal_id, "position_report", _stamp(now), payload)
+            )
+
     async def record_entry_block(
         self, signal_id: str, now: datetime, payload: dict[str, Any]
     ) -> None:

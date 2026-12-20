@@ -493,3 +493,34 @@ async def test_invalid_exit_book_reports_the_carried_share(gate_on):
     assert result["status"] == "position_carried"
     assert result["detail"] == "exit_book_unusable"
     assert storage.rows[-1].kind == "position_report"
+
+
+@pytest.mark.asyncio
+async def test_partial_fill_stays_unresolved_and_reports_once_per_claim(gate_on):
+    from app.services.kis_us_daymarket_pilot.broker import OrderState
+
+    journal, storage = memory_journal()
+    broker = FakeBroker(
+        states={
+            "0000000001": [OrderState("partial_fill", 3, 0, None, {})],
+        }
+    )
+    clock = Clock(START)
+    for _ in range(2):
+        result = await _run(journal, broker, clock)
+        assert result["status"] == "unresolved"
+        assert result["detail"] == "unresolved_partial_fill"
+        assert [row["side"] for row in broker.sent] == ["buy"]
+        assert broker.cancels == []
+    reports = [row for row in storage.rows if row.kind == "position_report"]
+    assert len(reports) == 1
+    assert reports[0].signal_id == "p6-20261130-NVDA-buy-01"
+    assert reports[0].payload == {
+        "symbol": "NVDA",
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 8,
+    }
+    snapshot = await journal.snapshot(clock())
+    assert snapshot.pending == ("p6-20261130-NVDA-buy-01",)
+    assert all(row.kind != "filled" for row in storage.rows)

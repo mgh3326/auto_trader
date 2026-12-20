@@ -218,3 +218,51 @@ async def test_one_share_fill_row_does_not_confirm_a_fourteen_share_claim(
         == "unresolved"
     )
     assert (await journal.snapshot(now)).unresolved == ("claim",)
+
+
+@pytest.mark.asyncio
+async def test_partial_fill_stays_unresolved_with_one_alert_record_and_no_order(
+    journal, monkeypatch
+):
+    now = _CLAIMED.replace(minute=40)
+    await journal.append("claim", "ack", _CLAIMED, _IDENTITY)
+    partial = _OPEN | {
+        "tot_ccld_qty": "3",
+        "rmn_qty": "0",
+        "avg_prvs": "70000",
+        "tot_ccld_amt": "210000",
+    }
+    monkeypatch.setattr(
+        recovery.broker, "daily_orders", AsyncMock(return_value=[partial])
+    )
+    ledger = AsyncMock(return_value=True)
+    cancel = AsyncMock()
+    notify = AsyncMock(return_value=True)
+    monkeypatch.setattr(recovery.broker, "ensure_order_ledger", ledger)
+    monkeypatch.setattr(recovery.broker, "cancel", cancel)
+    monkeypatch.setattr(recovery.broker, "notify_unresolved", notify)
+
+    events = list((await journal.snapshot(now)).events)
+    status = await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    )
+    assert status.startswith("unresolved")
+    state = await journal.snapshot(now)
+    assert state.unresolved == ("claim",)
+    assert [event.kind for event in state.events] == ["claim", "ack", "unresolved"]
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+    }
+    ledger.assert_not_awaited()
+    cancel.assert_not_awaited()
+
+    events = list(state.events)
+    again = await recovery.recover_leg(
+        journal, events, lambda: now, confirm=True, account_ref="a" * 64
+    )
+    assert again.startswith("unresolved")
+    state = await journal.snapshot(now)
+    assert [event.kind for event in state.events] == ["claim", "ack", "unresolved"]
+    cancel.assert_not_awaited()

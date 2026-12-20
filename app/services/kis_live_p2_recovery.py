@@ -43,11 +43,11 @@ async def recover_leg(
     if ack is None and now < claim.sent_through:
         return "open"
 
-    async def unresolved(reason: str) -> str:
+    async def unresolved(reason: str, **extra: Any) -> str:
         observed_at = clock()
         if events[-1].kind != "unresolved":
             await journal.append(
-                signal_id, "unresolved", observed_at, {"reason": reason}
+                signal_id, "unresolved", observed_at, {"reason": reason} | extra
             )
         if not await broker.notify_unresolved(signal_id, first.at, observed_at):
             return "unresolved_notice_unconfirmed"
@@ -80,6 +80,13 @@ async def recover_leg(
     evidence = read_confirmed_order(claim, identity, rows)
     if evidence is None:
         return await unresolved("inconsistent_broker_order_evidence")
+    if evidence.status == "partial_fill":
+        status = await unresolved(
+            "partial_fill_unresolved",
+            filled_quantity=evidence.filled_qty,
+            order_quantity=claim.quantity,
+        )
+        return "unresolved_partial_fill" if status == "unresolved" else status
     ledger_bound = None
     if evidence.status != "open":
         try:

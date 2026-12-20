@@ -102,12 +102,16 @@ def test_fill_requires_positive_quantity_price_and_nxt_echo(claim, broker_row):
     for field, value in (
         ("tot_ccld_qty", "0"),
         ("avg_prvs", "0"),
-        ("tot_ccld_amt", "1"),
         ("excg_id_dvsn_Cd", "SOR"),
     ):
         assert (
             read_confirmed_order(claim, identity, [broker_row | {field: value}]) is None
         )
+    multi_price = read_confirmed_order(
+        claim, identity, [broker_row | {"tot_ccld_amt": "1"}]
+    )
+    assert multi_price is not None
+    assert (multi_price.status, multi_price.filled_qty) == ("partial_fill", 1)
 
 
 def test_linked_nxt_cancel_confirmation_closes_only_a_nonfilled_original(
@@ -180,15 +184,32 @@ def test_multi_share_fill_needs_the_full_quantity_and_notional(multi_claim, mult
     result = read_confirmed_order(multi_claim, identity, [multi_row])
     assert result is not None
     assert (result.status, result.fill_price) == ("filled", 70_000)
-    for field, value in (
-        ("tot_ccld_qty", "13"),  # partial fill is not positive terminal evidence
-        ("rmn_qty", "1"),
-        ("tot_ccld_amt", "70000"),  # one-share notional contradicts 14 shares
-    ):
-        assert (
-            read_confirmed_order(multi_claim, identity, [multi_row | {field: value}])
-            is None
-        )
+    partial = read_confirmed_order(
+        multi_claim, identity, [multi_row | {"tot_ccld_qty": "13"}]
+    )
+    assert partial is not None
+    assert (partial.status, partial.filled_qty) == ("partial_fill", 13)
+    assert (
+        read_confirmed_order(multi_claim, identity, [multi_row | {"rmn_qty": "1"}])
+        is None
+    )
+    multi_price = read_confirmed_order(
+        multi_claim, identity, [multi_row | {"tot_ccld_amt": "70000"}]
+    )
+    assert multi_price is not None
+    assert (multi_price.status, multi_price.filled_qty) == ("partial_fill", 14)
+
+
+def test_multi_price_average_is_a_partial_fill_alert_evidence(multi_claim, multi_row):
+    identity = BrokerOrderIdentity("0000000001", "99999")
+    row = multi_row | {"avg_prvs": "70000.5", "tot_ccld_amt": "980007"}
+    result = read_confirmed_order(multi_claim, identity, [row])
+    assert result is not None
+    assert (result.status, result.filled_qty, result.fill_price) == (
+        "partial_fill",
+        14,
+        None,
+    )
 
 
 def test_multi_share_cancel_reject_and_open_follow_the_claimed_quantity(

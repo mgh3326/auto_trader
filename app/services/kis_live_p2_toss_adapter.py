@@ -231,7 +231,7 @@ async def get_order(order_id: str) -> Any:
         return await client.get_order(order_id)
 
 
-_MAX_CLOSED_PAGES = 20
+_MAX_ORDER_PAGES = 20
 
 
 async def day_orders(symbol: str, claimed_at: datetime) -> list[Any]:
@@ -241,32 +241,33 @@ async def day_orders(symbol: str, claimed_at: datetime) -> list[Any]:
     day = claimed_at.astimezone(KST).date().isoformat()
     found: dict[str, Any] = {}
     async with _client_context() as client:
+
+        async def read_all(status: str) -> None:
+            cursor: str | None = None
+            seen: set[str] = set()
+            for _ in range(_MAX_ORDER_PAGES):
+                page = await client.list_orders(
+                    status=status,
+                    symbol=symbol,
+                    from_date=day,
+                    to_date=day,
+                    cursor=cursor,
+                    limit=100,
+                )
+                for order in page.orders:
+                    found[order.order_id] = order
+                if not page.has_next:
+                    return
+                if not page.next_cursor or page.next_cursor in seen:
+                    raise RuntimeError("Toss order history cursor stalled")
+                seen.add(page.next_cursor)
+                cursor = page.next_cursor
+            raise RuntimeError("Toss order history exceeded its page cap")
+
         # OPEN first: an order moving to CLOSED meanwhile is still seen below.
-        page = await client.list_orders(
-            status="OPEN", symbol=symbol, from_date=day, to_date=day
-        )
-        for order in page.orders:
-            found[order.order_id] = order
-        cursor: str | None = None
-        seen: set[str] = set()
-        for _ in range(_MAX_CLOSED_PAGES):
-            page = await client.list_orders(
-                status="CLOSED",
-                symbol=symbol,
-                from_date=day,
-                to_date=day,
-                cursor=cursor,
-                limit=100,
-            )
-            for order in page.orders:
-                found[order.order_id] = order
-            if not page.has_next:
-                return list(found.values())
-            if not page.next_cursor or page.next_cursor in seen:
-                raise RuntimeError("Toss order history cursor stalled")
-            seen.add(page.next_cursor)
-            cursor = page.next_cursor
-    raise RuntimeError("Toss order history exceeded its page cap")
+        await read_all("OPEN")
+        await read_all("CLOSED")
+        return list(found.values())
 
 
 async def recorded_fill_details(
