@@ -38,8 +38,8 @@ class FakeClient:
         return path
 
     async def _request_with_rate_limit(self, method, url, **kwargs):
-        self.posts.append(kwargs.get("json_body"))
         await kwargs["pre_send_hook"]()
+        self.posts.append(kwargs.get("json_body"))
         kwargs["send_outcome"].mark_dispatched()
         kwargs["send_outcome"].mark_http_response(200)
         return FIXTURE["order_accepted"]
@@ -133,20 +133,40 @@ async def test_allowed_sell_posts_once_and_releases_the_lease(lease):
 
 
 @pytest.mark.asyncio
-async def test_failing_pre_send_hook_is_a_proven_unsent_rejection(lease):
+async def test_failing_pre_send_hook_propagates_without_posting():
     async def refuse():
         raise PermissionError("window closed")
 
     client = FakeClient()
-    attempt = await KisDaymarketBroker(client).submit(
+    with pytest.raises(PermissionError, match="window closed"):
+        await KisDaymarketBroker(client).submit(
+            side="buy",
+            symbol="NVDA",
+            exchange="NASD",
+            price=Decimal("181.15"),
+            quantity=8,
+            before_send=refuse,
+        )
+    assert client.posts == []
+
+
+@pytest.mark.asyncio
+async def test_transport_failure_after_hook_is_an_unknown_send():
+    class DisconnectedClient(FakeClient):
+        async def _request_with_rate_limit(self, method, url, **kwargs):
+            await kwargs["pre_send_hook"]()
+            kwargs["send_outcome"].mark_dispatched()
+            raise TimeoutError
+
+    attempt = await KisDaymarketBroker(DisconnectedClient()).submit(
         side="buy",
         symbol="NVDA",
         exchange="NASD",
         price=Decimal("181.15"),
         quantity=8,
-        before_send=refuse,
+        before_send=_noop,
     )
-    assert (attempt.status, attempt.error_type) == ("rejected", "PermissionError")
+    assert (attempt.status, attempt.error_type) == ("unknown", "TimeoutError")
 
 
 @pytest.mark.asyncio

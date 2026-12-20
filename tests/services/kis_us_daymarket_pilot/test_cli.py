@@ -54,3 +54,15 @@ def test_errors_are_reported_by_type_only(monkeypatch, capsys):
     assert cli.main(["kill"]) == 2
     out = capsys.readouterr().out
     assert "secret" not in out and "PermissionError" in out
+
+
+def test_blocked_sell_with_open_position_exits_nonzero(monkeypatch):
+    async def fake_execute(args):
+        return {
+            "status": "new_order_blocked",
+            "reason": "window_closed_at_dispatch",
+            "position_carried": True,
+        }
+
+    monkeypatch.setattr(cli, "execute", fake_execute)
+    assert cli.main(["run-once", "--symbol", "NVDA", "--confirm"]) == 2

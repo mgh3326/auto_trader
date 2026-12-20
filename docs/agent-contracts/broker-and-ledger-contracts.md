@@ -2390,7 +2390,10 @@ runner·저널·CLI는 위 KIS 절과 공유한다.
   마감까지 다시 읽고 그래도 막히면 보내지 않는다. 매도는 기존 보호 수량 lease를 송신 동안 잡고
   `release_live_sell_lease_preserving_outcome`으로 풀어 송신 결과를 보존한다. 체결된
   진입을 청산하지 못하면 숨기지 않고 `position_report` 이벤트와 `position_carried`(종료 코드 2)로
-  보고한다. 미체결 주문은 창 종료 전에 취소한다.
+  보고한다. 매도 보유량 조회 또는 보호 수량 lease 평가가 실패해도 해당 사유를 이 방식으로
+  보고한다. 신규 주문의 송신 직전 훅에서 claim 또는 주문 창·게이트 검사에 막히면
+  사유와 함께 `new_order_blocked`를 반환한다. 매도라면 `position_report`도 남기며 종료 코드는 2다.
+  미체결 주문은 창 종료 전에 취소한다.
 - **종목별 분리 (hk 7561)**: 열린 파일럿 포지션은 종목마다 최대 하나다. 다른 종목에 열린
   포지션이 있을 때의 매수는 기본 off `KIS_US_DAYMARKET_PILOT_MULTI_POSITION_ENABLED`(정확히
   `"true"`)가 필요하다(꺼져 있으면 `other_symbol_position_open`). 이 상태를 이해하는 리더가 롤백

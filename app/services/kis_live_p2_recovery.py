@@ -15,7 +15,6 @@ from app.services.kis_live_p2_evidence import (
 )
 from app.services.kis_live_p2_journal import PilotEvent, PilotJournal, payload_quantity
 
-
 logger = logging.getLogger(__name__)
 
 
