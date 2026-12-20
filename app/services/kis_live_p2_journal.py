@@ -542,6 +542,36 @@ class PilotJournal:
                 raise ValueError("unknown pilot event")
             await self._write(db, signal_id, kind, now, payload)
 
+    async def record_unresolved_observation(
+        self, signal_id: str, now: datetime, payload: dict[str, Any]
+    ) -> bool:
+        """Append changed evidence and reserve at most one alert per claim and reason."""
+        async with self._transaction() as db:
+            group = group_order_events(await self._read(db)).get(signal_id)
+            if not group:
+                raise PilotJournalBlocked("signal has no durable claim")
+            if any(event.kind in _TERMINAL for event in group):
+                return False
+
+            latest = group[-1]
+            previous_payload = {
+                key: value
+                for key, value in latest.payload.items()
+                if key != "notice_delivered"
+            }
+            if latest.kind == "unresolved" and previous_payload == payload:
+                return False
+            if now.utcoffset() is None or now < latest.at:
+                raise ValueError("pilot event time precedes the last event")
+
+            reason_seen = any(
+                event.kind == "unresolved"
+                and event.payload.get("reason") == payload["reason"]
+                for event in group
+            )
+            await self._write(db, signal_id, "unresolved", now, payload)
+            return not reason_seen
+
     async def resolve_unaccepted_claim(
         self,
         signal_id: str,

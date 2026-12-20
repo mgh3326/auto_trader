@@ -1,5 +1,6 @@
 """Recover journaled P2 legs through complete KIS daily order evidence."""
 
+import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -13,6 +14,9 @@ from app.services.kis_live_p2_evidence import (
     session_deadlines,
 )
 from app.services.kis_live_p2_journal import PilotEvent, PilotJournal, payload_quantity
+
+
+logger = logging.getLogger(__name__)
 
 
 async def recover_leg(
@@ -46,42 +50,18 @@ async def recover_leg(
     async def unresolved(reason: str, **extra: Any) -> str:
         observed_at = clock()
         payload = {"reason": reason} | extra
-        matching = None
-        if events[-1].kind == "unresolved":
-            previous = {
-                key: value
-                for key, value in events[-1].payload.items()
-                if key != "notice_delivered"
-            }
-            if previous == payload:
-                matching = events[-1]
-        if (
-            matching is not None
-            and matching.payload.get("notice_delivered") is not False
+        # Reserve before notifying so simultaneous readers and ambiguous
+        # deliveries cannot send another alert for the same reason.
+        if not await journal.record_unresolved_observation(
+            signal_id, observed_at, payload
         ):
             return "unresolved"
         try:
             delivered = await broker.notify_unresolved(signal_id, first.at, observed_at)
-        except Exception:
-            if matching is None:
-                await journal.append(
-                    signal_id,
-                    "unresolved",
-                    observed_at,
-                    payload | {"notice_delivered": False},
-                )
-            raise
-        if delivered:
-            await journal.append(signal_id, "unresolved", observed_at, payload)
-            return "unresolved"
-        if matching is None:
-            await journal.append(
-                signal_id,
-                "unresolved",
-                observed_at,
-                payload | {"notice_delivered": False},
-            )
-        return "unresolved_notice_unconfirmed"
+        except Exception as exc:
+            logger.warning("P2 unresolved notification failed: %s", type(exc).__name__)
+            delivered = False
+        return "unresolved" if delivered else "unresolved_notice_unconfirmed"
 
     try:
         rows: list[dict[str, Any]] = await broker.daily_orders(
