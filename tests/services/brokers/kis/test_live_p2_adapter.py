@@ -155,3 +155,83 @@ def test_downgrade_locks_and_checks_nonempty_journal_before_drop():
     assert "IF EXISTS (SELECT 1" in operations[1]
     assert "RAISE EXCEPTION" in operations[1]
     assert operations[2] == "drop"
+
+
+@pytest.mark.asyncio
+async def test_confirmed_recovery_backfills_missing_live_ledger_row(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.dialects import postgresql
+
+    from app.mcp_server.tooling import kis_live_ledger
+    from app.services.kis_live_p2_evidence import BrokerOrderIdentity, OrderClaim
+
+    async def execute(statement):
+        assert statement.table.name == "kis_live_order_ledger"
+        assert statement.table.schema == "review"
+        values = statement.compile(dialect=postgresql.dialect()).params
+        assert {
+            key: values[key]
+            for key in (
+                "trade_date",
+                "symbol",
+                "side",
+                "quantity",
+                "price",
+                "amount",
+                "order_no",
+                "order_time",
+                "krx_fwdg_ord_orgno",
+                "status",
+                "account_mode",
+                "strategy",
+                "idempotency_key",
+                "raw_response",
+                "indicators_snapshot",
+            )
+        } == {
+            "trade_date": _NOW,
+            "symbol": "005930",
+            "side": "buy",
+            "quantity": 14,
+            "price": 70_000,
+            "amount": 980_000,
+            "order_no": "0000000001",
+            "order_time": "080100",
+            "krx_fwdg_ord_orgno": "99999",
+            "status": "accepted",
+            "account_mode": "kis_live",
+            "strategy": "kis_live_p2_nxt",
+            "idempotency_key": "claim",
+            "raw_response": {
+                "broker_exchange": "NXT",
+                "evidence": "daily_order_readback",
+            },
+            "indicators_snapshot": None,
+        }
+        return SimpleNamespace(inserted_primary_key=(42,))
+
+    @asynccontextmanager
+    async def transaction():
+        yield
+
+    db = SimpleNamespace(
+        begin=transaction,
+        scalar=AsyncMock(return_value=None),
+        execute=AsyncMock(side_effect=execute),
+        commit=AsyncMock(),
+    )
+
+    @asynccontextmanager
+    async def factory():
+        yield db
+
+    monkeypatch.setattr(kis_live_ledger, "_order_session_factory", lambda: factory)
+    assert await adapter.ensure_order_ledger(
+        claim=OrderClaim("claim", "005930", "buy", 70_000, _NOW, _NOW, quantity=14),
+        identity=BrokerOrderIdentity("0000000001", "99999"),
+        order_time="080100",
+    )
+    db.scalar.assert_awaited_once()
+    db.execute.assert_awaited_once()
+    db.commit.assert_awaited_once()
