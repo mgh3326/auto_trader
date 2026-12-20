@@ -813,7 +813,7 @@ class KisMockLimitAdapter:
         if journaled is not None and journaled.filled > filled:
             # Never report less than the journal already proved: a later read may
             # be unable to repeat a balance proof.
-            filled, average = journaled.filled, price
+            filled, average, first_fill_at = journaled.filled, price, None
         if not filled.is_finite() or filled < 0 or filled > qty:
             raise ValueError("invalid broker fill quantity")
         prior_day = row.trade_day < self._clock().astimezone(KST).date()
@@ -861,7 +861,12 @@ class KisMockLimitAdapter:
                 self._swallow_read(client_order_id, exc)
                 observed = None
             if observed is not None and (observed.terminal or not needs_final):
-                return replace(observed, first_fill_at=first_fill_at)
+                return replace(
+                    observed,
+                    first_fill_at=first_fill_at
+                    if observed.filled_qty == filled
+                    else None,
+                )
             # A read that showed no row for this order; a row that exists but
             # does not add up is never closed as stale.
             read = self._reads.get(client_order_id)
@@ -889,7 +894,6 @@ class KisMockLimitAdapter:
             average if filled else None,
             False,
             held_qty=filled,
-            first_fill_at=first_fill_at,
         )
 
     async def _read_history(
@@ -1836,17 +1840,19 @@ async def read_mock_filled(
         filled, price = fill_lower_bound(
             (qty, px, source) for qty, px, source, _, _ in rows
         )
-        first_fill_at = min(
-            (
-                stamp
-                for qty, _, _, stamp, basis in rows
-                if qty > 0
-                and basis == "broker_fill_time"
-                and stamp is not None
-                and stamp.utcoffset() is not None
-            ),
-            default=None,
-        )
+        # Fill sequences can differ for duplicate websocket executions. An
+        # identical quantity/price/broker-time observation counts once. Distinct
+        # or untimed observations cannot prove which execution came first.
+        executions = {
+            (qty, px, stamp if basis == "broker_fill_time" else None)
+            for qty, px, _, stamp, basis in rows
+            if qty > 0
+        }
+        first_fill_at = None
+        if len(executions) == 1:
+            ((qty, _, stamp),) = executions
+            if qty == filled and stamp is not None and stamp.utcoffset() is not None:
+                first_fill_at = stamp
         return filled, price, first_fill_at
 
 

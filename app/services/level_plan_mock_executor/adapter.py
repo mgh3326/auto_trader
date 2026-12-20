@@ -264,7 +264,7 @@ class BinanceSpotLimitAdapter:
                 exc, "status_code", None
             )
             if status in ABORT_STATUS_CODES:
-                raise
+                return replace(evidence, stop_time_abort_status=status)
             # The order already proves the fill. Incomplete trade detail only loses its time.
             return evidence
         if total != evidence.filled_qty:

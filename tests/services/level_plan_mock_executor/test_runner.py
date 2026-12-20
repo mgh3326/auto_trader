@@ -812,7 +812,10 @@ async def test_unreadable_journal_holds_entry(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_failed_stop_fill_write_holds_new_version_until_reconciled(monkeypatch):
+@pytest.mark.parametrize("read_error", [False, True])
+async def test_failed_stop_fill_write_holds_new_version_until_reconciled(
+    monkeypatch, read_error
+):
     env = Env(batch_payload(plan()))
     await env.run()
     env.venue.ask, env.venue.bid = D("94.5"), D("94")
@@ -841,6 +844,28 @@ async def test_failed_stop_fill_write_holds_new_version_until_reconciled(monkeyp
         for row in decisions(report, "hold")
     )
 
+    # A fresh executor sees a temporarily incomplete venue read after the failure.
+    order = env.venue.orders[stop]
+    proven = order["filled"]
+    order.update(filled=D("0"), status="NEW")
+    original_evidence = env.adapter.evidence
+
+    async def unavailable_stop(**kwargs):
+        if kwargs["client_order_id"] == stop:
+            raise OSError("stop lookup unavailable")
+        return await original_evidence(**kwargs)
+
+    if read_error:
+        monkeypatch.setattr(env.adapter, "evidence", unavailable_stop)
+    report = await env.run()
+    monkeypatch.setattr(env.adapter, "evidence", original_evidence)
+    assert env.cid("entry", plan_id=12, version=5) not in env.venue.sent
+    assert any(
+        row["plan_version"] == 5 and row["reason"] == "stop_cooldown_unknown"
+        for row in decisions(report, "hold")
+    )
+    order.update(filled=proven, status="FILLED")
+
     monkeypatch.setattr(env.recorder, "update", update)
     report = await env.run()
     assert env.recorder.rows[stop].status == "filled"
@@ -848,3 +873,62 @@ async def test_failed_stop_fill_write_holds_new_version_until_reconciled(monkeyp
         row["plan_version"] == 5 and row["reason"] == "stop_cooldown"
         for row in decisions(report, "hold")
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", [False, True])
+async def test_verified_stop_time_upgrades_observed_anchor_without_fill_change(
+    monkeypatch,
+    terminal,
+):
+    from dataclasses import replace
+
+    env = Env(batch_payload(plan()))
+    await env.run()
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    env.venue.auto_fill = False
+    await env.run()
+    cid = env.cid("stop")
+    env.venue.fill(cid, None if terminal else D("1"))
+    await env.run()
+    row = env.recorder.rows[cid]
+    expected = env.venue.orders[cid]["filled"]
+    assert D(row.meta["filled_qty"]) == expected
+    assert "filled_at" not in row.meta
+    verified = NOW - timedelta(minutes=10)
+    original = env.adapter.evidence
+
+    async def evidence(**kwargs):
+        result = await original(**kwargs)
+        if kwargs["client_order_id"] == cid:
+            return replace(result, first_fill_at=verified)
+        return result
+
+    monkeypatch.setattr(env.adapter, "evidence", evidence)
+    env.payloads = [batch_payload(plan(plan_id=12, version=5))]
+    await env.run()
+    assert row.meta["filled_at"] == verified.isoformat()
+    assert D(row.meta["filled_qty"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_stop_timestamp_rate_limit_commits_fill_then_aborts(monkeypatch):
+    from types import SimpleNamespace
+
+    env = Env(batch_payload(plan()))
+    await env.run()
+    env.venue.ask, env.venue.bid = D("94.5"), D("94")
+    place = env.adapter.place_limit
+
+    async def place_with_timestamp_rate_limit(**kwargs):
+        evidence = await place(**kwargs)
+        if kwargs["side"] == "sell":
+            return SimpleNamespace(**{**vars(evidence), "stop_time_abort_status": 429})
+        return evidence
+
+    monkeypatch.setattr(env.adapter, "place_limit", place_with_timestamp_rate_limit)
+    with pytest.raises(RunAborted, match="stop_fill_time_http_429"):
+        await env.run()
+    row = env.recorder.rows[env.cid("stop")]
+    assert row.status == "filled"
+    assert D(row.meta["filled_qty"]) > 0

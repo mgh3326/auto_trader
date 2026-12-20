@@ -193,6 +193,8 @@ class LegView:
     #: ``<KST date>:<filled qty>:<n>``: n cancels the service refused that day.
     cancel_failed: str | None = None
     stop_fill_observed_at: str | None = None
+    stop_fill_pending: bool = False
+    stop_broker_fill_recorded: bool = False
 
     @property
     def working(self) -> bool:

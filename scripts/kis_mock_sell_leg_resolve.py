@@ -48,7 +48,7 @@ def _is_unresolved_sell(row: Any) -> bool:
     )
 
 
-async def _commit(recorder: Any, judgement: SellJudgement) -> None:
+async def _commit(recorder: Any, judgement: SellJudgement, *, stop: bool) -> None:
     evidence = judgement.evidence
     assert evidence is not None
     filled = str(evidence.filled_qty)
@@ -66,6 +66,7 @@ async def _commit(recorder: Any, judgement: SellJudgement) -> None:
             "evidence_basis": evidence.basis,
             "resolved_by": "kis_mock_sell_leg_resolve",
             "resolved_at": now,
+            **({"stop_fill_pending": False} if stop else {}),
             **({"fill_observed_at": now} if evidence.filled_qty else {}),
         },
     )
@@ -131,7 +132,7 @@ async def resolve(
             report.append(entry)
         for entry, judgement in proven if commit else []:
             try:
-                await _commit(recorder, judgement)
+                await _commit(recorder, judgement, stop=entry["leg"] == "stop")
             except Exception as exc:  # the report must still say what was written
                 entry.update(written=False, write_error=type(exc).__name__)
             else:

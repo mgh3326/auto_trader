@@ -1973,7 +1973,12 @@ async def test_a_history_row_with_an_older_legs_number_may_be_this_leg():
 
 
 @pytest.mark.asyncio
-async def test_kis_stop_evidence_carries_broker_fill_time(monkeypatch):
+@pytest.mark.parametrize(
+    ("complete", "daily_qty"), [(True, "1"), (False, "2"), (True, None)]
+)
+async def test_kis_stop_evidence_carries_broker_fill_time(
+    monkeypatch, complete, daily_qty
+):
     from contextlib import asynccontextmanager
 
     from app.core import db
@@ -1982,8 +1987,11 @@ async def test_kis_stop_evidence_carries_broker_fill_time(monkeypatch):
     class FillSession:
         async def execute(self, statement):
             assert "sum(" not in str(statement).lower()
+            first = (D("1"), D("70000"), "websocket", broker_time, "broker_fill_time")
+            if complete:
+                return [first, first]
             return [
-                (D("1"), D("70000"), "websocket", broker_time, "broker_fill_time"),
+                first,
                 (
                     D("1"),
                     D("70000"),
@@ -2011,7 +2019,25 @@ async def test_kis_stop_evidence_carries_broker_fill_time(monkeypatch):
     venue = KisVenue()
     broker_time = venue.now - timedelta(minutes=2)
     monkeypatch.setattr(db, "AsyncSessionLocal", fill_session)
-    adapter = venue.adapter()
+
+    async def read_daily(symbol, row):
+        if daily_qty is None:
+            return []
+        return [
+            {
+                "odno": row.broker_order_id,
+                "ord_dt": row.trade_day.strftime("%Y%m%d"),
+                "pdno": symbol,
+                "sll_buy_dvsn_cd": "01",
+                "ord_qty": "2",
+                "ord_unpr": "70000",
+                "tot_ccld_qty": daily_qty,
+                "avg_prvs": "70000",
+                "rmn_qty": str(D("2") - D(daily_qty)),
+            }
+        ]
+
+    adapter = venue.adapter(read_daily_order=read_daily)
     adapter._read_order = read_order
     adapter._read_filled = read_mock_filled
     result = await adapter.evidence(
@@ -2021,8 +2047,5 @@ async def test_kis_stop_evidence_carries_broker_fill_time(monkeypatch):
         price=D("70000"),
         client_order_id="lpm-s0-0123456789abcdef012345",
     )
-    assert result.status == "PARTIALLY_FILLED"
-    assert result.filled_qty == D("1")
-    assert result.terminal is False
-
-    assert result.first_fill_at == broker_time
+    assert result.filled_qty == D(daily_qty or "1")
+    assert result.first_fill_at == (broker_time if complete and daily_qty else None)

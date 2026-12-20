@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal as D
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from app.services.level_plan_mock_executor import adapter as adapter_module
@@ -309,3 +310,25 @@ async def test_stop_evidence_uses_earliest_verified_binance_trade_time(gates):
     evidence = await adapter.evidence(**options)
     assert evidence.filled_qty == D("2")
     assert getattr(evidence, "first_fill_at", None) is None
+
+
+@pytest.mark.asyncio
+async def test_binance_stop_rate_limit_returns_the_proven_fill(gates, monkeypatch):
+    cid = CID.replace("lpm-e", "lpm-s")
+    adapter, client, _ = make(
+        order_body(
+            status="FILLED", executed="2", quote="200", side="SELL", clientOrderId=cid
+        )
+    )
+
+    async def throttled(**kwargs):
+        httpx.Response(
+            429, request=httpx.Request("GET", "https://example.invalid")
+        ).raise_for_status()
+
+    monkeypatch.setattr(client, "get_order_trades", throttled)
+    evidence = await adapter.evidence(
+        symbol="ETHUSDT", side="sell", qty=D("2"), price=D("100"), client_order_id=cid
+    )
+    assert evidence.filled_qty == D("2")
+    assert evidence.stop_time_abort_status == 429

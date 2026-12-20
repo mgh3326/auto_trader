@@ -194,8 +194,13 @@ def stop_cooldown_until(
                 or row.side != "sell"
                 or not is_executor_leg(row)
                 or row.meta["leg"] != "stop"
-                or Decimal(row.meta.get("filled_qty", "0")) <= 0
             ):
+                continue
+            if Decimal(row.meta.get("filled_qty", "0")) <= 0:
+                if row.meta.get("stop_fill_pending") and not row.meta.get(
+                    "no_order_proven"
+                ):
+                    raise StopCooldownUnknown
                 continue
             stamp = (
                 row.meta.get("filled_at")
@@ -213,6 +218,8 @@ def stop_cooldown_until(
             return max(first_fills.values()) + timedelta(
                 hours=LOCKED_LIMITS["stop_cooldown_hours"]
             )
+    except StopCooldownUnknown:
+        raise
     except (TypeError, ValueError, ArithmeticError) as exc:
         raise StopCooldownUnknown from exc
     return None
@@ -242,6 +249,8 @@ def _leg_view(row: Any) -> LegView:
             if meta["leg"] == "stop"
             else None
         ),
+        stop_fill_pending=bool(meta.get("stop_fill_pending")),
+        stop_broker_fill_recorded=bool(meta.get("filled_at")),
         no_order=(
             row.status == "rejected"
             and meta.get("broker_status") == "pre_dispatch_refused"

@@ -160,13 +160,13 @@ class EntryStyleBook(Executor):
         if entry is not None and entry.status != "planned":
             return self._hold(plan, "style_entry_used")
         origin = plan if episode is None else episode.plan
+        superseded = latest.get(origin.symbol, origin.version) > origin.version
+        until = await self._entry_cooldown(origin, rows, superseded=superseded)
         now = self._now()
-        if cooldown := core.stop_cooldown_hold(now, self._entry_cooldown(origin, rows)):
+        if cooldown := core.stop_cooldown_hold(now, until):
             self._note_cooldown(origin, cooldown)
             return False
-        blocked = core.entry_precheck(
-            origin, now, latest.get(origin.symbol, origin.version) > origin.version
-        )
+        blocked = core.entry_precheck(origin, now, superseded)
         if blocked is not None:
             return self._hold(origin, blocked)
         if (origin.trigger_params or {}).get("session") != SESSION_REGULAR:
