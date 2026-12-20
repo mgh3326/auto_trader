@@ -175,6 +175,15 @@ class StopCooldownUnknown(ValueError):
     """The journal could not establish a safe entry time."""
 
 
+def _parse_observation_time(stamp: Any) -> datetime:
+    observed_at = (
+        stamp if isinstance(stamp, datetime) else datetime.fromisoformat(stamp)
+    )
+    if observed_at.utcoffset() is None:
+        raise ValueError("stop fill observation timestamp has no offset")
+    return observed_at.astimezone(UTC)
+
+
 def stop_cooldown_until(
     rows: Iterable[Any],
     *,
@@ -204,10 +213,12 @@ def stop_cooldown_until(
             stamp = row.meta.get("first_stop_fill_observed_at") or row.meta.get(
                 "fill_observed_at"
             )
-            observed_at = datetime.fromisoformat(stamp)
-            if observed_at.utcoffset() is None:
-                raise ValueError("stop fill observation timestamp has no offset")
-            observed_at = observed_at.astimezone(UTC)
+            if stamp is None:
+                # Legacy stop legs written before hk 8790 carry neither observation
+                # key; the row's own database update time is never earlier than the
+                # fill's first observation, so the ban stays at least 24 hours.
+                stamp = getattr(row, "updated_at", None)
+            observed_at = _parse_observation_time(stamp)
             first_fills[row.episode_id] = min(
                 observed_at, first_fills.get(row.episode_id, observed_at)
             )

@@ -4,7 +4,15 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, Numeric, String
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Index,
+    Numeric,
+    String,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -64,3 +72,11 @@ class MockStrategyOrder(Base):
     exit_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
     realized_pnl: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
     meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    # hk 9519: database update time, the fallback anchor for legacy stop fills
+    # written without an observation key. Never earlier than a recorded fill.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )

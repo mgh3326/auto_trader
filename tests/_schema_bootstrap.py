@@ -242,7 +242,9 @@ from app.models.rung_reason_vocabulary import RUNG_VOID_REASON_GROUPS, sql_in_li
 # bump re-runs the bootstrap once on persistent test DBs.
 # v93 (hk 9058): install the snapshot-date horizon trigger from the production
 # migration for database behavior tests.
-SCHEMA_BOOTSTRAP_VERSION = 93
+# v94 (hk 9519): review.mock_strategy_orders.updated_at ORM column; production
+# migration 20261221_hk9519_journal_ts; mirrored ALTER below for persistent test DBs.
+SCHEMA_BOOTSTRAP_VERSION = 94
 
 # ---- constraints + enums (moved verbatim from conftest.py) ----
 MARKET_VALUATION_SOURCE_CHECK_NAME = "ck_market_valuation_snapshots_source"
@@ -3428,6 +3430,12 @@ def _hk7095_daily_receipt_ddl() -> tuple[str, ...]:
 
 
 _DDL_STATEMENTS = _DDL_STATEMENTS + _hk7095_daily_receipt_ddl()
+
+# hk 9519: additive ORM column for legacy stop-fill cooldown fallback.
+_DDL_STATEMENTS = _DDL_STATEMENTS + (
+    "ALTER TABLE review.mock_strategy_orders ADD COLUMN IF NOT EXISTS "
+    "updated_at TIMESTAMPTZ NOT NULL DEFAULT now()",
+)
 
 
 _INTENT_CHECK_STATEMENT = re.compile(
