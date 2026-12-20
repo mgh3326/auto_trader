@@ -3440,6 +3440,15 @@ all twelve exist in the default `public` schema, so none was dropped. The reader
 keeps no other SELECT: a later table needs its own additive migration with an
 explicit list.
 
+**hk 9526 — 보유 스냅숏.** 추가형 마이그레이션
+`20261221_hk9526_ft_holdings_grants`는 `review.candidate_scoring_holdings`에만
+같은 역할의 테이블 `SELECT`를 부여한다. 이 스냅숏은 브로커 앱에서 직접 한 거래를
+포함한 보유 종목과 평균단가를 Factortrail 차트 연구(hk 9527)에 제공한다. 행에는 현금과
+계정 요약 정보도 포함되므로 Factortrail의 공개 출력에는 현금이나 계정 요약을 표시하지
+않아야 한다. `at_factortrail_reader` 그룹과 `factortrail_board_login`이 모두 있을
+때만 적용하며, 하나라도 없으면 경고 후 건너뛴다. 다운그레이드는 같은 표의 권한만
+회수한다.
+
 ### barlab research reader (hk 8897)
 
 barlab (a public research repository on the desktop) reads the stored market data
