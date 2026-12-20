@@ -3,7 +3,7 @@
 # expand-contract: contract-step 9526
 from alembic import op
 
-revision = "20261221_hk9526_ft_holdings_grants"
+revision = "20261221_hk9526_holdings"
 down_revision = "20261217_hk9273_noretention"
 branch_labels = None
 depends_on = None

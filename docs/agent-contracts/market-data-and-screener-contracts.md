@@ -3441,7 +3441,7 @@ keeps no other SELECT: a later table needs its own additive migration with an
 explicit list.
 
 **hk 9526 — 보유 스냅숏.** 추가형 마이그레이션
-`20261221_hk9526_ft_holdings_grants`는 `review.candidate_scoring_holdings`에만
+`20261221_hk9526_holdings`는 `review.candidate_scoring_holdings`에만
 같은 역할의 테이블 `SELECT`를 부여한다. 이 스냅숏은 브로커 앱에서 직접 한 거래를
 포함한 보유 종목과 평균단가를 Factortrail 차트 연구(hk 9527)에 제공한다. 행에는 현금과
 계정 요약 정보도 포함되므로 Factortrail의 공개 출력에는 현금이나 계정 요약을 표시하지

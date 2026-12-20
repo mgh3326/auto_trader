@@ -7,7 +7,7 @@ from alembic.script import ScriptDirectory
 
 from scripts.export_market_data_schema import ROOT, offline_sql
 
-REVISION = "20261221_hk9526_ft_holdings_grants"
+REVISION = "20261221_hk9526_holdings"
 PREVIOUS = "20261217_hk9273_noretention"
 ROLE = "at_factortrail_reader"
 LOGIN_ROLE = "factortrail_board_login"
