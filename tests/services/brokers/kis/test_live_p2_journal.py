@@ -305,3 +305,45 @@ async def test_exit_must_sell_exactly_the_entry_quantity(journal):
     # Exit may price above the entry-sized notional rule: quantity follows the entry.
     state = await journal.snapshot(NOW)
     assert state.pending == ("exit",)
+
+
+async def test_stale_unresolved_tick_reads_reserved_notice_without_writing(journal):
+    await journal.claim("claim-1", NOW, BUY)
+    observed = NOW + timedelta(seconds=10)
+    payload = {"reason": "complete_daily_history_unavailable"}
+    assert (
+        await journal.record_unresolved_observation("claim-1", observed, payload)
+        == "initial"
+    )
+    await journal.append(
+        "claim-1", "unresolved", observed, payload | {"notice_state": "failed"}
+    )
+    later = observed + timedelta(seconds=61)
+    assert (
+        await journal.record_unresolved_observation("claim-1", later, payload)
+        == "retry"
+    )
+    before = await journal.snapshot(later)
+    older = later - timedelta(seconds=1)
+    assert (
+        await journal.record_unresolved_observation("claim-1", older, payload)
+        == "unconfirmed"
+    )
+    assert await journal.snapshot(later) == before
+
+
+async def test_notice_result_does_not_make_acknowledged_order_unresolved(journal):
+    await journal.claim("claim-1", NOW, BUY)
+    observed = NOW + timedelta(seconds=10)
+    reason = "no_independently_bound_broker_order"
+    await journal.record_unresolved_observation("claim-1", observed, {"reason": reason})
+    await journal.append("claim-1", "ack", observed, ACK)
+    await journal.append(
+        "claim-1",
+        "unresolved",
+        observed,
+        {"reason": reason, "notice_state": "failed"},
+    )
+    snapshot = await journal.snapshot(observed)
+    assert snapshot.pending == ("claim-1",)
+    assert snapshot.unresolved == ()

@@ -62,17 +62,8 @@ async def recover_leg(
         except Exception as exc:
             logger.warning("P2 unresolved notification failed: %s", type(exc).__name__)
             delivered = False
-        if notice == "retry":
-            notice_state = "retry_delivered" if delivered else "retry_failed"
-        elif not delivered:
-            notice_state = "failed"
-        else:
-            return "unresolved"
-        await journal.append(
-            signal_id,
-            "unresolved",
-            clock(),
-            {"reason": reason, "notice_state": notice_state},
+        await journal.record_unresolved_notice_result(
+            signal_id, clock(), reason=reason, attempt=notice, delivered=delivered
         )
         return "unresolved" if delivered else "unresolved_notice_unconfirmed"
 

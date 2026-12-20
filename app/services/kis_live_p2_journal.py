@@ -138,10 +138,18 @@ def _stamp(now: datetime) -> datetime:
     return now.astimezone(KST)
 
 
-def group_order_events(events: tuple[PilotEvent, ...]) -> dict[str, list[PilotEvent]]:
+def _is_notice_event(event: PilotEvent) -> bool:
+    return event.kind == "unresolved" and "notice_state" in event.payload
+
+
+def group_order_events(
+    events: tuple[PilotEvent, ...], *, include_notices: bool = False
+) -> dict[str, list[PilotEvent]]:
     groups: dict[str, list[PilotEvent]] = defaultdict(list)
     for event in events:
-        if event.kind not in {"kill", "buy_ceiling"}:
+        if event.kind in {"kill", "buy_ceiling"}:
+            continue
+        if include_notices or not _is_notice_event(event):
             groups[event.signal_id].append(event)
     return dict(groups)
 
@@ -547,49 +555,55 @@ class PilotJournal:
         self, signal_id: str, now: datetime, payload: dict[str, Any]
     ) -> Literal["initial", "retry", "unconfirmed", "skip"]:
         """Append changed evidence and reserve a notification under the writer lock."""
+        _stamp(now)
         async with self._transaction() as db:
-            group = group_order_events(await self._read(db)).get(signal_id)
+            group = group_order_events(await self._read(db), include_notices=True).get(
+                signal_id
+            )
             if not group:
                 raise PilotJournalBlocked("signal has no durable claim")
             if any(event.kind in _TERMINAL for event in group):
                 return "skip"
-            if now.utcoffset() is None or now < group[-1].at:
-                raise ValueError("pilot event time precedes the last event")
 
-            # Notice events do not change the last observed broker condition.
-            latest = next(
+            reason = payload["reason"]
+            history = [
                 event
-                for event in reversed(group)
-                if "notice_state" not in event.payload
+                for event in group
+                if event.kind == "unresolved" and event.payload.get("reason") == reason
+            ]
+            notice = next(
+                (event for event in reversed(history) if _is_notice_event(event)), None
+            )
+            notice_state = (
+                notice.payload["notice_state"] if notice is not None else None
+            )
+            pending = notice_state not in {None, "delivered", "retry_delivered"}
+            if now < group[-1].at:
+                # A writer recorded a newer observation or reservation while we waited.
+                return "unconfirmed" if pending else "skip"
+
+            latest = next(
+                event for event in reversed(group) if not _is_notice_event(event)
             )
             previous_payload = {
                 key: value
                 for key, value in latest.payload.items()
                 if key != "notice_delivered"
             }
-            history = [
-                event
-                for event in group
-                if event.kind == "unresolved"
-                and event.payload.get("reason") == payload["reason"]
-            ]
             if latest.kind != "unresolved" or previous_payload != payload:
                 await self._write(db, signal_id, "unresolved", now, payload)
             if not history:
+                await self._write(
+                    db,
+                    signal_id,
+                    "unresolved",
+                    now,
+                    {"reason": reason, "notice_state": "initial_reserved"},
+                )
                 return "initial"
-
-            notice = next(
-                (
-                    event
-                    for event in reversed(history)
-                    if "notice_state" in event.payload
-                ),
-                None,
-            )
-            if notice is None or notice.payload["notice_state"] == "retry_delivered":
-                return "skip"
             if (
-                notice.payload["notice_state"] == "failed"
+                notice is not None
+                and notice_state in {"initial_reserved", "failed"}
                 and now - notice.at >= _UNRESOLVED_NOTICE_RETRY_DELAY
             ):
                 await self._write(
@@ -597,10 +611,51 @@ class PilotJournal:
                     signal_id,
                     "unresolved",
                     now,
-                    {"reason": payload["reason"], "notice_state": "retry_reserved"},
+                    {"reason": reason, "notice_state": "retry_reserved"},
                 )
                 return "retry"
-            return "unconfirmed"
+            return "unconfirmed" if pending else "skip"
+
+    async def record_unresolved_notice_result(
+        self,
+        signal_id: str,
+        now: datetime,
+        *,
+        reason: str,
+        attempt: Literal["initial", "retry"],
+        delivered: bool,
+    ) -> None:
+        """Record a delivery result only while its reservation is current."""
+        _stamp(now)
+        async with self._transaction() as db:
+            group = group_order_events(await self._read(db), include_notices=True).get(
+                signal_id
+            )
+            if not group or any(event.kind in _TERMINAL for event in group):
+                return
+            notice = next(
+                (
+                    event
+                    for event in reversed(group)
+                    if _is_notice_event(event) and event.payload.get("reason") == reason
+                ),
+                None,
+            )
+            if (
+                notice is None
+                or notice.payload["notice_state"] != f"{attempt}_reserved"
+            ):
+                return
+            state = "delivered" if delivered else "failed"
+            if attempt == "retry":
+                state = f"retry_{state}"
+            await self._write(
+                db,
+                signal_id,
+                "unresolved",
+                max(now, group[-1].at),
+                {"reason": reason, "notice_state": state},
+            )
 
     async def resolve_unaccepted_claim(
         self,
