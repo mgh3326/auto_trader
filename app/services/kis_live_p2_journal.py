@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal, cast
 
@@ -33,6 +33,7 @@ from app.services.kis_live_p2_resolve import (
 )
 
 DAILY_ORDER_LIMIT = 20
+_UNRESOLVED_NOTICE_RETRY_DELAY = timedelta(minutes=1)
 EventKind = Literal[
     "ack",
     "unresolved",
@@ -544,33 +545,62 @@ class PilotJournal:
 
     async def record_unresolved_observation(
         self, signal_id: str, now: datetime, payload: dict[str, Any]
-    ) -> bool:
-        """Append changed evidence and reserve at most one alert per claim and reason."""
+    ) -> Literal["initial", "retry", "unconfirmed", "skip"]:
+        """Append changed evidence and reserve a notification under the writer lock."""
         async with self._transaction() as db:
             group = group_order_events(await self._read(db)).get(signal_id)
             if not group:
                 raise PilotJournalBlocked("signal has no durable claim")
             if any(event.kind in _TERMINAL for event in group):
-                return False
+                return "skip"
+            if now.utcoffset() is None or now < group[-1].at:
+                raise ValueError("pilot event time precedes the last event")
 
-            latest = group[-1]
+            # Notice events do not change the last observed broker condition.
+            latest = next(
+                event
+                for event in reversed(group)
+                if "notice_state" not in event.payload
+            )
             previous_payload = {
                 key: value
                 for key, value in latest.payload.items()
                 if key != "notice_delivered"
             }
-            if latest.kind == "unresolved" and previous_payload == payload:
-                return False
-            if now.utcoffset() is None or now < latest.at:
-                raise ValueError("pilot event time precedes the last event")
-
-            reason_seen = any(
-                event.kind == "unresolved"
-                and event.payload.get("reason") == payload["reason"]
+            history = [
+                event
                 for event in group
+                if event.kind == "unresolved"
+                and event.payload.get("reason") == payload["reason"]
+            ]
+            if latest.kind != "unresolved" or previous_payload != payload:
+                await self._write(db, signal_id, "unresolved", now, payload)
+            if not history:
+                return "initial"
+
+            notice = next(
+                (
+                    event
+                    for event in reversed(history)
+                    if "notice_state" in event.payload
+                ),
+                None,
             )
-            await self._write(db, signal_id, "unresolved", now, payload)
-            return not reason_seen
+            if notice is None or notice.payload["notice_state"] == "retry_delivered":
+                return "skip"
+            if (
+                notice.payload["notice_state"] == "failed"
+                and now - notice.at >= _UNRESOLVED_NOTICE_RETRY_DELAY
+            ):
+                await self._write(
+                    db,
+                    signal_id,
+                    "unresolved",
+                    now,
+                    {"reason": payload["reason"], "notice_state": "retry_reserved"},
+                )
+                return "retry"
+            return "unconfirmed"
 
     async def resolve_unaccepted_claim(
         self,

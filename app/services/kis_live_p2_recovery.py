@@ -49,17 +49,31 @@ async def recover_leg(
     async def unresolved(reason: str, **extra: Any) -> str:
         observed_at = clock()
         payload = {"reason": reason} | extra
-        # Reserve before notifying so simultaneous readers and ambiguous
-        # deliveries cannot send another alert for the same reason.
-        if not await journal.record_unresolved_observation(
+        notice = await journal.record_unresolved_observation(
             signal_id, observed_at, payload
-        ):
+        )
+        if notice == "skip":
             return "unresolved"
+        if notice == "unconfirmed":
+            return "unresolved_notice_unconfirmed"
+
         try:
             delivered = await broker.notify_unresolved(signal_id, first.at, observed_at)
         except Exception as exc:
             logger.warning("P2 unresolved notification failed: %s", type(exc).__name__)
             delivered = False
+        if notice == "retry":
+            notice_state = "retry_delivered" if delivered else "retry_failed"
+        elif not delivered:
+            notice_state = "failed"
+        else:
+            return "unresolved"
+        await journal.append(
+            signal_id,
+            "unresolved",
+            clock(),
+            {"reason": reason, "notice_state": notice_state},
+        )
         return "unresolved" if delivered else "unresolved_notice_unconfirmed"
 
     try:

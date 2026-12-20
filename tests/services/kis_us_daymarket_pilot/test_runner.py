@@ -631,3 +631,50 @@ async def test_sell_check_error_reports_open_position(gate_on, monkeypatch, fail
     ]
     assert storage.rows[-1].payload["reason"] == reason
     assert storage.rows[-1].payload["error_type"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [RuntimeError("token refresh"), PermissionError("cache miss")]
+)
+async def test_token_failure_before_sell_hook_reports_position(
+    gate_on, monkeypatch, error
+):
+    from unittest.mock import AsyncMock
+
+    from app.services import protected_quantity_service
+
+    from .test_broker import FakeClient, KisDaymarketBroker
+
+    journal, storage = memory_journal()
+    broker = FakeBroker(states={"0000000001": [filled_state("181.15")]})
+    client = FakeClient()
+    token = AsyncMock(side_effect=error)
+    monkeypatch.setattr(client, "_ensure_token", token)
+    monkeypatch.setattr(
+        protected_quantity_service,
+        "prepare_live_sell_lease",
+        AsyncMock(return_value=None),
+    )
+    adapter = KisDaymarketBroker(client)
+    fake_submit = broker.submit
+
+    async def submit(**kwargs):
+        if kwargs["side"] == "sell":
+            return await adapter.submit(**kwargs)
+        return await fake_submit(**kwargs)
+
+    monkeypatch.setattr(broker, "submit", submit)
+    assert await _run(journal, broker, Clock(START)) == {
+        "status": "position_carried",
+        "detail": "sell_not_sent",
+    }
+    token.assert_awaited_once()
+    assert client.posts == []
+    assert [event.kind for event in storage.rows] == [
+        "claim",
+        "ack",
+        "filled",
+        "position_report",
+    ]
+    assert storage.rows[-1].payload["reason"] == "exit_sell_not_sent"

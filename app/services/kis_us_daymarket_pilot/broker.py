@@ -300,12 +300,15 @@ class KisDaymarketBroker:
                     raise ExitCheckUnavailable("exit_lease_unreadable", exc) from exc
                 if not decision.allowed:
                     return SendAttempt("rejected", None, "ProtectedQuantityFloor")
-            hook_returned = False
+            hook_error: Exception | None = None
 
             async def run_hook() -> None:
-                nonlocal hook_returned
-                await before_send()
-                hook_returned = True
+                nonlocal hook_error
+                try:
+                    await before_send()
+                except Exception as exc:
+                    hook_error = exc
+                    raise
 
             outcome = OrderSendOutcomeTracker()
             try:
@@ -319,8 +322,10 @@ class KisDaymarketBroker:
                     outcome=outcome,
                 )
             except Exception as exc:  # noqa: BLE001 - classified by the boundary
-                if not hook_returned:
+                if hook_error is exc:
                     raise
+                if hook_error is not None:
+                    raise hook_error from exc
                 attempt = _attempt_from_exception(outcome, exc)
             else:
                 attempt = SendAttempt(result.status, result)
