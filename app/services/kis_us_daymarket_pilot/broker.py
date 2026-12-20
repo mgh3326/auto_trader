@@ -48,7 +48,7 @@ class SendAttempt:
 
 @dataclass(frozen=True, slots=True)
 class OrderState:
-    status: str  # pending | partial | filled | cancelled | expired | rejected | ...
+    status: str  # pending | partial | partial_fill | filled | cancelled | expired | rejected | ...
     filled_qty: int
     remaining_qty: int
     fill_price: Decimal | None
@@ -162,7 +162,14 @@ def _terminal_state(
 ) -> OrderState | None:
     filled = _decimal(_field(row, "ft_ccld_qty"))
     remaining = _decimal(_field(row, "nccs_qty"))
-    if filled is None or filled not in (0, quantity) or remaining != 0:
+    if (
+        filled is None
+        or remaining is None
+        or filled < 0
+        or filled > quantity
+        or filled != filled.to_integral_value()
+        or remaining != 0
+    ):
         return None
 
     from app.mcp_server.tooling.orders_modify_cancel import (
@@ -189,6 +196,11 @@ def _terminal_state(
         ):
             return None
         return OrderState(status, quantity, 0, fill_price, dict(row))
+    if 0 < filled < quantity and not rejected:
+        # Numeric remaining=0 proves no open remainder even when the status
+        # name is stale (접수/미체결). Never book a partial fill as a full fill;
+        # the caller alerts and stays unresolved.
+        return OrderState("partial_fill", int(filled), 0, None, dict(row))
     # Preserve the existing expiry rule for complete inquiries. A partial
     # inquiry needs affirmative cancellation or rejection evidence.
     if filled == 0 and (

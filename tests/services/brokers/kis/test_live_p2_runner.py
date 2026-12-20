@@ -358,3 +358,82 @@ async def test_pending_claim_is_recovered_after_a_same_signal_ceiling_observatio
     assert result == {"status": "cancelled", "signal_id": signal}
     history.assert_awaited_once()
     assert not (await journal.snapshot(_NOW)).pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attribute", ["P2_PRICE_CAP", "PRICE_CAP"])
+async def test_locked_limits_check_rejects_a_changed_price_cap(monkeypatch, attribute):
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner, attribute, 1_500_001)
+    with pytest.raises(RuntimeError, match="locked limits"):
+        await runner.run_once(
+            PilotJournal(),
+            session="nxt_pre",
+            symbol="005930",
+            confirm=True,
+            clock=lambda: _NOW,
+        )
+
+
+@pytest.mark.asyncio
+async def test_partial_fill_unresolved_alerts_once_across_repeated_reads(monkeypatch):
+    import asyncio
+    from datetime import timedelta
+
+    from app.services.pilot_safety import alerts
+
+    monkeypatch.setenv(GATE, "true")
+    monkeypatch.setattr(runner.broker, "configured_account_reference", lambda: "a" * 64)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await journal.claim(
+        "sig",
+        _NOW,
+        {
+            "symbol": "005930",
+            "side": "buy",
+            "price": 70000,
+            "quantity": 14,
+            "session": "nxt_pre",
+            "account_ref": "a" * 64,
+        },
+    )
+    now = _NOW.replace(minute=49, second=50)
+    reads = []
+
+    async def recover(*args, **kwargs):
+        reads.append(now)
+        return "unresolved_partial_fill"
+
+    async def sleep(seconds):
+        nonlocal now
+        now += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(journal, "global_kill_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(runner, "recover_leg", recover)
+    monkeypatch.setattr(
+        alerts, "_configured_webhook", lambda: "https://example.test/wh"
+    )
+    sent = []
+
+    async def send(webhook, embed):
+        sent.append(embed)
+
+    monkeypatch.setattr(alerts, "_send", send)
+    backup = set(alerts._sent)
+    alerts._sent.clear()
+    try:
+        result = await runner.run_once(
+            journal,
+            session="nxt_pre",
+            symbol="005930",
+            confirm=True,
+            clock=lambda: now,
+            sleep=sleep,
+        )
+        await alerts.finish_alerts(asyncio.sleep(0))
+    finally:
+        alerts._sent.clear()
+        alerts._sent.update(backup)
+    assert len(reads) == 2
+    assert len(sent) == 1
+    assert result["status"] == "unresolved_partial_fill"

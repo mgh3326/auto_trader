@@ -256,6 +256,20 @@ class _Round:
             logger.warning("P6 order evidence unreadable: %s", type(exc).__name__)
             state = None
         now = self.clock()
+        if state is not None and state.status == "partial_fill":
+            if state.remaining_qty != 0 or not 0 < state.filled_qty < order["quantity"]:
+                return "unresolved_fill_evidence"
+            await self.journal.report_position_once(
+                signal,
+                now,
+                {
+                    "symbol": order["symbol"],
+                    "reason": "partial_fill_unresolved",
+                    "filled_quantity": state.filled_qty,
+                    "order_quantity": order["quantity"],
+                },
+            )
+            return "unresolved_partial_fill"
         if state is not None and state.status in _FILL_TERMINAL:
             if state.fill_price is None or state.filled_qty != order["quantity"]:
                 return "unresolved_fill_evidence"

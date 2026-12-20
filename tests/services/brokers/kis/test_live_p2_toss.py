@@ -539,10 +539,15 @@ def test_bind_lost_ack_needs_one_matching_order_inside_the_claim():
         ("FILLED", _filled(70100), None),
         ("CANCELED", {"filledQuantity": Decimal(0)}, "cancelled"),
         ("CANCELED", {}, None),
+        ("CANCELED", {"filledQuantity": None}, None),
         ("REJECTED", {"filledQuantity": Decimal(0)}, "rejected"),
+        ("REJECTED", {}, None),
         ("PENDING", {"filledQuantity": Decimal(0)}, "open"),
+        ("PENDING", {}, "open"),
         ("PENDING_CANCEL", {"filledQuantity": Decimal(0)}, "open"),
+        ("PENDING_CANCEL", {}, "open"),
         ("REPLACED", {"filledQuantity": Decimal(0)}, "replaced"),
+        ("REPLACED", {}, None),
     ],
 )
 def test_read_toss_order_requires_positive_terminal_evidence(
@@ -770,13 +775,16 @@ async def test_submit_sends_the_claimed_whole_share_quantity(monkeypatch):
 def test_toss_fill_must_match_the_claimed_quantity_and_notional():
     claim = _claim()
     one_share = FakeOrder("o1", execution=_filled(70000, quantity=1))
-    assert read_toss_order(claim, "cid", "o1", one_share) is None
+    evidence = read_toss_order(claim, "cid", "o1", one_share)
+    assert (evidence.status, evidence.filled_qty) == ("partial_fill", 1)
     partial = FakeOrder("o1", execution=_filled(70000, quantity=13))
-    assert read_toss_order(claim, "cid", "o1", partial) is None
+    evidence = read_toss_order(claim, "cid", "o1", partial)
+    assert (evidence.status, evidence.filled_qty) == ("partial_fill", 13)
     wrong_amount = FakeOrder(
         "o1", execution=_filled(70000) | {"filledAmount": Decimal(70000)}
     )
-    assert read_toss_order(claim, "cid", "o1", wrong_amount) is None
+    evidence = read_toss_order(claim, "cid", "o1", wrong_amount)
+    assert (evidence.status, evidence.filled_qty) == ("partial_fill", 14)
     full = read_toss_order(
         claim, "cid", "o1", FakeOrder("o1", execution=_filled(70000))
     )
@@ -784,3 +792,269 @@ def test_toss_fill_must_match_the_claimed_quantity_and_notional():
     # An order for a different quantity is not the claimed order at all.
     other = FakeOrder("o1", quantity=Decimal(1), execution=_filled(70000, quantity=1))
     assert read_toss_order(claim, "cid", "o1", other) is None
+
+
+def test_toss_canceled_partial_fill_is_alert_evidence_not_a_terminal_fill():
+    claim = _claim()
+    order = FakeOrder(
+        "o1",
+        status="CANCELED",
+        execution={"filledQuantity": Decimal(3)},
+        client_order_id="cid",
+    )
+    evidence = read_toss_order(claim, "cid", "o1", order)
+    assert evidence is not None
+    assert (evidence.status, evidence.filled_qty) == ("partial_fill", 3)
+
+
+@pytest.mark.asyncio
+async def test_day_orders_follows_open_pages_then_closed(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.mcp_server.tooling import orders_toss_variants as variants
+
+    calls = []
+
+    class FakeClient:
+        async def list_orders(
+            self, *, status, symbol, from_date, to_date, cursor, limit
+        ):
+            calls.append((status, cursor, limit))
+            if status == "OPEN" and cursor is None:
+                return SimpleNamespace(
+                    orders=[FakeOrder("o1", status="PENDING")],
+                    next_cursor="page-2",
+                    has_next=True,
+                )
+            if status == "OPEN" and cursor == "page-2":
+                return SimpleNamespace(
+                    orders=[FakeOrder("o2", status="PENDING")],
+                    next_cursor=None,
+                    has_next=False,
+                )
+            return SimpleNamespace(
+                orders=[FakeOrder("o3", status="CANCELED")],
+                next_cursor=None,
+                has_next=False,
+            )
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def context():
+        yield FakeClient()
+
+    monkeypatch.setattr(variants, "_client_context", context)
+    orders = await toss.day_orders("005930", _NOW)
+    assert [order.order_id for order in orders] == ["o1", "o2", "o3"]
+    assert calls == [
+        ("OPEN", None, 100),
+        ("OPEN", "page-2", 100),
+        ("CLOSED", None, 100),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_day_orders_rejects_a_stalled_open_cursor(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.mcp_server.tooling import orders_toss_variants as variants
+
+    class FakeClient:
+        async def list_orders(
+            self, *, status, symbol, from_date, to_date, cursor, limit
+        ):
+            return SimpleNamespace(
+                orders=[FakeOrder("o1", status="PENDING")],
+                next_cursor="same",
+                has_next=True,
+            )
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def context():
+        yield FakeClient()
+
+    monkeypatch.setattr(variants, "_client_context", context)
+    with pytest.raises(RuntimeError, match="cursor stalled"):
+        await toss.day_orders("005930", _NOW)
+
+
+@pytest.mark.asyncio
+async def test_day_orders_raises_when_open_pages_exceed_the_cap(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.mcp_server.tooling import orders_toss_variants as variants
+
+    counter = {"n": 0}
+
+    class FakeClient:
+        async def list_orders(
+            self, *, status, symbol, from_date, to_date, cursor, limit
+        ):
+            counter["n"] += 1
+            return SimpleNamespace(
+                orders=[FakeOrder(f"o{counter['n']}", status="PENDING")],
+                next_cursor=f"c{counter['n']}",
+                has_next=True,
+            )
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def context():
+        yield FakeClient()
+
+    monkeypatch.setattr(variants, "_client_context", context)
+    monkeypatch.setattr(toss, "_MAX_ORDER_PAGES", 2)
+    with pytest.raises(RuntimeError, match="exceeded its page cap"):
+        await toss.day_orders("005930", _NOW)
+
+
+@pytest.mark.asyncio
+async def test_toss_partial_fill_stays_unresolved_with_one_alert_record_and_no_order(
+    monkeypatch,
+):
+    _open_gates(monkeypatch)
+    _pre_trade(monkeypatch)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await _toss_claim(journal)
+    await journal.append(
+        "sig", "ack", _NOW, {"order_no": "o1", "client_order_id": "cid"}
+    )
+    order = FakeOrder(
+        "o1",
+        status="CANCELED",
+        execution={"filledQuantity": Decimal(3)},
+        client_order_id="cid",
+    )
+    monkeypatch.setattr(toss, "get_order", AsyncMock(return_value=order))
+    ledger = AsyncMock(return_value=True)
+    cancel = AsyncMock()
+    monkeypatch.setattr(toss, "ensure_order_ledger", ledger)
+    monkeypatch.setattr(toss, "cancel", cancel)
+    later = _NOW + timedelta(seconds=11)
+    events = list((await journal.snapshot(later)).events)
+    status = await recover_toss_leg(
+        journal, events, lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    assert status.startswith("unresolved")
+    state = await journal.snapshot(later)
+    assert state.unresolved == ("sig",)
+    assert [event.kind for event in state.events] == ["claim", "ack", "unresolved"]
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+    }
+    ledger.assert_not_awaited()
+    cancel.assert_not_awaited()
+    toss.notify_unresolved.assert_awaited_once()
+    again = await recover_toss_leg(
+        journal,
+        list(state.events),
+        lambda: later,
+        confirm=True,
+        account_ref=_TOSS_REF,
+    )
+    assert again.startswith("unresolved")
+    assert [event.kind for event in (await journal.snapshot(later)).events] == [
+        "claim",
+        "ack",
+        "unresolved",
+    ]
+    cancel.assert_not_awaited()
+    toss.notify_unresolved.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_toss_partial_fill_after_an_earlier_unresolved_reason_is_persisted(
+    monkeypatch,
+):
+    _open_gates(monkeypatch)
+    _pre_trade(monkeypatch)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await _toss_claim(journal)
+    await journal.append(
+        "sig", "ack", _NOW, {"order_no": "o1", "client_order_id": "cid"}
+    )
+    order = FakeOrder(
+        "o1",
+        status="CANCELED",
+        execution={"filledQuantity": Decimal(3)},
+        client_order_id="cid",
+    )
+    get_order = AsyncMock(side_effect=[RuntimeError("detail"), order])
+    monkeypatch.setattr(toss, "get_order", get_order)
+    later = _NOW + timedelta(seconds=11)
+    events = list((await journal.snapshot(later)).events)
+    assert (
+        await recover_toss_leg(
+            journal, events, lambda: later, confirm=True, account_ref=_TOSS_REF
+        )
+        == "unresolved"
+    )
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {"reason": "order_detail_unavailable"}
+    status = await recover_toss_leg(
+        journal, list(state.events), lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    assert status.startswith("unresolved")
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+    }
+    assert toss.notify_unresolved.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_toss_failed_partial_fill_notification_is_retried_then_suppressed(
+    monkeypatch,
+):
+    _open_gates(monkeypatch)
+    _pre_trade(monkeypatch)
+    journal = PilotJournal(session_factory=FakeDatabase().session)
+    await _toss_claim(journal)
+    await journal.append(
+        "sig", "ack", _NOW, {"order_no": "o1", "client_order_id": "cid"}
+    )
+    order = FakeOrder(
+        "o1",
+        status="CANCELED",
+        execution={"filledQuantity": Decimal(3)},
+        client_order_id="cid",
+    )
+    monkeypatch.setattr(toss, "get_order", AsyncMock(return_value=order))
+    notify = AsyncMock(side_effect=[False, True, True])
+    monkeypatch.setattr(toss, "notify_unresolved", notify)
+    later = _NOW + timedelta(seconds=11)
+    events = list((await journal.snapshot(later)).events)
+    assert (
+        await recover_toss_leg(
+            journal, events, lambda: later, confirm=True, account_ref=_TOSS_REF
+        )
+        == "unresolved_notice_unconfirmed"
+    )
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+        "notice_delivered": False,
+    }
+    await recover_toss_leg(
+        journal, list(state.events), lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    state = await journal.snapshot(later)
+    assert state.events[-1].payload == {
+        "reason": "partial_fill_unresolved",
+        "filled_quantity": 3,
+        "order_quantity": 14,
+    }
+    await recover_toss_leg(
+        journal, list(state.events), lambda: later, confirm=True, account_ref=_TOSS_REF
+    )
+    assert notify.await_count == 2

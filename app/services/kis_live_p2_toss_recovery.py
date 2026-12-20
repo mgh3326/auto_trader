@@ -19,10 +19,22 @@ from app.services.kis_live_p2_journal import PilotEvent, PilotJournal, payload_q
 
 @dataclass(frozen=True, slots=True)
 class TossReadback:
-    status: Literal["open", "filled", "cancelled", "rejected", "replaced"]
+    status: Literal[
+        "open", "filled", "cancelled", "rejected", "replaced", "partial_fill"
+    ]
     order_time: str
     fill_price: int | None = None
     execution: dict[str, Any] | None = None
+    filled_qty: int | None = None
+
+
+def _positive_whole_fill(value: Any, quantity: int) -> int | None:
+    if not isinstance(value, Decimal) or not value.is_finite():
+        return None
+    if value != value.to_integral_value():
+        return None
+    parsed = int(value)
+    return parsed if 0 < parsed <= quantity else None
 
 
 def _ordered_at(order: Any) -> datetime | None:
@@ -70,37 +82,65 @@ def read_toss_order(
     if order.order_id != order_id or not _matches_claim(claim, cid, order):
         return None
     execution = dict(order.execution or {})
-    filled = execution.get("filledQuantity")
+    raw_filled = execution.get("filledQuantity")
     status = str(order.status).upper()
     order_time = str(order.ordered_at)
-    if status == "FILLED" and filled == Decimal(claim.quantity):
-        price = execution.get("averageFilledPrice")
-        if (
-            not isinstance(price, Decimal)
-            or not price.is_finite()
-            or price != price.to_integral_value()
-            or price <= 0
-            or execution.get("filledAmount") not in (None, price * claim.quantity)
-        ):
-            return None
-        fill_price = int(price)
-        if (claim.side == "buy" and fill_price > claim.price) or (
-            claim.side == "sell" and fill_price < claim.price
-        ):
-            return None
-        return TossReadback("filled", order_time, fill_price, execution)
-    if filled != Decimal(0):
+    if status == "FILLED":
+        if raw_filled == Decimal(claim.quantity):
+            price = execution.get("averageFilledPrice")
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                return None
+            if price != price.to_integral_value():
+                return TossReadback(
+                    "partial_fill",
+                    order_time,
+                    execution=execution,
+                    filled_qty=claim.quantity,
+                )
+            fill_price = int(price)
+            if execution.get("filledAmount") not in (None, price * claim.quantity):
+                return TossReadback(
+                    "partial_fill",
+                    order_time,
+                    execution=execution,
+                    filled_qty=claim.quantity,
+                )
+            if (claim.side == "buy" and fill_price > claim.price) or (
+                claim.side == "sell" and fill_price < claim.price
+            ):
+                return None
+            return TossReadback("filled", order_time, fill_price, execution)
+        partial = _positive_whole_fill(raw_filled, claim.quantity)
+        if partial is not None:
+            return TossReadback(
+                "partial_fill", order_time, execution=execution, filled_qty=partial
+            )
+        return None
+    if raw_filled is None:
+        if status in {"PENDING", "PENDING_CANCEL"}:
+            return TossReadback("open", order_time)
+        return None
+    filled = raw_filled
+    if not isinstance(filled, Decimal) or not filled.is_finite():
+        return None
+    if filled == Decimal(0):
+        if status == "CANCELED":
+            return TossReadback("cancelled", order_time)
+        if status == "REJECTED":
+            return TossReadback("rejected", order_time)
+        if status in {"PENDING", "PENDING_CANCEL"}:
+            return TossReadback("open", order_time)
+        if status == "REPLACED":
+            # The Toss contract does not say whether a cancelled original turns
+            # REPLACED, nor that its replacement carries terminal evidence.
+            return TossReadback("replaced", order_time)
         return None
     if status == "CANCELED":
-        return TossReadback("cancelled", order_time)
-    if status == "REJECTED":
-        return TossReadback("rejected", order_time)
-    if status in {"PENDING", "PENDING_CANCEL"}:
-        return TossReadback("open", order_time)
-    if status == "REPLACED":
-        # The Toss contract does not say whether a cancelled original turns
-        # REPLACED, nor that its replacement carries terminal evidence.
-        return TossReadback("replaced", order_time)
+        partial = _positive_whole_fill(filled, claim.quantity)
+        if partial is not None:
+            return TossReadback(
+                "partial_fill", order_time, execution=execution, filled_qty=partial
+            )
     return None
 
 
@@ -146,15 +186,45 @@ async def recover_toss_leg(
     if ack is None and now < claim.sent_through:
         return "open"
 
-    async def unresolved(reason: str) -> str:
+    async def unresolved(reason: str, **extra: Any) -> str:
         observed_at = clock()
-        if events[-1].kind != "unresolved":
+        payload = {"reason": reason} | extra
+        matching = None
+        if events[-1].kind == "unresolved":
+            previous = {
+                key: value
+                for key, value in events[-1].payload.items()
+                if key != "notice_delivered"
+            }
+            if previous == payload:
+                matching = events[-1]
+        if (
+            matching is not None
+            and matching.payload.get("notice_delivered") is not False
+        ):
+            return "unresolved"
+        try:
+            delivered = await toss.notify_unresolved(signal_id, first.at, observed_at)
+        except Exception:
+            if matching is None:
+                await journal.append(
+                    signal_id,
+                    "unresolved",
+                    observed_at,
+                    payload | {"notice_delivered": False},
+                )
+            raise
+        if delivered:
+            await journal.append(signal_id, "unresolved", observed_at, payload)
+            return "unresolved"
+        if matching is None:
             await journal.append(
-                signal_id, "unresolved", observed_at, {"reason": reason}
+                signal_id,
+                "unresolved",
+                observed_at,
+                payload | {"notice_delivered": False},
             )
-        if not await toss.notify_unresolved(signal_id, first.at, observed_at):
-            return "unresolved_notice_unconfirmed"
-        return "unresolved"
+        return "unresolved_notice_unconfirmed"
 
     if ack is None:
         try:
@@ -187,6 +257,13 @@ async def recover_toss_leg(
     if evidence.status == "replaced":
         # Fail closed: an operator reconciles; the replacement is not evidence.
         return await unresolved("original_order_replaced")
+    if evidence.status == "partial_fill":
+        status = await unresolved(
+            "partial_fill_unresolved",
+            filled_quantity=evidence.filled_qty,
+            order_quantity=claim.quantity,
+        )
+        return "unresolved_partial_fill" if status == "unresolved" else status
     ledger_bound = None
     if evidence.status != "open":
         try:

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -128,9 +129,27 @@ def resolve_lost_ack(
 
 @dataclass(frozen=True, slots=True)
 class OrderReadback:
-    status: Literal["open", "filled", "cancelled", "rejected"]
+    status: Literal["open", "filled", "cancelled", "rejected", "partial_fill"]
     order_time: str
     fill_price: int | None = None
+    filled_qty: int | None = None
+
+
+def _positive_decimal(value: object) -> Decimal | None:
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    try:
+        parsed = Decimal(value)
+    except InvalidOperation:
+        return None
+    return parsed if parsed.is_finite() and parsed > 0 else None
+
+
+def _positive_whole_fill(value: object, quantity: int) -> int | None:
+    if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
+        return None
+    parsed = int(value)
+    return parsed if 0 < parsed <= quantity else None
 
 
 def read_confirmed_order(
@@ -170,18 +189,27 @@ def read_confirmed_order(
         quantity = str(claim.quantity)
         if filled == quantity and remaining == "0":
             price = row.get("avg_prvs")
-            if (
-                not isinstance(price, str)
-                or not price.isascii()
-                or not price.isdecimal()
-            ):
+            parsed_price = _positive_decimal(price)
+            if parsed_price is None:
                 return None
-            fill_price = int(price)
-            if (
-                fill_price <= 0
-                or row.get("tot_ccld_amt") != str(fill_price * claim.quantity)
-                or (claim.side == "buy" and fill_price > claim.price)
-                or (claim.side == "sell" and fill_price < claim.price)
+            if parsed_price != parsed_price.to_integral_value():
+                # A multi-price fill proves the quantity but not a single
+                # integer fill price; surface it as a partial fill, never filled.
+                observed.add(
+                    OrderReadback("partial_fill", order_time, filled_qty=claim.quantity)
+                )
+                continue
+            fill_price = int(parsed_price)
+            amount = _positive_decimal(row.get("tot_ccld_amt"))
+            if amount is None:
+                return None
+            if amount != Decimal(fill_price * claim.quantity):
+                observed.add(
+                    OrderReadback("partial_fill", order_time, filled_qty=claim.quantity)
+                )
+                continue
+            if (claim.side == "buy" and fill_price > claim.price) or (
+                claim.side == "sell" and fill_price < claim.price
             ):
                 return None
             observed.add(OrderReadback("filled", order_time, fill_price))
@@ -194,7 +222,14 @@ def read_confirmed_order(
         elif filled == "0" and remaining == quantity and row.get("cncl_yn") == "N":
             observed.add(OrderReadback("open", order_time))
         else:
-            return None
+            partial = (
+                _positive_whole_fill(filled, claim.quantity)
+                if remaining == "0"
+                else None
+            )
+            if partial is None:
+                return None
+            observed.add(OrderReadback("partial_fill", order_time, filled_qty=partial))
     if linked_cancel and any(item.status == "filled" for item in observed):
         return None
     return observed.pop() if len(observed) == 1 else None

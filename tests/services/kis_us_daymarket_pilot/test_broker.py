@@ -497,3 +497,30 @@ async def test_submit_refuses_a_non_positive_or_fractional_quantity(lease, quant
             before_send=_noop,
         )
     assert client.posts == []
+
+
+@pytest.mark.asyncio
+async def test_partial_fill_with_no_remainder_is_terminal_alert_evidence():
+    row = FIXTURE["ccnl_row_open_buy"] | {
+        "ft_ord_qty": "8",
+        "ft_ord_unpr3": "181.15000000",
+        "ft_ccld_qty": "3",
+        "nccs_qty": "0",
+        # Stale accepted status must not hide numeric no-remainder evidence.
+        "prcs_stat_name": "접수",
+    }
+    state = await KisDaymarketBroker(FakeClient([row])).order_state(
+        order_no="4336",
+        symbol="NVDA",
+        claimed_at=NOW,
+        side="buy",
+        quantity=8,
+        price=Decimal("181.15"),
+    )
+    assert state is not None
+    assert (state.status, state.filled_qty, state.remaining_qty, state.fill_price) == (
+        "partial_fill",
+        3,
+        0,
+        None,
+    )
