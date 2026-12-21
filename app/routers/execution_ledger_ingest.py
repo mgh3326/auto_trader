@@ -38,7 +38,10 @@ from app.schemas.execution_ledger_ingest import (
     ExecutionLedgerReconcileTriggerRequest,
     ExecutionLedgerReconcileTriggerResponse,
 )
-from app.services.execution_ledger.fill_ingest import run_post_upsert_downstream
+from app.services.execution_ledger.fill_ingest import (
+    mark_committed_kis_holdings_dirty,
+    run_post_upsert_downstream,
+)
 from app.services.execution_ledger.normalizers import _redact_sensitive_keys
 from app.services.execution_ledger.repository import ExecutionLedgerRepository
 from app.services.fill_notification import (
@@ -244,6 +247,14 @@ async def ingest_execution_ledger_fills(
     # Downstream only after the ledger is durable, and only for rows that
     # actually landed. Failures here are best-effort by contract.
     for fill, status in accepted:
+        try:
+            await mark_committed_kis_holdings_dirty(fill, status)
+        except Exception:  # noqa: BLE001 - the committed fill stands
+            logger.warning(
+                "Post-commit holdings dirty mark failed: broker=%s instrument_type=%s",
+                fill.broker,
+                fill.instrument_type,
+            )
         try:
             await run_post_upsert_downstream(
                 broker=fill.broker,

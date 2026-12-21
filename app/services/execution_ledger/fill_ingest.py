@@ -232,6 +232,26 @@ async def send_fill_notification(
         return False
 
 
+async def mark_committed_kis_holdings_dirty(
+    fill: ExecutionLedgerUpsert, status: str
+) -> None:
+    """Invalidate the HTTP holdings key after a new or changed live KIS fill."""
+    if (
+        fill.broker != "kis"
+        or fill.account_mode != "live"
+        or fill.source != "websocket"
+        or status not in {"inserted", "updated"}
+        or fill.instrument_type not in {"equity_kr", "equity_us"}
+    ):
+        return
+
+    from app.services.trading_holdings_cache import mark_holdings_dirty
+    from app.services.trading_holdings_source import HoldingsKey
+
+    key = HoldingsKey("kis_live", "kr" if fill.instrument_type == "equity_kr" else "us")
+    await mark_holdings_dirty(key)
+
+
 async def on_fill_committed() -> None:
     """Default post-commit hook: drop the /trader open-orders snapshot.
 

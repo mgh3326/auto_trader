@@ -10,11 +10,19 @@ from app.routers import execution_ledger_ingest as ingest_module
 from app.routers.execution_ledger_ingest import _rebuild_fill_order
 from app.schemas.execution_ledger import ExecutionLedgerUpsert
 from app.schemas.execution_ledger_ingest import ExecutionLedgerFillIngestRequest
+from app.services import trading_holdings_cache
 from app.services.execution_ledger.fill_ingest import send_fill_notification
 from app.services.fill_notification import is_fill_notifiable, normalize_kis_fill
 from tests.fixtures.execution_ledger_fill_frames import fillwire_kis_domestic_frame
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def dirty_mark(monkeypatch):
+    mark = AsyncMock()
+    monkeypatch.setattr(trading_holdings_cache, "mark_holdings_dirty", mark)
+    return mark
 
 
 def _fill(raw: dict | None) -> ExecutionLedgerUpsert:
@@ -327,3 +335,82 @@ async def test_ingest_derives_fillwire_time_basis_from_frame(
     assert ingest_module.fillwire_time_basis_counts["unverified"] == before + (
         expected is None
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("updates", "status", "expected_market"),
+    [
+        ({}, "inserted", "kr"),
+        (
+            {"instrument_type": "equity_us", "venue": "nasdaq", "currency": "USD"},
+            "updated",
+            "us",
+        ),
+        ({"account_mode": "mock"}, "inserted", None),
+        ({}, "unchanged", None),
+    ],
+)
+async def test_holdings_dirty_mark_is_market_scoped_and_fail_open_after_commit(
+    monkeypatch, dirty_mark, updates, status, expected_market
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    committed = []
+    pending = []
+    db = MagicMock()
+    db.begin_nested.return_value.__aenter__ = AsyncMock()
+    db.begin_nested.return_value.__aexit__ = AsyncMock(return_value=False)
+
+    async def write(fill):
+        pending.append(fill)
+        return status, 321
+
+    async def commit():
+        committed.extend(pending)
+        pending.clear()
+
+    committed_when_marked = []
+
+    async def fail_mark(key):
+        committed_when_marked.extend(committed)
+        raise RuntimeError("Redis write failed")
+
+    db.commit = AsyncMock(side_effect=commit)
+    dirty_mark.side_effect = fail_mark
+    repository = MagicMock(upsert_fill=AsyncMock(side_effect=write))
+    monkeypatch.setattr(
+        ingest_module, "ExecutionLedgerRepository", lambda _: repository
+    )
+    downstream = AsyncMock()
+    monkeypatch.setattr(ingest_module, "run_post_upsert_downstream", downstream)
+    app = FastAPI()
+    app.include_router(ingest_module.router)
+    app.dependency_overrides[ingest_module.get_db] = lambda: db
+    fill = {**_fill(None).model_dump(mode="json"), **updates}
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/trading/api/execution-ledger/fills/ingest",
+            json={"source": "fillwire", "fills": [fill]},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["accepted"] == 1
+    assert response.json()["results"] == [
+        {"status": status, "row_id": 321, "reason": None}
+    ]
+    assert len(committed) == 1 and not pending
+    assert committed[0].broker_order_id == fill["broker_order_id"]
+    db.rollback.assert_not_called()
+    db.commit.assert_awaited_once()
+    downstream.assert_awaited_once()
+    if expected_market is None:
+        dirty_mark.assert_not_awaited()
+    else:
+        from app.services.trading_holdings_source import HoldingsKey
+
+        dirty_mark.assert_awaited_once_with(HoldingsKey("kis_live", expected_market))
+        assert committed_when_marked == committed

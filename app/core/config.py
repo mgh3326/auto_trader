@@ -886,6 +886,7 @@ class Settings(BaseSettings):
     RETRO_API_ENABLED: bool = False
     RETRO_API_READ_TOKEN: str = ""
     HOLDINGS_READ_ENABLED: bool = False
+    HOLDINGS_REFRESH_ENABLED: bool = False
 
     # ROB-491 — external news-relevance judgment job surface. Same prefix-token
     # shape as the Hermes branch; gates the whole
