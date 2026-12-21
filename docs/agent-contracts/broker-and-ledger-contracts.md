@@ -2698,7 +2698,8 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   캐시 값 중 가장 오래된 값의 나이이며, 값이 없으면 null이다.
 - 응답은 `market`, UTC `read_at`, `cache_age_seconds`, `accounts`를 제공한다.
   각 계좌는 `account`(계좌 모드), `status`(`ok` 또는 `error`), `error_class`,
-  `positions`와 계좌별 UTC `read_at`, `verified_at`, `refreshing`, `stale`을 제공한다. 포지션 필드는 `symbol`, `name`, `quantity`,
+  `positions`와 계좌별 UTC `read_at`, `verified_at`, `refreshing`, `stale`을
+  제공한다. 포지션 필드는 `symbol`, `name`, `quantity`,
   `average_cost`, `current_price`, `evaluation_amount`, `profit_loss`,
   `profit_rate`, `currency`, `price_as_of`다. 포지션 수치는 10진 문자열로
   제공하며 값이 없으면 null이다. 응답에 계좌번호, 인증정보, 원본 오류를 담지 않는다.
