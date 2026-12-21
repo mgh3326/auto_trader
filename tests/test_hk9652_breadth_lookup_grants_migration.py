@@ -63,15 +63,36 @@ def test_downgrade_revokes_exactly_the_same_grant() -> None:
     assert not re.findall(rf"GRANT (.+?) TO {WRITER};", downgrade)
 
 
-def test_grant_is_conditional_on_group_login_and_table() -> None:
+def test_grant_is_enclosed_by_role_and_table_guards() -> None:
     upgrade = offline_sql(_migration())
-
-    assert f"rolname = '{WRITER}'" in upgrade
-    assert "rolname = 'fillwire_marketdata_login'" in upgrade
-    assert (
-        "Market-data grants skipped: writer grant group or login is absent" in upgrade
+    grant = re.search(
+        rf"GRANT SELECT \({', '.join(COLUMNS)}\) ON TABLE {TABLE} TO {WRITER};",
+        upgrade,
     )
-    assert f"pg_catalog.to_regclass('{TABLE}')" in upgrade
+    assert grant is not None
+    role_guard = upgrade.index(f"rolname = '{WRITER}'")
+    login_guard = upgrade.index("rolname = 'fillwire_marketdata_login'")
+    table_guard = upgrade.index(f"pg_catalog.to_regclass('{TABLE}') IS NOT NULL THEN")
+    warning = upgrade.index(
+        "Market-data grants skipped: writer grant group or login is absent"
+    )
+    # The GRANT sits inside the table guard, which sits inside the role and
+    # login guard; the warning is the ELSE of the outer role/login check.
+    assert role_guard < login_guard < table_guard < grant.start() < warning
+    assert upgrade.index("ELSIF current_user", table_guard) > grant.end()
+    assert upgrade.rindex("END IF;") > warning
+
+
+def test_predecessor_migrations_never_grant_writer_select_on_breadth() -> None:
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    for revision in (
+        "20261221_hk9645_writer_grants",
+        "20261221_hk9631_writer_grants",
+    ):
+        sql = offline_sql(directory.get_revision(revision).module)
+        assert not re.search(
+            rf"GRANT SELECT \([^)]*\) ON TABLE {TABLE} TO {WRITER};", sql
+        ), revision
 
 
 def test_no_destructive_trigger_or_function_sql() -> None:
