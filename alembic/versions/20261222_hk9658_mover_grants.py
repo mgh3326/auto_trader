@@ -12,6 +12,19 @@ depends_on = None
 WRITER = "at_marketdata_writer"
 WRITER_LOGIN = "fillwire_marketdata_login"
 
+SELECT_COLUMNS = {
+    # hk 9626 already grants symbol on snapshots. Keep its ownership separate so
+    # this migration's downgrade cannot revoke the news writer's existing grant.
+    "public.invest_momentum_event_snapshots": (
+        "surface",
+        "snapshot_at",
+        "trade_type",
+        "market_type",
+        "order_type",
+    ),
+    "public.invest_momentum_event_runs": ("run_id", "surface"),
+}
+
 INSERT_COLUMNS = {
     "public.invest_momentum_event_snapshots": (
         "snapshot_at",
@@ -69,10 +82,16 @@ def _acl(*, grant: bool) -> None:
     verb, direction = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     statements = [
         _object_statement(
+            verb, direction, f"SELECT ({', '.join(columns)})", "TABLE", table
+        )
+        for table, columns in SELECT_COLUMNS.items()
+    ]
+    statements.extend(
+        _object_statement(
             verb, direction, f"INSERT ({', '.join(columns)})", "TABLE", table
         )
         for table, columns in INSERT_COLUMNS.items()
-    ]
+    )
     statements.extend(
         _object_statement(verb, direction, "USAGE", "SEQUENCE", sequence)
         for sequence in SEQUENCES

@@ -9,6 +9,16 @@ from scripts.export_market_data_schema import ROOT, offline_sql
 REVISION = "20261222_hk9658_mover_grants"
 PREVIOUS = "20261222_hk9652_breadth_lookup"
 WRITER = "at_marketdata_writer"
+SELECT_COLUMNS = {
+    "public.invest_momentum_event_snapshots": (
+        "surface",
+        "snapshot_at",
+        "trade_type",
+        "market_type",
+        "order_type",
+    ),
+    "public.invest_momentum_event_runs": ("run_id", "surface"),
+}
 INSERT_COLUMNS = {
     "public.invest_momentum_event_snapshots": (
         "snapshot_at",
@@ -74,12 +84,19 @@ def test_single_head_and_ci_shard() -> None:
 
 def test_upgrade_grants_exact_insert_columns_and_identity_sequences() -> None:
     upgrade = offline_sql(_migration())
-    expected = [
+    expected_selects = [
+        f"SELECT ({', '.join(columns)}) ON TABLE {table}"
+        for table, columns in SELECT_COLUMNS.items()
+    ]
+    expected_inserts_and_sequences = [
         f"INSERT ({', '.join(columns)}) ON TABLE {table}"
         for table, columns in INSERT_COLUMNS.items()
     ] + [f"USAGE ON SEQUENCE {sequence}" for sequence in SEQUENCES]
-    assert _privileges(upgrade, "GRANT") == expected
-    assert not re.search(r"GRANT (?:SELECT|UPDATE|DELETE|TRUNCATE)\b", upgrade)
+    grants = _privileges(upgrade, "GRANT")
+    assert grants[: len(expected_selects)] == expected_selects
+    assert grants[len(expected_selects) :] == expected_inserts_and_sequences
+    assert not re.search(r"GRANT (?:UPDATE|DELETE|TRUNCATE)\b", upgrade)
+    assert not re.search(r"GRANT SELECT ON TABLE", upgrade)
 
 
 def test_downgrade_revokes_exactly_the_upgrade_grants() -> None:
@@ -117,3 +134,18 @@ def test_mover_writes_remain_insert_only_and_have_no_destructive_privileges() ->
     for sql in (upgrade, downgrade):
         assert not re.search(r"\b(?:DELETE|TRUNCATE)\b", sql)
     assert not _privileges(upgrade, "UPDATE")
+
+
+def test_hk9626_snapshot_symbol_select_is_not_regranted_or_revoked() -> None:
+    migration = _migration()
+    assert "symbol" not in SELECT_COLUMNS["public.invest_momentum_event_snapshots"]
+
+    class Downgrade:
+        upgrade = staticmethod(migration.downgrade)
+
+    assert "SELECT (symbol) ON TABLE public.invest_momentum_event_snapshots" not in (
+        offline_sql(migration)
+    )
+    assert "SELECT (symbol) ON TABLE public.invest_momentum_event_snapshots" not in (
+        offline_sql(Downgrade)
+    )
