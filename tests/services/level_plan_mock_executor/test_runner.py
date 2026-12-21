@@ -992,7 +992,9 @@ async def test_stop_cooldown_legacy_stop_fill_uses_recorded_at():
     row = await _legacy_stop_row(recorder)
     row.meta["recorded_at"] = "2026-12-05T00:00:00+00:00"
     scope = _legacy_stop_scope(row)
-    assert stop_cooldown_until([row], **scope).isoformat() == "2026-12-06T00:00:00+00:00"
+    assert (
+        stop_cooldown_until([row], **scope).isoformat() == "2026-12-06T00:00:00+00:00"
+    )
 
 
 @pytest.mark.asyncio
