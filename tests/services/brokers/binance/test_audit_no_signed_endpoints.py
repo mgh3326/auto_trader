@@ -381,6 +381,7 @@ _ZONE_LADDER_IMPORTS = {
         "VENUE",
         "CandleGap",
         "Evidence",
+        "ExpectedHold",
         "FillUnproven",
         "MarketData",
         "Orders",
