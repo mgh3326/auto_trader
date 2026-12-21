@@ -36,6 +36,8 @@ READER_GRANTS_REVISION = "20261214_hk8865_ft_minute_grants"
 NEWS_WRITER_REVISION = "20261221_hk9626_news_grants"
 MARKET_WRITER_REVISION = "20261221_hk9645_writer_grants"
 EVENT_UPDATE_REVISION = "20261221_hk9648_event_updates"
+KSD_UPDATE_REVISION = "20261222_hk9663_ksd_updates"
+KSD_UPDATE_PARENT = "20261222_hk9658_mover_grants"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -575,7 +577,14 @@ async def exercise_market_event_updates(engine) -> None:
     event_ids = {}
     async with engine.begin() as conn:
         baseline = (await conn.execute(guard_query)).one()
-        for source in ("dart", "finnhub", "upbit_notice", "bithumb_notice", "manual"):
+        for source in (
+            "dart",
+            "finnhub",
+            "upbit_notice",
+            "bithumb_notice",
+            "manual",
+            "kis_ksd",
+        ):
             event_ids[source] = await conn.scalar(
                 text("""
                     INSERT INTO public.market_events
@@ -585,15 +594,22 @@ async def exercise_market_event_updates(engine) -> None:
                 """),
                 {"source": source, "key": uuid4().hex},
             )
+            await conn.execute(
+                text("""
+                    INSERT INTO public.market_event_values (event_id, metric_name)
+                    VALUES (:event_id, 'guard_fixture')
+                """),
+                {"event_id": event_ids[source]},
+            )
         await conn.execute(
             text(
                 "GRANT SELECT (id), UPDATE (title) ON public.market_events TO hk9626_ci_app"
             )
         )
 
-    async def update(
+    async def write(
         source: str,
-        changes: str,
+        statement: str,
         *,
         sqlstate: str | None = None,
         error: str = "",
@@ -603,7 +619,7 @@ async def exercise_market_event_updates(engine) -> None:
             async with engine.begin() as conn:
                 await conn.execute(text(f"SET LOCAL ROLE {role}"))
                 result = await conn.execute(
-                    text(f"UPDATE public.market_events SET {changes} WHERE id = :id"),
+                    text(statement),
                     {"id": event_ids[source]},
                 )
                 assert result.rowcount == 1
@@ -613,7 +629,25 @@ async def exercise_market_event_updates(engine) -> None:
             assert getattr(exc.orig, "sqlstate", None) == sqlstate, str(exc)
             assert error in str(exc), str(exc)
         else:
-            assert sqlstate is None, (source, changes, sqlstate)
+            assert sqlstate is None, (source, statement, sqlstate)
+
+    async def update(
+        source: str,
+        changes: str,
+        *,
+        sqlstate: str | None = None,
+        error: str = "",
+        role: str = "fillwire_marketdata_login",
+    ) -> None:
+        await write(
+            source,
+            f"UPDATE public.market_events SET {changes} WHERE id = :id",
+            sqlstate=sqlstate,
+            error=error,
+            role=role,
+        )
+
+    delete_values = "DELETE FROM public.market_event_values WHERE event_id = :id"
 
     migrate("upgrade", EVENT_UPDATE_REVISION)
     async with engine.connect() as conn:
@@ -655,6 +689,56 @@ async def exercise_market_event_updates(engine) -> None:
             error="outside the source allowlist",
         )
 
+    await update(
+        "kis_ksd", "title = 'blocked'", sqlstate="P0001", error="may update only"
+    )
+    await write("kis_ksd", delete_values, sqlstate="42501")
+    migrate("upgrade", KSD_UPDATE_REVISION)
+    async with engine.connect() as conn:
+        ksd_guard = (await conn.execute(guard_query)).one()
+    assert ksd_guard[:2] == baseline[:2]
+    assert (
+        "OLD.source NOT IN ('upbit_notice', 'bithumb_notice', 'dart', 'finnhub', 'kis_ksd')"
+        in ksd_guard.prosrc
+    )
+    await update("kis_ksd", "currency = 'KRW', title = 'KSD event', fetched_at = now()")
+    await update(
+        "kis_ksd",
+        "published_date = CURRENT_DATE",
+        sqlstate="P0001",
+        error="outside the source allowlist",
+    )
+    await update("kis_ksd", "first_received_at = now()", sqlstate="42501")
+    await write("kis_ksd", delete_values)
+    for source in ("dart", "finnhub", "upbit_notice", "bithumb_notice"):
+        await update(source, "title = 'retained'")
+        await update(
+            source,
+            "currency = 'USD'",
+            sqlstate="P0001",
+            error="outside the source allowlist",
+        )
+        await write(
+            source,
+            delete_values,
+            sqlstate="P0001",
+            error="may delete only KIS KSD event values",
+        )
+    async with engine.begin() as conn:
+        result = await conn.execute(text(delete_values), {"id": event_ids["manual"]})
+        assert result.rowcount == 1
+
+    migrate("downgrade", KSD_UPDATE_PARENT)
+    async with engine.connect() as conn:
+        restored_daily = (await conn.execute(guard_query)).one()
+    assert restored_daily[:2] == widened[:2]
+    assert restored_daily.prosrc.split() == widened.prosrc.split()
+    await write("dart", delete_values, sqlstate="42501")
+    await update("kis_ksd", "currency = 'USD'", sqlstate="42501")
+    await update(
+        "kis_ksd", "title = 'blocked again'", sqlstate="P0001", error="may update only"
+    )
+
     migrate("downgrade", MARKET_WRITER_REVISION)
     async with engine.connect() as conn:
         restored = (await conn.execute(guard_query)).one()
@@ -667,7 +751,9 @@ async def exercise_market_event_updates(engine) -> None:
     await update("upbit_notice", "title = 'downgraded', fetched_at = now()")
     migrate("upgrade", EVENT_UPDATE_REVISION)
     await update("dart", "company_name = 're-upgraded'")
-    print("Verified source-scoped market-event UPDATEs and ACL/guard downgrade")
+    print(
+        "Verified source-scoped market-event UPDATEs, including KIS KSD, and ACL/guard downgrade"
+    )
 
 
 async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:

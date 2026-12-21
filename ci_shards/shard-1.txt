@@ -594,6 +594,7 @@ tests/test_hk9645_writer_grants_migration.py
 tests/test_hk9648_market_event_updates_migration.py
 tests/test_hk9652_breadth_lookup_grants_migration.py
 tests/test_hk9658_mover_grants_migration.py
+tests/test_hk9663_ksd_event_updates_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py
