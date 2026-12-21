@@ -8,11 +8,13 @@ import sys
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import settings
@@ -27,6 +29,7 @@ from app.services.research_candles.session_minutes_collector import (
 
 REVISION = "20261214_hk8937_minute_storage"
 READER_GRANTS_REVISION = "20261214_hk8865_ft_minute_grants"
+NEWS_WRITER_REVISION = "20261221_hk9626_news_grants"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -350,6 +353,180 @@ async def exercise_writers(engine):
     return stamp
 
 
+async def exercise_news_writer(engine) -> None:
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles
+                    WHERE rolname = 'fillwire_marketdata_login'
+                ) THEN
+                    CREATE ROLE fillwire_marketdata_login LOGIN INHERIT
+                        NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+                END IF;
+            END $$;
+        """)
+        )
+        await conn.execute(
+            text("""
+            GRANT at_marketdata_writer TO fillwire_marketdata_login
+                WITH ADMIN FALSE, INHERIT TRUE, SET TRUE
+        """)
+        )
+
+    migrate("upgrade", NEWS_WRITER_REVISION)
+    suffix = uuid4().hex
+    kr_url = f"https://ci.invalid/hk9626/{suffix}/kr"
+    us_url = f"https://ci.invalid/hk9626/{suffix}/us"
+    symbol = f"CI{suffix[:16]}"
+
+    async with engine.begin() as conn:
+        us_article_id = await conn.scalar(
+            text("""
+                INSERT INTO public.news_articles (url, title, market, scraped_at, created_at)
+                VALUES (:url, 'CI US article', 'us', now(), now())
+                RETURNING id
+            """),
+            {"url": us_url},
+        )
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles
+                    WHERE rolname = 'hk9626_ci_app'
+                ) THEN
+                    CREATE ROLE hk9626_ci_app NOLOGIN NOSUPERUSER;
+                END IF;
+            END $$;
+        """)
+        )
+        await conn.execute(
+            text(
+                "GRANT SELECT (id), UPDATE (title) "
+                "ON public.news_articles TO hk9626_ci_app"
+            )
+        )
+
+    async with engine.connect() as conn:
+        transaction = await conn.begin()
+        try:
+            await conn.execute(text("SET LOCAL ROLE hk9626_ci_app"))
+            result = await conn.execute(
+                text(
+                    "UPDATE public.news_articles SET title = 'CI US edit' WHERE id = :id"
+                ),
+                {"id": us_article_id},
+            )
+            assert result.rowcount == 1, result.rowcount
+        finally:
+            await transaction.rollback()
+
+    async with engine.begin() as conn:
+        await conn.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
+        identity = (await conn.execute(text("SELECT current_user, session_user"))).one()
+        assert identity[0] == "fillwire_marketdata_login", identity
+        kr_article_id = await conn.scalar(
+            text("""
+                INSERT INTO public.news_articles (url, title, market, scraped_at, created_at)
+                VALUES (:url, 'CI KR article', 'kr', now(), now())
+                RETURNING id
+            """),
+            {"url": kr_url},
+        )
+        retry_id = await conn.scalar(
+            text("""
+                INSERT INTO public.news_articles (url, title, market, scraped_at, created_at)
+                VALUES (:url, 'CI KR retry', 'kr', now(), now())
+                ON CONFLICT (url) DO UPDATE SET title = EXCLUDED.title
+                RETURNING id
+            """),
+            {"url": kr_url},
+        )
+        assert retry_id == kr_article_id
+
+        relevance_insert = text("""
+            INSERT INTO public.symbol_news_relevance
+                (article_id, market, symbol, feed_source, first_seen_at, hints,
+                 created_at, updated_at)
+            VALUES (:article_id, 'kr', :symbol, 'hk9626_ci', now(), '{}'::jsonb,
+                    now(), now())
+            ON CONFLICT (article_id, market, symbol) DO NOTHING
+        """)
+        relevance_params = {"article_id": kr_article_id, "symbol": symbol}
+        assert (await conn.execute(relevance_insert, relevance_params)).rowcount == 1
+        assert (await conn.execute(relevance_insert, relevance_params)).rowcount == 0
+
+        related_insert = text("""
+            INSERT INTO public.news_article_related_symbols
+                (article_id, market, symbol, source, created_at)
+            VALUES (:article_id, 'kr', :symbol, 'hk9626_ci', now())
+            ON CONFLICT (article_id, market, symbol, source) DO NOTHING
+        """)
+        related_params = {"article_id": kr_article_id, "symbol": symbol}
+        assert (await conn.execute(related_insert, related_params)).rowcount == 1
+        assert (await conn.execute(related_insert, related_params)).rowcount == 0
+
+    async def expect_scope_rejection(statement: str, params: dict[str, object]) -> None:
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
+                await conn.execute(text(statement), params)
+        except DBAPIError as exc:
+            assert "at_marketdata_writer may" in str(exc), str(exc)
+        else:
+            raise AssertionError("writer-scope trigger accepted a non-KR news write")
+
+    await expect_scope_rejection(
+        "UPDATE public.news_articles SET title = 'forbidden' WHERE id = :article_id",
+        {"article_id": us_article_id},
+    )
+    for table, extra_columns, extra_values in (
+        (
+            "public.symbol_news_relevance",
+            ", feed_source, first_seen_at, hints, created_at, updated_at",
+            ", 'hk9626_ci', now(), '{}'::jsonb, now(), now()",
+        ),
+        (
+            "public.news_article_related_symbols",
+            ", source, created_at",
+            ", 'hk9626_ci', now()",
+        ),
+    ):
+        statement = f"""
+            INSERT INTO {table} (article_id, market, symbol{extra_columns})
+            VALUES (:article_id, 'us', :symbol{extra_values})
+        """
+        await expect_scope_rejection(
+            statement, {"article_id": kr_article_id, "symbol": symbol}
+        )
+        statement = f"""
+            INSERT INTO {table} (article_id, market, symbol{extra_columns})
+            VALUES (:article_id, 'kr', :symbol{extra_values})
+        """
+        await expect_scope_rejection(
+            statement, {"article_id": us_article_id, "symbol": symbol}
+        )
+
+    async with engine.connect() as conn:
+        stored_status = await conn.scalar(
+            text("""
+                SELECT status FROM public.symbol_news_relevance
+                WHERE article_id = :article_id AND market = 'kr' AND symbol = :symbol
+            """),
+            {"article_id": kr_article_id, "symbol": symbol},
+        )
+        assert stored_status == "pending", stored_status
+    print(
+        "Verified KR news inserts/retries and rejected cross-market writes as Fillwire"
+    )
+
+
 async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
@@ -417,6 +594,7 @@ async def main() -> None:
                 )
         migrate("upgrade", REVISION)
         assert await check_policies(engine, upgraded=True) == baseline
+        await exercise_news_writer(engine)
         print(
             "Verified upgrade → downgrade with data → re-upgrade and unchanged ACLs/refresh policies"
         )
