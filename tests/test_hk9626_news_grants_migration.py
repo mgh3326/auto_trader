@@ -274,3 +274,7 @@ def test_ci_roundtrip_exercises_writer_link_retries_and_scope() -> None:
     assert "ON CONFLICT (article_id, market, symbol) DO NOTHING" in ci_check
     assert "ON CONFLICT (article_id, market, symbol, source) DO NOTHING" in ci_check
     assert "writer-scope trigger accepted a non-KR news write" in ci_check
+    assert "CREATE ROLE hk9626_ci_app NOLOGIN NOSUPERUSER" in ci_check
+    assert "SET LOCAL ROLE hk9626_ci_app" in ci_check
+    assert "CI US edit" in ci_check
+    assert "await transaction.rollback()" in ci_check

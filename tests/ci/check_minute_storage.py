@@ -393,6 +393,41 @@ async def exercise_news_writer(engine) -> None:
         )
 
     async with engine.begin() as conn:
+        await conn.execute(
+            text("""
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles
+                    WHERE rolname = 'hk9626_ci_app'
+                ) THEN
+                    CREATE ROLE hk9626_ci_app NOLOGIN NOSUPERUSER;
+                END IF;
+            END $$;
+        """)
+        )
+        await conn.execute(
+            text(
+                "GRANT SELECT (id), UPDATE (title) "
+                "ON public.news_articles TO hk9626_ci_app"
+            )
+        )
+
+    async with engine.connect() as conn:
+        transaction = await conn.begin()
+        try:
+            await conn.execute(text("SET LOCAL ROLE hk9626_ci_app"))
+            result = await conn.execute(
+                text(
+                    "UPDATE public.news_articles SET title = 'CI US edit' WHERE id = :id"
+                ),
+                {"id": us_article_id},
+            )
+            assert result.rowcount == 1, result.rowcount
+        finally:
+            await transaction.rollback()
+
+    async with engine.begin() as conn:
         await conn.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
         identity = (await conn.execute(text("SELECT current_user, session_user"))).one()
         assert identity[0] == "fillwire_marketdata_login", identity
