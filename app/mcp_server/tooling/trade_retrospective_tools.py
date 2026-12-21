@@ -20,7 +20,6 @@ from app.services.trade_journal.retrospective_action_repository import (
 )
 from app.services.trade_journal.trade_retrospective_service import (
     RetrospectiveValidationError,
-    build_retrospective_aggregate,
     build_retrospective_pending,
     get_retrospectives,
     save_retrospective,

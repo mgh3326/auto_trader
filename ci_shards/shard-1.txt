@@ -664,7 +664,6 @@ tests/test_mcp_server_auth.py
 tests/test_mcp_shared_utils.py
 tests/test_mcp_tool_registration_boot.py
 tests/test_mcp_trade_journal.py
-tests/test_mcp_trading_scoreboard.py
 tests/test_merge_test_durations.py
 tests/test_mock_buy_ask_ceiling.py
 tests/test_mock_lane_registry.py
