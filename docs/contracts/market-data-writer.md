@@ -138,6 +138,7 @@ GRANT USAGE ON SEQUENCE public.market_events_id_seq TO at_marketdata_writer;
 각 conflict target 열 SELECT만 부여하고, ID sequence에는 USAGE를 부여한다.
 관련성 INSERT에서 `status`와 judgment 열을 제외하므로 `status`는 테이블 기본값인
 `pending`이 된다. `news_articles` trigger는 writer가 KR 행만 삽입·갱신하도록 제한한다.
+두 링크 trigger는 writer의 링크 시장이 KR이고 연결 기사도 KR일 때만 insert를 허용한다.
 `first_received_at` UPDATE와 두 연결 테이블의 그 밖의 SELECT는 포함하지 않는다.
 그룹과 전용 로그인 `fillwire_marketdata_login`이 모두 있을 때만 적용하고,
 없으면 경고 후 건너뛴다. 다운그레이드는 같은 권한과 trigger를 회수한다.

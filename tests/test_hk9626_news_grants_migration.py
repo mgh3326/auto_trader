@@ -179,6 +179,17 @@ def test_writer_news_guard_enforces_kr_row_scope() -> None:
     assert "NEW.market IS DISTINCT FROM 'kr'" in upgrade
     assert "at_marketdata_writer may write only KR news rows" in upgrade
     assert f"DROP TRIGGER IF EXISTS {migration.NEWS_WRITE_GUARD_TRIGGER}" in downgrade
+    assert f"CREATE TRIGGER {migration.SYMBOL_RELEVANCE_GUARD_TRIGGER}" in upgrade
+    assert f"CREATE TRIGGER {migration.RELATED_SYMBOL_GUARD_TRIGGER}" in upgrade
+    assert "article_market IS DISTINCT FROM NEW.market" in upgrade
+    assert "at_marketdata_writer may insert only KR links for KR articles" in upgrade
+    assert (
+        f"DROP TRIGGER IF EXISTS {migration.RELATED_SYMBOL_GUARD_TRIGGER}" in downgrade
+    )
+    assert (
+        f"DROP TRIGGER IF EXISTS {migration.SYMBOL_RELEVANCE_GUARD_TRIGGER}"
+        in downgrade
+    )
 
 
 def test_grants_require_group_and_login_and_warn_when_missing() -> None:
@@ -250,3 +261,13 @@ def test_contract_documents_role_miss_replay_and_writer_verification() -> None:
     assert "object owner가 출력의 grant DO" in contract
     assert "fillwire_marketdata_login" in contract
     assert "비-KR 기사 갱신이 trigger에서 거부되는지 확인" in contract
+
+
+def test_ci_roundtrip_exercises_writer_link_retries_and_scope() -> None:
+    ci_check = (ROOT / "tests/ci/check_minute_storage.py").read_text(encoding="utf-8")
+
+    assert 'NEWS_WRITER_REVISION = "20261221_hk9626_news_grants"' in ci_check
+    assert "SET LOCAL ROLE fillwire_marketdata_login" in ci_check
+    assert "ON CONFLICT (article_id, market, symbol) DO NOTHING" in ci_check
+    assert "ON CONFLICT (article_id, market, symbol, source) DO NOTHING" in ci_check
+    assert "writer-scope trigger accepted a non-KR news write" in ci_check

@@ -81,6 +81,9 @@ INSERT_SEQUENCES = (
 )
 NEWS_WRITE_GUARD_FUNCTION = "public.guard_marketdata_writer_kr_news_article"
 NEWS_WRITE_GUARD_TRIGGER = "trg_marketdata_writer_kr_news_article_guard"
+NEWS_LINK_GUARD_FUNCTION = "public.guard_marketdata_writer_kr_news_link"
+SYMBOL_RELEVANCE_GUARD_TRIGGER = "trg_marketdata_writer_kr_symbol_news_relevance_guard"
+RELATED_SYMBOL_GUARD_TRIGGER = "trg_marketdata_writer_kr_related_symbol_guard"
 
 
 def _table_statement(verb: str, direction: str, privilege: str, table: str) -> str:
@@ -140,6 +143,63 @@ def _remove_news_write_guard() -> None:
     op.execute(f"DROP FUNCTION IF EXISTS {NEWS_WRITE_GUARD_FUNCTION}()")
 
 
+def _install_news_link_guards() -> None:
+    op.execute(f"""
+        CREATE OR REPLACE FUNCTION {NEWS_LINK_GUARD_FUNCTION}()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            writer_member boolean;
+            article_market text;
+        BEGIN
+            SELECT pg_catalog.pg_has_role(current_user, oid, 'member')
+              INTO writer_member
+              FROM pg_catalog.pg_roles
+             WHERE rolname = '{WRITER}';
+
+            IF COALESCE(writer_member, false) THEN
+                SELECT market
+                  INTO article_market
+                  FROM {NEWS_TABLE}
+                 WHERE id = NEW.article_id;
+
+                IF NEW.market IS DISTINCT FROM 'kr'
+                   OR article_market IS DISTINCT FROM NEW.market THEN
+                    RAISE EXCEPTION
+                        'at_marketdata_writer may insert only KR links for KR articles';
+                END IF;
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+    """)
+    op.execute(f"""
+        CREATE TRIGGER {SYMBOL_RELEVANCE_GUARD_TRIGGER}
+        BEFORE INSERT ON public.symbol_news_relevance
+        FOR EACH ROW
+        EXECUTE FUNCTION {NEWS_LINK_GUARD_FUNCTION}();
+    """)
+    op.execute(f"""
+        CREATE TRIGGER {RELATED_SYMBOL_GUARD_TRIGGER}
+        BEFORE INSERT ON public.news_article_related_symbols
+        FOR EACH ROW
+        EXECUTE FUNCTION {NEWS_LINK_GUARD_FUNCTION}();
+    """)
+
+
+def _remove_news_link_guards() -> None:
+    op.execute(
+        f"DROP TRIGGER IF EXISTS {RELATED_SYMBOL_GUARD_TRIGGER} "
+        "ON public.news_article_related_symbols"
+    )
+    op.execute(
+        f"DROP TRIGGER IF EXISTS {SYMBOL_RELEVANCE_GUARD_TRIGGER} "
+        "ON public.symbol_news_relevance"
+    )
+    op.execute(f"DROP FUNCTION IF EXISTS {NEWS_LINK_GUARD_FUNCTION}()")
+
+
 def _acl(*, grant: bool) -> None:
     verb, direction = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     statements = [
@@ -194,9 +254,11 @@ def _acl(*, grant: bool) -> None:
 
 def upgrade() -> None:
     _install_news_write_guard()
+    _install_news_link_guards()
     _acl(grant=True)
 
 
 def downgrade() -> None:
     _acl(grant=False)
+    _remove_news_link_guards()
     _remove_news_write_guard()
