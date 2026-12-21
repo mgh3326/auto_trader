@@ -254,6 +254,8 @@ USAGE를 `has_sequence_privilege(session_user, 시퀀스, 'USAGE')`로 확인한
 
 hk 9658는 Fillwire의 삽입 전용 급등·급락 writer에 `invest_momentum_event_snapshots`와 `invest_momentum_event_runs`의 실제 INSERT 열, 충돌 제약에 필요한 SELECT 열, 두 identity sequence의 USAGE를 조건부 부여하며 UPDATE·DELETE·TRUNCATE 권한은 추가하지 않는다. hk 9626이 이미 부여한 snapshots의 `symbol` SELECT는 hk 9658 downgrade에서 회수하지 않는다.
 
+hk 9673(`20261222_hk9673_toss_master`)은 Fillwire Toss symbol master가 쓰는 KR·US universe metadata UPDATE 열과 `public.market_valuation_snapshots`의 PR #169 지정 SELECT·INSERT·UPDATE 열 및 ID sequence USAGE를 조건부로 부여하고, DELETE는 `trg_market_valuation_writer_toss_delete_guard`가 `at_marketdata_writer`의 삭제를 `source='toss_openapi'` 행으로만 제한한다.
+
 ## Stored tables and conflict targets
 
 | Table | Conflict target |
