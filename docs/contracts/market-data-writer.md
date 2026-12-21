@@ -131,6 +131,15 @@ GRANT SELECT, INSERT ON TABLE public.market_events TO at_marketdata_writer;
 GRANT USAGE ON SEQUENCE public.market_events_id_seq TO at_marketdata_writer;
 ```
 
+**KR 뉴스 수집(hk 9626)**은 `at_marketdata_writer`에 수집 입력 테이블의
+필요 열 SELECT, `public.news_articles`의 SELECT·INSERT 및 기사 내용·발행 시각
+열 UPDATE, `public.symbol_news_relevance`와 `public.news_article_related_symbols`의
+INSERT를 부여한다. 세 ID sequence에는 USAGE·SELECT를 부여한다. `first_received_at`
+UPDATE와 두 연결 테이블의 SELECT는 포함하지 않는다. 그룹과 전용 로그인
+`fillwire_marketdata_login`이 모두 있을 때만 적용하고, 없으면 경고 후 건너뛴다.
+다운그레이드는 같은 권한을 회수한다. 마이그레이션은
+`20261221_hk9626_news_grants`다.
+
 `fillwire_marketdata_login`에 `INHERIT TRUE`로 그룹을 부여하고, 그 로그인으로
 접속해 표 권한과 UPDATE 열 권한을 확인한다. 다음 쿼리에서 표 수준 UPDATE와
 DELETE, `first_received_at` UPDATE는 false여야 한다:
