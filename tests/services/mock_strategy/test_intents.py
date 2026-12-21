@@ -10,7 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from app.models.mock_strategy import VENUES
-from app.services.mock_strategy.recorder import MockStrategyRecorder, OrderIntent
+from app.services.mock_strategy.recorder import (
+    AccountBusy,
+    MockStrategyRecorder,
+    OrderIntent,
+)
 
 
 def intent(**overrides):
@@ -219,3 +223,93 @@ async def test_account_lock_cancellation_needs_no_session_unlock_and_releases():
     async with recorder.account_lock(venue="alpaca_paper", account_ref="fixture"):
         assert held
     assert not held
+
+
+class WaitLock:
+    """Advisory-lock state shared across the per-attempt sessions."""
+
+    def __init__(self, *, busy_attempts: int = 0):
+        self.held: set[int] = set()
+        self.busy_attempts = busy_attempts
+        self.attempts = 0
+
+
+class WaitSession:
+    """One lock attempt's session; ``begin`` releases the xact lock on exit."""
+
+    def __init__(self, shared: WaitLock):
+        self.shared = shared
+        self.xact_keys: set[int] = set()
+        self.in_transaction = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        self.shared.held.difference_update(self.xact_keys)
+
+    @asynccontextmanager
+    async def begin(self):
+        self.in_transaction = True
+        try:
+            yield
+        finally:
+            self.shared.held.difference_update(self.xact_keys)
+            self.in_transaction = False
+
+    async def scalar(self, statement, parameters):
+        self.shared.attempts += 1
+        if self.shared.busy_attempts:
+            self.shared.busy_attempts -= 1
+            return False
+        key = parameters["key"]
+        if key in self.shared.held:
+            return False
+        self.shared.held.add(key)
+        self.xact_keys.add(key)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_account_lock_wait_retries_busy_account_then_runs():
+    shared = WaitLock(busy_attempts=3)
+    sessions = []
+
+    def factory():
+        session = WaitSession(shared)
+        sessions.append(session)
+        return session
+
+    recorder = MockStrategyRecorder(factory)
+    async with recorder.account_lock(
+        venue="binance_spot_demo", account_ref="fixture", wait_seconds=5.0
+    ):
+        assert shared.held
+    assert shared.attempts == 4
+    assert len(sessions) == shared.attempts  # a fresh session per attempt
+    assert not shared.held
+
+
+@pytest.mark.asyncio
+async def test_account_lock_wait_gives_up_as_account_busy():
+    shared = WaitLock(busy_attempts=10**9)
+    recorder = MockStrategyRecorder(lambda: WaitSession(shared))
+    with pytest.raises(AccountBusy, match="account busy"):
+        async with recorder.account_lock(
+            venue="binance_spot_demo", account_ref="fixture", wait_seconds=0.2
+        ):
+            pytest.fail("account lock acquired while the account stayed busy")
+    assert shared.attempts > 1
+    assert not shared.held
+
+
+@pytest.mark.asyncio
+async def test_account_lock_default_stays_one_shot():
+    shared = WaitLock(busy_attempts=10**9)
+    recorder = MockStrategyRecorder(lambda: WaitSession(shared))
+    with pytest.raises(ValueError, match="already in use"):
+        async with recorder.account_lock(
+            venue="binance_spot_demo", account_ref="fixture"
+        ):
+            pytest.fail("one-shot account lock acquired while busy")
+    assert shared.attempts == 1

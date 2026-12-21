@@ -476,7 +476,11 @@ leg를 새 심볼로 보내고(echo 검증 포함) 저널 `meta.symbol_change`�
   실행별 `--confirm`이 모두 필요하다. `--dry-run`(기본)은 공개 시세와 마지막 저널 증거를
   읽고 결정을 출력한다. `review.zone_ladder_mock_candidates`는 후보·결정·결과를,
   `MockStrategyRecorder`는 계좌 advisory lock과 주문별 CAS 선점을 담당한다.
-  POST 전에 선점을 커밋하며 송신 결과가 불명확하면 주문 조회로만 대사한다.
+  계좌 잠금은 `account_lock`의 선택적 bounded wait를 쓴다: 최대 40초(Dagu 55초
+  제한 안), 0.05→0.5초 backoff로 `pg_try_advisory_xact_lock`을 재시도하고 시도마다
+  새 세션을 열어 pooled connection을 사이에 반납한다. 대기 초과는 `account busy`로
+  종료 코드 1을 반환한다. POST 전에 선점을 커밋하며 송신 결과가 불명확하면
+  주문 조회로만 대사한다.
   일치하는 POST 응답의 주문번호를 기록한다. `-2013` 단독으로는 예약을 풀지 않는다.
   선점 후 300초가 지났고 `myTrades` 전 구간에 해당 주문으로 볼 수 있는 체결이
   없을 때만 미접수로 종결한다. 같은 후보의 입증된 다른 주문과 반대 방향 체결은 이

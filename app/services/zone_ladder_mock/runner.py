@@ -45,6 +45,10 @@ from .core import (
 )
 from .journal import Episode, Journal, Leg
 
+# The minutely Dagu run shares the demo account lock with the resident
+# level-plan executor; wait inside its 55s timeout, then give up as busy.
+ACCOUNT_LOCK_WAIT_SECONDS = 40.0
+
 
 def ladder(zone: Zone, rules: SymbolRules) -> list[Leg]:
     return [
@@ -209,6 +213,7 @@ class Runner:
             async with self.orders.recorder.account_lock(
                 venue=VENUE,
                 account_ref=self.account_ref,
+                wait_seconds=ACCOUNT_LOCK_WAIT_SECONDS,
             ):
                 return await self._pass(now, dry_run=False, confirm=confirm)
         return await self._pass(now, dry_run=True, confirm=False)
