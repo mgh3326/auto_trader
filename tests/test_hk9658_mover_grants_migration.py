@@ -100,8 +100,7 @@ def test_grants_are_conditional_on_writer_roles_and_tables() -> None:
     assert "rolname = 'at_marketdata_writer'" in upgrade
     assert "rolname = 'fillwire_marketdata_login'" in upgrade
     assert (
-        "Market-data grants skipped: writer grant group or login is absent"
-        in upgrade
+        "Market-data grants skipped: writer grant group or login is absent" in upgrade
     )
     for table in (*INSERT_COLUMNS, *SEQUENCES):
         assert f"pg_catalog.to_regclass('{table}') IS NOT NULL THEN" in upgrade
