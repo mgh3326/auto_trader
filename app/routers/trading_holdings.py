@@ -20,6 +20,7 @@ from app.services.trading_holdings_cache import (
 from app.services.trading_holdings_source import (
     ACCOUNTS_BY_MARKET,
     AccountMode,
+    HoldingsConfigurationUnavailable,
     HoldingsKey,
     Market,
 )
@@ -60,6 +61,8 @@ async def _get_account(
                 stale = False
             if snapshot is not None and snapshot.inventory.price_unavailable:
                 error_class = "price_unavailable"
+    except HoldingsConfigurationUnavailable:
+        error_class = "configuration_unavailable"
     except Exception:
         error_class = "read_failed"
 
@@ -93,7 +96,7 @@ async def get_holdings(response: Response, market: Market = "kr") -> dict[str, A
         if account != "toss_live" or settings.toss_api_enabled
     ]
     if market == "crypto":
-        # Preserve manual crypto visibility without adding an eighth Redis
+        # Preserve manual crypto visibility without adding a Redis
         # key or accepting it on the machine refresh route.
         reads.append(_get_account(None, HoldingsKey("manual", market), now))
     results = await asyncio.gather(*reads)
@@ -155,5 +158,11 @@ async def refresh_holdings(
                 key, state, periodic=request.reason == "periodic"
             )
             return {"status": status, "read_at": snapshot.read_at}
+    except HoldingsConfigurationUnavailable:
+        return {
+            "status": "error",
+            "read_at": read_at,
+            "error_class": "configuration_unavailable",
+        }
     except Exception:
         return {"status": "error", "read_at": read_at}

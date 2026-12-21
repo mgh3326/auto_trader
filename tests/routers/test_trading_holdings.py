@@ -1,10 +1,12 @@
 import asyncio
+import hashlib
 from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import fakeredis.aioredis
+import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
@@ -16,6 +18,8 @@ from app.mcp_server.tooling import portfolio_holdings
 from app.middleware import auth
 from app.routers import trading_holdings
 from app.services import trading_holdings_cache
+from app.services.brokers.binance import live_account
+from app.services.brokers.binance.live_fills.client import FillClient
 from app.services.trading_holdings_cache import TradingHoldingsCache
 from app.services.trading_holdings_source import HoldingsKey
 
@@ -25,6 +29,8 @@ REFRESH_TOKEN = {"X-Fixture-Ingest": "refresh-fixture-token"}
 KIS = HoldingsKey("kis_live", "kr")
 TOSS = HoldingsKey("toss_live", "kr")
 MANUAL = HoldingsKey("manual", "kr")
+SPOT = ("binance_spot", "crypto")
+USDM = ("binance_usdm", "crypto_futures")
 pytestmark = pytest.mark.asyncio
 
 
@@ -70,6 +76,7 @@ def sources(monkeypatch):
 
 @pytest_asyncio.fixture
 async def client(monkeypatch, cache, sources):
+    monkeypatch.setattr(settings, "BINANCE_LIVE_ACCOUNT_READ_ENABLED", False)
     monkeypatch.setattr(settings, "HOLDINGS_READ_ENABLED", True)
     monkeypatch.setattr(settings, "HOLDINGS_REFRESH_ENABLED", True)
     monkeypatch.setattr(settings, "RETRO_API_READ_TOKEN", TOKEN["X-Retro-Read-Token"])
@@ -747,3 +754,171 @@ async def test_disabled_toss_refresh_neither_dirties_nor_publishes(
     }
     assert not await cache.redis.exists(TOSS.redis_key)
     sources.toss.assert_not_awaited()
+
+
+@pytest.fixture
+def binance(client, monkeypatch):
+    monkeypatch.setattr(settings, "BINANCE_LIVE_ACCOUNT_READ_ENABLED", True)
+    monkeypatch.setenv(live_account.KEY_ENV, "FixtureKey")
+    monkeypatch.setenv(live_account.SECRET_ENV, "FixtureSecret")
+    fingerprint = hashlib.sha256(b"fixture-alias").hexdigest()
+    monkeypatch.setenv(live_account.FINGERPRINT_ENV, fingerprint)
+
+    def no_journal(*args):
+        pytest.fail("Holdings read reached the P4 journal")
+
+    monkeypatch.setattr(live_account, "_p4_events", no_journal)
+    position = {
+        "symbol": "BTCUSDT",
+        "positionSide": "SHORT",
+        "positionAmt": "-0.00100000",
+        "entryPrice": "90000.010000000000000001",
+        "markPrice": "90100.00",
+        "unRealizedProfit": "-0.09999999",
+        "updateTime": 1766110500000,
+    }
+    bodies = {
+        "/fapi/v3/balance": [{"asset": "USDT", "accountAlias": "fixture-alias"}],
+        "/api/v3/account": {
+            "accountType": "SPOT",
+            "updateTime": 1766110500010,
+            "balances": [
+                {
+                    "asset": "BTC",
+                    "free": "10000000000000000000000000000",
+                    "locked": "0.000000000000000001",
+                },
+                {"asset": "ETH", "free": "0.0", "locked": "0.0"},
+                {"asset": "USDT", "free": "10", "locked": "0"},
+            ],
+        },
+        "/fapi/v3/positionRisk": [
+            position,
+            {
+                **position,
+                "positionSide": "LONG",
+                "positionAmt": "0.25",
+                "markPrice": None,
+            },
+            {"positionAmt": "0.0"},
+        ],
+    }
+    seen = []
+
+    def respond(request):
+        path = request.url.path
+        assert request.method == "GET"
+        # Fail if holdings reaches any order, listenKey, or enrichment endpoint.
+        assert path in bodies
+        seen.append(path)
+        return httpx.Response(200, json=bodies[path])
+
+    def make_client(key, secret):
+        return FillClient(key, secret, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(live_account, "FillClient", make_client)
+    return seen
+
+
+async def test_crypto_cold_read_calls_only_spot_and_upbit_brokers(
+    client, sources, binance
+):
+    response = await client.get(PATH, params={"market": "crypto"}, headers=TOKEN)
+    assert _account(response, HoldingsKey(*SPOT))["positions"] == [
+        {
+            "symbol": "BTC",
+            "name": None,
+            "quantity": "10000000000000000000000000000.000000000000000001",
+            "average_cost": None,
+            "current_price": None,
+            "evaluation_amount": None,
+            "profit_loss": None,
+            "profit_rate": None,
+            "currency": "BTC",
+            "price_as_of": None,
+        }
+    ]
+    assert binance == ["/fapi/v3/balance", "/api/v3/account"]
+    sources.upbit.assert_awaited_once_with("crypto", include_inactive=True)
+    sources.kis.fetch_my_stocks.assert_not_awaited()
+    sources.kis.fetch_my_us_stocks.assert_not_awaited()
+    sources.toss.assert_not_awaited()
+
+
+async def test_crypto_futures_cold_read_calls_only_usdm(client, sources, binance):
+    response = await client.get(
+        PATH, params={"market": "crypto_futures"}, headers=TOKEN
+    )
+    assert response.status_code == 200
+    assert [account["account"] for account in response.json()["accounts"]] == [
+        "binance_usdm"
+    ]
+    positions = _account(response, HoldingsKey(*USDM))["positions"]
+    assert positions == [
+        {
+            "symbol": "BTCUSDT",
+            "name": None,
+            "side": side,
+            "quantity": amount,
+            "average_cost": "90000.010000000000000001",
+            "current_price": mark,
+            "evaluation_amount": None,
+            "profit_loss": "-0.09999999",
+            "profit_rate": None,
+            "currency": "USDT",
+            "price_as_of": None,
+        }
+        for side, amount, mark in (
+            ("long", "0.25", None),
+            ("short", "-0.00100000", "90100.00"),
+        )
+    ]
+    assert binance == ["/fapi/v3/balance", "/fapi/v3/positionRisk"]
+    for reader in (
+        sources.kis.fetch_my_stocks,
+        sources.kis.fetch_my_us_stocks,
+        sources.upbit,
+        sources.toss,
+        sources.manual,
+        sources.prices,
+    ):
+        reader.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("target", "other", "endpoint"),
+    [
+        (SPOT, USDM, "/api/v3/account"),
+        (USDM, SPOT, "/fapi/v3/positionRisk"),
+    ],
+)
+async def test_binance_refresh_reads_only_target_key(
+    client, cache, sources, binance, target, other, endpoint
+):
+    key = HoldingsKey(*target)
+    assert (await _refresh(client, "fill", key))["status"] == "refreshed"
+    snapshot = (await cache.get(key)).snapshot
+    assert snapshot is not None and snapshot.inventory.positions
+    assert (await cache.get(HoldingsKey(*other))).snapshot is None
+    assert binance == ["/fapi/v3/balance", endpoint]
+    sources.upbit.assert_not_awaited()
+    sources.manual.assert_not_awaited()
+
+
+async def test_unconfigured_binance_only_errors_its_account(
+    client, cache, binance, monkeypatch
+):
+    assert (await _refresh(client, "fill", HoldingsKey(*SPOT)))["status"] == "refreshed"
+    binance.clear()
+    monkeypatch.delenv(live_account.SECRET_ENV)
+    response = await client.get(PATH, params={"market": "crypto"}, headers=TOKEN)
+    spot = _account(response, HoldingsKey(*SPOT))
+    assert (spot["status"], spot["error_class"], spot["positions"]) == (
+        "error",
+        "configuration_unavailable",
+        [],
+    )
+    assert _account(response, HoldingsKey("upbit", "crypto"))["status"] == "ok"
+    assert _account(response, HoldingsKey("manual", "crypto"))["status"] == "ok"
+    assert (await cache.get(HoldingsKey(*SPOT))).snapshot is None
+    assert binance == []

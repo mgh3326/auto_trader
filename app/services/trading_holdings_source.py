@@ -4,18 +4,22 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Literal
 
 from app.core.config import settings
+from app.services.brokers.binance import live_account
 from app.services.toss_portfolio_snapshot_cache import _snapshot_cache_scope
 
-Market = Literal["kr", "us", "crypto"]
-AccountMode = Literal["kis_live", "toss_live", "upbit", "manual"]
+Market = Literal["kr", "us", "crypto", "crypto_futures"]
+AccountMode = Literal[
+    "kis_live", "toss_live", "upbit", "manual", "binance_spot", "binance_usdm"
+]
 ACCOUNTS_BY_MARKET: dict[Market, tuple[AccountMode, ...]] = {
     "kr": ("kis_live", "toss_live", "manual"),
     "us": ("kis_live", "toss_live", "manual"),
-    "crypto": ("upbit",),
+    "crypto": ("upbit", "binance_spot"),
+    "crypto_futures": ("binance_usdm",),
 }
 _NUMERIC_FIELDS = {
     "quantity": "quantity",
@@ -38,6 +42,8 @@ def _account_scope(account_mode: AccountMode) -> str:
             identity = (_snapshot_cache_scope(settings),)
         case "upbit":
             identity = (settings.upbit_access_key,)
+        case "binance_spot" | "binance_usdm":
+            identity = live_account.holdings_account_identity()
         case "manual":
             from app.mcp_server.tooling.shared import MCP_USER_ID
 
@@ -101,7 +107,55 @@ def _position(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class HoldingsConfigurationUnavailable(RuntimeError):
+    """The process lacks an enabled, valid account configuration."""
+
+
+async def _read_binance_holdings(
+    product: live_account.HoldingsProduct,
+) -> HoldingsInventory:
+    result = await live_account.read_configured_account(holdings_product=product)
+    if result.get("reason") in ("disabled", "configuration_unavailable"):
+        raise HoldingsConfigurationUnavailable
+    if result["status"] != "ok":
+        raise RuntimeError("Binance holdings source read failed")
+
+    positions = []
+    for row in result["data"]:
+        if product == "spot":
+            asset = row["asset"]
+            if asset == "USDT":
+                continue
+            with localcontext() as context:
+                # Preserve every digit, including when the two balances have different scales.
+                context.prec = len(row["free"]) + len(row["locked"]) + 1
+                quantity = Decimal(row["free"]) + Decimal(row["locked"])
+            positions.append(
+                _position({"symbol": asset, "quantity": quantity, "currency": asset})
+            )
+        else:
+            position = _position(
+                {
+                    "symbol": row["symbol"],
+                    "quantity": row["positionAmt"],
+                    "average_cost": row["entryPrice"],
+                    "current_price": row["markPrice"],
+                    "profit_loss": row["unRealizedProfit"],
+                    "currency": "USDT",
+                }
+            )
+            position["side"] = row["side"]
+            positions.append(position)
+    positions.sort(key=lambda row: (row["symbol"], row.get("side", "")))
+    return HoldingsInventory(positions)
+
+
 async def read_holdings_source(key: HoldingsKey) -> HoldingsInventory:
+    if key.account_mode == "binance_spot":
+        return await _read_binance_holdings("spot")
+    if key.account_mode == "binance_usdm":
+        return await _read_binance_holdings("usdm")
+
     from app.mcp_server.tooling import portfolio_holdings as holdings
 
     instrument = {"kr": "equity_kr", "us": "equity_us", "crypto": "crypto"}[key.market]

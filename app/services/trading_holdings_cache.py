@@ -74,6 +74,7 @@ def _changed_symbols(before: HoldingsInventory, after: HoldingsInventory) -> lis
                 json.dumps(
                     [
                         position["quantity"],
+                        position.get("side"),
                         position["average_cost"],
                         position["currency"],
                         index in inventory.manual_toss_indexes,
