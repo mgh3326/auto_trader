@@ -376,6 +376,10 @@ async def _collect_kis_positions(
                         "source": "kis_api",
                         "instrument_type": "equity_kr",
                         "market": "kr",
+                        "currency": "KRW",
+                        "inventory_average_cost": _to_optional_float(
+                            stock.get("pchs_avg_pric")
+                        ),
                         "symbol": _normalize_position_symbol(
                             str(stock.get("pdno", "")),
                             "equity_kr",
@@ -434,6 +438,10 @@ async def _collect_kis_positions(
                         "source": "kis_api",
                         "instrument_type": "equity_us",
                         "market": "us",
+                        "currency": "USD",
+                        "inventory_average_cost": _to_optional_float(
+                            stock.get("pchs_avg_pric")
+                        ),
                         "symbol": _normalize_position_symbol(
                             str(stock.get("ovrs_pdno", "")),
                             "equity_us",
@@ -513,6 +521,10 @@ async def _collect_upbit_positions(
                     "source": "upbit_api",
                     "instrument_type": "crypto",
                     "market": "crypto",
+                    "currency": quote_currency,
+                    "inventory_average_cost": _to_optional_float(
+                        coin.get("avg_buy_price")
+                    ),
                     "symbol": symbol,
                     "name": korean_name,
                     "quantity": quantity,
@@ -570,6 +582,11 @@ async def _collect_manual_positions(
                     "source": "manual",
                     "instrument_type": instrument_type,
                     "market": _INSTRUMENT_TO_MARKET[instrument_type],
+                    "currency": {
+                        "equity_kr": "KRW",
+                        "equity_us": "USD",
+                        "crypto": "KRW",
+                    }.get(instrument_type),
                     "symbol": symbol,
                     "name": holding.display_name or symbol,
                     "quantity": quantity,
@@ -611,6 +628,7 @@ def _toss_api_position_to_mcp(position: TossPortfolioPosition) -> dict[str, Any]
         "source": position.source,
         "instrument_type": position.instrument_type,
         "market": position.market,
+        "currency": "KRW" if position.instrument_type == "equity_kr" else "USD",
         "symbol": position.symbol,
         "name": position.name,
         "quantity": float(position.quantity),
@@ -1062,6 +1080,7 @@ async def _collect_whole_portfolio_positions(
     *,
     cache,
     user_id: int,
+    inventory_only: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read the canonical whole-portfolio snapshot for general consumers."""
 
@@ -1104,6 +1123,14 @@ async def _collect_whole_portfolio_positions(
         {"source": warning.source, "error": warning.message, "degraded": True}
         for warning in response.meta.warnings
     ]
+    if inventory_only:
+        # Older cache entries lack classification. Holdings readers emit an
+        # account when inventory was retrieved, even if enrichment degraded.
+        available_sources = {account.source for account in response.accounts}
+        for error, warning in zip(errors, response.meta.warnings, strict=True):
+            error["stage"] = warning.holdings_kind or (
+                "auxiliary" if warning.source in available_sources else "holdings"
+            )
     return positions, errors
 
 
@@ -1118,6 +1145,7 @@ async def _collect_portfolio_positions(
     need_sellable: bool = False,
     fresh_sellable: bool = False,
     preserve_snapshot_metrics: bool = False,
+    inventory_only: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None, str | None]:
     # Short-circuit to paper handler when the caller asked for a paper account.
     from app.mcp_server.tooling.paper_portfolio_handler import (
@@ -1203,6 +1231,7 @@ async def _collect_portfolio_positions(
         positions, errors = await _collect_whole_portfolio_positions(
             cache=snapshot_cache,
             user_id=user_id,
+            **({"inventory_only": True} if inventory_only else {}),
         )
         whole_snapshot_used = True
 
@@ -1528,8 +1557,9 @@ async def _get_holdings_impl(
     is_mock: bool = False,
     routing_account_mode: str = "kis_live",
     fresh_sellable: bool = False,
+    inventory_only: bool = False,
 ) -> dict[str, Any]:
-    """Implementation for get_holdings tool."""
+    """Read shared holdings, with the HTTP inventory projection on opt-in."""
     if minimum_value is not None and minimum_value < 0:
         raise CallerInputError("minimum_value must be >= 0")
 
@@ -1547,14 +1577,16 @@ async def _get_holdings_impl(
         # C7: get_holdings is an order-planning surface.  It obtains the raw
         # Toss sellable value through the existing cache-aware read path, then
         # exposes a tactical projection below; raw broker DTOs remain untouched.
-        need_sellable=not is_mock,
+        need_sellable=not is_mock and not inventory_only,
         fresh_sellable=fresh_sellable,
+        **({"inventory_only": True} if inventory_only else {}),
     )
 
-    positions = await _apply_protection_to_live_positions(
-        positions,
-        is_mock=is_mock,
-    )
+    if not inventory_only:
+        positions = await _apply_protection_to_live_positions(
+            positions,
+            is_mock=is_mock,
+        )
 
     filtered_count = 0
     filter_reason: str | None = None
@@ -1577,7 +1609,9 @@ async def _get_holdings_impl(
             threshold = _min_order_krw(symbol)
             position["dust"] = value < threshold
 
-    if include_current_price and minimum_value is not None:
+    if inventory_only:
+        filter_reason = "minimum_value filter disabled"
+    elif include_current_price and minimum_value is not None:
         threshold = float(minimum_value)
         filter_reason = f"minimum_value < {_format_filter_threshold(threshold)}"
         filtered_positions: list[dict[str, Any]] = []
@@ -1611,8 +1645,8 @@ async def _get_holdings_impl(
     else:
         filter_reason = "minimum_value filter disabled"
 
-    # Compute Phase 2 strategy signals for crypto positions
-    if include_current_price:
+    # Strategy enrichment can populate the daily-candle store on a miss.
+    if include_current_price and not inventory_only:
         crypto_positions = [
             p
             for p in positions
@@ -1730,13 +1764,19 @@ async def _get_holdings_impl(
         # account_mode (added by position_to_output) matches the GROUP label
         # exactly, including kis_mock scopes.
         position.setdefault("routing_mode", routing_account_mode)
-        grouped["positions"].append(_position_to_output(position))
+        output = _position_to_output(position)
+        if inventory_only:
+            output["currency"] = position.get("currency")
+            output["avg_buy_price"] = position.get(
+                "inventory_average_cost", position.get("avg_buy_price")
+            )
+        grouped["positions"].append(output)
 
     accounts = [grouped_accounts[key] for key in sorted(grouped_accounts.keys())]
     summary = _build_holdings_summary(positions, include_current_price)
-    reported_minimum_value = (
-        _DEFAULT_MINIMUM_VALUES.copy() if minimum_value is None else minimum_value
-    )
+    reported_minimum_value = minimum_value
+    if not inventory_only and minimum_value is None:
+        reported_minimum_value = _DEFAULT_MINIMUM_VALUES.copy()
 
     return {
         "filters": {

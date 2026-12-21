@@ -100,6 +100,10 @@ def serialize_portfolio_snapshot(response: InvestHomeResponse) -> dict[str, Any]
         "schema_version": PORTFOLIO_SNAPSHOT_SCHEMA_VERSION,
         "held_pairs": _held_pairs_from_response(response),
         "response": raw_response,
+        # Outside the existing strict response schema for rolling compatibility.
+        "holdings_warning_kinds": [
+            warning.holdings_kind for warning in response.meta.warnings
+        ],
     }
 
 
@@ -109,7 +113,13 @@ def deserialize_portfolio_snapshot(payload: dict[str, Any]) -> InvestHomeRespons
     raw_response = payload.get("response")
     if not isinstance(raw_response, dict):
         raise ValueError("portfolio snapshot response is invalid")
-    return InvestHomeResponse.model_validate(raw_response)
+    response = InvestHomeResponse.model_validate(raw_response)
+    kinds = payload.get("holdings_warning_kinds")
+    if isinstance(kinds, list) and len(kinds) == len(response.meta.warnings):
+        for warning, kind in zip(response.meta.warnings, kinds, strict=True):
+            if kind in ("holdings", "auxiliary"):
+                warning.holdings_kind = kind
+    return response
 
 
 def held_pairs_from_portfolio_snapshot(
@@ -309,6 +319,8 @@ def portfolio_snapshot_to_mcp_positions(
                 "name": holding.displayName or holding.symbol,
                 "quantity": float(holding.quantity),
                 "avg_buy_price": float(holding.averageCost or 0.0),
+                "inventory_average_cost": holding.averageCost,
+                "currency": holding.currency,
                 "current_price": current_price,
                 "evaluation_amount": (
                     float(holding.valueNative)

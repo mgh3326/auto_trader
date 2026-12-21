@@ -2678,3 +2678,25 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   이미지가 P7 손익·watermark를 읽는다는 실제 환경 증거를 기록해야 한다. P7 증거가 있는 DB에서
   구 리더로 되돌리기 전에는 기존 공유 kill로 모든 신규 진입을 차단하고, P7-aware 호환 리더 없이
   resume할 수 없음을 운영 절차로 입증해야 한다. 이 PR은 배포나 구 이미지의 안전성을 주장하지 않는다.
+
+## 실시간 보유 읽기 API (hk 9531)
+
+- `GET /trading/api/holdings?market=kr|us|crypto`의 기본 시장은 `kr`이다.
+  `AuthMiddleware`는 DB·브로커 접근 전에 `HOLDINGS_READ_ENABLED=true`를
+  요구한다(기본 false, 비활성 또는 GET 외 메서드 404). 기존
+  `RETRO_API_READ_TOKEN`을 재사용하며, 설정이 없으면 403, `X-Retro-Read-Token`이
+  없거나 일치하지 않으면 401이다. 세션 쿠키로 토큰을 대체할 수 없다.
+- 기존 ROB-1310 Redis 보유 스냅샷 캐시와 single-flight를 MCP와 공유한다.
+  TTL은 `portfolio_snapshot_cache_ttl_seconds`(기본 5초)이고, 캐시 미스 시
+  캐시 소유자가 브로커에서 조회한다. HTTP 라우트에는 별도 캐시나 타임아웃이 없다.
+  기존 보유 구현의 응답에는 스냅샷 나이가 없어 `cache_age_seconds`는 null이다.
+- 응답은 `market`, UTC `read_at`, `cache_age_seconds`, `accounts`를 제공한다.
+  각 계좌는 `account`(계좌 모드), `status`(`ok` 또는 `error`), `error_class`,
+  `positions`를 제공한다. 포지션 필드는 `symbol`, `name`, `quantity`,
+  `average_cost`, `current_price`, `evaluation_amount`, `profit_loss`,
+  `profit_rate`, `currency`, `price_as_of`다. 포지션 수치는 10진 문자열로
+  제공하며 값이 없으면 null이다. 응답에 계좌번호, 인증정보, 원본 오류를 담지 않는다.
+- 이 API는 읽기 전용이다. DB, 주문, 제안, 승인, 원장 쓰기를 수행하지 않는다.
+  HTTP 응답은 보유 금액 하한 없이 소액·미가격 포지션을 포함하며 전략 신호와
+  매도가능 수량 보강을 요청하지 않는다. 요청 시장의 보유 조회 오류는 계좌에 표시하고,
+  시세 오류는 해당 포지션의 계좌에 표시한다. MCP 호출의 기존 보유 조회 동작은 그대로 적용된다.

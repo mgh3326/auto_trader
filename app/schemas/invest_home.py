@@ -189,6 +189,9 @@ class InvestHomeWarning(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source: AccountSourceLiteral
     message: str
+    holdings_kind: Literal["holdings", "auxiliary"] | None = Field(
+        default=None, exclude=True
+    )
 
 
 class InvestHomeHiddenCounts(BaseModel):

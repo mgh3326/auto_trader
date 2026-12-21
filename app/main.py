@@ -104,6 +104,7 @@ from app.routers import (
     trade_journals,
     trader_page,
     trader_spa,
+    trading_holdings,
     tradingview_alerts,
     upbit_market_snapshot,
     user_defaults,
@@ -253,6 +254,7 @@ def create_app() -> FastAPI:
     app.include_router(order_previews.router)
     app.include_router(investment_reports.router)
     app.include_router(retro_v1.router)
+    app.include_router(trading_holdings.router)
     app.include_router(news_relevance.router)
     app.include_router(investment_stage_runs.router)
     app.include_router(investment_dimension_reports.router)
