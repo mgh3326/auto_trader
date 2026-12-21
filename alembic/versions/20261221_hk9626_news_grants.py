@@ -117,10 +117,13 @@ def _install_news_write_guard() -> None:
         DECLARE
             writer_member boolean;
         BEGIN
-            SELECT pg_catalog.pg_has_role(current_user, oid, 'member')
+            SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
+                   AND NOT current_role.rolsuper
               INTO writer_member
-              FROM pg_catalog.pg_roles
-             WHERE rolname = '{WRITER}';
+              FROM pg_catalog.pg_roles AS writer
+              JOIN pg_catalog.pg_roles AS current_role
+                ON current_role.rolname = current_user
+             WHERE writer.rolname = '{WRITER}';
 
             IF COALESCE(writer_member, false)
                AND NEW.market IS DISTINCT FROM 'kr' THEN
@@ -153,10 +156,13 @@ def _install_news_link_guards() -> None:
             writer_member boolean;
             article_market text;
         BEGIN
-            SELECT pg_catalog.pg_has_role(current_user, oid, 'member')
+            SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
+                   AND NOT current_role.rolsuper
               INTO writer_member
-              FROM pg_catalog.pg_roles
-             WHERE rolname = '{WRITER}';
+              FROM pg_catalog.pg_roles AS writer
+              JOIN pg_catalog.pg_roles AS current_role
+                ON current_role.rolname = current_user
+             WHERE writer.rolname = '{WRITER}';
 
             IF COALESCE(writer_member, false) THEN
                 SELECT market
