@@ -12,6 +12,7 @@ from app.services.brokers.binance.spot_demo.zone_ladder import (
     VENUE,
     CandleGap,
     Evidence,
+    ExpectedHold,
     FillUnproven,
     MarketData,
     Orders,
@@ -222,7 +223,8 @@ class Runner:
                     await self.advance(episode, now, dry_run=dry_run, confirm=confirm)
                 except Exception as exc:
                     self._error(episode.zone.key, exc)
-                    failed.add(episode.zone.symbol)
+                    if not isinstance(exc, ExpectedHold):
+                        failed.add(episode.zone.symbol)
 
         seen = {episode.zone.key for episode in episodes}
         active = {episode.zone.symbol for episode in episodes if episode.active}
@@ -242,7 +244,8 @@ class Runner:
                         )
             except Exception as exc:
                 self._error(symbol, exc)
-                failed.add(symbol)
+                if not isinstance(exc, ExpectedHold):
+                    failed.add(symbol)
         for episode in episodes:
             if now >= episode.zone.expiry and episode.reporting_pending:
                 try:
@@ -255,7 +258,14 @@ class Runner:
     def _error(self, key: str, exc: Exception) -> None:
         if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in ABORT:
             raise exc
-        reason = exc.code if isinstance(exc, OrderRefused) else type(exc).__name__
+        if isinstance(exc, OrderRefused):
+            reason = exc.code
+        elif isinstance(exc, httpx.HTTPStatusError):
+            reason = f"{type(exc).__name__}: HTTP {exc.response.status_code}"
+        elif isinstance(exc, httpx.HTTPError):
+            reason = type(exc).__name__
+        else:
+            reason = f"{type(exc).__name__}: {exc}"
         self.output(f"{key} 처리 보류 ({reason})")
 
     async def admit(
