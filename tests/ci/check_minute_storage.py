@@ -39,6 +39,7 @@ EVENT_UPDATE_REVISION = "20261221_hk9648_event_updates"
 KSD_UPDATE_REVISION = "20261222_hk9663_ksd_updates"
 KSD_UPDATE_PARENT = "20261222_hk9658_mover_grants"
 BENZINGA_UPDATE_REVISION = "20261222_hk9670_benzinga"
+TOSS_MASTER_REVISION = "20261222_hk9673_toss_master"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -843,6 +844,129 @@ async def exercise_market_event_updates(engine) -> None:
     )
 
 
+async def exercise_toss_master_writer(engine) -> None:
+    suffix = uuid4().hex[:6].upper()
+    kr_symbol = f"K{suffix[:5]}"
+    us_symbol = f"U{suffix}"
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO public.kr_symbol_universe (symbol, name, exchange) "
+                "VALUES (:symbol, 'CI KR', 'KOSPI')"
+            ),
+            {"symbol": kr_symbol},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO public.us_symbol_universe (symbol, exchange) "
+                "VALUES (:symbol, 'NASD')"
+            ),
+            {"symbol": us_symbol},
+        )
+        ids = {}
+        for source, day in (
+            ("toss_openapi", "2026-12-01"),
+            ("toss_openapi", "2026-12-02"),
+            ("naver_finance", "2026-12-01"),
+        ):
+            ids[(source, day)] = await conn.scalar(
+                text("""
+                    INSERT INTO public.market_valuation_snapshots
+                        (market, symbol, snapshot_date, source)
+                    VALUES ('kr', :symbol, :day, :source) RETURNING id
+                """),
+                {"symbol": kr_symbol, "day": date.fromisoformat(day), "source": source},
+            )
+
+    async def as_writer(statement: str, params: dict, *, sqlstate=None, error=""):
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
+                await conn.execute(text(statement), params)
+        except DBAPIError as exc:
+            assert sqlstate is not None, str(exc)
+            assert getattr(exc.orig, "sqlstate", None) == sqlstate, str(exc)
+            assert error in str(exc), str(exc)
+        else:
+            assert sqlstate is None, (statement, sqlstate)
+
+    kr_update = (
+        "UPDATE public.kr_symbol_universe SET isin = 'KR0000000000', "
+        "toss_master_updated_at = now() WHERE symbol = :s"
+    )
+    us_update = (
+        "UPDATE public.us_symbol_universe SET is_common_stock = true, "
+        "shares_outstanding = 10 WHERE symbol = :s"
+    )
+    upsert = """
+        INSERT INTO public.market_valuation_snapshots
+            (market, symbol, snapshot_date, source, market_cap, raw_payload)
+        VALUES ('kr', :s, DATE '2026-12-02', 'toss_openapi', 5, '{}')
+        ON CONFLICT ON CONSTRAINT uq_market_valuation_snapshots_market_symbol_date_source
+        DO UPDATE SET market_cap = EXCLUDED.market_cap,
+            raw_payload = EXCLUDED.raw_payload, computed_at = now(), updated_at = now()
+    """
+    delete = "DELETE FROM public.market_valuation_snapshots WHERE id = :id"
+    toss_old = ids[("toss_openapi", "2026-12-01")]
+    toss_new = ids[("toss_openapi", "2026-12-02")]
+    naver = ids[("naver_finance", "2026-12-01")]
+
+    # Before the revision the writer holds none of the Toss master privileges.
+    await as_writer(kr_update, {"s": kr_symbol}, sqlstate="42501")
+    await as_writer(upsert, {"s": kr_symbol}, sqlstate="42501")
+    await as_writer(delete, {"id": toss_old}, sqlstate="42501")
+
+    migrate("upgrade", TOSS_MASTER_REVISION)
+    await as_writer(kr_update, {"s": kr_symbol})
+    await as_writer(us_update, {"s": us_symbol})
+    # sector_id and sector_updated_at are on neither writer UPDATE list.
+    await as_writer(
+        "UPDATE public.kr_symbol_universe SET sector_id = NULL WHERE symbol = :s",
+        {"s": kr_symbol},
+        sqlstate="42501",
+    )
+    await as_writer(
+        "UPDATE public.us_symbol_universe SET sector_updated_at = now() "
+        "WHERE symbol = :s",
+        {"s": us_symbol},
+        sqlstate="42501",
+    )
+    await as_writer(upsert, {"s": kr_symbol})
+    await as_writer(
+        "UPDATE public.market_valuation_snapshots SET per = 1 WHERE id = :id",
+        {"id": toss_new},
+        sqlstate="42501",
+    )
+    await as_writer(delete, {"id": toss_old})
+    await as_writer(
+        delete,
+        {"id": naver},
+        sqlstate="P0001",
+        error="may delete only toss_openapi valuation rows",
+    )
+    async with engine.begin() as conn:
+        # The AT prune path (a role outside the writer group) is not guarded.
+        result = await conn.execute(text(delete), {"id": naver})
+        assert result.rowcount == 1
+
+    migrate("downgrade", BENZINGA_UPDATE_REVISION)
+    await as_writer(kr_update, {"s": kr_symbol}, sqlstate="42501")
+    await as_writer(upsert, {"s": kr_symbol}, sqlstate="42501")
+    await as_writer(delete, {"id": toss_new}, sqlstate="42501")
+    async with engine.connect() as conn:
+        guards = await conn.scalar(
+            text(
+                "SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname = "
+                "'trg_market_valuation_snapshots_writer_toss_delete_guard'"
+            )
+        )
+    assert guards == 0
+    migrate("upgrade", TOSS_MASTER_REVISION)
+    print(
+        "Verified Toss symbol master writer grants, DELETE source guard and downgrade"
+    )
+
+
 async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
@@ -913,6 +1037,7 @@ async def main() -> None:
         await exercise_news_writer(engine)
         await exercise_investor_flow_writer(engine)
         await exercise_market_event_updates(engine)
+        await exercise_toss_master_writer(engine)
         print(
             "Verified upgrade → downgrade with data → re-upgrade and unchanged ACLs/refresh policies"
         )
