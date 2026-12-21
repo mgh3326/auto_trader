@@ -7,6 +7,7 @@ no database.
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,10 @@ REVISION = "20261207_hk8543_order_drafts"
 PARENT = "20261205_hk8500_upbit_level"
 SKIP_REVISION = "20261209_hk8577_draft_skipped"
 SKIP_MIGRATION = REPO / f"alembic/versions/{SKIP_REVISION}.py"
+OPERATOR_REVISION = "20261221_hk8989_operator_draft"
+VALIDATE_REVISION = "20261221_hk8989_draft_source_val"
+OPERATOR_MIGRATION = REPO / f"alembic/versions/{OPERATOR_REVISION}.py"
+VALIDATE_MIGRATION = REPO / f"alembic/versions/{VALIDATE_REVISION}.py"
 
 
 def _load(name: str = "hk8543", path: Path = MIGRATION):
@@ -56,7 +61,7 @@ def test_revision_chains_after_the_previous_head_and_stays_on_one_line() -> None
     heads = directory.get_heads()
     assert len(heads) == 1, heads
     ancestry = {rev.revision for rev in directory.walk_revisions("base", heads[0])}
-    assert {REVISION, PARENT} <= ancestry
+    assert {REVISION, PARENT, OPERATOR_REVISION, VALIDATE_REVISION} <= ancestry
 
 
 def test_upgrade_creates_both_append_only_tables() -> None:
@@ -116,8 +121,8 @@ def test_downgrade_locks_refuses_rows_then_drops() -> None:
     assert lock_at < refuse_at < drop_events_at < drop_drafts_at < function_at
 
 
-@pytest.mark.parametrize("literal", DRAFT_KINDS + SOURCES)
-def test_migration_repeats_the_closed_kind_and_source_lists(literal: str) -> None:
+@pytest.mark.parametrize("literal", DRAFT_KINDS)
+def test_original_migration_repeats_the_closed_kind_list(literal: str) -> None:
     assert f"'{literal}'" in MIGRATION.read_text()
 
 
@@ -162,3 +167,27 @@ def test_migration_repeats_every_market(literal: str) -> None:
 @pytest.mark.parametrize("literal", PLAN_SESSIONS)
 def test_migration_repeats_every_session(literal: str) -> None:
     assert f"'{literal}'" in MIGRATION.read_text()
+
+
+def test_operator_source_check_matches_vocabulary_and_validates_separately() -> None:
+    widen = _load("operator_widen", OPERATOR_MIGRATION)
+    validate = _load("operator_validate", VALIDATE_MIGRATION)
+    assert validate.down_revision == widen.revision
+    upgrade = offline_sql(widen)
+    check = re.search(r"CHECK \(source IN \(([^)]+)\)\) NOT VALID", upgrade)
+    assert check is not None
+    assert tuple(re.findall(r"'([^']+)'", check[1])) == SOURCES
+    assert "VALIDATE CONSTRAINT" not in upgrade
+    assert "VALIDATE CONSTRAINT ck_order_drafts_source" in offline_sql(validate)
+
+
+def test_operator_downgrade_locks_and_refuses_before_narrowing() -> None:
+    widen = _load("operator_downgrade", OPERATOR_MIGRATION)
+    widen.upgrade = widen.downgrade
+    sql = offline_sql(widen)
+    assert (
+        sql.index("LOCK TABLE review.order_drafts")
+        < sql.index("WHERE source = 'operator'")
+        < sql.index("cannot downgrade with operator order drafts")
+        < sql.index("DROP CONSTRAINT")
+    )

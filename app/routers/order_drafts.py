@@ -1,26 +1,100 @@
-"""hk 8543 — read-only order draft box API for the board.
+"""hk 8543 — order draft box API for the board.
 
 Auth (gate, board token, operator email) is enforced in ``AuthMiddleware``
 before this router runs, so no database session exists for a refused request.
-Both routes read in a READ ONLY transaction; nothing here writes. The list also
+The GET routes use READ ONLY transactions. POST stores a draft version. The list
 derives status, touch and cash on read from stored data (hk 8577): no broker
 call and no quote fetch.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.services.order_drafts import board, service
-from app.services.order_drafts.vocabulary import OrderDraftRefused
+from app.services.order_drafts import board, operator_ticket, service
+from app.services.order_drafts.vocabulary import (
+    KIND_SIDE,
+    DraftCommand,
+    OrderDraftRefused,
+)
 
-router = APIRouter(prefix="/trading/api/order-drafts", tags=["order-drafts"])
+
+class OperatorTicket(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    draft_key: str
+    kind: str
+    market: str
+    account_mode: str
+    session: str
+    symbol: str
+    limit_price: str
+    quantity: int
+    valid_until: str
+    target_price: str | None = None
+    stop_price: str | None = None
+    reduce_basis: str | None = None
+    note: str | None = None
+    group_key: str | None = None
+
+
+_TICKET_FIELD_ERRORS = {
+    "draft_key": "invalid_draft_key",
+    "kind": "invalid_kind",
+    "market": "invalid_market",
+    "account_mode": "invalid_account_mode",
+    "session": "invalid_session",
+    "symbol": "invalid_symbol",
+    "quantity": "invalid_number",
+    "limit_price": "invalid_number",
+    "target_price": "invalid_number",
+    "stop_price": "invalid_number",
+    "valid_until": "invalid_valid_until",
+    "reduce_basis": "reduce_basis_required",
+    "note": "invalid_note",
+    "group_key": "invalid_group_key",
+}
+
+
+class _DraftRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                if request.method != "POST":
+                    raise
+                error = exc.errors()[0]
+                location = error["loc"]
+                code = error["type"]
+                field = location[1] if len(location) == 2 else None
+                detail = {"error": code}
+                if isinstance(field, str):
+                    if code != "extra_forbidden":
+                        detail["error"] = _TICKET_FIELD_ERRORS.get(field, code)
+                    # Name schema fields only. Unknown keys are caller-controlled text.
+                    if field in _TICKET_FIELD_ERRORS:
+                        detail["field"] = field
+                raise HTTPException(status_code=422, detail=detail) from exc
+
+        return handle
+
+
+router = APIRouter(
+    prefix="/trading/api/order-drafts", tags=["order-drafts"], route_class=_DraftRoute
+)
 
 
 def _no_store(response: Response) -> None:
@@ -35,6 +109,45 @@ async def _read_only(db: AsyncSession) -> None:
 
 def _refused(exc: OrderDraftRefused) -> HTTPException:
     return HTTPException(status_code=409, detail=exc.to_detail())
+
+
+@router.post("")
+async def save_order_draft(
+    ticket: OperatorTicket,
+    response: Response,
+    operator_email: Annotated[str, Header(alias="X-Operator-Email")],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    _no_store(response)
+    side = KIND_SIDE.get(ticket.kind)
+    if side is None:
+        raise HTTPException(
+            status_code=422, detail={"error": "invalid_kind", "field": "kind"}
+        )
+    fields = ticket.model_dump()
+    if side == "buy" and ticket.reduce_basis is not None:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "reduce_basis_required", "field": "reduce_basis"},
+        )
+    if side == "sell" and ticket.reduce_basis is None:
+        fields["reduce_basis"] = "operator_ticket"
+    command = DraftCommand(
+        **fields,
+        side=side,
+        currency="KRW",
+        source="operator",
+        created_by=f"board:{operator_email}",
+    )
+    try:
+        async with db.begin():
+            stored, replayed = await operator_ticket.save_operator_ticket(
+                db, command, now=datetime.now(UTC)
+            )
+    except OrderDraftRefused as exc:
+        status = 409 if exc.code in {"draft_not_open", "draft_not_found"} else 422
+        raise HTTPException(status_code=status, detail=exc.to_detail()) from exc
+    return {"success": True, "draft": stored.as_dict(), "replayed": replayed}
 
 
 @router.get("")

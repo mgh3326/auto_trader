@@ -283,7 +283,7 @@ class AuthMiddleware:
 
     @staticmethod
     def _refuse_order_drafts(request: Request) -> JSONResponse | None:
-        """hk 8543 order draft read gate: before any database access."""
+        """Order draft gate: before any database access."""
         if settings.ORDER_DRAFTS_ENABLED is not True:
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
         return AuthMiddleware._refuse_board_operator(request)
