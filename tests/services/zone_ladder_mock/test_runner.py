@@ -129,6 +129,8 @@ class FakeExchange:
         self.cancels = []
         self.feed = {}
         self.free_usdt = "10000"
+        self.free_bnb = "0"
+        self.locked_bnb = "0"
         self.fail_post = False
         self.fail_cancel = False
         self.bid = "100"
@@ -142,7 +144,19 @@ class FakeExchange:
         q = request.url.params
         method, path = request.method, request.url.path
         if path.endswith("/exchangeInfo"):
-            return httpx.Response(200, json={"symbols": [RULES]})
+            symbol = q["symbol"]
+            return httpx.Response(
+                200,
+                json={
+                    "symbols": [
+                        {
+                            **RULES,
+                            "symbol": symbol,
+                            "baseAsset": symbol.removesuffix("USDT"),
+                        }
+                    ]
+                },
+            )
         if path.endswith("/ticker/bookTicker"):
             return httpx.Response(
                 200, json={"symbol": q["symbol"], "bidPrice": self.bid}
@@ -170,6 +184,11 @@ class FakeExchange:
                     "balances": [
                         {"asset": "USDT", "free": self.free_usdt, "locked": "0"},
                         {"asset": "BTC", "free": "20", "locked": "0"},
+                        {
+                            "asset": "BNB",
+                            "free": self.free_bnb,
+                            "locked": self.locked_bnb,
+                        },
                     ]
                 },
             )
@@ -217,7 +236,7 @@ class FakeExchange:
             row.update(status="CANCELED", clientOrderId="venue-cancel-id")
         return httpx.Response(200, json=row)
 
-    def fill(self, index, qty, price, minute):
+    def fill(self, index, qty, price, minute, *, commission="0", asset="USDT"):
         row = self.posts[index]
         order_id = row["orderId"]
         fills = self.fills.setdefault(str(order_id), [])
@@ -229,8 +248,8 @@ class FakeExchange:
                 "qty": str(qty),
                 "price": str(price),
                 "time": minute * 1000 + 1,
-                "commission": "0",
-                "commissionAsset": "USDT",
+                "commission": commission,
+                "commissionAsset": asset,
                 "isBuyer": row["side"] == "BUY",
             }
         )
@@ -367,6 +386,51 @@ async def test_stop_precedes_t1_and_cancels_partially_filled_ladder(harness):
     assert D(exchange.posts[-1]["origQty"]) == D("0.300")
     assert D(exchange.posts[-1]["price"]) == 88
     assert exchange.posts[-1]["timeInForce"] == "IOC"
+
+
+@pytest.mark.asyncio
+async def test_bnb_stop_holds_when_fee_balance_exceeds_candidate_inventory(
+    harness, monkeypatch, capsys
+):
+    runner, exchange = harness
+    zone = ZONE.model_copy(update={"symbol": "BNBUSDT"})
+    episode = await entry(runner, zone)
+    exchange.fill(0, ".672", "100", FORMED, commission=".001", asset="BNB")
+    exchange.free_bnb = ".672"
+    exchange.bar(0, 95, 99, 87, 89)
+    exchange.bid = "89"
+    real_bars = runner.market.bars
+
+    async def bars(symbol, step, start, end):
+        if symbol != "BNBUSDT" or step == HOUR:
+            return []
+        return await real_bars(symbol, step, start, end)
+
+    monkeypatch.setattr(runner.market, "bars", bars)
+
+    assert await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+
+    current = (await runner.journal.list("fixture"))[0]
+    assert current.trigger == "stop"
+    assert len(exchange.posts) == 3
+    assert not any(row["side"] == "SELL" for row in exchange.posts)
+    assert "Unresolved: sell_inventory_unproven" in capsys.readouterr().out
+
+
+def test_cli_includes_value_error_message(monkeypatch, capsys):
+    import sys
+
+    from scripts import zone_ladder_mock
+
+    def fail(awaitable):
+        awaitable.close()
+        raise ValueError("invalid fixture value")
+
+    monkeypatch.setattr(zone_ladder_mock.asyncio, "run", fail)
+    monkeypatch.setattr(sys, "argv", ["zone_ladder_mock.py", "--once", "--dry-run"])
+
+    assert zone_ladder_mock.cli() == 1
+    assert "실행 종료 (ValueError: invalid fixture value)" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio

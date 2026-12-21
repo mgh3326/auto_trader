@@ -136,7 +136,7 @@ def cli() -> int:
         print(f"데모 HTTP {status}, 실행 종료")
         return 2 if status in ABORT else 1
     except Exception as exc:
-        print(f"실행 종료 ({type(exc).__name__})")
+        print(f"실행 종료 ({type(exc).__name__}: {exc})")
         return 1
 
 
