@@ -8,7 +8,7 @@ from alembic.script import ScriptDirectory
 from scripts.export_market_data_schema import ROOT, offline_sql
 
 REVISION = "20261221_hk9610_mock_grants"
-PREVIOUS = "20261221_hk9590_reader_grants"
+PREVIOUS = "20261221_hk9607_notice_grants"
 ROLE = "at_factortrail_reader"
 LOGIN_ROLE = "factortrail_board_login"
 TABLES = {
@@ -109,7 +109,7 @@ def test_missing_role_recovery_restores_schema_usage_before_hk9610_tables() -> N
     hk7788_render = (
         "20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader"
     )
-    hk9610_render = "20261221_hk9590_reader_grants:20261221_hk9610_mock_grants"
+    hk9610_render = "20261221_hk9607_notice_grants:20261221_hk9610_mock_grants"
 
     for document in (contract, runbook):
         assert document.index(hk7788_render) < document.index(hk9610_render)

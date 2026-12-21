@@ -75,7 +75,7 @@ Alembic version record는 그대로 둔다.
 
 ```sh
 uv run alembic upgrade --sql 20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader > /tmp/hk7788-factortrail-reader-grants.sql
-uv run alembic upgrade --sql 20261221_hk9590_reader_grants:20261221_hk9610_mock_grants > /tmp/hk9610-factortrail-reader-grants.sql
+uv run alembic upgrade --sql 20261221_hk9607_notice_grants:20261221_hk9610_mock_grants > /tmp/hk9610-factortrail-reader-grants.sql
 ```
 
 hk 9610은 `review.mock_strategy_orders`, `review.zone_ladder_mock_candidates`,
