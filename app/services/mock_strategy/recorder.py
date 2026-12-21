@@ -144,12 +144,17 @@ class AccountBusy(Exception):  # noqa: N818 - a refusal, not an error
 
 
 class MockStrategyRecorder:
-    def __init__(self, session_factory=None):
+    def __init__(self, session_factory=None, *, lock_factory=None):
         if session_factory is None:
             from app.core.db import AsyncSessionLocal
 
             session_factory = AsyncSessionLocal
         self._sessions = session_factory
+        if lock_factory is None:
+            from app.services.mock_strategy.advisory_lock import SessionAdvisoryLock
+
+            lock_factory = SessionAdvisoryLock
+        self._lock_factory = lock_factory
 
     @asynccontextmanager
     async def account_lock(
@@ -160,10 +165,10 @@ class MockStrategyRecorder:
         Other manual clients are outside this lock; fresh position checks at
         send remain necessary. This is not a broker fencing token.
 
-        ``wait_seconds`` bounds a busy account: each try runs in its own
-        session so the pooled connection returns between attempts, backing off
-        0.05s up to 0.5s until the deadline, then :class:`AccountBusy`. ``None``
-        keeps the one-shot refusal.
+        ``wait_seconds`` bounds a busy account: each try is a fresh lock that
+        returns its connection when refused, backing off 0.05s up to 0.5s until
+        the deadline, then :class:`AccountBusy`. ``None`` keeps the one-shot
+        refusal.
         """
         key = int.from_bytes(
             hashlib.sha256(f"mock-strategy:{venue}:{account_ref}".encode()).digest()[
@@ -172,29 +177,22 @@ class MockStrategyRecorder:
             "big",
             signed=True,
         )
-        if wait_seconds is None:
-            async with self._sessions() as session, session.begin():
-                locked = await session.scalar(
-                    text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}
-                )
-                if not locked:
-                    raise ValueError("paper strategy account already in use")
-                # Commit/rollback releases the lock on the owning connection,
-                # including cancellation, with no session-level unlock to leak.
-                yield
-            return
-        deadline = time.monotonic() + wait_seconds
+        deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
         backoff = 0.05
         while True:
-            async with self._sessions() as session, session.begin():
-                locked = await session.scalar(
-                    text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}
-                )
-                if locked:
-                    # Commit/rollback releases the lock on the owning connection,
-                    # including cancellation, with no session-level unlock to leak.
+            # A session-level advisory lock on a dedicated connection, committed
+            # as soon as it is taken: the holder is not ``idle in transaction``
+            # for the whole pass, so ``idle_in_transaction_session_timeout``
+            # cannot release it silently mid-pass.
+            lock = self._lock_factory()
+            if await lock.try_acquire(key):
+                try:
                     yield
-                    return
+                finally:
+                    await lock.release(key)
+                return
+            if deadline is None:
+                raise ValueError("paper strategy account already in use")
             if time.monotonic() + backoff > deadline:
                 raise AccountBusy("paper strategy account busy")
             await asyncio.sleep(backoff)
