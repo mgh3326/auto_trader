@@ -119,7 +119,9 @@ async def test_projection(client, monkeypatch):
     assert toss["positions"][0]["quantity"] == "2"
     for private in ("11112222", "33334444", "credential-fixture"):
         assert private not in response.text
-    read.assert_awaited_once_with(market="kr", include_current_price=True)
+    read.assert_awaited_once_with(
+        market="kr", include_current_price=True, inventory_only=True
+    )
 
 
 @pytest.mark.asyncio
@@ -139,9 +141,10 @@ async def test_concurrent_http_requests_share_rob1310_read(client, monkeypatch):
             PortfolioSnapshotCache(redis_client=redis, ttl_seconds=5) for _ in range(2)
         ]
 
-        async def cached_impl(*, market, include_current_price):
+        async def cached_impl(*, market, include_current_price, inventory_only):
             assert market == "kr"
             assert include_current_price is True
+            assert inventory_only is True
             cache = caches.pop(0)
             if not caches:
                 follower_entered.set()
@@ -211,3 +214,162 @@ def test_route_read_boundary():
     assert {
         method for route in trading_holdings.router.routes for method in route.methods
     } == {"GET"}
+
+
+def _snapshot_holding(symbol, **overrides):
+    return {
+        "holdingId": symbol,
+        "accountId": "fixture-private-account",
+        "source": "kis",
+        "accountKind": "live",
+        "symbol": symbol,
+        "market": "KR",
+        "assetType": "equity",
+        "assetCategory": "kr_stock",
+        "displayName": symbol,
+        "quantity": 1,
+        "currency": "KRW",
+        **overrides,
+    }
+
+
+def _stub_snapshot(monkeypatch, holdings, warnings=(), warning_kinds=()):
+    cache = AsyncMock()
+    cache.usable = True
+    cache.get_or_fetch.return_value = {
+        "schema_version": 2,
+        "holdings_warning_kinds": list(warning_kinds),
+        "response": {
+            "homeSummary": {
+                "includedSources": [],
+                "excludedSources": [],
+                "totalValueKrw": 0,
+            },
+            "accounts": [],
+            "holdings": holdings,
+            "groupedHoldings": [],
+            "meta": {"warnings": list(warnings)},
+        },
+    }
+    monkeypatch.setattr(
+        portfolio_holdings, "get_shared_portfolio_snapshot_cache", lambda: cache
+    )
+    monkeypatch.setattr(
+        portfolio_holdings,
+        "apply_position_protection",
+        AsyncMock(side_effect=lambda position, **_: position),
+    )
+    return cache
+
+
+@pytest.mark.asyncio
+async def test_http_inventory_keeps_small_and_unpriced_snapshot_holdings(
+    client, monkeypatch
+):
+    cache = _stub_snapshot(
+        monkeypatch,
+        [
+            _snapshot_holding("111111", valueNative=1000, pnlKrw=0, pnlRate=0),
+            _snapshot_holding("222222", source="toss_manual", accountKind="manual"),
+        ],
+        warnings=[
+            {"source": "upbit", "message": "crypto holdings unavailable"},
+            {"source": "kis", "message": "USD cash unavailable"},
+            {"source": "manual_unknown", "message": "manual holdings unavailable"},
+        ],
+        warning_kinds=["holdings", "auxiliary", "holdings"],
+    )
+    monkeypatch.setattr(
+        portfolio_holdings,
+        "_fetch_price_map_for_positions",
+        AsyncMock(
+            return_value=(
+                {},
+                [
+                    {
+                        "source": "kis+yahoo",
+                        "stage": "current_price",
+                        "market": "kr",
+                        "symbol": "222222",
+                        "error": "quote unavailable",
+                    }
+                ],
+                {("equity_kr", "222222"): "quote unavailable"},
+                {},
+            )
+        ),
+    )
+
+    response = await client.get(PATH, headers=TOKEN)
+    assert response.status_code == 200
+    accounts = {account["account"]: account for account in response.json()["accounts"]}
+    assert set(accounts) == {"kis_live", "manual"}
+    assert accounts["kis_live"]["status"] == "ok"
+    (small,) = accounts["kis_live"]["positions"]
+    assert small["symbol"] == "111111"
+    assert small["evaluation_amount"] == "1000.0"
+    assert small["currency"] == "KRW"
+    assert small["average_cost"] is None
+    (unpriced,) = accounts["manual"]["positions"]
+    assert unpriced["symbol"] == "222222"
+    assert unpriced["current_price"] is None
+    assert accounts["manual"]["error_class"] == "read_failed"
+    cache.get_or_fetch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_http_crypto_cold_candles_cannot_upsert(client, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    import pandas as pd
+
+    from app.core import db
+    from app.mcp_server.tooling import market_data_indicators
+    from app.services.daily_candles import converters, repository
+
+    _stub_snapshot(
+        monkeypatch,
+        [
+            _snapshot_holding(
+                "KRW-BTC",
+                source="upbit",
+                market="CRYPTO",
+                assetType="crypto",
+                assetCategory="crypto",
+                valueNative=10000,
+            ),
+        ],
+    )
+    monkeypatch.setattr(
+        portfolio_holdings,
+        "_fetch_price_map_for_positions",
+        AsyncMock(return_value=({("crypto", "KRW-BTC"): 10000}, [], {}, {})),
+    )
+    monkeypatch.setattr(
+        portfolio_holdings,
+        "_resolve_crypto_instrument_ids_for_holdings",
+        AsyncMock(return_value={"KRW-BTC": 1}),
+    )
+    repo = AsyncMock()
+    repo.fetch_recent_crypto_by_instrument_id.return_value = []
+    session = AsyncMock()
+
+    @asynccontextmanager
+    async def session_factory():
+        yield session
+
+    monkeypatch.setattr(db, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(repository, "DailyCandlesRepository", lambda **_: repo)
+    candles = AsyncMock(return_value=pd.DataFrame({"close": [10000]}))
+    monkeypatch.setattr(market_data_indicators.upbit_service, "fetch_ohlcv", candles)
+    monkeypatch.setattr(converters, "frame_to_rows", lambda *_, **__: [object()])
+    monkeypatch.setattr(
+        market_data_indicators, "_rows_to_frame", lambda _: pd.DataFrame()
+    )
+
+    response = await client.get(PATH, params={"market": "crypto"}, headers=TOKEN)
+    assert response.status_code == 200
+    assert response.json()["accounts"][0]["positions"][0]["symbol"] == "KRW-BTC"
+    repo.upsert_crypto_rows_by_instrument_id.assert_not_awaited()
+    session.commit.assert_not_awaited()
+    candles.assert_not_awaited()

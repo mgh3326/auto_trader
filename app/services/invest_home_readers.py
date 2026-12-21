@@ -147,13 +147,17 @@ class KISHomeReader:
                 fx_warning = InvestHomeWarning(
                     source="kis",
                     message="USD 보유 평가금액 환산을 위한 환율 조회에 실패했습니다.",
+                    holdings_kind="auxiliary",
                 )
 
             holdings = []
             # Map KR
             for s in stocks_kr:
                 qty = float(s.get("hldg_qty", 0))
-                avg_price = float(s.get("pchs_avg_pric", 0))
+                raw_avg_price = s.get("pchs_avg_pric")
+                avg_price = (
+                    float(raw_avg_price) if raw_avg_price not in (None, "") else None
+                )
                 raw_sellable = s.get("ord_psbl_qty")
                 sellable_observed = (
                     raw_sellable is not None and str(raw_sellable).strip() != ""
@@ -172,7 +176,8 @@ class KISHomeReader:
                         displayName=str(s.get("prdt_name")),
                         quantity=qty,
                         averageCost=avg_price,
-                        costBasis=float(s.get("pchs_amt", 0)) or (qty * avg_price),
+                        costBasis=float(s.get("pchs_amt", 0))
+                        or (qty * (avg_price or 0.0)),
                         currency="KRW",
                         valueNative=float(s.get("evlu_amt", 0)),
                         valueKrw=float(s.get("evlu_amt", 0)),
@@ -193,7 +198,10 @@ class KISHomeReader:
             # Map US
             for s in stocks_us:
                 qty = float(s.get("ovrs_cblc_qty", 0))
-                avg_price = float(s.get("pchs_avg_pric", 0))
+                raw_avg_price = s.get("pchs_avg_pric")
+                avg_price = (
+                    float(raw_avg_price) if raw_avg_price not in (None, "") else None
+                )
                 raw_sellable = s.get("ord_psbl_qty")
                 if raw_sellable is None or str(raw_sellable).strip() == "":
                     raw_sellable = s.get("ovrs_ord_psbl_qty")
@@ -223,7 +231,7 @@ class KISHomeReader:
                         quantity=qty,
                         averageCost=avg_price,
                         costBasis=float(s.get("frcr_pchs_amt1", 0))
-                        or (qty * avg_price),
+                        or (qty * (avg_price or 0.0)),
                         currency="USD",
                         valueNative=value_native,
                         valueKrw=value_krw,
@@ -317,7 +325,9 @@ class KISHomeReader:
                     "유효하지 않아 주문가능 현금을 사용할 수 없습니다."
                 )
                 if fx_warning is None:
-                    fx_warning = InvestHomeWarning(source="kis", message=message)
+                    fx_warning = InvestHomeWarning(
+                        source="kis", message=message, holdings_kind="auxiliary"
+                    )
                 else:
                     fx_warning.message += f" {message}"
             elif _is_missing_money(usd_balance) or _is_missing_money(usd_buying_power):
@@ -325,6 +335,7 @@ class KISHomeReader:
                     fx_warning = InvestHomeWarning(
                         source="kis",
                         message="USD 예수금/주문가능 금액을 확인할 수 없습니다.",
+                        holdings_kind="auxiliary",
                     )
                 else:
                     fx_warning.message += (
@@ -359,7 +370,9 @@ class KISHomeReader:
             return _SourceFetchResult(
                 accounts=[],
                 holdings=[],
-                warning=InvestHomeWarning(source="kis", message=str(exc)),
+                warning=InvestHomeWarning(
+                    source="kis", message=str(exc), holdings_kind="holdings"
+                ),
             )
 
 
@@ -444,6 +457,7 @@ class UpbitHomeReader:
                     price_warning = InvestHomeWarning(
                         source="upbit",
                         message="코인 평가금액 산출을 위한 현재가 조회에 실패했습니다.",
+                        holdings_kind="auxiliary",
                     )
                 missing_price_codes = sorted(set(market_codes) - set(current_prices))
                 if missing_price_codes and price_warning is None:
@@ -454,6 +468,7 @@ class UpbitHomeReader:
                     price_warning = InvestHomeWarning(
                         source="upbit",
                         message="일부 코인은 현재가가 없어 평가금액에서 제외했습니다.",
+                        holdings_kind="auxiliary",
                     )
 
             holdings = []
@@ -586,7 +601,9 @@ class UpbitHomeReader:
             return _SourceFetchResult(
                 accounts=[],
                 holdings=[],
-                warning=InvestHomeWarning(source="upbit", message=str(exc)),
+                warning=InvestHomeWarning(
+                    source="upbit", message=str(exc), holdings_kind="holdings"
+                ),
             )
 
 
@@ -793,6 +810,7 @@ class TossApiHomeReader:
                 warning = InvestHomeWarning(
                     source="toss_api",
                     message="; ".join(warning_messages),
+                    holdings_kind="auxiliary",
                 )
             return _SourceFetchResult(
                 accounts=[account],
@@ -804,7 +822,9 @@ class TossApiHomeReader:
             return _SourceFetchResult(
                 accounts=[],
                 holdings=[],
-                warning=InvestHomeWarning(source="toss_api", message=str(exc)),
+                warning=InvestHomeWarning(
+                    source="toss_api", message=str(exc), holdings_kind="holdings"
+                ),
             )
 
 
@@ -1105,6 +1125,7 @@ class ManualHomeReader:
                 manual_warnings = [
                     InvestHomeWarning(
                         source=source,
+                        holdings_kind="auxiliary",
                         message=(
                             "일부 수동 보유는 현재가 조회에 실패해 평가에서 "
                             "제외했습니다."
@@ -1118,6 +1139,7 @@ class ManualHomeReader:
                     InvestHomeWarning(
                         source=source,
                         message="수동 보유는 현재가가 없어 평가금액에서 제외했습니다.",
+                        holdings_kind="auxiliary",
                     )
                     for source in sorted(holding_sources)
                 ]
@@ -1142,6 +1164,7 @@ class ManualHomeReader:
                 warning=InvestHomeWarning(
                     source="manual_unknown",
                     message="수동 보유 조회에 실패했습니다.",
+                    holdings_kind="holdings",
                 ),
             )
 
