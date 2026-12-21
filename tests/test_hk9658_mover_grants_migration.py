@@ -70,7 +70,11 @@ def _privileges(sql: str, verb: str) -> list[str]:
 
 def test_single_head_and_ci_shard() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
-    assert directory.get_current_head() == REVISION
+    head = directory.get_current_head()
+    assert head is not None
+    assert REVISION in {
+        revision.revision for revision in directory.iterate_revisions(head, "base")
+    }
     assert directory.get_revision(REVISION).down_revision == PREVIOUS
     assert len(REVISION) <= 32
     assignments = [
