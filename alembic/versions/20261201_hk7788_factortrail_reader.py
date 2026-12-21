@@ -1,6 +1,7 @@
 """Grant Factortrail's live board read-only access to its source tables."""
 
 # expand-contract: contract-step 7788
+# expand-contract: contract-step 9680
 from alembic import op
 
 revision = "20261201_hk7788_ft_reader"
