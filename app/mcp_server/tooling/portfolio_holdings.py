@@ -480,6 +480,8 @@ async def _collect_kis_positions(
 
 async def _collect_upbit_positions(
     market_filter: str | None,
+    *,
+    include_inactive: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if market_filter not in (None, "crypto"):
         return [], []
@@ -511,7 +513,9 @@ async def _collect_upbit_positions(
                     quote_currency=quote_currency,
                 )
             except (UpbitSymbolNotRegisteredError, UpbitSymbolInactiveError):
-                continue
+                if not include_inactive:
+                    continue
+                korean_name = currency
 
             positions.append(
                 {
@@ -659,6 +663,7 @@ async def _collect_toss_api_positions(
     *,
     need_sellable: bool = False,
     fresh_sellable: bool = False,
+    use_shared_snapshot: bool | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     if not bool(getattr(settings, "toss_api_enabled", False)):
         return [], [], False
@@ -677,6 +682,11 @@ async def _collect_toss_api_positions(
             need_sellable=need_sellable,
             need_cash=False,
             sellable_cache=sellable_cache,
+            **(
+                {"use_shared_snapshot": use_shared_snapshot}
+                if use_shared_snapshot is not None
+                else {}
+            ),
         )
     except Exception as exc:
         return (

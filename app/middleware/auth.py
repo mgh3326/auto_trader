@@ -373,6 +373,27 @@ class AuthMiddleware:
             return self._refuse_order_requests(request)
         if route_path.startswith(self.ORDER_DRAFTS_PATH_PREFIX):
             return self._refuse_order_drafts(request)
+        if route_path.rstrip("/") == "/trading/api/holdings/refresh":
+            if (
+                settings.HOLDINGS_REFRESH_ENABLED is not True
+                or request.method != "POST"
+            ):
+                return error("feature_off", "Feature unavailable.", 404)
+            expected = settings.EXECUTION_LEDGER_INGEST_TOKEN
+            header = settings.EXECUTION_LEDGER_INGEST_TOKEN_HEADER.strip().lower()
+            if not expected or not header:
+                return error("scope_denied", "Scope denied.", 403)
+            supplied = request.headers.get(header, "")
+            raw_headers = scope["headers"]
+            raw_headers[:] = [
+                (name, value)
+                for name, value in raw_headers
+                if name.lower() != header.encode()
+            ]
+            if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                return error("auth_invalid", "Authentication invalid.", 401)
+            return None
+
         if route_path.rstrip("/") == "/trading/api/holdings":
             if settings.HOLDINGS_READ_ENABLED is not True or request.method != "GET":
                 return error("feature_off", "Feature unavailable.", 404)

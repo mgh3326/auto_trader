@@ -38,7 +38,10 @@ from app.schemas.execution_ledger_ingest import (
     ExecutionLedgerReconcileTriggerRequest,
     ExecutionLedgerReconcileTriggerResponse,
 )
-from app.services.execution_ledger.fill_ingest import run_post_upsert_downstream
+from app.services.execution_ledger.fill_ingest import (
+    mark_committed_kis_holdings_dirty,
+    run_post_upsert_downstream,
+)
 from app.services.execution_ledger.normalizers import _redact_sensitive_keys
 from app.services.execution_ledger.repository import ExecutionLedgerRepository
 from app.services.fill_notification import (
@@ -243,6 +246,10 @@ async def ingest_execution_ledger_fills(
 
     # Downstream only after the ledger is durable, and only for rows that
     # actually landed. Failures here are best-effort by contract.
+    try:
+        await mark_committed_kis_holdings_dirty(accepted)
+    except Exception:  # noqa: BLE001 - keep the ingest response independent of the cache
+        logger.warning("Post-commit holdings cache hook failed")
     for fill, status in accepted:
         try:
             await run_post_upsert_downstream(

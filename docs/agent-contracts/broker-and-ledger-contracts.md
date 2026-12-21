@@ -2686,13 +2686,23 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   요구한다(기본 false, 비활성 또는 GET 외 메서드 404). 기존
   `RETRO_API_READ_TOKEN`을 재사용하며, 설정이 없으면 403, `X-Retro-Read-Token`이
   없거나 일치하지 않으면 401이다. 세션 쿠키로 토큰을 대체할 수 없다.
-- 기존 ROB-1310 Redis 보유 스냅샷 캐시와 single-flight를 MCP와 공유한다.
-  TTL은 `portfolio_snapshot_cache_ttl_seconds`(기본 5초)이고, 캐시 미스 시
-  캐시 소유자가 브로커에서 조회한다. HTTP 라우트에는 별도 캐시나 타임아웃이 없다.
-  기존 보유 구현의 응답에는 스냅샷 나이가 없어 `cache_age_seconds`는 null이다.
+- HTTP 보유 캐시 v2는 Redis의 `holdings:v2:<account_mode>:<market>:<scope>` 해시에
+  포지션, `read_at`, `verified_at`, 변경 신호(`dirty`)를 저장한다. 지원 키는
+  `kis_live:kr`, `kis_live:us`, `toss_live:kr`, `toss_live:us`,
+  `upbit:crypto`, `manual:kr`, `manual:us`다. `scope`는 계좌 및 실행
+  환경을 구분하는 지문이다. 요청 시장의 키만 읽고 갱신은 키별
+  single-flight로 해당 소스만 조회한다. 토스 갱신은 내부 보유 캐시를 건너뛰고
+  브로커 응답에서 요청 시장의 포지션을 사용한다. 암호화폐 수기 보유와 Redis
+  연결 장애 시의 GET은 해당 시장의 원천을 직접 읽고 같은 프로세스의 동시
+  조회를 합친다.
+- 변경 신호가 없고 `read_at`이 10분 이내인 키는 저장된 값을 제공한다.
+  변경 신호가 있거나 더 오래된 값은 즉시 반환하면서 백그라운드 갱신을 시작한다.
+  저장된 값이 없으면 최대 25초 기다린다. `cache_age_seconds`는 반환에 사용된
+  캐시 값 중 가장 오래된 값의 나이이며, 값이 없으면 null이다.
 - 응답은 `market`, UTC `read_at`, `cache_age_seconds`, `accounts`를 제공한다.
   각 계좌는 `account`(계좌 모드), `status`(`ok` 또는 `error`), `error_class`,
-  `positions`를 제공한다. 포지션 필드는 `symbol`, `name`, `quantity`,
+  `positions`와 계좌별 UTC `read_at`, `verified_at`, `refreshing`, `stale`을
+  제공한다. 포지션 필드는 `symbol`, `name`, `quantity`,
   `average_cost`, `current_price`, `evaluation_amount`, `profit_loss`,
   `profit_rate`, `currency`, `price_as_of`다. 포지션 수치는 10진 문자열로
   제공하며 값이 없으면 null이다. 응답에 계좌번호, 인증정보, 원본 오류를 담지 않는다.
@@ -2700,3 +2710,18 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   HTTP 응답은 보유 금액 하한 없이 소액·미가격 포지션을 포함하며 전략 신호와
   매도가능 수량 보강을 요청하지 않는다. 요청 시장의 보유 조회 오류는 계좌에 표시하고,
   시세 오류는 해당 포지션의 계좌에 표시한다. MCP 호출의 기존 보유 조회 동작은 그대로 적용된다.
+- `POST /trading/api/holdings/refresh`는 `HOLDINGS_REFRESH_ENABLED=true`에서
+  활성화된다(기본 false, 비활성 404). 기존 execution-ledger ingest 토큰과
+  헤더 설정을 재사용한다(미설정 403, 불일치 401). 본문은
+  `{account_mode, market, reason, event_ref?}`다. `fill`과 `order_event`는
+  키에 변경 신호를 표시하고 갱신한다. `periodic`은 해당 키를 다시 읽어
+  보유 심볼·수량·평균 단가·통화가 같으면 `verified_at`과 시세 정보를
+  갱신하고, 보유 내역이 다르면 값을 교체한다. 이전 조회 이후 변경 신호 없이
+  보유 내역이 바뀌면 계좌 모드, 시장, 변경 심볼을
+  `holdings_unsignalled_change` 카운트 로그에 남긴다. 이 지표 로그는
+  Sentry로 전송하지 않는다. 응답은 `{status, read_at}`이며 상태는
+  `unchanged`, `replaced`, `refreshed`, `error`다.
+- execution-ledger HTTP ingest가 KIS 실계좌 웹소켓 체결을 신규 반영하거나
+  갱신하면 원장 커밋 뒤 해당 KIS 시장 키에 변경 신호를 기록한다. 기록 실패는
+  커밋과 ingest 응답에 영향을 주지 않는다. 이 캐시는 매도가능 수량을 저장하지
+  않으며 주문 직전 브로커 조회는 ROB-1310 규칙을 따른다.

@@ -24,8 +24,9 @@ Invariants preserved from the monitor:
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -230,6 +231,35 @@ async def send_fill_notification(
             exc_info=True,
         )
         return False
+
+
+async def mark_committed_kis_holdings_dirty(
+    accepted: Sequence[tuple[ExecutionLedgerUpsert, str]],
+) -> None:
+    """Mark each affected live KIS market once after the ingest commit."""
+    from app.services.trading_holdings_cache import mark_holdings_dirty
+    from app.services.trading_holdings_source import HoldingsKey
+
+    keys = {
+        HoldingsKey("kis_live", "kr" if fill.instrument_type == "equity_kr" else "us")
+        for fill, status in accepted
+        if fill.broker == "kis"
+        and fill.account_mode == "live"
+        and fill.source == "websocket"
+        and status in {"inserted", "updated"}
+        and fill.instrument_type in {"equity_kr", "equity_us"}
+    }
+
+    async def mark(key: HoldingsKey) -> None:
+        try:
+            async with asyncio.timeout(1):
+                await mark_holdings_dirty(key)
+        except Exception:  # noqa: BLE001 - the committed fill stands
+            logger.warning(
+                "Post-commit holdings dirty mark failed: key=%s", key.redis_key
+            )
+
+    await asyncio.gather(*(mark(key) for key in keys))
 
 
 async def on_fill_committed() -> None:
