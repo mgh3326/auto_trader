@@ -37,6 +37,21 @@ SELECT_COLUMNS = {
         "exchange",
         "nxt_eligible",
         "is_active",
+        "sector_id",
+        "sector_updated_at",
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "krx_trading_suspended",
+        "nxt_trading_suspended",
+        "isin",
+        "toss_master_updated_at",
+        "created_at",
+        "updated_at",
     ),
     "public.us_symbol_universe": (
         "symbol",
@@ -45,6 +60,19 @@ SELECT_COLUMNS = {
         "name_en",
         "is_active",
         "is_common_stock",
+        "sector_id",
+        "sector_updated_at",
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "isin",
+        "toss_master_updated_at",
+        "created_at",
+        "updated_at",
     ),
     "public.upbit_symbol_universe": (
         "market",
@@ -56,6 +84,8 @@ SELECT_COLUMNS = {
         "market_event",
         "market_event_observed_at",
         "is_active",
+        "created_at",
+        "updated_at",
     ),
 }
 INSERT_COLUMNS = {
@@ -237,7 +267,9 @@ def test_grants_require_group_and_login_and_warn_when_missing() -> None:
 
     assert f"rolname = '{WRITER}'" in upgrade
     assert f"rolname = '{LOGIN}'" in upgrade
-    assert "Market-data grants skipped: writer grant group or login is absent" in upgrade
+    assert (
+        "Market-data grants skipped: writer grant group or login is absent" in upgrade
+    )
     for table in TABLES:
         assert f"pg_catalog.to_regclass('{table}')" in upgrade
         assert f"Missing market-data writer grant object {table}" in upgrade
@@ -281,6 +313,13 @@ def test_requested_columns_exist_on_models_and_test_is_sharded() -> None:
         assert set(INSERT_COLUMNS[table]) <= model_columns, table
         assert set(UPDATE_COLUMNS.get(table, ())) <= model_columns, table
 
+    for table in (
+        "public.kr_symbol_universe",
+        "public.us_symbol_universe",
+        "public.upbit_symbol_universe",
+    ):
+        assert tuple(model_tables[table].columns.keys()) == SELECT_COLUMNS[table]
+
     test_file = "tests/test_hk9631_writer_grants_migration.py"
     manifests = sorted((ROOT / "ci_shards").glob("shard-*.txt"))
     assignments = [
@@ -297,6 +336,8 @@ def test_contract_names_the_six_tables_and_fillwire_cutover_role() -> None:
     ).read_text(encoding="utf-8")
 
     assert REVISION in contract
-    assert "fillwire는 cutover 뒤 이 여섯 표를 `at_marketdata_writer`로 쓴다" in contract
+    assert (
+        "fillwire는 cutover 뒤 이 여섯 표를 `at_marketdata_writer`로 쓴다" in contract
+    )
     for table in TABLES:
         assert table in contract

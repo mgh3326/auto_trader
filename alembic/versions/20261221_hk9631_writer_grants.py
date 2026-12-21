@@ -12,6 +12,8 @@ depends_on = None
 WRITER = "at_marketdata_writer"
 WRITER_LOGIN = "fillwire_marketdata_login"
 
+# The universe syncs hydrate ORM rows before deciding whether to update them;
+# SQLAlchemy therefore reads every model column, not only explicitly compared fields.
 SELECT_COLUMNS = {
     "public.kr_symbol_trading_flags": (
         "symbol",
@@ -31,6 +33,21 @@ SELECT_COLUMNS = {
         "exchange",
         "nxt_eligible",
         "is_active",
+        "sector_id",
+        "sector_updated_at",
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "krx_trading_suspended",
+        "nxt_trading_suspended",
+        "isin",
+        "toss_master_updated_at",
+        "created_at",
+        "updated_at",
     ),
     "public.us_symbol_universe": (
         "symbol",
@@ -39,6 +56,19 @@ SELECT_COLUMNS = {
         "name_en",
         "is_active",
         "is_common_stock",
+        "sector_id",
+        "sector_updated_at",
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "isin",
+        "toss_master_updated_at",
+        "created_at",
+        "updated_at",
     ),
     "public.upbit_symbol_universe": (
         "market",
@@ -50,6 +80,8 @@ SELECT_COLUMNS = {
         "market_event",
         "market_event_observed_at",
         "is_active",
+        "created_at",
+        "updated_at",
     ),
 }
 INSERT_COLUMNS = {
