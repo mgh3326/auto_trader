@@ -175,6 +175,15 @@ class StopCooldownUnknown(ValueError):
     """The journal could not establish a safe entry time."""
 
 
+def _parse_observation_time(stamp: Any) -> datetime:
+    observed_at = (
+        stamp if isinstance(stamp, datetime) else datetime.fromisoformat(stamp)
+    )
+    if observed_at.utcoffset() is None:
+        raise ValueError("stop fill observation timestamp has no offset")
+    return observed_at.astimezone(UTC)
+
+
 def stop_cooldown_until(
     rows: Iterable[Any],
     *,
@@ -201,13 +210,22 @@ def stop_cooldown_until(
                 raise StopCooldownUnknown
             if Decimal(row.meta.get("filled_qty", "0")) <= 0:
                 continue
-            stamp = row.meta.get("first_stop_fill_observed_at") or row.meta.get(
-                "fill_observed_at"
+            meta = row.meta or {}
+            observation_keys = (
+                "first_stop_fill_observed_at",
+                "fill_observed_at",
             )
-            observed_at = datetime.fromisoformat(stamp)
-            if observed_at.utcoffset() is None:
-                raise ValueError("stop fill observation timestamp has no offset")
-            observed_at = observed_at.astimezone(UTC)
+            present_observation_key = next(
+                (key for key in observation_keys if key in meta), None
+            )
+            if present_observation_key is not None:
+                stamp = meta[present_observation_key]
+            else:
+                # Legs written before hk 8790 have no fill observation key. Their
+                # original journal timestamp is the only available anchor; the
+                # recording delay may place it seconds before the fill.
+                stamp = meta.get("recorded_at")
+            observed_at = _parse_observation_time(stamp)
             first_fills[row.episode_id] = min(
                 observed_at, first_fills.get(row.episode_id, observed_at)
             )
