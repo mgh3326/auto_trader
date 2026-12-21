@@ -108,10 +108,13 @@ def _install_value_delete_guard() -> None:
         DECLARE
             writer_member boolean;
         BEGIN
-            SELECT pg_catalog.pg_has_role(current_user, oid, 'member')
+            SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
+                   AND NOT active_role.rolsuper
               INTO writer_member
-              FROM pg_catalog.pg_roles
-             WHERE rolname = '{WRITER}';
+              FROM pg_catalog.pg_roles AS writer
+              JOIN pg_catalog.pg_roles AS active_role
+                ON active_role.rolname = current_user
+             WHERE writer.rolname = '{WRITER}';
 
             IF COALESCE(writer_member, false) THEN
                 IF NOT EXISTS (

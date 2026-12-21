@@ -109,7 +109,15 @@ def test_ksd_value_delete_guard_is_installed_before_grant_and_removed_after_revo
     function = "public.reject_non_ksd_market_event_value_delete()"
     trigger = "trg_market_event_values_writer_ksd_delete_guard"
     body = _function_body(upgrade.split(f"CREATE FUNCTION {function}", 1)[1])
-    assert "pg_catalog.pg_has_role(current_user, oid, 'member')" in body
+    assert re.search(
+        r"SELECT pg_catalog\.pg_has_role\(current_user, writer\.oid, 'member'\)\s+"
+        r"AND NOT active_role\.rolsuper\s+INTO writer_member\s+"
+        r"FROM pg_catalog\.pg_roles AS writer\s+"
+        r"JOIN pg_catalog\.pg_roles AS active_role\s+"
+        r"ON active_role\.rolname = current_user\s+"
+        r"WHERE writer\.rolname = 'at_marketdata_writer'",
+        body,
+    )
     assert re.search(
         r"IF COALESCE\(writer_member, false\) THEN\s+IF NOT EXISTS \(\s+"
         r"SELECT 1\s+FROM public\.market_events AS event\s+"
