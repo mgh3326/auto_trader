@@ -140,8 +140,10 @@ scans `app/**/*.py` for forbidden provider imports and deleted provider files.
 
 ### Retrospective P&L coverage (ROB-1488)
 
-`get_trade_retrospectives`의 `pnl_status`와 `get_retrospective_aggregate`의
-`pnl_coverage`는 기존 행만 읽는 투영이다. `recorded` class는 `realized_pnl` 값 존재
+`get_trade_retrospectives`의 `pnl_status`와 `build_retrospective_aggregate` 서비스의
+`pnl_coverage`는 기존 행만 읽는 투영이다. MCP 도구 `get_retrospective_aggregate`는
+2026-12-21 hk 9541에서 사용 감사상 90일 호출 0건으로 모든 프로필에서 제거했다.
+집계 서비스는 API 등 다른 caller를 위해 유지한다. `recorded` class는 `realized_pnl` 값 존재
 또는 `recorded_other_pnl`(pnl_pct·total_pnl_krw·fx_pnl_krw·security_pnl_usd/krw 중
 값 존재)를 센다. 후자는 절대 realized 금액을 안다는 뜻이 아니며 NULL을 채우지 않는다.
 `not_applicable`은 position_intake·매수 leg·no-fill outcome이다. intake는 execution이
