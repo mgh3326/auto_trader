@@ -8,7 +8,11 @@ from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any, Literal
 
 from app.core.config import settings
-from app.services.brokers.binance import live_account
+from app.services.brokers.binance.live_account import (
+    HoldingsProduct,
+    holdings_account_identity,
+    read_configured_account,
+)
 from app.services.toss_portfolio_snapshot_cache import _snapshot_cache_scope
 
 Market = Literal["kr", "us", "crypto", "crypto_futures"]
@@ -43,7 +47,7 @@ def _account_scope(account_mode: AccountMode) -> str:
         case "upbit":
             identity = (settings.upbit_access_key,)
         case "binance_spot" | "binance_usdm":
-            identity = live_account.holdings_account_identity()
+            identity = holdings_account_identity()
         case "manual":
             from app.mcp_server.tooling.shared import MCP_USER_ID
 
@@ -111,14 +115,14 @@ class HoldingsConfigurationUnavailable(RuntimeError):
     """The process lacks an enabled, valid account configuration."""
 
 
-async def _read_binance_holdings(
-    product: live_account.HoldingsProduct,
+async def _read_exchange_holdings(
+    product: HoldingsProduct,
 ) -> HoldingsInventory:
-    result = await live_account.read_configured_account(holdings_product=product)
+    result = await read_configured_account(holdings_product=product)
     if result.get("reason") in ("disabled", "configuration_unavailable"):
         raise HoldingsConfigurationUnavailable
     if result["status"] != "ok":
-        raise RuntimeError("Binance holdings source read failed")
+        raise RuntimeError("Exchange holdings source read failed")
 
     positions = []
     for row in result["data"]:
@@ -152,9 +156,9 @@ async def _read_binance_holdings(
 
 async def read_holdings_source(key: HoldingsKey) -> HoldingsInventory:
     if key.account_mode == "binance_spot":
-        return await _read_binance_holdings("spot")
+        return await _read_exchange_holdings("spot")
     if key.account_mode == "binance_usdm":
-        return await _read_binance_holdings("usdm")
+        return await _read_exchange_holdings("usdm")
 
     from app.mcp_server.tooling import portfolio_holdings as holdings
 

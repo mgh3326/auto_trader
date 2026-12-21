@@ -19,9 +19,13 @@ explicit justification in the PR description, or roll back the change.
 from __future__ import annotations
 
 import ast
+import io
 import pathlib
 import re
 import subprocess
+import tokenize
+
+import pytest
 
 # Allowed package directories for new Binance-related code in this PR.
 # - app/services/brokers/binance: the public adapter (REST + WS) + the
@@ -43,10 +47,6 @@ ALLOWED_PACKAGE_PATHS: frozenset[str] = frozenset(
 # must live inside ``ALLOWED_PACKAGE_PATHS`` and must not be added here.
 ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
     {
-        # hk 9549 — HTTP holdings names the Binance account modes and
-        # projects the existing live-account reader's result. Client setup,
-        # endpoints, signing and transport stay inside the Binance package.
-        "app/services/trading_holdings_source.py",
         # hk 8940 — inbound Fillwire route mounting and machine-token gate.
         # Binance exchange clients and all fill ingest handling stay in the
         # Binance package. These files do not connect to Binance or sign calls.
@@ -458,6 +458,54 @@ def test_p4_import_does_not_hide_other_broker_references() -> None:
     )
 
 
+_HOLDINGS_SOURCE = "app/services/trading_holdings_source.py"
+_HOLDINGS_READ_IMPORTS = {
+    "app.services.brokers.binance.live_account": {
+        "HoldingsProduct",
+        "holdings_account_identity",
+        "read_configured_account",
+    }
+}
+
+
+def _without_holdings_account_modes(source: str) -> str:
+    # Ignore only these exact account-mode strings, not substrings in
+    # imports, endpoints, or strings that happen to include an account mode.
+    return tokenize.untokenize(
+        (
+            token.type,
+            '""'
+            if token.type == tokenize.STRING
+            and token.string in {'"binance_spot"', '"binance_usdm"'}
+            else token.string,
+        )
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+    )
+
+
+@pytest.mark.parametrize(
+    "forbidden_import",
+    [
+        "from app.services.brokers.binance.spot_live_pilot import client",
+        "from app.services.brokers.binance import listenKey",
+    ],
+)
+def test_holdings_source_audit_rejects_other_binance_imports(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, forbidden_import: str
+) -> None:
+    source = (_repo_root() / "app/services/trading_holdings_source.py").read_text()
+    copied_source = tmp_path / "app/services/trading_holdings_source.py"
+    copied_source.parent.mkdir(parents=True)
+    copied_source.write_text(source)
+    monkeypatch.setattr(f"{__name__}._repo_root", lambda: tmp_path)
+
+    test_only_one_binance_package_path_exists()
+
+    copied_source.write_text(source + "\n" + forbidden_import + "\n")
+    with pytest.raises(AssertionError, match="Unexpected Binance code locations"):
+        test_only_one_binance_package_path_exists()
+
+
 def test_only_one_binance_package_path_exists() -> None:
     repo_root = _repo_root()
     result = subprocess.run(
@@ -479,16 +527,18 @@ def test_only_one_binance_package_path_exists() -> None:
             continue
         if path in ALLOWED_LEGACY_FILES:
             continue
-        if _p7_shared_safety_is_only_projection(path, (repo_root / path).read_text()):
+        source = (repo_root / path).read_text()
+        if _p7_shared_safety_is_only_projection(path, source):
             continue
         allowed_imports = (
             _ZONE_LADDER_IMPORTS
             if path == "app/services/zone_ladder_mock/runner.py"
             else _P4_PUBLIC_IMPORTS
         )
-        if _has_broker_reference_beyond_imports(
-            (repo_root / path).read_text(), allowed_imports
-        ):
+        if path == _HOLDINGS_SOURCE:
+            source = _without_holdings_account_modes(source)
+            allowed_imports = _HOLDINGS_READ_IMPORTS
+        if _has_broker_reference_beyond_imports(source, allowed_imports):
             unexpected.add(path)
     assert not unexpected, (
         f"Unexpected Binance code locations: {sorted(unexpected)}. "
