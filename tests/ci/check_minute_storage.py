@@ -6,7 +6,7 @@ import asyncio
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -18,6 +18,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import settings
+from app.services.investor_flow_snapshots.repository import (
+    InvestorFlowSnapshotsRepository,
+    InvestorFlowSnapshotUpsert,
+)
 from app.services.minute_candles.repository import (
     MinuteCandleRow,
     MinuteCandlesRepository,
@@ -30,6 +34,7 @@ from app.services.research_candles.session_minutes_collector import (
 REVISION = "20261214_hk8937_minute_storage"
 READER_GRANTS_REVISION = "20261214_hk8865_ft_minute_grants"
 NEWS_WRITER_REVISION = "20261221_hk9626_news_grants"
+MARKET_WRITER_REVISION = "20261221_hk9645_writer_grants"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -527,6 +532,37 @@ async def exercise_news_writer(engine) -> None:
     )
 
 
+async def exercise_investor_flow_writer(engine) -> None:
+    migrate("upgrade", MARKET_WRITER_REVISION)
+    payload = InvestorFlowSnapshotUpsert(
+        market="kr",
+        symbol="HK9645",
+        snapshot_date=date(2026, 12, 21),
+        foreign_net=100,
+        source="manual",
+    )
+    lookup = text("""
+        SELECT id, foreign_net
+        FROM public.investor_flow_snapshots
+        WHERE market = :market AND symbol = :symbol
+          AND snapshot_date = :snapshot_date AND source = :source
+    """)
+    key = payload.model_dump(include={"market", "symbol", "snapshot_date", "source"})
+
+    async with AsyncSession(engine) as session, session.begin():
+        await session.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
+        repo = InvestorFlowSnapshotsRepository(session)
+        await repo.upsert(payload)
+        inserted_id, inserted_net = (await session.execute(lookup, key)).one()
+        assert inserted_net == 100
+        await repo.upsert(payload.model_copy(update={"foreign_net": 200}))
+        updated_id, updated_net = (await session.execute(lookup, key)).one()
+        assert updated_id == inserted_id
+        assert updated_net == 200
+
+    print("Verified investor-flow INSERT and conflict UPDATE as Fillwire")
+
+
 async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
@@ -595,6 +631,7 @@ async def main() -> None:
         migrate("upgrade", REVISION)
         assert await check_policies(engine, upgraded=True) == baseline
         await exercise_news_writer(engine)
+        await exercise_investor_flow_writer(engine)
         print(
             "Verified upgrade → downgrade with data → re-upgrade and unchanged ACLs/refresh policies"
         )

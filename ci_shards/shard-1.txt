@@ -590,6 +590,7 @@ tests/test_hk9607_notice_revision_grants_migration.py
 tests/test_hk9610_mock_reader_grants_migration.py
 tests/test_hk9626_news_grants_migration.py
 tests/test_hk9631_writer_grants_migration.py
+tests/test_hk9645_writer_grants_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py

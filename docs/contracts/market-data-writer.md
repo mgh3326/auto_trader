@@ -233,6 +233,25 @@ SELECT
     has_table_privilege(session_user, 'public.kr_symbol_universe', 'TRUNCATE') AS can_truncate;
 ```
 
+### 2차 writer 권한 복구 (hk 9645)
+
+역할 부재 경고가 발생하면 `at_marketdata_writer`와
+`fillwire_marketdata_login`을 준비하고 이 리비전만 렌더링한다.
+
+```sh
+uv run alembic upgrade --sql 20261221_hk9631_writer_grants:20261221_hk9645_writer_grants
+```
+
+객체 소유자가 출력의 GRANT `DO` 블록만 실행한다. 출력에 포함된
+`alembic_version` 갱신 구문은 제외하고 기존 리비전 기록을 유지한다.
+컷오버 전에 `fillwire_marketdata_login`으로 접속해 블록의 각 열 권한을
+`has_column_privilege(session_user, 표, 열, 권한)`으로, 각 시퀀스의
+USAGE를 `has_sequence_privilege(session_user, 시퀀스, 'USAGE')`로 확인한다.
+11개 표의 DELETE·TRUNCATE가 모두 false인지
+`has_table_privilege(session_user, 표, 권한)`으로 확인한다.
+투자자 스냅샷의 충돌 제약에 포함된 `market`, `symbol`,
+`snapshot_date`, `source`에도 SELECT가 있어야 한다.
+
 ## Stored tables and conflict targets
 
 | Table | Conflict target |
