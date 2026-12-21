@@ -176,7 +176,9 @@ def test_writer_news_guard_enforces_kr_row_scope() -> None:
 
     assert f"CREATE TRIGGER {migration.NEWS_WRITE_GUARD_TRIGGER}" in upgrade
     assert "BEFORE INSERT OR UPDATE ON public.news_articles" in upgrade
-    assert "AND NOT current_role.rolsuper" in upgrade
+    assert upgrade.count("AND NOT active_role.rolsuper") == 2
+    assert upgrade.count("AS active_role") == 2
+    assert "current_role" not in upgrade
     assert "NEW.market IS DISTINCT FROM 'kr'" in upgrade
     assert "at_marketdata_writer may write only KR news rows" in upgrade
     assert f"DROP TRIGGER IF EXISTS {migration.NEWS_WRITE_GUARD_TRIGGER}" in downgrade

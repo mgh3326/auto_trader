@@ -118,11 +118,11 @@ def _install_news_write_guard() -> None:
             writer_member boolean;
         BEGIN
             SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
-                   AND NOT current_role.rolsuper
+                   AND NOT active_role.rolsuper
               INTO writer_member
               FROM pg_catalog.pg_roles AS writer
-              JOIN pg_catalog.pg_roles AS current_role
-                ON current_role.rolname = current_user
+              JOIN pg_catalog.pg_roles AS active_role
+                ON active_role.rolname = current_user
              WHERE writer.rolname = '{WRITER}';
 
             IF COALESCE(writer_member, false)
@@ -157,11 +157,11 @@ def _install_news_link_guards() -> None:
             article_market text;
         BEGIN
             SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
-                   AND NOT current_role.rolsuper
+                   AND NOT active_role.rolsuper
               INTO writer_member
               FROM pg_catalog.pg_roles AS writer
-              JOIN pg_catalog.pg_roles AS current_role
-                ON current_role.rolname = current_user
+              JOIN pg_catalog.pg_roles AS active_role
+                ON active_role.rolname = current_user
              WHERE writer.rolname = '{WRITER}';
 
             IF COALESCE(writer_member, false) THEN
