@@ -38,6 +38,7 @@ MARKET_WRITER_REVISION = "20261221_hk9645_writer_grants"
 EVENT_UPDATE_REVISION = "20261221_hk9648_event_updates"
 KSD_UPDATE_REVISION = "20261222_hk9663_ksd_updates"
 KSD_UPDATE_PARENT = "20261222_hk9658_mover_grants"
+BENZINGA_UPDATE_REVISION = "20261222_hk9670_benzinga"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -584,6 +585,7 @@ async def exercise_market_event_updates(engine) -> None:
             "bithumb_notice",
             "manual",
             "kis_ksd",
+            "benzinga",
         ):
             event_ids[source] = await conn.scalar(
                 text("""
@@ -728,6 +730,91 @@ async def exercise_market_event_updates(engine) -> None:
         result = await conn.execute(text(delete_values), {"id": event_ids["manual"]})
         assert result.rowcount == 1
 
+    # hk 9670: Benzinga stays refused until its own revision.
+    await update(
+        "benzinga", "title = 'blocked'", sqlstate="P0001", error="may update only"
+    )
+    await update("benzinga", "symbols = ARRAY['AAPL']", sqlstate="42501")
+    await write(
+        "benzinga",
+        delete_values,
+        sqlstate="P0001",
+        error="may delete only KIS KSD event values",
+    )
+    migrate("upgrade", BENZINGA_UPDATE_REVISION)
+    async with engine.connect() as conn:
+        benzinga_guard = (await conn.execute(guard_query)).one()
+    assert benzinga_guard[:2] == baseline[:2]
+    assert "'kis_ksd', 'benzinga')" in benzinga_guard.prosrc
+    await update(
+        "benzinga",
+        """country = 'US', event_date = CURRENT_DATE + 1, symbol = 'AAPL',
+           symbols = ARRAY['AAPL'], company_name = 'Apple', title = 'revised',
+           currency = 'USD', source_url = 'https://ci.invalid/bz',
+           status = 'released', source_timezone = 'UTC', time_hint = 'after_close',
+           importance = 3, fiscal_year = 2026, fiscal_quarter = 4,
+           provider_created_at = now(), provider_created_raw = 'created',
+           provider_updated_at = now(), provider_updated_raw = 'updated',
+           fetched_at = now(), raw_payload_json = '{"id": 1}',
+           release_time_utc = now(), release_time_local = LOCALTIMESTAMP,
+           published_at = now(), published_date = NULL,
+           published_precision = 'second', published_offset = '+00:00',
+           updated_at = now()""",
+    )
+    # group_key and category are granted for DART, so only the guard stops them.
+    for change in ("group_key = 'blocked'", "category = 'dividend'"):
+        await update(
+            "benzinga",
+            change,
+            sqlstate="P0001",
+            error="outside the source allowlist",
+        )
+    await update("benzinga", "first_received_at = now()", sqlstate="42501")
+    await write("benzinga", delete_values)
+    await update("kis_ksd", "currency = 'USD', title = 'KSD retained'")
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""
+                INSERT INTO public.market_event_values (event_id, metric_name)
+                VALUES (:event_id, 'guard_fixture')
+            """),
+            {"event_id": event_ids["kis_ksd"]},
+        )
+    await write("kis_ksd", delete_values)
+    for source in ("dart", "finnhub", "upbit_notice", "bithumb_notice"):
+        await update(source, "title = 'retained with benzinga'")
+        await update(
+            source,
+            "symbols = ARRAY['AAPL']",
+            sqlstate="P0001",
+            error="outside the source allowlist",
+        )
+        await write(
+            source,
+            delete_values,
+            sqlstate="P0001",
+            error="may delete only KIS KSD or Benzinga event values",
+        )
+    await update(
+        "manual", "title = 'blocked'", sqlstate="P0001", error="may update only"
+    )
+
+    migrate("downgrade", KSD_UPDATE_REVISION)
+    async with engine.connect() as conn:
+        restored_ksd = (await conn.execute(guard_query)).one()
+    assert restored_ksd[:2] == ksd_guard[:2]
+    assert restored_ksd.prosrc.split() == ksd_guard.prosrc.split()
+    await update("benzinga", "fiscal_year = 2027", sqlstate="42501")
+    await update(
+        "benzinga", "title = 'blocked again'", sqlstate="P0001", error="may update only"
+    )
+    await write(
+        "dart",
+        delete_values,
+        sqlstate="P0001",
+        error="may delete only KIS KSD event values",
+    )
+
     migrate("downgrade", KSD_UPDATE_PARENT)
     async with engine.connect() as conn:
         restored_daily = (await conn.execute(guard_query)).one()
@@ -752,7 +839,7 @@ async def exercise_market_event_updates(engine) -> None:
     migrate("upgrade", EVENT_UPDATE_REVISION)
     await update("dart", "company_name = 're-upgraded'")
     print(
-        "Verified source-scoped market-event UPDATEs, including KIS KSD, and ACL/guard downgrade"
+        "Verified source-scoped market-event UPDATEs, including KIS KSD and Benzinga, and ACL/guard downgrade"
     )
 
 
