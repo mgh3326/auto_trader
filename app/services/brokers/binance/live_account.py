@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config import settings
 from app.services.brokers.binance.live_fills.client import (
     AccountFeed,
     Feed,
@@ -23,6 +25,56 @@ from app.services.brokers.binance.usdm_live_pilot.signing import ReadinessError
 KEY_ENV = "BINANCE_LIVE_API_KEY"
 SECRET_ENV = "BINANCE_LIVE_API_SECRET"
 FINGERPRINT_ENV = "BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT"
+
+
+HoldingsProduct = Literal["spot", "usdm"]
+
+
+def _account_settings() -> dict[str, str]:
+    return {
+        name: os.environ.get(name, "")
+        for name in (KEY_ENV, SECRET_ENV, FINGERPRINT_ENV)
+    }
+
+
+def _invalid_settings(credentials: dict[str, str]) -> list[str]:
+    invalid = [
+        name
+        for name in (KEY_ENV, SECRET_ENV)
+        if not re.fullmatch(r"[A-Za-z0-9]{1,256}", credentials[name])
+    ]
+    if not re.fullmatch(r"[0-9a-f]{64}", credentials[FINGERPRINT_ENV]):
+        invalid.append(FINGERPRINT_ENV)
+    return invalid
+
+
+def holdings_account_identity() -> tuple[str, ...]:
+    credentials = _account_settings()
+    if not settings.BINANCE_LIVE_ACCOUNT_READ_ENABLED or _invalid_settings(credentials):
+        return ()
+    return credentials[KEY_ENV], credentials[FINGERPRINT_ENV]
+
+
+async def read_configured_account(
+    *, holdings_product: HoldingsProduct | None = None
+) -> dict[str, Any]:
+    if not settings.BINANCE_LIVE_ACCOUNT_READ_ENABLED:
+        return {"status": "error", "reason": "disabled"}
+    credentials = _account_settings()
+    invalid = _invalid_settings(credentials)
+    if invalid:
+        return {
+            "status": "error",
+            "reason": "configuration_unavailable",
+            "settings": invalid,
+        }
+    client = FillClient(credentials[KEY_ENV], credentials[SECRET_ENV])
+    try:
+        return await read_account(
+            client, credentials[FINGERPRINT_ENV], holdings_product=holdings_product
+        )
+    finally:
+        await client.aclose()
 
 
 def _decimal(value: object) -> str:
@@ -57,7 +109,7 @@ def _spot_balances(body: object) -> dict:
     return {"data": balances, "updateTime": _time(body.get("updateTime"))}
 
 
-def _positions(body: object) -> list[dict]:
+def _positions(body: object, *, holdings_only: bool = False) -> list[dict]:
     positions = []
     for row in records(body):
         amount = _decimal(row.get("positionAmt"))
@@ -71,15 +123,18 @@ def _positions(body: object) -> list[dict]:
                 "symbol": _string(row.get("symbol")),
                 "side": side,
                 "positionAmt": amount,
-                **{
-                    field: _decimal(row.get(field))
-                    for field in (
-                        "entryPrice",
-                        "markPrice",
-                        "unRealizedProfit",
-                        "liquidationPrice",
-                    )
-                },
+                "entryPrice": _decimal(row.get("entryPrice")),
+                "markPrice": (
+                    None
+                    if holdings_only and row.get("markPrice") is None
+                    else _decimal(row.get("markPrice"))
+                ),
+                "unRealizedProfit": _decimal(row.get("unRealizedProfit")),
+                **(
+                    {}
+                    if holdings_only
+                    else {"liquidationPrice": _decimal(row.get("liquidationPrice"))}
+                ),
                 "updateTime": _time(row.get("updateTime")),
             }
         )
@@ -243,7 +298,12 @@ async def _read_positions(client: FillClient, fingerprint: str) -> dict:
     return {"status": "ok", "data": positions}
 
 
-async def read_account(client: FillClient, fingerprint: str) -> dict[str, Any]:
+async def read_account(
+    client: FillClient,
+    fingerprint: str,
+    *,
+    holdings_product: HoldingsProduct | None = None,
+) -> dict[str, Any]:
     try:
         await client.verify_account(fingerprint)
     except ReadinessError as exc:
@@ -257,6 +317,15 @@ async def read_account(client: FillClient, fingerprint: str) -> dict[str, Any]:
             "reason": reason,
             "fetched_at": datetime.now(UTC).isoformat(),
         }
+
+    if holdings_product == "spot":
+        return await _read_part(client, Feed.SPOT_ACCOUNT, _spot_balances)
+    if holdings_product == "usdm":
+        return await _read_part(
+            client,
+            Feed.USD_POSITIONS,
+            lambda body: {"data": _positions(body, holdings_only=True)},
+        )
 
     result = {
         "status": "verified",
