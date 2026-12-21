@@ -61,6 +61,10 @@ class Unresolved(RuntimeError):
     """A prior mutation or its fill evidence is still unresolved."""
 
 
+class ExpectedHold(Unresolved):
+    """A contract-defined safety hold that does not make a pass fail."""
+
+
 def require_confirm(confirm: bool) -> None:
     if environ.get(GATE) != "true":
         raise ValueError("ZONE_LADDER_MOCK_ENABLED=true 필요")
@@ -443,12 +447,11 @@ class Orders:
         balance = await self.client.get_asset_balance(asset=asset)
         if balance.free < required:
             raise Unresolved("insufficient_free_balance")
-        if leg.side == "sell" and (
-            inventory is None
-            or required > inventory
-            or (asset == "BNB" and balance.free + balance.locked > inventory)
-        ):
-            raise Unresolved("sell_inventory_unproven")
+        if leg.side == "sell":
+            if inventory is None or required > inventory:
+                raise Unresolved("sell_inventory_unproven")
+            if asset == "BNB" and balance.free + balance.locked > inventory:
+                raise ExpectedHold("sell_inventory_unproven")
         await self.recorder.record(
             RecordedIntent(
                 strategy_id=STRATEGY,
