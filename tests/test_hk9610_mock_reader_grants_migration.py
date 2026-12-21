@@ -1,6 +1,7 @@
 """hk 9610: keep retro mock reader grants explicit and reversible."""
 
 import re
+from pathlib import Path
 
 from alembic.script import ScriptDirectory
 
@@ -96,3 +97,22 @@ def test_each_group_and_login_must_exist_before_grants() -> None:
     for table in TABLES:
         assert f"pg_catalog.to_regclass('{table}')" in upgrade
         assert f"RAISE EXCEPTION 'Missing Factortrail reader object {table}';" in upgrade
+
+
+def test_missing_role_recovery_restores_schema_usage_before_hk9610_tables() -> None:
+    contract = Path(
+        "docs/agent-contracts/market-data-and-screener-contracts.md"
+    ).read_text(encoding="utf-8")
+    runbook = Path("docs/runbooks/factortrail-postgres-reader.md").read_text(
+        encoding="utf-8"
+    )
+    hk7788_render = (
+        "20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader"
+    )
+    hk9610_render = "20261221_hk9590_reader_grants:20261221_hk9610_mock_grants"
+
+    for document in (contract, runbook):
+        assert document.index(hk7788_render) < document.index(hk9610_render)
+        assert "has_schema_privilege(session_user, 'review', 'USAGE')" in document
+        for table in TABLES:
+            assert table in document

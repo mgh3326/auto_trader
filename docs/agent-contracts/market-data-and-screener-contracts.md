@@ -3485,16 +3485,21 @@ SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
 목록을 hk 7788 reader guard test가 원래 허용 목록에 합쳐 검증한다. 스키마 전체,
 기본 권한, 쓰기 또는 시퀀스 권한은 추가하지 않는다.
 
-두 역할 중 하나라도 없어 이 migration이 grant를 건너뛴 경우, 역할을 준비한
-뒤 다음 범위의 SQL을 렌더링한다. 권한이 있는 객체 소유자가 출력된 reader-grant
-`DO` 블록만 적용하고 Alembic 버전 기록은 그대로 둔다. 보드 활성화 전에는
-`factortrail_board_login`으로 접속해 아래 세 표의 SELECT가 모두 참인지 확인한다.
+두 역할 중 하나라도 없어 hk 7788이 grant를 건너뛰었다면, 역할을 먼저 준비하고
+hk 7788의 grant 블록부터 다시 적용해 schema `USAGE`를 복구한다. 이어 hk 9610
+grant 블록을 적용한다. 각 범위는 다음처럼 별도로 렌더링하며, 권한이 있는 객체
+소유자가 출력된 reader ACL `DO` 블록만 적용하고 Alembic 버전 기록은 그대로 둔다.
+hk 7788 grant는 `review` schema `USAGE`도 복구한다. hk 9610만 건너뛴 경우에는
+두 번째 범위만 적용한다. 보드 활성화 전에는 `factortrail_board_login`으로 접속해
+`review` schema `USAGE`와 아래 세 표의 SELECT가 모두 참인지 확인한다.
 
 ```sh
+uv run alembic upgrade --sql 20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader > /tmp/hk7788-factortrail-reader-grants.sql
 uv run alembic upgrade --sql 20261221_hk9590_reader_grants:20261221_hk9610_mock_grants > /tmp/hk9610-factortrail-reader-grants.sql
 ```
 
 ```sql
+SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
 SELECT table_name,
        has_table_privilege(session_user, table_name, 'SELECT') AS can_select
 FROM (VALUES
@@ -3504,6 +3509,9 @@ FROM (VALUES
 ) AS approved(table_name)
 ORDER BY table_name;
 ```
+
+작업 순서와 hk 7788 grants의 복구 범위는
+[Factortrail reader provisioning runbook](../runbooks/factortrail-postgres-reader.md#hk-9610-모의-증거-및-freshness-권한-복구)을 따른다.
 
 **hk 8203 — movers and daily closes.** The additive migration
 `20261202_hk8203_mover_grants` adds table `SELECT` only (no write, sequence,

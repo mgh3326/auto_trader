@@ -65,6 +65,39 @@ Review the block before applying it. It grants schema USAGE on `public`,
 column SELECT on `crypto_instruments.id`, `.venue`, and `.venue_symbol`.
 It must not grant writes or sequence access.
 
+## hk 9610 모의 증거 및 freshness 권한 복구
+
+hk 7788이 역할 부재로 reader grants를 건너뛴 경우, 먼저 두 역할을 준비하고
+hk 7788의 reader grant 블록을 재생해 `review` schema `USAGE`를 포함한 기본
+권한을 복구한다. 다음으로 hk 9610 블록을 적용한다. 각 migration 범위를
+따로 렌더링하고 권한이 있는 객체 소유자가 해당 reader ACL `DO` 블록만 적용한다.
+Alembic version record는 그대로 둔다.
+
+```sh
+uv run alembic upgrade --sql 20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader > /tmp/hk7788-factortrail-reader-grants.sql
+uv run alembic upgrade --sql 20261221_hk9590_reader_grants:20261221_hk9610_mock_grants > /tmp/hk9610-factortrail-reader-grants.sql
+```
+
+hk 9610은 `review.mock_strategy_orders`, `review.zone_ladder_mock_candidates`,
+`public.krx_official_daily_market_completions`에만 table SELECT를 준다. hk 7788
+복구가 필요한 경우 hk 9610보다 먼저 적용한다. hk 9610만 건너뛴 경우에는 두 번째
+범위만 재생한다. 로그인 membership을 설정한 뒤 `factortrail_board_login`으로
+접속해 `review` schema `USAGE`와 세 표의 SELECT를 확인한다.
+
+```sql
+SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
+SELECT table_name,
+       has_table_privilege(session_user, table_name, 'SELECT') AS can_select
+FROM (VALUES
+    ('review.mock_strategy_orders'),
+    ('review.zone_ladder_mock_candidates'),
+    ('public.krx_official_daily_market_completions')
+) AS approved(table_name)
+ORDER BY table_name;
+```
+
+보드 활성화 전 schema USAGE와 세 table SELECT가 모두 참인지 확인한다.
+
 ## Recover hk 8203 mover reader grants
 
 The hk 8203 migration `20261202_hk8203_mover_grants` grants `SELECT` on six
