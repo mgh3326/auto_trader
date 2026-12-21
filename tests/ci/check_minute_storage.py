@@ -539,7 +539,7 @@ async def exercise_investor_flow_writer(engine) -> None:
         symbol="HK9645",
         snapshot_date=date(2026, 12, 21),
         foreign_net=100,
-        source="hk9645_ci",
+        source="manual",
     )
     lookup = text("""
         SELECT id, foreign_net
