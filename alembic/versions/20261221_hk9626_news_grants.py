@@ -24,6 +24,13 @@ SELECT_COLUMNS = {
     "public.user_watch_items": ("id", "instrument_id", "user_id", "is_active"),
     "review.investment_watch_alerts": ("symbol", "market", "status", "valid_until"),
     "public.invest_momentum_event_snapshots": ("symbol", "market", "trading_date"),
+    "public.symbol_news_relevance": ("article_id", "market", "symbol"),
+    "public.news_article_related_symbols": (
+        "article_id",
+        "market",
+        "symbol",
+        "source",
+    ),
 }
 NEWS_TABLE = "public.news_articles"
 NEWS_UPDATE_COLUMNS = (
@@ -41,15 +48,39 @@ NEWS_UPDATE_COLUMNS = (
     "revised_at",
     "updated_at",
 )
-INSERT_TABLES = (
-    "public.symbol_news_relevance",
-    "public.news_article_related_symbols",
-)
+INSERT_COLUMNS = {
+    "public.symbol_news_relevance": (
+        "article_id",
+        "market",
+        "symbol",
+        "feed_source",
+        "first_seen_at",
+        "hints",
+        "created_at",
+        "updated_at",
+    ),
+    "public.news_article_related_symbols": (
+        "article_id",
+        "market",
+        "symbol",
+        "display_name",
+        "source",
+        "matched_term",
+        "score",
+        "rank",
+        "raw",
+        "relation_type",
+        "relation_evidence",
+        "created_at",
+    ),
+}
 NEWS_SEQUENCE = "public.news_articles_id_seq"
 INSERT_SEQUENCES = (
     "public.symbol_news_relevance_id_seq",
     "public.news_article_related_symbols_id_seq",
 )
+NEWS_WRITE_GUARD_FUNCTION = "public.guard_marketdata_writer_kr_news_article"
+NEWS_WRITE_GUARD_TRIGGER = "trg_marketdata_writer_kr_news_article_guard"
 
 
 def _table_statement(verb: str, direction: str, privilege: str, table: str) -> str:
@@ -74,6 +105,41 @@ def _sequence_statement(
     """
 
 
+def _install_news_write_guard() -> None:
+    op.execute(f"""
+        CREATE OR REPLACE FUNCTION {NEWS_WRITE_GUARD_FUNCTION}()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            writer_member boolean;
+        BEGIN
+            SELECT pg_catalog.pg_has_role(current_user, oid, 'member')
+              INTO writer_member
+              FROM pg_catalog.pg_roles
+             WHERE rolname = '{WRITER}';
+
+            IF COALESCE(writer_member, false)
+               AND NEW.market IS DISTINCT FROM 'kr' THEN
+                RAISE EXCEPTION 'at_marketdata_writer may write only KR news rows';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+    """)
+    op.execute(f"""
+        CREATE TRIGGER {NEWS_WRITE_GUARD_TRIGGER}
+        BEFORE INSERT OR UPDATE ON {NEWS_TABLE}
+        FOR EACH ROW
+        EXECUTE FUNCTION {NEWS_WRITE_GUARD_FUNCTION}();
+    """)
+
+
+def _remove_news_write_guard() -> None:
+    op.execute(f"DROP TRIGGER IF EXISTS {NEWS_WRITE_GUARD_TRIGGER} ON {NEWS_TABLE}")
+    op.execute(f"DROP FUNCTION IF EXISTS {NEWS_WRITE_GUARD_FUNCTION}()")
+
+
 def _acl(*, grant: bool) -> None:
     verb, direction = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     statements = [
@@ -92,7 +158,8 @@ def _acl(*, grant: bool) -> None:
         )
     )
     statements.extend(
-        _table_statement(verb, direction, "INSERT", table) for table in INSERT_TABLES
+        _table_statement(verb, direction, f"INSERT ({', '.join(columns)})", table)
+        for table, columns in INSERT_COLUMNS.items()
     )
     statements.append(
         _sequence_statement(verb, direction, "USAGE, SELECT", NEWS_SEQUENCE)
@@ -126,8 +193,10 @@ def _acl(*, grant: bool) -> None:
 
 
 def upgrade() -> None:
+    _install_news_write_guard()
     _acl(grant=True)
 
 
 def downgrade() -> None:
     _acl(grant=False)
+    _remove_news_write_guard()

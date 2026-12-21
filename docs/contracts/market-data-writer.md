@@ -133,13 +133,27 @@ GRANT USAGE ON SEQUENCE public.market_events_id_seq TO at_marketdata_writer;
 
 **KR 뉴스 수집(hk 9626)**은 `at_marketdata_writer`에 수집 입력 테이블의
 필요 열 SELECT, `public.news_articles`의 SELECT·INSERT 및 기사 내용·발행 시각
-열 UPDATE, `public.symbol_news_relevance`와 `public.news_article_related_symbols`의
-INSERT를 부여한다. `news_articles_id_seq`에는 USAGE·SELECT를, 두 연결 테이블의 ID
-sequence에는 USAGE를 부여한다. `first_received_at`
-UPDATE와 두 연결 테이블의 SELECT는 포함하지 않는다. 그룹과 전용 로그인
-`fillwire_marketdata_login`이 모두 있을 때만 적용하고, 없으면 경고 후 건너뛴다.
-다운그레이드는 같은 권한을 회수한다. 마이그레이션은
-`20261221_hk9626_news_grants`다.
+열 UPDATE를 부여한다. `news_articles_id_seq`에는 USAGE·SELECT를 부여한다.
+`symbol_news_relevance`와 `news_article_related_symbols`에는 수집 열 INSERT와
+각 conflict target 열 SELECT만 부여하고, ID sequence에는 USAGE를 부여한다.
+관련성 INSERT에서 `status`와 judgment 열을 제외하므로 `status`는 테이블 기본값인
+`pending`이 된다. `news_articles` trigger는 writer가 KR 행만 삽입·갱신하도록 제한한다.
+`first_received_at` UPDATE와 두 연결 테이블의 그 밖의 SELECT는 포함하지 않는다.
+그룹과 전용 로그인 `fillwire_marketdata_login`이 모두 있을 때만 적용하고,
+없으면 경고 후 건너뛴다. 다운그레이드는 같은 권한과 trigger를 회수한다.
+마이그레이션은 `20261221_hk9626_news_grants`다.
+
+두 역할 중 하나가 없어 grants가 생략된 채 revision이 기록되면, 역할과 로그인을
+준비한 다음 이 revision만 렌더링하고 권한 있는 object owner가 출력의 grant DO
+block을 적용한다. Alembic version 기록은 바꾸지 않는다:
+
+```sh
+uv run alembic upgrade --sql 20261221_hk9610_mock_grants:20261221_hk9626_news_grants > /tmp/hk9626-kr-news-grants.sql
+```
+
+전용 로그인 `fillwire_marketdata_login`으로 접속해 KR 기사 insert·재시도와 두 링크
+insert·재시도를 확인하고, 비-KR 기사 갱신이 trigger에서 거부되는지 확인한 뒤
+writer를 활성화한다.
 
 `fillwire_marketdata_login`에 `INHERIT TRUE`로 그룹을 부여하고, 그 로그인으로
 접속해 표 권한과 UPDATE 열 권한을 확인한다. 다음 쿼리에서 표 수준 UPDATE와

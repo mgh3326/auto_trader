@@ -18,6 +18,15 @@ SELECT_COLUMNS = {
     "review.investment_watch_alerts": {"symbol", "market", "status", "valid_until"},
     "public.invest_momentum_event_snapshots": {"symbol", "market", "trading_date"},
 }
+CONFLICT_SELECT_COLUMNS = {
+    "public.symbol_news_relevance": {"article_id", "market", "symbol"},
+    "public.news_article_related_symbols": {
+        "article_id",
+        "market",
+        "symbol",
+        "source",
+    },
+}
 NEWS_UPDATE_COLUMNS = {
     "title",
     "source",
@@ -38,9 +47,31 @@ INSERT_SEQUENCES = {
     "public.symbol_news_relevance_id_seq",
     "public.news_article_related_symbols_id_seq",
 }
-INSERT_TABLES = {
-    "public.symbol_news_relevance",
-    "public.news_article_related_symbols",
+INSERT_COLUMNS = {
+    "public.symbol_news_relevance": {
+        "article_id",
+        "market",
+        "symbol",
+        "feed_source",
+        "first_seen_at",
+        "hints",
+        "created_at",
+        "updated_at",
+    },
+    "public.news_article_related_symbols": {
+        "article_id",
+        "market",
+        "symbol",
+        "display_name",
+        "source",
+        "matched_term",
+        "score",
+        "rank",
+        "raw",
+        "relation_type",
+        "relation_evidence",
+        "created_at",
+    },
 }
 
 
@@ -87,10 +118,12 @@ def test_grants_are_exact_and_downgrade_revokes_the_same_set() -> None:
     expected |= {
         "SELECT, INSERT ON TABLE public.news_articles",
         f"UPDATE ({', '.join(migration.NEWS_UPDATE_COLUMNS)}) ON TABLE public.news_articles",
-        "INSERT ON TABLE public.symbol_news_relevance",
-        "INSERT ON TABLE public.news_article_related_symbols",
         f"USAGE, SELECT ON SEQUENCE {NEWS_SEQUENCE}",
         *(f"USAGE ON SEQUENCE {sequence}" for sequence in INSERT_SEQUENCES),
+    }
+    expected |= {
+        f"INSERT ({', '.join(columns)}) ON TABLE {table}"
+        for table, columns in migration.INSERT_COLUMNS.items()
     }
 
     assert _grants(upgrade) == expected
@@ -98,6 +131,54 @@ def test_grants_are_exact_and_downgrade_revokes_the_same_set() -> None:
     assert "first_received_at" not in upgrade
     assert "SELECT ON TABLE public.symbol_news_relevance" not in upgrade
     assert "SELECT ON TABLE public.news_article_related_symbols" not in upgrade
+
+
+def test_conflict_keys_and_collection_inserts_are_column_scoped() -> None:
+    migration = _migration()
+    upgrade = offline_sql(migration)
+    expected_selects = {
+        f"SELECT ({', '.join(columns)}) ON TABLE {table}"
+        for table, columns in migration.SELECT_COLUMNS.items()
+    }
+    expected_inserts = {
+        f"INSERT ({', '.join(columns)}) ON TABLE {table}"
+        for table, columns in migration.INSERT_COLUMNS.items()
+    }
+
+    assert expected_selects <= _grants(upgrade)
+    assert expected_inserts <= _grants(upgrade)
+    relevance_insert = next(
+        grant
+        for grant in _grants(upgrade)
+        if grant.startswith("INSERT (")
+        and "ON TABLE public.symbol_news_relevance" in grant
+    )
+    relevance_columns = set(
+        relevance_insert.removeprefix("INSERT (").split(") ON TABLE", 1)[0].split(", ")
+    )
+    for protected_column in (
+        "judged_by",
+        "judged_at",
+        "status",
+        "relationship",
+        "relevance",
+        "price_relevance",
+        "score",
+        "reason",
+    ):
+        assert protected_column not in relevance_columns
+
+
+def test_writer_news_guard_enforces_kr_row_scope() -> None:
+    migration = _migration()
+    upgrade = offline_sql(migration)
+    downgrade = _offline_sql_downgrade(migration)
+
+    assert f"CREATE TRIGGER {migration.NEWS_WRITE_GUARD_TRIGGER}" in upgrade
+    assert "BEFORE INSERT OR UPDATE ON public.news_articles" in upgrade
+    assert "NEW.market IS DISTINCT FROM 'kr'" in upgrade
+    assert "at_marketdata_writer may write only KR news rows" in upgrade
+    assert f"DROP TRIGGER IF EXISTS {migration.NEWS_WRITE_GUARD_TRIGGER}" in downgrade
 
 
 def test_grants_require_group_and_login_and_warn_when_missing() -> None:
@@ -124,12 +205,17 @@ def test_requested_columns_exist_on_models_and_test_is_sharded() -> None:
         "public.user_watch_items": UserWatchItem.__table__,
         "review.investment_watch_alerts": InvestmentWatchAlert.__table__,
         "public.invest_momentum_event_snapshots": InvestMomentumEventSnapshot.__table__,
+        "public.symbol_news_relevance": SymbolNewsRelevance.__table__,
+        "public.news_article_related_symbols": NewsArticleRelatedSymbol.__table__,
     }
     for table, columns in SELECT_COLUMNS.items():
         assert columns <= set(model_tables[table].columns.keys()), table
     assert set(NEWS_UPDATE_COLUMNS) <= set(NewsArticle.__table__.columns.keys())
-    assert {"id"} <= set(SymbolNewsRelevance.__table__.columns.keys())
-    assert {"id"} <= set(NewsArticleRelatedSymbol.__table__.columns.keys())
+    for table, columns in CONFLICT_SELECT_COLUMNS.items():
+        assert columns <= set(model_tables[table].columns.keys()), table
+    for table, columns in INSERT_COLUMNS.items():
+        assert columns <= set(model_tables[table].columns.keys()), table
+    assert SymbolNewsRelevance.__table__.c.status.server_default is not None
 
     test_file = "tests/test_hk9626_news_grants_migration.py"
     manifests = sorted((ROOT / "ci_shards").glob("shard-*.txt"))
@@ -147,6 +233,20 @@ def test_requested_relations_exist_in_alembic_history() -> None:
         for path in (ROOT / "alembic" / "versions").glob("*.py")
         if path.name != "20261221_hk9626_news_grants.py"
     )
-    for table in (*SELECT_COLUMNS, "public.news_articles", *INSERT_TABLES):
+    for table in (*SELECT_COLUMNS, *CONFLICT_SELECT_COLUMNS, "public.news_articles"):
         schema, name = table.split(".")
         assert re.search(rf"{schema}\.{name}|['\"]{name}['\"]", history), table
+
+
+def test_contract_documents_role_miss_replay_and_writer_verification() -> None:
+    contract = (ROOT / "docs/contracts/market-data-writer.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert (
+        "uv run alembic upgrade --sql "
+        "20261221_hk9610_mock_grants:20261221_hk9626_news_grants"
+    ) in contract
+    assert "object owner가 출력의 grant DO" in contract
+    assert "fillwire_marketdata_login" in contract
+    assert "비-KR 기사 갱신이 trigger에서 거부되는지 확인" in contract
