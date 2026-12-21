@@ -414,7 +414,7 @@ async def test_bnb_stop_holds_when_fee_balance_exceeds_candidate_inventory(
     assert current.trigger == "stop"
     assert len(exchange.posts) == 3
     assert not any(row["side"] == "SELL" for row in exchange.posts)
-    assert "Unresolved: sell_inventory_unproven" in capsys.readouterr().out
+    assert "ExpectedHold: sell_inventory_unproven" in capsys.readouterr().out
 
 
 def test_cli_includes_value_error_message(monkeypatch, capsys):
@@ -822,6 +822,43 @@ async def test_stop_cancel_failure_reports_unsuccessful_pass(harness):
     with pytest.raises(Unresolved, match="cancel"):
         await tick(runner, episode, FORMED + MINUTE)
     assert len(exchange.posts) == 3
+
+
+@pytest.mark.asyncio
+async def test_stop_cancel_failure_remains_a_failed_pass(harness, monkeypatch, capsys):
+    runner, exchange = harness
+    await entry(runner)
+    exchange.fill(0, ".100", "100", FORMED)
+    exchange.bar(0, 97, 99, 86, 91)
+    exchange.fail_cancel = True
+    real_bars = runner.market.bars
+
+    async def bars(symbol, step, start, end):
+        if symbol != ZONE.symbol or step == HOUR:
+            return []
+        return await real_bars(symbol, step, start, end)
+
+    monkeypatch.setattr(runner.market, "bars", bars)
+    assert not await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    assert "Unresolved: cancel_evidence_pending" in capsys.readouterr().out
+
+
+def test_runner_http_status_error_does_not_log_signed_url(harness, capsys):
+    runner, _ = harness
+    request = httpx.Request(
+        "GET", "https://demo-api.binance.com/api/v3/order?signature=secret"
+    )
+    error = httpx.HTTPStatusError(
+        "server error",
+        request=request,
+        response=httpx.Response(500, request=request),
+    )
+
+    runner._error("BNBUSDT", error)
+
+    output = capsys.readouterr().out
+    assert "HTTPStatusError: HTTP 500" in output
+    assert "signature" not in output and "secret" not in output
 
 
 @pytest.mark.asyncio
