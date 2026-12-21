@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import now_kst
 from app.mcp_server.tooling.trade_retrospective_tools import (
-    get_retrospective_aggregate,
     get_trade_retrospectives,
     save_trade_retrospective,
     trade_retrospective_pending,
@@ -229,23 +228,6 @@ async def test_get_list_envelope():
 
 
 @pytest.mark.asyncio
-async def test_aggregate_envelope():
-    await save_trade_retrospective(
-        symbol="005930",
-        instrument_type="equity_kr",
-        account_mode="kis_mock",
-        outcome="filled",
-        strategy_key="A",
-        realized_pnl=100.0,
-        realized_pnl_currency="KRW",
-    )
-    res = await get_retrospective_aggregate(group_by="strategy")
-    assert res["success"] is True
-    assert "groups" in res
-    assert res["groups"][0]["group"] == "A"
-
-
-@pytest.mark.asyncio
 async def test_save_retrospective_accepts_fx_fields():
     res = await save_trade_retrospective(
         symbol="AAPL",
@@ -276,7 +258,6 @@ def test_tool_names_set_complete():
         "save_position_intake_retrospective",
         "save_trade_retrospective",
         "get_trade_retrospectives",
-        "get_retrospective_aggregate",
         "trade_retrospective_pending",
     }
 
@@ -288,7 +269,6 @@ def test_tools_in_available_surface():
         "save_position_intake_retrospective",
         "save_trade_retrospective",
         "get_trade_retrospectives",
-        "get_retrospective_aggregate",
         "trade_retrospective_pending",
     ):
         assert name in AVAILABLE_TOOL_NAMES
@@ -315,7 +295,6 @@ def test_register_wires_all_retrospective_tools():
         "save_position_intake_retrospective",
         "save_trade_retrospective",
         "get_trade_retrospectives",
-        "get_retrospective_aggregate",
         "trade_retrospective_pending",
     }
 

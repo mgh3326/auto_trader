@@ -683,7 +683,6 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         "get_position",
         "get_quote",
         "get_retail_sentiment",
-        "get_retrospective_aggregate",
         "get_sector_peers",
         "get_short_interest",
         "get_support_resistance",
@@ -696,7 +695,6 @@ READ_ONLY_ADVISORY_TOOLS: frozenset[str] = frozenset(
         "get_trade_journal",
         "get_trade_retrospectives",
         "get_trading_policy",
-        "get_trading_scoreboard",
         # hk 7356: default-off Upbit candidate snapshot; stores only its own
         # append-only observation rows, never an order.
         "get_upbit_exec_candidates",
