@@ -147,6 +147,8 @@ hk 6786은 투자자 행을 `(market, trade_date, investor_code)` 첫 관측으�
 - **테스트**: 수집·완전성 증거 단위 검사는 `tests/services/test_krx_official_daily.py`; readiness 결손 판정은 `tests/services/kr_swing/test_kr_swing_pipeline.py`다. migration replay 및 DB 왕복 검증은 CI에서 실행한다.
 - **범위 밖**: 지수(`idx/*`)를 포함한 다른 KRX 서비스(ETF·파생·기본 정보 등 — 지수는 운영자가 승인했지만 이 PR 범위 밖), 과거 공식 행 백필, 스케줄러 등록, `halted_suspect`·스크리너 변경.
 
+**Fillwire 시장데이터 writer column grants (hk 9631)**: 마이그레이션 `20261221_hk9631_writer_grants`는 `public.kr_symbol_trading_flags`, `public.krx_official_daily`, `public.krx_official_daily_market_completions`, `public.kr_symbol_universe`, `public.us_symbol_universe`, `public.upbit_symbol_universe` 여섯 표에만 AT Python writer가 사용하는 열 단위 SELECT·INSERT·UPDATE를 조건부로 부여한다. fillwire는 cutover 뒤 이 여섯 표를 `at_marketdata_writer`로 쓴다. 두 KRX 공식 표는 insert-only 트리거가 그대로이므로 UPDATE를 부여하지 않고, 어떤 표에도 DELETE·TRUNCATE를 부여하지 않으며 기존 가드 트리거는 바꾸지 않는다.
+
 ### KR/US Category Normalization & Lazy Fill (ROB-512)
 
 KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이블로 통합 관리합니다.
