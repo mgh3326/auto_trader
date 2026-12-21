@@ -132,3 +132,29 @@ def test_split_runner_skips_absent_role_and_existing_roles_are_checked() -> None
     assert "crypto identity SELECT exceeds the approved columns" in upgrade
     assert "GRANT CONNECT ON DATABASE auto_trader TO factortrail_board_login" in runbook
     assert "20261201_hk7786_scoring_holdings:20261201_hk7788_ft_reader" in runbook
+
+
+def test_every_catalog_scan_counts_only_non_system_schemas() -> None:
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    migration = directory.get_revision(REVISION).module
+    upgrade = offline_sql(migration)
+    scope = migration.SYSTEM_SCHEMA_SCOPE
+
+    assert "NOT IN ('pg_catalog', 'information_schema', 'pg_toast')" in scope
+    assert "left(n.nspname, 3) <> 'pg_'" in scope
+    assert "left(n.nspname, 12) <> '_timescaledb'" in scope
+    assert len("_timescaledb") == 12
+
+    # Each EXISTS subquery is one chunk; a nested login-role guard adds a chunk
+    # without pg_class or pg_namespace, so it drops out of this filter.
+    chunks = [
+        chunk
+        for chunk in upgrade.split("EXISTS (")[1:]
+        if "pg_catalog.pg_class" in chunk or "pg_catalog.pg_namespace" in chunk
+    ]
+    scoped = [chunk for chunk in chunks if scope in chunk]
+    public_only = [chunk for chunk in chunks if "n.nspname = 'public'" in chunk]
+
+    assert len(scoped) + len(public_only) == len(chunks)
+    assert len(scoped) == 6  # write, SELECT, sequence, two USAGE, CREATE scans
+    assert len(public_only) == 2  # crypto_instruments: name-filtered, unchanged

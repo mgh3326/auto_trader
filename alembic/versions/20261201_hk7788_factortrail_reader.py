@@ -26,6 +26,14 @@ COLUMN_SELECT = {
     "public.crypto_instruments": ("id", "venue", "venue_symbol"),
 }
 ALLOWED_TABLES = TABLES + tuple(COLUMN_SELECT)
+# Every pg_class/pg_namespace scan in the verification blocks counts only
+# non-system schemas. stock PostgreSQL grants PUBLIC UPDATE on pg_catalog.pg_settings,
+# so an unscoped write scan rejects every database where the login role exists.
+SYSTEM_SCHEMA_SCOPE = (
+    "n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')"
+    " AND left(n.nspname, 3) <> 'pg_'"
+    " AND left(n.nspname, 12) <> '_timescaledb'"
+)
 
 
 def _acl(*, grant: bool) -> None:
@@ -100,6 +108,7 @@ def _acl(*, grant: bool) -> None:
             SELECT 1 FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND {SYSTEM_SCHEMA_SCOPE}
               AND (
                 has_table_privilege('{ROLE}', c.oid, 'INSERT')
                 OR has_any_column_privilege('{ROLE}', c.oid, 'INSERT')
@@ -135,6 +144,7 @@ def _acl(*, grant: bool) -> None:
             SELECT 1 FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND {SYSTEM_SCHEMA_SCOPE}
               AND (n.nspname || '.' || c.relname) <> ALL (ARRAY[{allowed_tables}])
               AND (
                 has_table_privilege('{ROLE}', c.oid, 'SELECT')
@@ -170,6 +180,7 @@ def _acl(*, grant: bool) -> None:
         IF EXISTS (
             SELECT 1 FROM pg_catalog.pg_class c
             WHERE c.relkind = 'S'
+              AND {SYSTEM_SCHEMA_SCOPE}
               AND (
                 has_sequence_privilege('{ROLE}', c.oid, 'SELECT')
                 OR has_sequence_privilege('{ROLE}', c.oid, 'USAGE')
@@ -185,19 +196,24 @@ def _acl(*, grant: bool) -> None:
             SELECT 1 FROM pg_catalog.pg_namespace n
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'research', 'review')
               AND n.nspname NOT LIKE 'pg_toast%'
+              AND {SYSTEM_SCHEMA_SCOPE}
               AND has_schema_privilege('{ROLE}', n.oid, 'USAGE')
         ) OR EXISTS (
             SELECT 1 FROM pg_catalog.pg_namespace n
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'research', 'review')
               AND n.nspname NOT LIKE 'pg_toast%'
+              AND {SYSTEM_SCHEMA_SCOPE}
               AND has_schema_privilege('{LOGIN_ROLE}', n.oid, 'USAGE')
         ) THEN
             RAISE EXCEPTION 'Factortrail reader or login has USAGE outside approved schemas';
         END IF;
         IF EXISTS (
             SELECT 1 FROM pg_catalog.pg_namespace n
-            WHERE has_schema_privilege('{ROLE}', n.oid, 'CREATE')
-               OR has_schema_privilege('{LOGIN_ROLE}', n.oid, 'CREATE')
+            WHERE {SYSTEM_SCHEMA_SCOPE}
+              AND (
+                has_schema_privilege('{ROLE}', n.oid, 'CREATE')
+                OR has_schema_privilege('{LOGIN_ROLE}', n.oid, 'CREATE')
+              )
         ) THEN
             RAISE EXCEPTION 'Factortrail reader or login has schema CREATE';
         END IF;
