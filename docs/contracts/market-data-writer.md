@@ -93,6 +93,22 @@ hk 8394. Bind the login to `at_marketdata_writer` with `INHERIT TRUE`, then
 connect as `fillwire_marketdata_login` and verify `review` schema `USAGE`, the
 five table SELECT privileges and zero table write privileges using
 `has_schema_privilege` and `has_table_privilege` before enabling direct reads.
+**암호화폐 거래소 공지 개정(hk 9607)**은 `at_marketdata_writer`에
+`public.market_event_revisions`의 SELECT·INSERT와
+`public.market_event_revisions_id_seq`의 USAGE를 부여한다. append-only
+트리거는 그대로 유지되며 해당 표에는 UPDATE·DELETE 권한이 없다.
+`public.market_events`에서는 공지 upsert가 바꾸는 다음 열에만 UPDATE를
+부여한다: `title`, `event_date`, `symbol`, `release_time_utc`,
+`release_time_local`, `source_timezone`, `time_hint`, `status`, `source_url`,
+`raw_payload_json`, `fetched_at`, `provider_created_at`, `provider_created_raw`,
+`provider_updated_at`, `provider_updated_raw`, `updated_at`. 공지 정규화기는
+이 열들 외에 `country`, `currency`, `company_name`, `importance`, publication
+열 또는 `EVENT_FORMAT_FIELDS`를 보내지 않는다. `first_received_at`은 최초
+삽입 시각이므로 UPDATE 권한에서 제외한다. 그룹 `at_marketdata_writer`와
+전용 로그인 `fillwire_marketdata_login`이 모두 있을 때만 권한을 부여하며,
+그렇지 않으면 경고 후 건너뛴다. 다운그레이드는 이 표·열·시퀀스 권한만
+정확히 회수한다. 마이그레이션은 `20261221_hk9607_notice_revision_grants`다.
+
 For Fillwire `upbit-minute` coverage receipts, migration hk 8998 grants
 SELECT and INSERT on `public.upbit_minute_collection_coverage`. The grant is
 conditional on the group: when `at_marketdata_writer` is absent the migration
