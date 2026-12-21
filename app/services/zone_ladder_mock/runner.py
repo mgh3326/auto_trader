@@ -215,6 +215,9 @@ class Runner:
                 account_ref=self.account_ref,
                 wait_seconds=ACCOUNT_LOCK_WAIT_SECONDS,
             ):
+                # The bounded wait can cross a minute boundary; decide as of
+                # the freshest time so admit does not miss a just-closed bar.
+                now = max(now, int(self.orders.clock()))
                 return await self._pass(now, dry_run=False, confirm=confirm)
         return await self._pass(now, dry_run=True, confirm=False)
 
