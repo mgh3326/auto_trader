@@ -192,9 +192,6 @@ from app.mcp_server.tooling.trade_retrospective_registration import (
 from app.mcp_server.tooling.trading_policy_registration import (
     register_trading_policy_tools,
 )
-from app.mcp_server.tooling.trading_scoreboard_registration import (
-    register_trading_scoreboard_tools,
-)
 from app.mcp_server.tooling.us_dual_paper import register_us_dual_paper_tools
 from app.mcp_server.tooling.us_peers_iv_registration import (
     register_us_peers_iv_tools,
@@ -393,14 +390,11 @@ def register_all_tools(mcp: FastMCP, profile: McpProfile = McpProfile.DEFAULT) -
         include_position_intake=profile is McpProfile.DEFAULT,
     )
     register_forecast_tools(mcp)
-    register_trading_scoreboard_tools(mcp)
     # ROB-1173: this is a direct KIS mock broker mutation despite its report
     # name. The KR-only Kiwoom profile must not inherit it from the broad shared
     # block; its only broker mutation surface is the typed Kiwoom KR namespace.
     if profile is not McpProfile.KIWOOM_KR:
         register_mirror_counterfactual_tools(mcp)
-    # ROB-713 — setup-tagged trade-journal aggregates; read-only, registered
-    # unconditionally like the forecast tools it parallels.
 
     # ROB-269 Phase 2 — investment-snapshot MCP surface. Gated by
     # ``settings.INVESTMENT_SNAPSHOTS_MCP_ENABLED`` so the 3 read tools are

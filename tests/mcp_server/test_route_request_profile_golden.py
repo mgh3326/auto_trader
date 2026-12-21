@@ -124,6 +124,32 @@ def collect_route_responses(
 
 _1040_TOOL = "toss_get_orderable_cash"
 _1040_MARKETS = ("kr", "us")
+_9541_TOOLS = {"get_retrospective_aggregate", "get_trading_scoreboard"}
+_9541_PROFILES = {
+    "crypto",
+    "db-paper",
+    "default",
+    "hermes-paper-kis",
+    "kiwoom_kr",
+    "us-paper",
+}
+
+
+def _undo_9541(
+    responses: dict[str, dict[str, dict[str, Any]]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Restore the retired read tools for the historical main golden comparison."""
+    undone: dict[str, dict[str, dict[str, Any]]] = {}
+    for profile, cases in responses.items():
+        undone[profile] = {}
+        for case, response in cases.items():
+            response = copy.deepcopy(response)
+            if profile in _9541_PROFILES and "allowed_tools" in response:
+                response["allowed_tools"] = sorted(
+                    set(response["allowed_tools"]) | _9541_TOOLS
+                )
+            undone[profile][case] = response
+    return undone
 
 
 def _mask_policy_hash(
@@ -335,7 +361,13 @@ def test_route_request_is_byte_identical_to_main(
     key = "gates_enabled" if gates_enabled else "gates_disabled"
     expected = _golden()[key]
     responses = collect_route_responses(monkeypatch, gates_enabled=gates_enabled)
+    assert all(
+        not (_9541_TOOLS & set(response.get("allowed_tools", [])))
+        for cases in responses.values()
+        for response in cases.values()
+    )
     undone, moved = _undo_1040(responses)
+    undone = _undo_9541(undone)
     undone = _undo_3717(undone)
     undone, seen_8701 = _undo_8701(undone)
     undone, seen_8747 = _undo_8747(undone)
@@ -394,7 +426,9 @@ def test_regenerate_golden(monkeypatch: pytest.MonkeyPatch) -> None:
         key = "gates_enabled" if gates_enabled else "gates_disabled"
         responses = collect_route_responses(monkeypatch, gates_enabled=gates_enabled)
         undone, _moved = _undo_1040(responses)
-        # Same transforms the byte-identity test applies (hk 1040, 3717, 8701, 6664).
+        undone = _undo_9541(undone)
+        # Same transforms the byte-identity test applies, including hk 9541's
+        # historical tool restoration (hk 1040, 3717, 8701, 6664).
         undone, _seen = _undo_8701(_undo_3717(undone))
         undone, _seen_8747 = _undo_8747(undone)
         golden[key] = _digests(_mask_policy_hash(_undo_6664(undone)))

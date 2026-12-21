@@ -133,7 +133,7 @@ class TestWholeProfileClosedWorld:
     ) -> None:
         """Keep the reviewed closed-world base inventory count pinned."""
 
-        # Closed world: the 126-tool count moves only with a reviewed addition. ROB-1303
+        # Closed world: the 124-tool count moves only with a reviewed addition. ROB-1303
         # added get_spike_attribution (read-only attribution reader). ROB-1309
         # added screen_stocks_enrich alongside screen_stocks_snapshot.
         # ROB-1348 added the pure decision-table validator to every profile.
@@ -144,7 +144,7 @@ class TestWholeProfileClosedWorld:
         assert "screen_stocks_enrich" in KIWOOM_KR_BASE_PROFILE_TOOL_NAMES
         assert "session_bootstrap_pack" in KIWOOM_KR_BASE_PROFILE_TOOL_NAMES
         assert "get_protected_positions" in KIWOOM_KR_BASE_PROFILE_TOOL_NAMES
-        assert len(KIWOOM_KR_BASE_PROFILE_TOOL_NAMES) == 126
+        assert len(KIWOOM_KR_BASE_PROFILE_TOOL_NAMES) == 124
 
     def test_current_profile_matches_active_exact_set(self) -> None:
         mcp = DummyMCP()

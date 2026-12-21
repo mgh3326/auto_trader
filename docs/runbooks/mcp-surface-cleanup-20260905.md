@@ -30,10 +30,8 @@ The original 14 profiles / 228 distinct tools become 13 profiles / 206 distinct 
 | `get_insider_transactions` | Mixed retained-tool regression contract (PROMPT default §4) |
 | `get_investor_trends` | Mixed retained-tool regression contract (PROMPT default §4) |
 | `get_market_reports` | Mixed retained-tool regression contract (PROMPT default §4) |
-| `get_retrospective_aggregate` | Mixed retained-tool regression contract (PROMPT default §4) |
 | `get_sector_peers` | Mixed retained-tool regression contract (PROMPT default §4) |
 | `get_short_interest` | Mixed retained-tool regression contract (PROMPT default §4) |
-| `get_trading_scoreboard` | Mixed retained-tool regression contract (PROMPT default §4) |
 | `get_user_setting` | Mixed retained-tool regression contract (PROMPT default §4) |
 | `investment_report_activate_watch` | Mixed retained-tool regression contract (PROMPT default §4) |
 | `investment_report_add_items` | Mixed retained-tool regression contract (PROMPT default §4) |
@@ -197,3 +195,7 @@ The existing `docs/**` strings below are retained as requested. Their presence d
 ## Verification
 
 Run `DEV_ENV_FILE=/dev/null make lint`, `DEV_ENV_FILE=/dev/null make typecheck`, `uv run pytest tests/mcp_server -q`, the ROB-501 guard, full non-live collection and CI exact-cover. Mutation evidence must be an assertion failure, not an import/collection error. The delivery report contains original command output, four restored mutants, exact commit/remote SHA and all six required GitHub checks. No deployment is part of this draft PR.
+
+## 2026-12-21 제거 — hk 9541
+
+2026-09-03 사용 감사에서 90일 호출 0건으로 D 등급을 받은 `get_retrospective_aggregate`와 `get_trading_scoreboard`를 모든 MCP 프로필에서 제거했다. 두 도구의 등록 모듈과 MCP 전용 래퍼를 삭제했다. API와 운영 브리핑에서 쓰는 공용 집계 서비스는 유지했다. 과거 감사 기록은 변경하지 않았다. retained-dead 예외와 고정 프로필 스냅샷에서는 두 도구를 제외했다. 근거: `hk:doc/reference/2026-12-21/at-mcp-factortrail-overlap`.
