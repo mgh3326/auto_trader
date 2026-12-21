@@ -851,15 +851,17 @@ async def exercise_toss_master_writer(engine) -> None:
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO public.kr_symbol_universe (symbol, name, exchange) "
-                "VALUES (:symbol, 'CI KR', 'KOSPI')"
+                "INSERT INTO public.kr_symbol_universe "
+                "(symbol, name, exchange, nxt_eligible, is_active) "
+                "VALUES (:symbol, 'CI KR', 'KOSPI', false, true)"
             ),
             {"symbol": kr_symbol},
         )
         await conn.execute(
             text(
-                "INSERT INTO public.us_symbol_universe (symbol, exchange) "
-                "VALUES (:symbol, 'NASD')"
+                "INSERT INTO public.us_symbol_universe "
+                "(symbol, exchange, name_kr, name_en, is_active) "
+                "VALUES (:symbol, 'NASD', '', '', true)"
             ),
             {"symbol": us_symbol},
         )
@@ -882,7 +884,8 @@ async def exercise_toss_master_writer(engine) -> None:
         try:
             async with engine.begin() as conn:
                 await conn.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
-                await conn.execute(text(statement), params)
+                result = await conn.execute(text(statement), params)
+                assert result.rowcount == 1, (statement, result.rowcount)
         except DBAPIError as exc:
             assert sqlstate is not None, str(exc)
             assert getattr(exc.orig, "sqlstate", None) == sqlstate, str(exc)
