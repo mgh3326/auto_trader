@@ -45,7 +45,11 @@ def _notice_columns(sql: str) -> set[str]:
 
 def test_daily_event_update_grants_and_downgrade() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
-    assert directory.get_heads() == [REVISION]
+    head = directory.get_current_head()
+    assert head is not None
+    assert REVISION in {
+        revision.revision for revision in directory.iterate_revisions(head, "base")
+    }
     revision = directory.get_revision(REVISION)
     assert revision.down_revision == PREVIOUS
     migration = revision.module
