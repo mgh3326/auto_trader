@@ -3401,7 +3401,36 @@ Factortrail direct-read decision.
 grant runs only when both `at_factortrail_reader` and
 `factortrail_board_login` exist; otherwise it warns and skips. Downgrade
 revokes exactly this list. It adds no schema, write, sequence, schema-wide, or
-future-table privileges.
+future-table privileges. If the migration ran while either role was absent,
+provision both first, then render only this revision and have an authorized
+object owner apply its two reader-grant `DO` blocks, leaving the Alembic version
+record intact:
+
+```sh
+uv run alembic upgrade --sql 20261221_hk8989_draft_source_val:20261221_hk9590_reader_grants > /tmp/hk9590-factortrail-reader-grants.sql
+```
+
+The `review` schema `USAGE` required for `review.candidate_scoring_attempts`
+and `review.strategy_approvals` was granted to this group by hk 7788. Connect as
+`factortrail_board_login` and verify the eight table SELECT privileges, zero
+write privileges, and `review` schema `USAGE` before enabling direct reads:
+
+```sql
+WITH approved(table_name) AS (VALUES
+    ('public.kr_swing_entries'), ('public.kr_swing_sessions'),
+    ('public.level_plan_batches'), ('public.level_plans'),
+    ('public.operator_watchlist_history'), ('public.strategy_stage_events'),
+    ('review.candidate_scoring_attempts'), ('review.strategy_approvals')
+)
+SELECT table_name,
+       has_table_privilege(session_user, table_name, 'SELECT') AS can_select,
+       has_table_privilege(session_user, table_name, 'INSERT') AS can_insert,
+       has_table_privilege(session_user, table_name, 'UPDATE') AS can_update,
+       has_table_privilege(session_user, table_name, 'DELETE') AS can_delete,
+       has_table_privilege(session_user, table_name, 'TRUNCATE') AS can_truncate
+FROM approved ORDER BY table_name;
+SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
+```
 
 ### 한국어 번역 — hk 9590
 
@@ -3413,7 +3442,37 @@ future-table privileges.
 `at_factortrail_reader`와 `factortrail_board_login`이 모두 있을 때만
 권한을 부여하고, 하나라도 없으면 경고 후 건너뛴다. 다운그레이드는 같은
 목록의 권한만 회수한다. schema, 쓰기, sequence, schema-wide 또는 향후
-표 권한은 추가하지 않는다.
+표 권한은 추가하지 않는다. 두 역할 중 하나라도 없어 migration이 건너뛴
+경우 먼저 역할을 준비한 뒤 아래 범위로 SQL을 렌더링하고, 권한이 있는
+객체 소유자가 두 reader-grant `DO` 블록만 적용한다. Alembic 버전 기록은
+그대로 둔다.
+
+```sh
+uv run alembic upgrade --sql 20261221_hk8989_draft_source_val:20261221_hk9590_reader_grants > /tmp/hk9590-factortrail-reader-grants.sql
+```
+
+`review.candidate_scoring_attempts`와 `review.strategy_approvals`에 필요한
+`review` schema `USAGE`는 hk 7788이 이 그룹에 이미 부여했다. 직접 읽기를
+켜기 전에 `factortrail_board_login`으로 접속해 여덟 표의 SELECT, 쓰기
+권한 0개, `review` schema `USAGE`를 `has_table_privilege`와
+`has_schema_privilege`로 확인한다.
+
+```sql
+WITH approved(table_name) AS (VALUES
+    ('public.kr_swing_entries'), ('public.kr_swing_sessions'),
+    ('public.level_plan_batches'), ('public.level_plans'),
+    ('public.operator_watchlist_history'), ('public.strategy_stage_events'),
+    ('review.candidate_scoring_attempts'), ('review.strategy_approvals')
+)
+SELECT table_name,
+       has_table_privilege(session_user, table_name, 'SELECT') AS can_select,
+       has_table_privilege(session_user, table_name, 'INSERT') AS can_insert,
+       has_table_privilege(session_user, table_name, 'UPDATE') AS can_update,
+       has_table_privilege(session_user, table_name, 'DELETE') AS can_delete,
+       has_table_privilege(session_user, table_name, 'TRUNCATE') AS can_truncate
+FROM approved ORDER BY table_name;
+SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
+```
 
 **hk 8203 — movers and daily closes.** The additive migration
 `20261202_hk8203_mover_grants` adds table `SELECT` only (no write, sequence,

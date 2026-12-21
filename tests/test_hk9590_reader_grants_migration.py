@@ -65,6 +65,18 @@ def test_revision_chains_after_current_head_and_keeps_single_line() -> None:
     assert REVISION in {r.revision for r in directory.iterate_revisions(heads[0], None)}
 
 
+def test_shape_test_is_assigned_to_exactly_one_ci_shard() -> None:
+    test_file = "tests/test_hk9590_reader_grants_migration.py"
+    manifests = sorted((ROOT / "ci_shards").glob("shard-*.txt"))
+    assignments = [
+        manifest.name
+        for manifest in manifests
+        if test_file in manifest.read_text(encoding="utf-8").splitlines()
+    ]
+
+    assert len(assignments) == 1
+
+
 def test_upgrade_grants_select_only_to_each_roles_exact_tables() -> None:
     upgrade = offline_sql(_migration())
 

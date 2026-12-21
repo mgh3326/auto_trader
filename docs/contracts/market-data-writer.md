@@ -48,7 +48,51 @@ only on `public.level_plan_batches`, `public.level_plans`,
 `review.strategy_approvals`. The grant runs only when both
 `at_marketdata_writer` and `fillwire_marketdata_login` exist; otherwise it
 warns and skips. Downgrade revokes exactly these five table grants. It adds no
-schema, write, sequence, schema-wide, or future-table privilege.
+schema, write, sequence, schema-wide, or future-table privilege. If the
+migration ran while either role was absent, provision the NOLOGIN group and
+the dedicated `fillwire_marketdata_login` first. Render only this revision and
+have an authorized object owner apply its two reader-grant `DO` blocks, leaving
+the Alembic version record intact:
+
+```sh
+uv run alembic upgrade --sql 20261221_hk8989_draft_source_val:20261221_hk9590_reader_grants > /tmp/hk9590-fillwire-reader-grants.sql
+```
+
+The `review` schema `USAGE` needed for `review.strategy_approvals` comes from
+hk 8394. Grant `at_marketdata_writer` to `fillwire_marketdata_login` with
+`INHERIT TRUE`, then connect as that login and verify the five table SELECT
+privileges, zero table write privileges and `review` schema `USAGE` before
+enabling direct reads:
+
+```sql
+WITH approved(table_name) AS (VALUES
+    ('public.level_plan_batches'), ('public.level_plans'),
+    ('public.operator_watchlist_history'), ('public.strategy_stage_events'),
+    ('review.strategy_approvals')
+)
+SELECT table_name,
+       has_table_privilege(session_user, table_name, 'SELECT') AS can_select,
+       has_table_privilege(session_user, table_name, 'INSERT') AS can_insert,
+       has_table_privilege(session_user, table_name, 'UPDATE') AS can_update,
+       has_table_privilege(session_user, table_name, 'DELETE') AS can_delete,
+       has_table_privilege(session_user, table_name, 'TRUNCATE') AS can_truncate
+FROM approved ORDER BY table_name;
+SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
+```
+If this migration ran while either role was absent, provision
+`at_marketdata_writer` and `fillwire_marketdata_login`, then render only this
+revision and have an authorized object owner apply its two reader-grant `DO`
+blocks, leaving the Alembic version record intact:
+
+```sh
+uv run alembic upgrade --sql 20261221_hk8989_draft_source_val:20261221_hk9590_reader_grants > /tmp/hk9590-fillwire-reader-grants.sql
+```
+
+The `review` schema `USAGE` needed for `review.strategy_approvals` comes from
+hk 8394. Bind the login to `at_marketdata_writer` with `INHERIT TRUE`, then
+connect as `fillwire_marketdata_login` and verify `review` schema `USAGE`, the
+five table SELECT privileges and zero table write privileges using
+`has_schema_privilege` and `has_table_privilege` before enabling direct reads.
 For Fillwire `upbit-minute` coverage receipts, migration hk 8998 grants
 SELECT and INSERT on `public.upbit_minute_collection_coverage`. The grant is
 conditional on the group: when `at_marketdata_writer` is absent the migration
@@ -439,4 +483,32 @@ hk 9590 마이그레이션은 `at_marketdata_writer`에
 `at_marketdata_writer`와 `fillwire_marketdata_login`이 모두 있을 때만
 권한을 부여하고, 하나라도 없으면 경고 후 건너뛴다. 다운그레이드는 이
 다섯 표의 권한만 회수한다. schema, 쓰기, sequence, schema-wide 또는
-향후 표 권한은 추가하지 않는다.
+향후 표 권한은 추가하지 않는다. migration을 건너뛴 경우 NOLOGIN 그룹과
+전용 로그인 `fillwire_marketdata_login`을 먼저 준비한다. 아래 revision
+범위만 SQL로 렌더링하고 권한이 있는 객체 소유자가 두 reader-grant `DO`
+블록만 적용한다. Alembic 버전 기록은 그대로 둔다.
+
+```sh
+uv run alembic upgrade --sql 20261221_hk8989_draft_source_val:20261221_hk9590_reader_grants > /tmp/hk9590-fillwire-reader-grants.sql
+```
+
+`review.strategy_approvals`에 필요한 `review` schema `USAGE`는 hk 8394가
+부여했다. `at_marketdata_writer`를 `fillwire_marketdata_login`에
+`INHERIT TRUE`로 부여한 뒤 해당 로그인으로 접속해 다섯 표의 SELECT,
+쓰기 권한 0개, `review` schema `USAGE`를 확인한다.
+
+```sql
+WITH approved(table_name) AS (VALUES
+    ('public.level_plan_batches'), ('public.level_plans'),
+    ('public.operator_watchlist_history'), ('public.strategy_stage_events'),
+    ('review.strategy_approvals')
+)
+SELECT table_name,
+       has_table_privilege(session_user, table_name, 'SELECT') AS can_select,
+       has_table_privilege(session_user, table_name, 'INSERT') AS can_insert,
+       has_table_privilege(session_user, table_name, 'UPDATE') AS can_update,
+       has_table_privilege(session_user, table_name, 'DELETE') AS can_delete,
+       has_table_privilege(session_user, table_name, 'TRUNCATE') AS can_truncate
+FROM approved ORDER BY table_name;
+SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
+```
