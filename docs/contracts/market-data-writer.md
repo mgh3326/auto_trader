@@ -42,6 +42,13 @@ uses this existing group for the latest Upbit account snapshot. Schema USAGE
 does not grant access to other tables, but the table SELECT does expose all
 rows described above. This does not add access to other tables, orders,
 approvals, journals or execution ledgers.
+Migration hk 9590 also grants `at_marketdata_writer` table-level `SELECT`
+only on `public.level_plan_batches`, `public.level_plans`,
+`public.operator_watchlist_history`, `public.strategy_stage_events`, and
+`review.strategy_approvals`. The grant runs only when both
+`at_marketdata_writer` and `fillwire_marketdata_login` exist; otherwise it
+warns and skips. Downgrade revokes exactly these five table grants. It adds no
+schema, write, sequence, schema-wide, or future-table privilege.
 For Fillwire `upbit-minute` coverage receipts, migration hk 8998 grants
 SELECT and INSERT on `public.upbit_minute_collection_coverage`. The grant is
 conditional on the group: when `at_marketdata_writer` is absent the migration
@@ -422,3 +429,14 @@ Upbit snapshot account ID. The latest snapshot can lag intraday balance changes.
 기본 권한은 만들지 않는다. 다운그레이드는 두 ACL을 취소한다.
 보유 조회 로그인은 이 그룹만 상속하도록 제한하고 Upbit 스냅샷 계좌 ID를
 사용한다. 최신 스냅샷은 장중 잔액 변경보다 늦을 수 있다.
+
+### hk 9590 reader grants
+
+hk 9590 마이그레이션은 `at_marketdata_writer`에
+`public.level_plan_batches`, `public.level_plans`,
+`public.operator_watchlist_history`, `public.strategy_stage_events`,
+`review.strategy_approvals` 다섯 표만 table-level `SELECT`로 허용한다.
+`at_marketdata_writer`와 `fillwire_marketdata_login`이 모두 있을 때만
+권한을 부여하고, 하나라도 없으면 경고 후 건너뛴다. 다운그레이드는 이
+다섯 표의 권한만 회수한다. schema, 쓰기, sequence, schema-wide 또는
+향후 표 권한은 추가하지 않는다.

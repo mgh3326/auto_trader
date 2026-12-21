@@ -3392,6 +3392,29 @@ change in a new additive migration; do not broaden the role to schema-wide or
 future-table grants. Redis access for the board is governed separately by the
 Factortrail direct-read decision.
 
+**hk 9590 — direct reads for strategy research.** The additive migration grants
+`at_factortrail_reader` table-level `SELECT` on exactly
+`public.kr_swing_entries`, `public.kr_swing_sessions`,
+`public.level_plan_batches`, `public.level_plans`,
+`public.operator_watchlist_history`, `public.strategy_stage_events`,
+`review.candidate_scoring_attempts`, and `review.strategy_approvals`. The
+grant runs only when both `at_factortrail_reader` and
+`factortrail_board_login` exist; otherwise it warns and skips. Downgrade
+revokes exactly this list. It adds no schema, write, sequence, schema-wide, or
+future-table privileges.
+
+### 한국어 번역 — hk 9590
+
+추가형 마이그레이션은 `at_factortrail_reader`에 다음 표만 table-level
+`SELECT`로 허용한다: `public.kr_swing_entries`,
+`public.kr_swing_sessions`, `public.level_plan_batches`, `public.level_plans`,
+`public.operator_watchlist_history`, `public.strategy_stage_events`,
+`review.candidate_scoring_attempts`, `review.strategy_approvals`.
+`at_factortrail_reader`와 `factortrail_board_login`이 모두 있을 때만
+권한을 부여하고, 하나라도 없으면 경고 후 건너뛴다. 다운그레이드는 같은
+목록의 권한만 회수한다. schema, 쓰기, sequence, schema-wide 또는 향후
+표 권한은 추가하지 않는다.
+
 **hk 8203 — movers and daily closes.** The additive migration
 `20261202_hk8203_mover_grants` adds table `SELECT` only (no write, sequence,
 schema or future-table grant) to the same role, applied only when both the
