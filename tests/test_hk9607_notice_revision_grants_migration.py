@@ -7,7 +7,7 @@ from alembic.script import ScriptDirectory
 
 from scripts.export_market_data_schema import ROOT, offline_sql
 
-REVISION = "20261221_hk9607_notice_revision_grants"
+REVISION = "20261221_hk9607_notice_grants"
 PREVIOUS = "20261221_hk9590_reader_grants"
 WRITER = "at_marketdata_writer"
 LOGIN = "fillwire_marketdata_login"
@@ -63,6 +63,7 @@ def test_revision_chains_after_hk9590_and_keeps_single_line() -> None:
 
     assert migration.down_revision == PREVIOUS
     assert migration.revision == REVISION
+    assert len(REVISION) <= 32
     assert len(directory.get_heads()) == 1
     assert REVISION in {
         item.revision for item in directory.iterate_revisions(REVISION, None)
@@ -89,7 +90,29 @@ def test_grants_require_both_roles_and_warn_when_missing() -> None:
 
     assert f"rolname = '{WRITER}'" in upgrade
     assert f"rolname = '{LOGIN}'" in upgrade
-    assert "Crypto notice grants skipped: group or login is absent" in upgrade
+    assert (
+        "Market-data grants skipped: crypto notice group or login is absent" in upgrade
+    )
+
+
+def test_writer_update_guard_limits_row_scope_to_upbit_and_bithumb_notices() -> None:
+    migration = _migration()
+    upgrade = offline_sql(migration)
+    downgrade = _offline_sql_downgrade(migration)
+
+    assert "CREATE TRIGGER trg_market_events_writer_notice_source_guard" in upgrade
+    assert "pg_catalog.pg_has_role(current_user, oid, 'member')" in upgrade
+    assert "OLD.source NOT IN ('upbit_notice', 'bithumb_notice')" in upgrade
+    assert "NEW.source IS DISTINCT FROM OLD.source" in upgrade
+    assert "at_marketdata_writer may update only crypto notice rows" in upgrade
+    assert (
+        "DROP TRIGGER IF EXISTS trg_market_events_writer_notice_source_guard"
+        in downgrade
+    )
+    assert (
+        "DROP FUNCTION IF EXISTS public.reject_non_notice_market_event_update()"
+        in downgrade
+    )
 
 
 def test_revision_table_stays_append_only_and_uses_its_real_sequence() -> None:

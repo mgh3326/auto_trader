@@ -3,7 +3,7 @@
 # expand-contract: contract-step 9607
 from alembic import op
 
-revision = "20261221_hk9607_notice_revision_grants"
+revision = "20261221_hk9607_notice_grants"
 down_revision = "20261221_hk9590_reader_grants"
 branch_labels = None
 depends_on = None
@@ -13,6 +13,8 @@ WRITER_LOGIN = "fillwire_marketdata_login"
 EVENTS_TABLE = "public.market_events"
 REVISIONS_TABLE = "public.market_event_revisions"
 REVISIONS_SEQUENCE = "public.market_event_revisions_id_seq"
+NOTICE_UPDATE_GUARD_FUNCTION = "public.reject_non_notice_market_event_update"
+NOTICE_UPDATE_GUARD_TRIGGER = "trg_market_events_writer_notice_source_guard"
 EVENT_UPDATE_COLUMNS = (
     "title",
     "event_date",
@@ -54,6 +56,46 @@ def _sequence_statement(verb: str, direction: str) -> str:
     """
 
 
+def _install_notice_update_guard() -> None:
+    op.execute(f"""
+        CREATE OR REPLACE FUNCTION {NOTICE_UPDATE_GUARD_FUNCTION}()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            writer_member boolean;
+        BEGIN
+            SELECT pg_catalog.pg_has_role(current_user, oid, 'member')
+              INTO writer_member
+              FROM pg_catalog.pg_roles
+             WHERE rolname = '{WRITER}';
+
+            IF COALESCE(writer_member, false)
+               AND (
+                   OLD.source NOT IN ('upbit_notice', 'bithumb_notice')
+                   OR NEW.source IS DISTINCT FROM OLD.source
+               ) THEN
+                RAISE EXCEPTION 'at_marketdata_writer may update only crypto notice rows';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+    """)
+    op.execute(f"""
+        CREATE TRIGGER {NOTICE_UPDATE_GUARD_TRIGGER}
+        BEFORE UPDATE ON {EVENTS_TABLE}
+        FOR EACH ROW
+        EXECUTE FUNCTION {NOTICE_UPDATE_GUARD_FUNCTION}();
+    """)
+
+
+def _remove_notice_update_guard() -> None:
+    op.execute(
+        f"DROP TRIGGER IF EXISTS {NOTICE_UPDATE_GUARD_TRIGGER} ON {EVENTS_TABLE}"
+    )
+    op.execute(f"DROP FUNCTION IF EXISTS {NOTICE_UPDATE_GUARD_FUNCTION}()")
+
+
 def _acl(*, grant: bool) -> None:
     if grant:
         body = f"""
@@ -63,7 +105,7 @@ def _acl(*, grant: bool) -> None:
                 {_table_statement("GRANT", "TO", f"UPDATE ({EVENT_UPDATE_COLUMN_SQL})", EVENTS_TABLE)}
                 {_sequence_statement("GRANT", "TO")}
             ELSE
-                RAISE WARNING 'Crypto notice grants skipped: group or login is absent';
+                RAISE WARNING 'Market-data grants skipped: crypto notice group or login is absent';
             END IF;
         """
     else:
@@ -83,8 +125,10 @@ def _acl(*, grant: bool) -> None:
 
 
 def upgrade() -> None:
+    _install_notice_update_guard()
     _acl(grant=True)
 
 
 def downgrade() -> None:
     _acl(grant=False)
+    _remove_notice_update_guard()

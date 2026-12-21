@@ -106,8 +106,49 @@ five table SELECT privileges and zero table write privileges using
 열 또는 `EVENT_FORMAT_FIELDS`를 보내지 않는다. `first_received_at`은 최초
 삽입 시각이므로 UPDATE 권한에서 제외한다. 그룹 `at_marketdata_writer`와
 전용 로그인 `fillwire_marketdata_login`이 모두 있을 때만 권한을 부여하며,
-그렇지 않으면 경고 후 건너뛴다. 다운그레이드는 이 표·열·시퀀스 권한만
-정확히 회수한다. 마이그레이션은 `20261221_hk9607_notice_revision_grants`다.
+그렇지 않으면 `Market-data grants skipped` 경고 후 건너뛴다. BEFORE UPDATE
+트리거는 `at_marketdata_writer` 구성원의 행 변경을 `upbit_notice` 또는
+`bithumb_notice` 원천에 한정하고 `source` 변경을 거부한다. 따라서 DART와
+그 밖의 원천은 이 column-level UPDATE로 수정되지 않는다. 다운그레이드는
+같은 표·열·시퀀스 권한과 이 트리거·함수를 회수한다. 마이그레이션은
+`20261221_hk9607_notice_grants`다.
+
+그룹 또는 전용 로그인이 마이그레이션 당시 없었다면 둘 다 준비한 뒤 해당
+revision만 SQL로 렌더링하고, 권한 있는 object owner가 이 migration의 grant
+DO block만 적용한다. Alembic version 기록은 바꾸지 않는다:
+
+```sh
+uv run alembic upgrade --sql 20261221_hk9590_reader_grants:20261221_hk9607_notice_grants > /tmp/hk9607-notice-grants.sql
+```
+
+hk 7715 base grant가 누락된 상태라면 이 revision보다 먼저 복구한다. hk 7715
+DO block은 `has_any_column_privilege(..., 'UPDATE')` 검사를 하므로 hk 9607
+column grant 이후에는 재생하지 않는다. 이때 권한 있는 owner가 아래의 승인된
+base grants만 직접 적용한 뒤 hk 9607 DO block을 적용한다:
+
+```sql
+GRANT SELECT, INSERT ON TABLE public.market_events TO at_marketdata_writer;
+GRANT USAGE ON SEQUENCE public.market_events_id_seq TO at_marketdata_writer;
+```
+
+`fillwire_marketdata_login`에 `INHERIT TRUE`로 그룹을 부여하고, 그 로그인으로
+접속해 표 권한과 UPDATE 열 권한을 확인한다. 다음 쿼리에서 표 수준 UPDATE와
+DELETE, `first_received_at` UPDATE는 false여야 한다:
+
+```sql
+SELECT
+    has_table_privilege(session_user, 'public.market_events', 'SELECT') AS can_select,
+    has_table_privilege(session_user, 'public.market_events', 'INSERT') AS can_insert,
+    has_table_privilege(session_user, 'public.market_events', 'UPDATE') AS table_update,
+    has_table_privilege(session_user, 'public.market_events', 'DELETE') AS can_delete,
+    has_column_privilege(session_user, 'public.market_events', 'title', 'UPDATE') AS can_update_title,
+    has_column_privilege(session_user, 'public.market_events', 'first_received_at', 'UPDATE') AS can_update_first_received_at,
+    has_table_privilege(session_user, 'public.market_event_revisions', 'SELECT') AS can_read_revisions,
+    has_table_privilege(session_user, 'public.market_event_revisions', 'INSERT') AS can_insert_revisions,
+    has_table_privilege(session_user, 'public.market_event_revisions', 'UPDATE') AS can_update_revisions,
+    has_table_privilege(session_user, 'public.market_event_revisions', 'DELETE') AS can_delete_revisions,
+    has_sequence_privilege(session_user, 'public.market_event_revisions_id_seq', 'USAGE') AS can_use_revision_sequence;
+```
 
 For Fillwire `upbit-minute` coverage receipts, migration hk 8998 grants
 SELECT and INSERT on `public.upbit_minute_collection_coverage`. The grant is
@@ -118,10 +159,10 @@ privileges. The table's UPDATE/DELETE/TRUNCATE rejection triggers are
 unchanged and the role receives no UPDATE or DELETE grant.
 The role has SELECT and INSERT on `public.crypto_instruments` and USAGE on its
 ID sequence for the seed path below. The hk 7715 revision grants SELECT and
-INSERT on `public.market_events` and USAGE on its ID sequence. If the role is
-absent, replay the hk 7715 grant block after provisioning it, as described above.
-The block fails if the group already has effective UPDATE or DELETE on
-`public.market_events`.
+INSERT on `public.market_events` and USAGE on its ID sequence. If the role was
+absent when hk 7715 ran, restore only those two approved base grants as described
+above; do not replay its guard block after hk 9607 because it rejects any
+column-level UPDATE. hk 9607 separately limits its UPDATE columns and row source.
 Daily revision ID sequences stay outside the role. Continuous aggregates,
 including the existing hourly charts, are database-derived. Order, approval,
 account, journal and execution-ledger objects are outside the role. Provision
@@ -453,8 +494,10 @@ known, use `published_precision = 'date'`, set `published_date` to the receipt
 date, and leave `published_at` and `published_offset` NULL. Stamp
 `first_received_at` from the writer clock after receiving the list response.
 Use the lock, lookup and INSERT sequence above on each retry. The writer role
-has no UPDATE or DELETE grant on this table. The 07:00 and 18:30 KST Python
-collector continues to enrich rows through `MarketEventsRepository` and
+has no DELETE grant on this table. Its only UPDATE privilege is the hk 9607
+column grant, and the corresponding trigger rejects writer updates to DART rows;
+the DART write path remains insert-only by contract. The 07:00 and 18:30 KST
+Python collector continues to enrich rows through `MarketEventsRepository` and
 preserves the stored `first_received_at` on conflict.
 
 ## Upbit minute holdings read (hk 8394)
