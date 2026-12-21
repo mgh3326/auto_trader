@@ -35,6 +35,7 @@ REVISION = "20261214_hk8937_minute_storage"
 READER_GRANTS_REVISION = "20261214_hk8865_ft_minute_grants"
 NEWS_WRITER_REVISION = "20261221_hk9626_news_grants"
 MARKET_WRITER_REVISION = "20261221_hk9645_writer_grants"
+EVENT_UPDATE_REVISION = "20261221_hk9648_event_updates"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -563,6 +564,112 @@ async def exercise_investor_flow_writer(engine) -> None:
     print("Verified investor-flow INSERT and conflict UPDATE as Fillwire")
 
 
+async def exercise_market_event_updates(engine) -> None:
+    guard_query = text("""
+        SELECT t.oid, t.tgenabled, p.prosrc FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+        WHERE t.tgrelid=pg_catalog.to_regclass('public.market_events')
+        AND t.tgname='trg_market_events_writer_notice_source_guard'
+        AND t.tgenabled IN ('O','A') AND (t.tgtype & 19)=19
+    """)
+    event_ids = {}
+    async with engine.begin() as conn:
+        baseline = (await conn.execute(guard_query)).one()
+        for source in ("dart", "finnhub", "upbit_notice", "bithumb_notice", "manual"):
+            event_ids[source] = await conn.scalar(
+                text("""
+                    INSERT INTO public.market_events
+                        (source, category, market, event_date, source_event_id, title)
+                    VALUES (:source, 'earnings', 'us', CURRENT_DATE, :key, 'original')
+                    RETURNING id
+                """),
+                {"source": source, "key": uuid4().hex},
+            )
+        await conn.execute(
+            text(
+                "GRANT SELECT (id), UPDATE (title) ON public.market_events TO hk9626_ci_app"
+            )
+        )
+
+    async def update(
+        source: str,
+        changes: str,
+        *,
+        sqlstate: str | None = None,
+        error: str = "",
+        role: str = "fillwire_marketdata_login",
+    ) -> None:
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(f"SET LOCAL ROLE {role}"))
+                result = await conn.execute(
+                    text(f"UPDATE public.market_events SET {changes} WHERE id = :id"),
+                    {"id": event_ids[source]},
+                )
+                assert result.rowcount == 1
+        except DBAPIError as exc:
+            if sqlstate is None:
+                raise
+            assert getattr(exc.orig, "sqlstate", None) == sqlstate, str(exc)
+            assert error in str(exc), str(exc)
+        else:
+            assert sqlstate is None, (source, changes, sqlstate)
+
+    migrate("upgrade", EVENT_UPDATE_REVISION)
+    async with engine.connect() as conn:
+        widened = (await conn.execute(guard_query)).one()
+    assert widened[:2] == baseline[:2]
+    assert (
+        "OLD.source NOT IN ('upbit_notice', 'bithumb_notice', 'dart', 'finnhub')"
+        in widened.prosrc
+    )
+
+    await update(
+        "dart",
+        "company_name = 'DART issuer', published_date = CURRENT_DATE, published_precision = 'date'",
+    )
+    await update("finnhub", "company_name = 'Finnhub issuer'")
+    await update(
+        "dart",
+        "fetched_at = now()",
+        sqlstate="P0001",
+        error="outside the source allowlist",
+    )
+    await update(
+        "finnhub",
+        "published_date = CURRENT_DATE, published_precision = 'date'",
+        sqlstate="P0001",
+        error="outside the source allowlist",
+    )
+    await update("dart", "first_received_at = now()", sqlstate="42501")
+    await update(
+        "manual", "title = 'blocked'", sqlstate="P0001", error="may update only"
+    )
+    await update("manual", "title = 'app edit'", role="hk9626_ci_app")
+    for source in ("upbit_notice", "bithumb_notice"):
+        await update(source, "title = 'revised', fetched_at = now()")
+        await update(
+            source,
+            "company_name = 'blocked'",
+            sqlstate="P0001",
+            error="outside the source allowlist",
+        )
+
+    migrate("downgrade", MARKET_WRITER_REVISION)
+    async with engine.connect() as conn:
+        restored = (await conn.execute(guard_query)).one()
+    assert restored[:2] == baseline[:2]
+    assert restored.prosrc.split() == baseline.prosrc.split()
+    await update("dart", "company_name = 'blocked'", sqlstate="42501")
+    await update(
+        "dart", "title = 'blocked'", sqlstate="P0001", error="only crypto notice rows"
+    )
+    await update("upbit_notice", "title = 'downgraded', fetched_at = now()")
+    migrate("upgrade", EVENT_UPDATE_REVISION)
+    await update("dart", "company_name = 're-upgraded'")
+    print("Verified source-scoped market-event UPDATEs and ACL/guard downgrade")
+
+
 async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
@@ -632,6 +739,7 @@ async def main() -> None:
         assert await check_policies(engine, upgraded=True) == baseline
         await exercise_news_writer(engine)
         await exercise_investor_flow_writer(engine)
+        await exercise_market_event_updates(engine)
         print(
             "Verified upgrade → downgrade with data → re-upgrade and unchanged ACLs/refresh policies"
         )
