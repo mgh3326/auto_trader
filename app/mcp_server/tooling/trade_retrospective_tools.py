@@ -268,39 +268,6 @@ async def get_trade_retrospectives(
         return {"success": False, "error": f"get_trade_retrospectives failed: {exc}"}
 
 
-async def get_retrospective_aggregate(
-    kst_date_from: str | None = None,
-    kst_date_to: str | None = None,
-    account_mode: str | None = None,
-    market: str | None = None,
-    strategy_key: str | None = None,
-    group_by: str = "strategy",
-) -> dict[str, Any]:
-    today = now_kst().date().isoformat()
-    date_from = kst_date_from or today
-    date_to = kst_date_to or date_from
-    try:
-        async with _session_factory()() as db:
-            result = await build_retrospective_aggregate(
-                db,
-                kst_date_from=date_from,
-                kst_date_to=date_to,
-                account_mode=account_mode,
-                market=market,
-                strategy_key=strategy_key,
-                group_by=group_by,
-            )
-        return {
-            "success": True,
-            "kst_date_from": date_from,
-            "kst_date_to": date_to,
-            **result,
-        }
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("get_retrospective_aggregate failed")
-        return {"success": False, "error": f"get_retrospective_aggregate failed: {exc}"}
-
-
 async def trade_retrospective_pending(
     kst_date_from: str | None = None,
     kst_date_to: str | None = None,
