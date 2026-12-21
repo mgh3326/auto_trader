@@ -61,6 +61,8 @@ VALUATION_INSERT = {
 VALUATION_UPDATE = {"market_cap", "raw_payload", "computed_at", "updated_at"}
 FUNCTION = "public.reject_non_toss_market_valuation_delete()"
 TRIGGER = "trg_market_valuation_writer_toss_delete_guard"
+WRITE_FUNCTION = "public.reject_non_toss_market_valuation_write"
+WRITE_TRIGGER = "trg_market_valuation_writer_toss_write_guard"
 
 
 def _migration():
@@ -208,3 +210,30 @@ def test_contract_names_the_grants_and_ci_exercises_the_guard() -> None:
     ci = (ROOT / "tests/ci/check_minute_storage.py").read_text(encoding="utf-8")
     assert f'TOSS_MASTER_REVISION = "{REVISION}"' in ci
     assert "may delete only toss_openapi valuation rows" in ci
+
+
+def test_write_guard_limits_writer_insert_and_update_to_toss_rows() -> None:
+    upgrade = offline_sql(_migration())
+    downgrade = _downgrade_sql()
+    body = upgrade.split(f"CREATE FUNCTION {WRITE_FUNCTION}()", 1)[1].split("$$;", 2)[0]
+    assert re.search(
+        r"pg_catalog\.pg_has_role\(current_user, writer\.oid, 'member'\)\s+"
+        r"AND NOT active_role\.rolsuper",
+        body,
+    )
+    assert "NEW.source <> 'toss_openapi'" in body
+    assert "TG_OP = 'UPDATE' AND OLD.source <> 'toss_openapi'" in body
+    assert "RETURN NEW;" in body
+    assert re.search(
+        rf"CREATE TRIGGER {WRITE_TRIGGER}\s+BEFORE INSERT OR UPDATE ON "
+        rf"{re.escape(VALUATIONS)}\s+FOR EACH ROW\s+EXECUTE FUNCTION "
+        rf"{re.escape(WRITE_FUNCTION)}\(\);",
+        upgrade,
+    )
+    first_grant = upgrade.index("GRANT UPDATE (market_cap")
+    assert upgrade.index(f"CREATE TRIGGER {WRITE_TRIGGER}") < first_grant
+    assert (
+        downgrade.index("REVOKE DELETE")
+        < downgrade.index(f"DROP TRIGGER {WRITE_TRIGGER} ON {VALUATIONS}")
+        < downgrade.index(f"DROP FUNCTION {WRITE_FUNCTION}()")
+    )

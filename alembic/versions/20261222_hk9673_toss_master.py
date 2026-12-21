@@ -13,6 +13,8 @@ WRITER = "at_marketdata_writer"
 WRITER_LOGIN = "fillwire_marketdata_login"
 DELETE_FUNCTION = "public.reject_non_toss_market_valuation_delete"
 DELETE_TRIGGER = "trg_market_valuation_writer_toss_delete_guard"
+WRITE_FUNCTION = "public.reject_non_toss_market_valuation_write"
+WRITE_TRIGGER = "trg_market_valuation_writer_toss_write_guard"
 
 UNIVERSE_UPDATE_COLUMNS = {
     "public.kr_symbol_universe": (
@@ -112,6 +114,42 @@ def _install_delete_guard() -> None:
     """)
 
 
+def _install_write_guard() -> None:
+    op.execute(f"""
+        CREATE FUNCTION {WRITE_FUNCTION}()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            writer_member boolean;
+        BEGIN
+            SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
+                   AND NOT active_role.rolsuper
+              INTO writer_member
+              FROM pg_catalog.pg_roles AS writer
+              JOIN pg_catalog.pg_roles AS active_role
+                ON active_role.rolname = current_user
+             WHERE writer.rolname = '{WRITER}';
+
+            IF COALESCE(writer_member, false)
+               AND (
+                   NEW.source <> 'toss_openapi'
+                   OR (TG_OP = 'UPDATE' AND OLD.source <> 'toss_openapi')
+               ) THEN
+                RAISE EXCEPTION 'at_marketdata_writer may write only toss_openapi valuation rows';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+    """)
+    op.execute(f"""
+        CREATE TRIGGER {WRITE_TRIGGER}
+        BEFORE INSERT OR UPDATE ON public.market_valuation_snapshots
+        FOR EACH ROW
+        EXECUTE FUNCTION {WRITE_FUNCTION}();
+    """)
+
+
 def _acl(*, grant: bool) -> None:
     verb, direction = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     statements = [
@@ -172,10 +210,13 @@ def _acl(*, grant: bool) -> None:
 
 def upgrade() -> None:
     _install_delete_guard()
+    _install_write_guard()
     _acl(grant=True)
 
 
 def downgrade() -> None:
     _acl(grant=False)
+    op.execute(f"DROP TRIGGER {WRITE_TRIGGER} ON public.market_valuation_snapshots")
+    op.execute(f"DROP FUNCTION {WRITE_FUNCTION}()")
     op.execute(f"DROP TRIGGER {DELETE_TRIGGER} ON public.market_valuation_snapshots")
     op.execute(f"DROP FUNCTION {DELETE_FUNCTION}()")

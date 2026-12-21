@@ -940,6 +940,36 @@ async def exercise_toss_master_writer(engine) -> None:
         {"id": toss_new},
         sqlstate="42501",
     )
+    # Insert and update stay Toss-only for the writer, including the conflict path.
+    write_error = "may write only toss_openapi valuation rows"
+    await as_writer(
+        """
+        INSERT INTO public.market_valuation_snapshots
+            (market, symbol, snapshot_date, source, market_cap, raw_payload)
+        VALUES ('kr', :s, DATE '2026-12-05', 'naver_finance', 5, '{}')
+        """,
+        {"s": kr_symbol},
+        sqlstate="P0001",
+        error=write_error,
+    )
+    await as_writer(
+        upsert.replace("'toss_openapi'", "'naver_finance'").replace(
+            "DATE '2026-12-02'", "DATE '2026-12-01'"
+        ),
+        {"s": kr_symbol},
+        sqlstate="P0001",
+        error=write_error,
+    )
+    await as_writer(
+        "UPDATE public.market_valuation_snapshots SET market_cap = 1 WHERE id = :id",
+        {"id": naver},
+        sqlstate="P0001",
+        error=write_error,
+    )
+    await as_writer(
+        "UPDATE public.market_valuation_snapshots SET market_cap = 1 WHERE id = :id",
+        {"id": toss_new},
+    )
     await as_writer(delete, {"id": toss_old})
     await as_writer(
         delete,
@@ -948,9 +978,21 @@ async def exercise_toss_master_writer(engine) -> None:
         error="may delete only toss_openapi valuation rows",
     )
     async with engine.begin() as conn:
-        # The AT prune path (a role outside the writer group) is not guarded.
+        # The AT prune path (an ordinary app role outside the writer group) is
+        # not guarded; the superuser is exempt, so run it as at_app.
+        await conn.execute(
+            text("GRANT SELECT, DELETE ON public.market_valuation_snapshots TO at_app")
+        )
+    async with engine.begin() as conn:
+        await conn.execute(text("SET LOCAL ROLE at_app"))
         result = await conn.execute(text(delete), {"id": naver})
         assert result.rowcount == 1
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "REVOKE SELECT, DELETE ON public.market_valuation_snapshots FROM at_app"
+            )
+        )
 
     migrate("downgrade", BENZINGA_UPDATE_REVISION)
     await as_writer(kr_update, {"s": kr_symbol}, sqlstate="42501")
@@ -959,8 +1001,9 @@ async def exercise_toss_master_writer(engine) -> None:
     async with engine.connect() as conn:
         guards = await conn.scalar(
             text(
-                "SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname = "
-                "'trg_market_valuation_writer_toss_delete_guard'"
+                "SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname IN ("
+                "'trg_market_valuation_writer_toss_delete_guard', "
+                "'trg_market_valuation_writer_toss_write_guard')"
             )
         )
     assert guards == 0
