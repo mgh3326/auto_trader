@@ -134,6 +134,19 @@ INSERT_COLUMNS = {
         "exchange",
         "nxt_eligible",
         "is_active",
+        "sector_id",
+        "sector_updated_at",
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "krx_trading_suspended",
+        "nxt_trading_suspended",
+        "isin",
+        "toss_master_updated_at",
     ),
     "public.us_symbol_universe": (
         "symbol",
@@ -141,6 +154,18 @@ INSERT_COLUMNS = {
         "name_kr",
         "name_en",
         "is_active",
+        "is_common_stock",
+        "sector_id",
+        "sector_updated_at",
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "isin",
+        "toss_master_updated_at",
     ),
     "public.upbit_symbol_universe": (
         "market",
@@ -345,3 +370,77 @@ def test_contract_names_the_six_tables_and_fillwire_cutover_role() -> None:
     )
     for table in TABLES:
         assert table in contract
+
+    writer_contract = (ROOT / "docs/contracts/market-data-writer.md").read_text(
+        encoding="utf-8"
+    )
+    assert f"alembic upgrade --sql {PREVIOUS}:{REVISION}" in writer_contract
+    for table in TABLES:
+        cells = [f"`{table}`"]
+        for columns in (SELECT_COLUMNS, INSERT_COLUMNS, UPDATE_COLUMNS):
+            cells.append(
+                ", ".join(f"`{column}`" for column in columns.get(table, ())) or "없음"
+            )
+        assert "| " + " | ".join(cells) + " |" in writer_contract
+
+
+def test_universe_grants_cover_orm_new_symbol_insert_columns() -> None:
+    from types import SimpleNamespace
+
+    from sqlalchemy import inspect
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import persistence
+
+    from app.models.kr_symbol_universe import KRSymbolUniverse
+    from app.models.upbit_symbol_universe import UpbitSymbolUniverse
+    from app.models.us_symbol_universe import USSymbolUniverse
+
+    dialect = postgresql.dialect()
+    connection = SimpleNamespace(dialect=dialect)
+    inserts = (
+        KRSymbolUniverse(
+            symbol="005930",
+            name="Samsung",
+            exchange="KOSPI",
+            nxt_eligible=True,
+            is_active=True,
+        ),
+        USSymbolUniverse(
+            symbol="AAPL",
+            exchange="NASDAQ",
+            name_kr="",
+            name_en="Apple",
+            is_active=True,
+        ),
+        UpbitSymbolUniverse(
+            market="KRW-BTC",
+            quote_currency="KRW",
+            base_currency="BTC",
+            korean_name="비트코인",
+            english_name="Bitcoin",
+            market_warning="NONE",
+            market_event=None,
+            market_event_observed_at=None,
+            is_active=True,
+        ),
+    )
+    sql = offline_sql(_migration())
+    for row in inserts:
+        state = inspect(row)
+        table = state.mapper.local_table
+        # Use the flush collector so omitted nullable fields become explicit NULL
+        # where the ORM emits them. A Core insert alone misses those columns.
+        ((_, _, params, _, _, _, _, _),) = persistence._collect_insert_commands(
+            table, [(state, state.dict, state.mapper, connection)]
+        )
+        compiled = (
+            table.insert().values(params).return_defaults().compile(dialect=dialect)
+        )
+        target = f"public.{table.name}"
+        insert = re.search(rf"GRANT INSERT \(([^)]+)\) ON TABLE {target} ", sql)
+        select = re.search(rf"GRANT SELECT \(([^)]+)\) ON TABLE {target} ", sql)
+        assert insert is not None and select is not None
+        assert set(compiled.params) == set(insert[1].split(", ")), target
+        assert {column.key for column in compiled.returning} <= set(
+            select[1].split(", ")
+        )

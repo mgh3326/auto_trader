@@ -193,6 +193,46 @@ including the existing hourly charts, are database-derived. Order, approval,
 account, journal and execution-ledger objects are outside the role. Provision
 the login with no other application memberships or inherited write grants.
 
+### Fillwire 시장데이터 writer 열 권한 (hk 9631)
+
+`20261221_hk9631_writer_grants`는 `at_marketdata_writer` 그룹과
+`fillwire_marketdata_login`이 모두 있을 때 아래 열에 권한을 부여한다.
+KR·US universe의 ORM INSERT는 생성자에서 생략한 기본값 없는 열에도 NULL을
+명시한다. 두 KRX 공식 표는 INSERT 전용 트리거를 유지한다. DELETE, TRUNCATE,
+시퀀스 권한은 부여하지 않는다. 다운그레이드는 아래 열 권한을 회수하며 기존
+universe 표 수준 SELECT는 유지된다.
+
+| 표 | SELECT | INSERT | UPDATE |
+| --- | --- | --- | --- |
+| `public.kr_symbol_trading_flags` | `symbol`, `category`, `state`, `raw_code`, `reason_code`, `effective_date`, `source`, `observed_at` | `symbol`, `category`, `state`, `raw_code`, `reason_code`, `effective_date`, `source`, `observed_at` | `state`, `raw_code`, `reason_code`, `effective_date`, `source`, `observed_at`, `updated_at` |
+| `public.krx_official_daily` | `symbol`, `session_date` | `symbol`, `session_date`, `market`, `name`, `open_price`, `high_price`, `low_price`, `close_price`, `volume`, `trade_value`, `market_cap`, `listed_shares`, `full_day_zero_volume`, `field_reasons`, `source`, `first_received_at` | 없음 |
+| `public.krx_official_daily_market_completions` | `session_date`, `market`, `first_received_at` | `session_date`, `market`, `first_received_at`, `row_count`, `rejected_count` | 없음 |
+| `public.kr_symbol_universe` | `symbol`, `name`, `exchange`, `nxt_eligible`, `is_active`, `sector_id`, `sector_updated_at`, `security_type`, `is_common_share`, `listing_status`, `list_date`, `delist_date`, `shares_outstanding`, `leverage_factor`, `krx_trading_suspended`, `nxt_trading_suspended`, `isin`, `toss_master_updated_at`, `created_at`, `updated_at` | `symbol`, `name`, `exchange`, `nxt_eligible`, `is_active`, `sector_id`, `sector_updated_at`, `security_type`, `is_common_share`, `listing_status`, `list_date`, `delist_date`, `shares_outstanding`, `leverage_factor`, `krx_trading_suspended`, `nxt_trading_suspended`, `isin`, `toss_master_updated_at` | `name`, `exchange`, `nxt_eligible`, `is_active`, `updated_at` |
+| `public.us_symbol_universe` | `symbol`, `exchange`, `name_kr`, `name_en`, `is_active`, `is_common_stock`, `sector_id`, `sector_updated_at`, `security_type`, `is_common_share`, `listing_status`, `list_date`, `delist_date`, `shares_outstanding`, `leverage_factor`, `isin`, `toss_master_updated_at`, `created_at`, `updated_at` | `symbol`, `exchange`, `name_kr`, `name_en`, `is_active`, `is_common_stock`, `sector_id`, `sector_updated_at`, `security_type`, `is_common_share`, `listing_status`, `list_date`, `delist_date`, `shares_outstanding`, `leverage_factor`, `isin`, `toss_master_updated_at` | `exchange`, `name_kr`, `name_en`, `is_active`, `updated_at` |
+| `public.upbit_symbol_universe` | `market`, `quote_currency`, `base_currency`, `korean_name`, `english_name`, `market_warning`, `market_event`, `market_event_observed_at`, `is_active`, `created_at`, `updated_at` | `market`, `quote_currency`, `base_currency`, `korean_name`, `english_name`, `market_warning`, `market_event`, `market_event_observed_at`, `is_active` | `quote_currency`, `base_currency`, `korean_name`, `english_name`, `market_warning`, `market_event`, `market_event_observed_at`, `is_active`, `updated_at` |
+
+역할 부재 경고와 함께 권한 부여가 건너뛰어진 경우 두 역할을 준비한 후 아래
+명령으로 해당 리비전을 렌더링한다. 객체 소유자가 출력의 GRANT DO 블록을
+적용하고 Alembic 버전 기록은 유지한다.
+
+```sh
+uv run alembic upgrade --sql 20261221_hk9626_news_grants:20261221_hk9631_writer_grants
+```
+
+컷오버 전에 전용 로그인으로 접속해 위 표의 권한을
+`has_column_privilege(session_user, 표, 열, 권한)`으로 확인한다.
+다음 예에서 첫 세 값은 true이고 나머지는 false여야 한다.
+
+```sql
+SELECT
+    has_column_privilege(session_user, 'public.kr_symbol_universe', 'sector_id', 'INSERT') AS kr_orm_insert,
+    has_column_privilege(session_user, 'public.us_symbol_universe', 'is_common_stock', 'INSERT') AS us_orm_insert,
+    has_column_privilege(session_user, 'public.krx_official_daily_market_completions', 'row_count', 'INSERT') AS completion_insert,
+    has_column_privilege(session_user, 'public.krx_official_daily_market_completions', 'row_count', 'UPDATE') AS completion_update,
+    has_table_privilege(session_user, 'public.kr_symbol_universe', 'DELETE') AS can_delete,
+    has_table_privilege(session_user, 'public.kr_symbol_universe', 'TRUNCATE') AS can_truncate;
+```
+
 ## Stored tables and conflict targets
 
 | Table | Conflict target |
