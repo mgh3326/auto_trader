@@ -756,6 +756,39 @@ async def test_old_hour_gap_cannot_block_today_discovery(harness, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_lock_wait_decides_as_of_post_wait_time(harness, monkeypatch):
+    from app.services.zone_ladder_mock import runner as zone_runner
+
+    runner, exchange = harness
+    # The account stayed busy until the contact candle closed; the pass must
+    # decide as of the post-lock clock, not the pre-wait timestamp.
+    exchange.now = FORMED + MINUTE + 1
+    contact = {(MINUTE, FORMED): Bar(FORMED, D(105), D(106), D(99), D(104))}
+
+    async def bars(symbol, step, start, end):
+        if step == HOUR:
+            return []
+        return [
+            bar
+            for (kind, stamp), bar in contact.items()
+            if kind == step and start <= stamp < end
+        ]
+
+    monkeypatch.setattr(runner.market, "bars", bars)
+    monkeypatch.setattr(
+        zone_runner,
+        "detect_latest",
+        lambda symbol, hours: [ZONE] if symbol == ZONE.symbol else [],
+    )
+    assert await runner.run(FORMED + MINUTE - 1, dry_run=False, confirm=True)
+    episode = next(
+        e for e in await runner.journal.list("fixture") if e.zone.key == ZONE.key
+    )
+    assert episode.status == "contact_before_dispatch"
+    assert not exchange.posts
+
+
+@pytest.mark.asyncio
 async def test_expiry_lookup_recovery_replays_final_minute_stop(harness):
     runner, exchange = harness
     episode = await entry(runner)

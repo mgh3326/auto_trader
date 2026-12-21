@@ -10,7 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from app.models.mock_strategy import VENUES
-from app.services.mock_strategy.recorder import MockStrategyRecorder, OrderIntent
+from app.services.mock_strategy.recorder import (
+    AccountBusy,
+    MockStrategyRecorder,
+    OrderIntent,
+)
 
 
 def intent(**overrides):
@@ -151,71 +155,117 @@ async def test_record_many_returns_loaded_rows_after_real_orm_commit(expire):
     )
 
 
-class LockSession:
-    def __init__(self, held, *, fail_unlock=False):
-        self.held = held
-        self.xact_keys = set()
-        self.fail_unlock = fail_unlock
-        self.in_transaction = False
+class LockState:
+    """Advisory-lock state shared across the per-attempt JobAdvisoryLocks."""
 
-    async def __aenter__(self):
-        return self
+    def __init__(self, *, busy_attempts: int = 0):
+        self.held: set[int] = set()
+        self.busy_attempts = busy_attempts
+        self.attempts = 0
+        self.releases = 0
 
-    async def __aexit__(self, *args):
-        self.held.difference_update(self.xact_keys)
 
-    @asynccontextmanager
-    async def begin(self):
-        self.in_transaction = True
-        try:
-            yield
-        finally:
-            self.held.difference_update(self.xact_keys)
-            self.in_transaction = False
+class FakeJobLock:
+    """One acquire attempt's ``JobAdvisoryLock``."""
 
-    async def scalar(self, statement, parameters):
-        key = parameters["key"]
-        if key in self.held:
+    def __init__(self, state: LockState):
+        self.state = state
+        self.acquired_key: int | None = None
+
+    async def try_acquire(self, key: int) -> bool:
+        self.state.attempts += 1
+        if self.state.busy_attempts:
+            self.state.busy_attempts -= 1
             return False
-        self.held.add(key)
-        if "pg_try_advisory_xact_lock" in str(statement):
-            assert self.in_transaction
-            self.xact_keys.add(key)
+        if key in self.state.held:
+            return False
+        self.state.held.add(key)
+        self.acquired_key = key
         return True
 
-    async def execute(self, statement, parameters):
-        if self.fail_unlock:
-            raise RuntimeError("fixture session unlock failed")
-        self.held.discard(parameters["key"])
+    async def release(self, key: int) -> None:
+        if self.acquired_key is not None:
+            self.state.held.discard(self.acquired_key)
+            self.state.releases += 1
+            self.acquired_key = None
+
+
+def _recorder(state: LockState, locks: list | None = None):
+    def factory():
+        lock = FakeJobLock(state)
+        if locks is not None:
+            locks.append(lock)
+        return lock
+
+    return MockStrategyRecorder(lambda: None, lock_factory=factory)
 
 
 @pytest.mark.asyncio
 async def test_account_lock_excludes_other_callers_and_releases_on_exit():
-    from app.services.mock_strategy.recorder import MockStrategyRecorder
-
-    held = set()
-    recorder = MockStrategyRecorder(lambda: LockSession(held))
+    state = LockState()
+    recorder = _recorder(state)
     async with recorder.account_lock(venue="alpaca_paper", account_ref="fixture"):
         with pytest.raises(ValueError, match="already in use"):
             async with recorder.account_lock(
                 venue="alpaca_paper", account_ref="fixture"
             ):
                 pytest.fail("same account lock was acquired twice")
-        assert held
-    assert not held
+        assert state.held
+    assert not state.held
+    assert state.releases == 1
 
 
 @pytest.mark.asyncio
-async def test_account_lock_cancellation_needs_no_session_unlock_and_releases():
-    from app.services.mock_strategy.recorder import MockStrategyRecorder
-
-    held = set()
-    recorder = MockStrategyRecorder(lambda: LockSession(held, fail_unlock=True))
+async def test_account_lock_cancellation_releases_the_session_lock():
+    state = LockState()
+    recorder = _recorder(state)
     stop = asyncio.CancelledError("fixture cancellation")
     with pytest.raises(asyncio.CancelledError) as caught:
         async with recorder.account_lock(venue="alpaca_paper", account_ref="fixture"):
             raise stop
-    assert caught.value is stop and not held
+    assert caught.value is stop and not state.held
+    assert state.releases == 1
     async with recorder.account_lock(venue="alpaca_paper", account_ref="fixture"):
-        assert held
-    assert not held
+        assert state.held
+    assert not state.held
+
+
+@pytest.mark.asyncio
+async def test_account_lock_wait_retries_busy_account_then_runs():
+    state = LockState(busy_attempts=3)
+    locks = []
+    recorder = _recorder(state, locks)
+    async with recorder.account_lock(
+        venue="binance_spot_demo", account_ref="fixture", wait_seconds=5.0
+    ):
+        assert state.held
+    assert state.attempts == 4
+    assert len(locks) == state.attempts  # a fresh lock per attempt
+    assert not state.held
+    assert state.releases == 1
+
+
+@pytest.mark.asyncio
+async def test_account_lock_wait_gives_up_as_account_busy():
+    state = LockState(busy_attempts=10**9)
+    recorder = _recorder(state)
+    with pytest.raises(AccountBusy, match="account busy"):
+        async with recorder.account_lock(
+            venue="binance_spot_demo", account_ref="fixture", wait_seconds=0.2
+        ):
+            pytest.fail("account lock acquired while the account stayed busy")
+    assert state.attempts > 1
+    assert not state.held
+    assert state.releases == 0
+
+
+@pytest.mark.asyncio
+async def test_account_lock_default_stays_one_shot():
+    state = LockState(busy_attempts=10**9)
+    recorder = _recorder(state)
+    with pytest.raises(ValueError, match="already in use"):
+        async with recorder.account_lock(
+            venue="binance_spot_demo", account_ref="fixture"
+        ):
+            pytest.fail("one-shot account lock acquired while busy")
+    assert state.attempts == 1

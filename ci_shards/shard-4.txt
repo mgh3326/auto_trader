@@ -323,6 +323,7 @@ tests/services/mechanical_loss_cut/test_plans.py
 tests/services/minute_candles/test_upbit_collector.py
 tests/services/mock_integration/test_kiwoom_coordination_adapter.py
 tests/services/mock_integration/test_rob1266_us_readiness_contract.py
+tests/services/mock_strategy/test_advisory_lock.py
 tests/services/mock_strategy/test_crypto_brokers.py
 tests/services/mock_strategy/test_crypto_fee_refresh.py
 tests/services/mock_strategy/test_intents.py
