@@ -1,4 +1,4 @@
-"""hk 9610: grant Factortrail reader access to retro mock evidence tables."""
+"""hk 9610: grant Factortrail reader access to mock and freshness evidence."""
 
 from alembic import op
 
@@ -12,6 +12,7 @@ LOGIN_ROLE = "factortrail_board_login"
 TABLES = (
     "review.mock_strategy_orders",
     "review.zone_ladder_mock_candidates",
+    "public.krx_official_daily_market_completions",
 )
 
 

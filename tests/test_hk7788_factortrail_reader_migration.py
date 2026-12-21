@@ -24,6 +24,7 @@ ALLOWED_TABLES = TABLES | {
     "public.crypto_instruments",
     "review.mock_strategy_orders",
     "review.zone_ladder_mock_candidates",
+    "public.krx_official_daily_market_completions",
 }
 IDENTITY_COLUMNS = "SELECT (id, venue, venue_symbol) ON TABLE public.crypto_instruments"
 

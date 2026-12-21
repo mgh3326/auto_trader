@@ -13,6 +13,7 @@ LOGIN_ROLE = "factortrail_board_login"
 TABLES = {
     "review.mock_strategy_orders",
     "review.zone_ladder_mock_candidates",
+    "public.krx_official_daily_market_completions",
 }
 
 
@@ -60,7 +61,7 @@ def test_upgrade_grants_select_only_on_the_two_explicit_tables() -> None:
     grants = set(re.findall(rf"GRANT (.+?) TO {ROLE};", upgrade))
 
     assert grants == {f"SELECT ON TABLE {table}" for table in TABLES}
-    assert len(grants) == 2
+    assert len(grants) == 3
     for forbidden in (
         "ALL TABLES IN SCHEMA",
         "ALTER DEFAULT PRIVILEGES",

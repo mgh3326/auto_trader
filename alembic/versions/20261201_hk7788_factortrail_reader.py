@@ -28,6 +28,7 @@ COLUMN_SELECT = {
 ALLOWED_TABLES = TABLES + tuple(COLUMN_SELECT) + (
     "review.mock_strategy_orders",
     "review.zone_ladder_mock_candidates",
+    "public.krx_official_daily_market_completions",
 )
 
 
