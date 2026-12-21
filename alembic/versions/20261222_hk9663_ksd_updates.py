@@ -1,4 +1,4 @@
-"""hk 9663: allow source-scoped Fillwire KIS KSD updates to market events."""
+"""hk 9663: allow Fillwire KIS KSD event updates and value replacement."""
 
 # expand-contract: contract-step 9663
 from alembic import op
@@ -9,6 +9,8 @@ branch_labels = None
 depends_on = None
 
 WRITER = "at_marketdata_writer"
+VALUE_DELETE_FUNCTION = "public.reject_non_ksd_market_event_value_delete"
+VALUE_DELETE_TRIGGER = "trg_market_event_values_writer_ksd_delete_guard"
 # Frozen hk 9648 allowlists so downgrade restores the original function.
 NOTICE_COLUMNS = frozenset(
     """
@@ -97,6 +99,42 @@ def _replace_guard(*, ksd: bool) -> None:
     """)
 
 
+def _install_value_delete_guard() -> None:
+    op.execute(f"""
+        CREATE FUNCTION {VALUE_DELETE_FUNCTION}()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            writer_member boolean;
+        BEGIN
+            SELECT pg_catalog.pg_has_role(current_user, oid, 'member')
+              INTO writer_member
+              FROM pg_catalog.pg_roles
+             WHERE rolname = '{WRITER}';
+
+            IF COALESCE(writer_member, false) THEN
+                IF NOT EXISTS (
+                    SELECT 1
+                      FROM public.market_events AS event
+                     WHERE event.id = OLD.event_id AND event.source = 'kis_ksd'
+                       FOR SHARE
+                ) THEN
+                    RAISE EXCEPTION 'at_marketdata_writer may delete only KIS KSD event values';
+                END IF;
+            END IF;
+            RETURN OLD;
+        END;
+        $$;
+    """)
+    op.execute(f"""
+        CREATE TRIGGER {VALUE_DELETE_TRIGGER}
+        BEFORE DELETE ON public.market_event_values
+        FOR EACH ROW
+        EXECUTE FUNCTION {VALUE_DELETE_FUNCTION}();
+    """)
+
+
 def _acl(*, grant: bool) -> None:
     verb, direction = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     columns = ", ".join(
@@ -104,7 +142,7 @@ def _acl(*, grant: bool) -> None:
     )
     # hk 9645 already grants every KSD market_event_values UPDATE column.
     warning = (
-        "ELSE RAISE WARNING 'KIS KSD update grants skipped: writer role is absent';"
+        "ELSE RAISE WARNING 'KIS KSD write grants skipped: writer role is absent';"
         if grant
         else ""
     )
@@ -113,6 +151,7 @@ def _acl(*, grant: bool) -> None:
         BEGIN
             IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{WRITER}') THEN
                 {verb} UPDATE ({columns}) ON TABLE public.market_events {direction} {WRITER};
+                {verb} DELETE ON TABLE public.market_event_values {direction} {WRITER};
             {warning}
             END IF;
         END $$;
@@ -121,9 +160,12 @@ def _acl(*, grant: bool) -> None:
 
 def upgrade() -> None:
     _replace_guard(ksd=True)
+    _install_value_delete_guard()
     _acl(grant=True)
 
 
 def downgrade() -> None:
     _acl(grant=False)
+    op.execute(f"DROP TRIGGER {VALUE_DELETE_TRIGGER} ON public.market_event_values")
+    op.execute(f"DROP FUNCTION {VALUE_DELETE_FUNCTION}()")
     _replace_guard(ksd=False)

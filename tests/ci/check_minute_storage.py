@@ -594,15 +594,22 @@ async def exercise_market_event_updates(engine) -> None:
                 """),
                 {"source": source, "key": uuid4().hex},
             )
+            await conn.execute(
+                text("""
+                    INSERT INTO public.market_event_values (event_id, metric_name)
+                    VALUES (:event_id, 'guard_fixture')
+                """),
+                {"event_id": event_ids[source]},
+            )
         await conn.execute(
             text(
                 "GRANT SELECT (id), UPDATE (title) ON public.market_events TO hk9626_ci_app"
             )
         )
 
-    async def update(
+    async def write(
         source: str,
-        changes: str,
+        statement: str,
         *,
         sqlstate: str | None = None,
         error: str = "",
@@ -612,7 +619,7 @@ async def exercise_market_event_updates(engine) -> None:
             async with engine.begin() as conn:
                 await conn.execute(text(f"SET LOCAL ROLE {role}"))
                 result = await conn.execute(
-                    text(f"UPDATE public.market_events SET {changes} WHERE id = :id"),
+                    text(statement),
                     {"id": event_ids[source]},
                 )
                 assert result.rowcount == 1
@@ -622,7 +629,25 @@ async def exercise_market_event_updates(engine) -> None:
             assert getattr(exc.orig, "sqlstate", None) == sqlstate, str(exc)
             assert error in str(exc), str(exc)
         else:
-            assert sqlstate is None, (source, changes, sqlstate)
+            assert sqlstate is None, (source, statement, sqlstate)
+
+    async def update(
+        source: str,
+        changes: str,
+        *,
+        sqlstate: str | None = None,
+        error: str = "",
+        role: str = "fillwire_marketdata_login",
+    ) -> None:
+        await write(
+            source,
+            f"UPDATE public.market_events SET {changes} WHERE id = :id",
+            sqlstate=sqlstate,
+            error=error,
+            role=role,
+        )
+
+    delete_values = "DELETE FROM public.market_event_values WHERE event_id = :id"
 
     migrate("upgrade", EVENT_UPDATE_REVISION)
     async with engine.connect() as conn:
@@ -667,6 +692,7 @@ async def exercise_market_event_updates(engine) -> None:
     await update(
         "kis_ksd", "title = 'blocked'", sqlstate="P0001", error="may update only"
     )
+    await write("kis_ksd", delete_values, sqlstate="42501")
     migrate("upgrade", KSD_UPDATE_REVISION)
     async with engine.connect() as conn:
         ksd_guard = (await conn.execute(guard_query)).one()
@@ -683,6 +709,7 @@ async def exercise_market_event_updates(engine) -> None:
         error="outside the source allowlist",
     )
     await update("kis_ksd", "first_received_at = now()", sqlstate="42501")
+    await write("kis_ksd", delete_values)
     for source in ("dart", "finnhub", "upbit_notice", "bithumb_notice"):
         await update(source, "title = 'retained'")
         await update(
@@ -691,12 +718,22 @@ async def exercise_market_event_updates(engine) -> None:
             sqlstate="P0001",
             error="outside the source allowlist",
         )
+        await write(
+            source,
+            delete_values,
+            sqlstate="P0001",
+            error="may delete only KIS KSD event values",
+        )
+    async with engine.begin() as conn:
+        result = await conn.execute(text(delete_values), {"id": event_ids["manual"]})
+        assert result.rowcount == 1
 
     migrate("downgrade", KSD_UPDATE_PARENT)
     async with engine.connect() as conn:
         restored_daily = (await conn.execute(guard_query)).one()
     assert restored_daily[:2] == widened[:2]
     assert restored_daily.prosrc.split() == widened.prosrc.split()
+    await write("dart", delete_values, sqlstate="42501")
     await update("kis_ksd", "currency = 'USD'", sqlstate="42501")
     await update(
         "kis_ksd", "title = 'blocked again'", sqlstate="P0001", error="may update only"

@@ -1,4 +1,4 @@
-"""Offline contract for the Fillwire KIS KSD event UPDATE migration."""
+"""Offline contract for Fillwire KIS KSD event updates and value replacement."""
 
 import re
 from types import SimpleNamespace
@@ -58,10 +58,12 @@ def test_ksd_grant_and_downgrade() -> None:
     )
     assert VALUE_COLUMNS <= _update_columns(values, "market_event_values")
     assert re.findall(r"\bGRANT (.+?);", upgrade) == [
-        "UPDATE (currency) ON TABLE public.market_events TO at_marketdata_writer"
+        "UPDATE (currency) ON TABLE public.market_events TO at_marketdata_writer",
+        "DELETE ON TABLE public.market_event_values TO at_marketdata_writer",
     ]
     assert re.findall(r"\bREVOKE (.+?);", downgrade) == [
-        "UPDATE (currency) ON TABLE public.market_events FROM at_marketdata_writer"
+        "UPDATE (currency) ON TABLE public.market_events FROM at_marketdata_writer",
+        "DELETE ON TABLE public.market_event_values FROM at_marketdata_writer",
     ]
     for sql in (upgrade, downgrade):
         assert (
@@ -69,7 +71,7 @@ def test_ksd_grant_and_downgrade() -> None:
             in sql
         )
     assert "ELSE RAISE WARNING" in upgrade
-    assert not re.search(r"\b(?:DELETE|TRUNCATE|TRIGGER)\b", upgrade + downgrade)
+    assert "TRUNCATE" not in upgrade + downgrade
     assert _function_body(downgrade).split() == _function_body(daily).split()
 
 
@@ -95,3 +97,35 @@ def test_ksd_guard_preserves_hk9648_rules() -> None:
         .replace("DART, Finnhub, or KIS KSD rows", "DART, or Finnhub rows", 1)
     )
     assert preserved.split() == previous.split()
+
+
+def test_ksd_value_delete_guard_is_installed_before_grant_and_removed_after_revoke() -> (
+    None
+):
+    directory = ScriptDirectory(str(ROOT / "alembic"))
+    migration = directory.get_revision(REVISION).module
+    upgrade = offline_sql(migration)
+    downgrade = offline_sql(SimpleNamespace(upgrade=migration.downgrade))
+    function = "public.reject_non_ksd_market_event_value_delete()"
+    trigger = "trg_market_event_values_writer_ksd_delete_guard"
+    body = _function_body(upgrade.split(f"CREATE FUNCTION {function}", 1)[1])
+    assert "pg_catalog.pg_has_role(current_user, oid, 'member')" in body
+    assert re.search(
+        r"IF COALESCE\(writer_member, false\) THEN\s+IF NOT EXISTS \(\s+"
+        r"SELECT 1\s+FROM public\.market_events AS event\s+"
+        r"WHERE event\.id = OLD\.event_id AND event\.source = 'kis_ksd'\s+"
+        r"FOR SHARE\s+\) THEN\s+RAISE EXCEPTION",
+        body,
+    )
+    assert "RETURN OLD;" in body
+    assert re.search(
+        rf"CREATE TRIGGER {trigger}\s+BEFORE DELETE ON public\.market_event_values\s+"
+        rf"FOR EACH ROW\s+EXECUTE FUNCTION {re.escape(function)};",
+        upgrade,
+    )
+    assert upgrade.index(f"CREATE TRIGGER {trigger}") < upgrade.index("GRANT DELETE")
+    assert (
+        downgrade.index("REVOKE DELETE")
+        < downgrade.index(f"DROP TRIGGER {trigger} ON public.market_event_values")
+        < downgrade.index(f"DROP FUNCTION {function}")
+    )
