@@ -256,6 +256,8 @@ hk 9658는 Fillwire의 삽입 전용 급등·급락 writer에 `invest_momentum_e
 
 hk 9673(`20261222_hk9673_toss_master`)은 Fillwire Toss symbol master가 쓰는 KR·US universe metadata UPDATE 열과 `public.market_valuation_snapshots`의 PR #169 지정 SELECT·INSERT·UPDATE 열 및 ID sequence USAGE를 조건부로 부여하고, DELETE는 `trg_market_valuation_writer_toss_delete_guard`가 `at_marketdata_writer`의 삭제를 `source='toss_openapi'` 행으로만 제한한다며, `trg_market_valuation_writer_toss_write_guard`가 INSERT·UPDATE도 `source='toss_openapi'` 행(수정 전후 모두)으로만 제한한다.
 
+hk 9679(`20261222_hk9679_fnguide_grants`)는 Fillwire FnGuide 수집기(hk 9671)가 hk 8730 append-only 다섯 테이블(`financial_statement_values`·`financial_statement_confirmations`·`collection_observations`·`consensus_estimates`·`analyst_reports`)에 PR #171 지정 SELECT·INSERT 열과 다섯 identity sequence의 USAGE·SELECT를 조건부로 부여하며 UPDATE·DELETE·TRUNCATE는 기존 append-only 트리거가 계속 거부하고 `kr_symbol_universe`는 hk 9631이 이미 필요한 열을 부여했으므로 이 마이그레이션은 건드리지 않는다.
+
 ## Stored tables and conflict targets
 
 | Table | Conflict target |

@@ -40,6 +40,7 @@ KSD_UPDATE_REVISION = "20261222_hk9663_ksd_updates"
 KSD_UPDATE_PARENT = "20261222_hk9658_mover_grants"
 BENZINGA_UPDATE_REVISION = "20261222_hk9670_benzinga"
 TOSS_MASTER_REVISION = "20261222_hk9673_toss_master"
+FNGUIDE_GRANTS_REVISION = "20261222_hk9679_fnguide_grants"
 WIDTHS = ("5m", "15m", "30m", "1h")
 EQUITIES = (
     ("kr", "venue", "session_date_kst", "KRX", "KRX_REGULAR", "Asia/Seoul", _KR_INSERT),
@@ -1013,6 +1014,134 @@ async def exercise_toss_master_writer(engine) -> None:
     )
 
 
+async def exercise_fnguide_writer(engine) -> None:
+    symbol = "967901"
+    report_hash = "a" * 64
+
+    async def as_writer(statement: str, params: dict, *, sqlstate=None, error=""):
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
+                result = await conn.execute(text(statement), params)
+                assert result.rowcount == 1, (statement, result.rowcount)
+        except DBAPIError as exc:
+            assert sqlstate is not None, str(exc)
+            assert getattr(exc.orig, "sqlstate", None) == sqlstate, str(exc)
+            assert error in str(exc), str(exc)
+        else:
+            assert sqlstate is None, (statement, sqlstate)
+
+    insert_observation = """
+        INSERT INTO public.collection_observations
+            (source, dataset, page, symbol, observed_date, fetched_at, source_url,
+             company_name, status, reason, row_count)
+        VALUES ('fnguide', 'financial_statements', 'Finance', :symbol,
+                CURRENT_DATE, now(), 'https://ci.invalid/hk9679', 'CI Corp',
+                'parsed', NULL, 1)
+        RETURNING id
+    """
+    insert_value = """
+        INSERT INTO public.financial_statement_values
+            (source, market, symbol, category, account_code, account_name,
+             account_group, qualifier, period_end, period_scope, period_label,
+             value, value_reason, unit, digit, line_level, parent_account_code,
+             line_seq, revision_seq, observed_date, first_received_at)
+        VALUES ('fnguide', 'kr', :symbol, 'income', '', 'CI revenue', '', '',
+                DATE '2025-12-31', 'annual', '2025', 123.45, NULL, 'KRW',
+                NULL, NULL, NULL, NULL, 1, CURRENT_DATE, now())
+        RETURNING id
+    """
+
+    # Before the revision the writer holds none of the FnGuide privileges.
+    await as_writer(insert_observation, {"symbol": symbol}, sqlstate="42501")
+
+    migrate("upgrade", FNGUIDE_GRANTS_REVISION)
+    async with engine.begin() as conn:
+        await conn.execute(text("SET LOCAL ROLE fillwire_marketdata_login"))
+        observation_id = await conn.scalar(text(insert_observation), {"symbol": symbol})
+        value_id = await conn.scalar(text(insert_value), {"symbol": symbol})
+        await conn.execute(
+            text("""
+                INSERT INTO public.financial_statement_confirmations
+                    (observation_id, value_id)
+                VALUES (:observation_id, :value_id)
+            """),
+            {"observation_id": observation_id, "value_id": value_id},
+        )
+        await conn.execute(
+            text("""
+                INSERT INTO public.consensus_estimates
+                    (source, market, symbol, metric, lookback, source_label,
+                     value, value_reason, unit, digit, revision_seq,
+                     observed_date, first_received_at)
+                VALUES ('fnguide', 'kr', :symbol, 'target_price', 'current',
+                        'FnGuide', 70000, NULL, 'KRW', NULL, 1, CURRENT_DATE,
+                        now())
+            """),
+            {"symbol": symbol},
+        )
+        await conn.execute(
+            text("""
+                INSERT INTO public.analyst_reports
+                    (source, symbol, report_hash, report_date, broker, analyst,
+                     title, source_report_id, first_received_at)
+                VALUES ('fnguide', :symbol, :report_hash, CURRENT_DATE,
+                        'CI Securities', 'analyst', 'CI report', 'r1', now())
+            """),
+            {"symbol": symbol, "report_hash": report_hash},
+        )
+
+    # Columns outside the PR #171 lists stay refused for the writer.
+    await as_writer(
+        """
+        INSERT INTO public.collection_observations
+            (source, dataset, page, symbol, observed_date, fetched_at, source_url,
+             status, row_count, backfilled)
+        VALUES ('fnguide', 'consensus_estimates', 'Consensus', :symbol,
+                CURRENT_DATE, now(), 'https://ci.invalid/hk9679b', 'parsed', 1,
+                true)
+        """,
+        {"symbol": symbol},
+        sqlstate="42501",
+    )
+    await as_writer(
+        "SELECT id FROM public.consensus_estimates WHERE symbol = :symbol",
+        {"symbol": symbol},
+        sqlstate="42501",
+    )
+    await as_writer(
+        "UPDATE public.collection_observations SET row_count = 2 WHERE id = :id",
+        {"id": observation_id},
+        sqlstate="42501",
+    )
+    await as_writer(
+        "DELETE FROM public.analyst_reports WHERE symbol = :symbol",
+        {"symbol": symbol},
+        sqlstate="42501",
+    )
+
+    # The append-only triggers still reject UPDATE for a privileged role.
+    async with engine.begin() as conn:
+        try:
+            await conn.execute(
+                text(
+                    "UPDATE public.collection_observations SET row_count = 2 "
+                    "WHERE id = :id"
+                ),
+                {"id": observation_id},
+            )
+        except DBAPIError as exc:
+            assert getattr(exc.orig, "sqlstate", None) == "P0001", str(exc)
+            assert "is append-only" in str(exc), str(exc)
+        else:
+            raise AssertionError("append-only trigger accepted an UPDATE")
+
+    migrate("downgrade", TOSS_MASTER_REVISION)
+    await as_writer(insert_value, {"symbol": symbol}, sqlstate="42501")
+    migrate("upgrade", FNGUIDE_GRANTS_REVISION)
+    print("Verified FnGuide writer grants, column scope and append-only guards")
+
+
 async def prepare_parent(engine, reader_grants_parent: str, previous: str) -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
@@ -1084,6 +1213,7 @@ async def main() -> None:
         await exercise_investor_flow_writer(engine)
         await exercise_market_event_updates(engine)
         await exercise_toss_master_writer(engine)
+        await exercise_fnguide_writer(engine)
         print(
             "Verified upgrade → downgrade with data → re-upgrade and unchanged ACLs/refresh policies"
         )
