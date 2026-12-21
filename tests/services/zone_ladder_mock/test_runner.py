@@ -394,7 +394,7 @@ async def test_bnb_stop_holds_when_fee_balance_exceeds_candidate_inventory(
 ):
     runner, exchange = harness
     zone = ZONE.model_copy(update={"symbol": "BNBUSDT"})
-    episode = await entry(runner, zone)
+    await entry(runner, zone)
     exchange.fill(0, ".672", "100", FORMED, commission=".001", asset="BNB")
     exchange.free_bnb = ".672"
     exchange.bar(0, 95, 99, 87, 89)
