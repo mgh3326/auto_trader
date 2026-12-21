@@ -60,7 +60,7 @@ VALUATION_INSERT = {
 }
 VALUATION_UPDATE = {"market_cap", "raw_payload", "computed_at", "updated_at"}
 FUNCTION = "public.reject_non_toss_market_valuation_delete()"
-TRIGGER = "trg_market_valuation_snapshots_writer_toss_delete_guard"
+TRIGGER = "trg_market_valuation_writer_toss_delete_guard"
 
 
 def _migration():

@@ -1,4 +1,4 @@
-"""hk 9673: grant Fillwire the Toss symbol master and market-cap writer privileges."""
+"""hk 9673: grant Fillwire Toss symbol master write access."""
 
 # expand-contract: contract-step 9673
 
@@ -11,80 +11,60 @@ depends_on = None
 
 WRITER = "at_marketdata_writer"
 WRITER_LOGIN = "fillwire_marketdata_login"
-VALUATIONS = "public.market_valuation_snapshots"
-VALUATION_SEQUENCE = "public.market_valuation_snapshots_id_seq"
 DELETE_FUNCTION = "public.reject_non_toss_market_valuation_delete"
-DELETE_TRIGGER = "trg_market_valuation_snapshots_writer_toss_delete_guard"
+DELETE_TRIGGER = "trg_market_valuation_writer_toss_delete_guard"
 
-# Fillwire PR #169. hk 9631 already grants SELECT on every universe column and
-# UPDATE on name/exchange/nxt_eligible/is_active/updated_at (KR) and
-# exchange/name_kr/name_en/is_active/updated_at (US); only the rest is new.
-TABLE_PRIVILEGES = (
-    (
-        "UPDATE",
-        "public.kr_symbol_universe",
-        (
-            "security_type",
-            "is_common_share",
-            "listing_status",
-            "list_date",
-            "delist_date",
-            "shares_outstanding",
-            "leverage_factor",
-            "krx_trading_suspended",
-            "nxt_trading_suspended",
-            "isin",
-            "toss_master_updated_at",
-        ),
+UNIVERSE_UPDATE_COLUMNS = {
+    "public.kr_symbol_universe": (
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "krx_trading_suspended",
+        "nxt_trading_suspended",
+        "isin",
+        "toss_master_updated_at",
     ),
-    (
-        "UPDATE",
-        "public.us_symbol_universe",
-        (
-            "security_type",
-            "is_common_share",
-            "listing_status",
-            "list_date",
-            "delist_date",
-            "shares_outstanding",
-            "leverage_factor",
-            "isin",
-            "toss_master_updated_at",
-            "is_common_stock",
-        ),
+    "public.us_symbol_universe": (
+        "security_type",
+        "is_common_share",
+        "listing_status",
+        "list_date",
+        "delist_date",
+        "shares_outstanding",
+        "leverage_factor",
+        "isin",
+        "toss_master_updated_at",
+        "is_common_stock",
     ),
-    # Conflict-key and prune-predicate columns, plus the EXCLUDED references in
-    # ON CONFLICT DO UPDATE. No AT migration grants these today.
-    (
-        "SELECT",
-        VALUATIONS,
-        (
-            "id",
-            "market",
-            "symbol",
-            "snapshot_date",
-            "source",
-            "market_cap",
-            "raw_payload",
-        ),
-    ),
-    (
-        "INSERT",
-        VALUATIONS,
-        (
-            "market",
-            "symbol",
-            "snapshot_date",
-            "source",
-            "market_cap",
-            "raw_payload",
-        ),
-    ),
-    (
-        "UPDATE",
-        VALUATIONS,
-        ("market_cap", "raw_payload", "computed_at", "updated_at"),
-    ),
+}
+VALUATION_TABLE = "public.market_valuation_snapshots"
+VALUATION_SEQUENCE = "public.market_valuation_snapshots_id_seq"
+VALUATION_SELECT_COLUMNS = (
+    "id",
+    "market",
+    "symbol",
+    "snapshot_date",
+    "source",
+    "market_cap",
+    "raw_payload",
+)
+VALUATION_INSERT_COLUMNS = (
+    "market",
+    "symbol",
+    "snapshot_date",
+    "source",
+    "market_cap",
+    "raw_payload",
+)
+VALUATION_UPDATE_COLUMNS = (
+    "market_cap",
+    "raw_payload",
+    "computed_at",
+    "updated_at",
 )
 
 
@@ -100,15 +80,67 @@ def _object_statement(
     """
 
 
+def _install_delete_guard() -> None:
+    op.execute(f"""
+        CREATE FUNCTION {DELETE_FUNCTION}()
+        RETURNS trigger
+        LANGUAGE plpgsql
+        AS $$
+        DECLARE
+            writer_member boolean;
+        BEGIN
+            SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
+                   AND NOT active_role.rolsuper
+              INTO writer_member
+              FROM pg_catalog.pg_roles AS writer
+              JOIN pg_catalog.pg_roles AS active_role
+                ON active_role.rolname = current_user
+             WHERE writer.rolname = '{WRITER}';
+
+            IF COALESCE(writer_member, false) AND OLD.source <> 'toss_openapi' THEN
+                RAISE EXCEPTION 'at_marketdata_writer may delete only toss_openapi valuation rows';
+            END IF;
+            RETURN OLD;
+        END;
+        $$;
+    """)
+    op.execute(f"""
+        CREATE TRIGGER {DELETE_TRIGGER}
+        BEFORE DELETE ON public.market_valuation_snapshots
+        FOR EACH ROW
+        EXECUTE FUNCTION {DELETE_FUNCTION}();
+    """)
+
+
 def _acl(*, grant: bool) -> None:
     verb, direction = ("GRANT", "TO") if grant else ("REVOKE", "FROM")
     statements = [
         _object_statement(
-            verb, direction, f"{privilege} ({', '.join(columns)})", "TABLE", table
+            verb,
+            direction,
+            f"UPDATE ({', '.join(columns)})",
+            "TABLE",
+            table,
         )
-        for privilege, table, columns in TABLE_PRIVILEGES
+        for table, columns in UNIVERSE_UPDATE_COLUMNS.items()
     ]
-    statements.append(_object_statement(verb, direction, "DELETE", "TABLE", VALUATIONS))
+    for privilege, columns in (
+        ("SELECT", VALUATION_SELECT_COLUMNS),
+        ("INSERT", VALUATION_INSERT_COLUMNS),
+        ("UPDATE", VALUATION_UPDATE_COLUMNS),
+    ):
+        statements.append(
+            _object_statement(
+                verb,
+                direction,
+                f"{privilege} ({', '.join(columns)})",
+                "TABLE",
+                VALUATION_TABLE,
+            )
+        )
+    statements.append(
+        _object_statement(verb, direction, "DELETE", "TABLE", VALUATION_TABLE)
+    )
     statements.append(
         _object_statement(verb, direction, "USAGE", "SEQUENCE", VALUATION_SEQUENCE)
     )
@@ -138,38 +170,6 @@ def _acl(*, grant: bool) -> None:
     """)
 
 
-def _install_delete_guard() -> None:
-    op.execute(f"""
-        CREATE FUNCTION {DELETE_FUNCTION}()
-        RETURNS trigger
-        LANGUAGE plpgsql
-        AS $$
-        DECLARE
-            writer_member boolean;
-        BEGIN
-            SELECT pg_catalog.pg_has_role(current_user, writer.oid, 'member')
-                   AND NOT active_role.rolsuper
-              INTO writer_member
-              FROM pg_catalog.pg_roles AS writer
-              JOIN pg_catalog.pg_roles AS active_role
-                ON active_role.rolname = current_user
-             WHERE writer.rolname = '{WRITER}';
-
-            IF COALESCE(writer_member, false) AND OLD.source <> 'toss_openapi' THEN
-                RAISE EXCEPTION 'at_marketdata_writer may delete only toss_openapi valuation rows';
-            END IF;
-            RETURN OLD;
-        END;
-        $$;
-    """)
-    op.execute(f"""
-        CREATE TRIGGER {DELETE_TRIGGER}
-        BEFORE DELETE ON {VALUATIONS}
-        FOR EACH ROW
-        EXECUTE FUNCTION {DELETE_FUNCTION}();
-    """)
-
-
 def upgrade() -> None:
     _install_delete_guard()
     _acl(grant=True)
@@ -177,5 +177,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     _acl(grant=False)
-    op.execute(f"DROP TRIGGER {DELETE_TRIGGER} ON {VALUATIONS}")
+    op.execute(f"DROP TRIGGER {DELETE_TRIGGER} ON public.market_valuation_snapshots")
     op.execute(f"DROP FUNCTION {DELETE_FUNCTION}()")

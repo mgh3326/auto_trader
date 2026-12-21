@@ -957,7 +957,7 @@ async def exercise_toss_master_writer(engine) -> None:
         guards = await conn.scalar(
             text(
                 "SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgname = "
-                "'trg_market_valuation_snapshots_writer_toss_delete_guard'"
+                "'trg_market_valuation_writer_toss_delete_guard'"
             )
         )
     assert guards == 0
