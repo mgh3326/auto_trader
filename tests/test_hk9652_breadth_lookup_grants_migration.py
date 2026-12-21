@@ -30,7 +30,10 @@ def _granted_columns(sql: str) -> list[tuple[str, tuple[str, ...]]]:
 def test_single_head_and_ci_shard() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
     head = directory.get_current_head()
-    assert head == REVISION
+    assert head is not None
+    assert REVISION in {
+        revision.revision for revision in directory.iterate_revisions(head, "base")
+    }
     assert directory.get_revision(REVISION).down_revision == PREVIOUS
     assert len(REVISION) <= 32
     assignments = [
