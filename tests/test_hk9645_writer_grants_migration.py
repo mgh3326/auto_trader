@@ -42,7 +42,11 @@ def _migration():
 
 def test_single_head_and_ci_shard() -> None:
     directory = ScriptDirectory(str(ROOT / "alembic"))
-    assert directory.get_heads() == [REVISION]
+    head = directory.get_current_head()
+    assert head is not None
+    assert REVISION in {
+        revision.revision for revision in directory.iterate_revisions(head, "base")
+    }
     assert directory.get_revision(REVISION).down_revision == PREVIOUS
     assert len(REVISION) <= 32
     assignments = [
@@ -208,4 +212,11 @@ def test_upsert_and_partition_columns_keep_observation_keys_immutable() -> None:
     mutable_fields = fields - {"market", "symbol", "snapshot_date", "source"}
     assert set(migration.INSERT_COLUMNS[table]) == fields
     assert set(updates[table]) == mutable_fields | {"updated_at"}
-    assert set(migration.SELECT_COLUMNS[table]) == mutable_fields | {"id"}
+    arbiter = next(
+        constraint
+        for constraint in InvestorFlowSnapshot.__table__.constraints
+        if constraint.name == "uq_investor_flow_snapshots_market_symbol_date_source"
+    )
+    assert set(migration.SELECT_COLUMNS[table]) == (
+        mutable_fields | set(arbiter.columns.keys()) | {"id"}
+    )

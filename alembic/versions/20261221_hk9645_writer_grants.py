@@ -138,6 +138,10 @@ SELECT_COLUMNS = {
     ),
     "public.investor_flow_snapshots": (
         "id",
+        "market",
+        "symbol",
+        "snapshot_date",
+        "source",
         "foreign_net",
         "institution_net",
         "individual_net",
