@@ -1,8 +1,10 @@
 """hk 9610: grant Factortrail reader access to mock and freshness evidence."""
 
+# expand-contract: contract-step 9610
+
 from alembic import op
 
-revision = "20261221_hk9610_mock_reader_grants"
+revision = "20261221_hk9610_mock_grants"
 down_revision = "20261221_hk9590_reader_grants"
 branch_labels = None
 depends_on = None

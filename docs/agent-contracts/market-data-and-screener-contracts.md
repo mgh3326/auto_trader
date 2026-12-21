@@ -3475,15 +3475,35 @@ SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
 ```
 
 **hk 9610 — 모의 증거 및 KRX freshness 직접 읽기.**
-`20261221_hk9610_mock_reader_grants` 추가형 마이그레이션은
+`20261221_hk9610_mock_grants` 추가형 마이그레이션은
 `review.mock_strategy_orders`, `review.zone_ladder_mock_candidates`,
 `public.krx_official_daily_market_completions`에만 `at_factortrail_reader`의 표 단위
 `SELECT` 권한을 부여한다. 마지막 표는 factortrail hk 9591 freshness 조회에
 사용한다. `at_factortrail_reader`와
 `factortrail_board_login`이 모두 있을 때만 적용하며, 하나라도 없으면 경고 후
-건너뛴다. 다운그레이드는 같은 세 표의 권한만 회수한다. hk 7788의 명시 허용
-목록에도 세 표를 넣는다. 스키마 전체, 기본 권한, 쓰기 또는 시퀀스 권한은
-추가하지 않는다.
+건너뛴다. 다운그레이드는 같은 세 표의 권한만 회수한다. 이 migration의 세 표
+목록을 hk 7788 reader guard test가 원래 허용 목록에 합쳐 검증한다. 스키마 전체,
+기본 권한, 쓰기 또는 시퀀스 권한은 추가하지 않는다.
+
+두 역할 중 하나라도 없어 이 migration이 grant를 건너뛴 경우, 역할을 준비한
+뒤 다음 범위의 SQL을 렌더링한다. 권한이 있는 객체 소유자가 출력된 reader-grant
+`DO` 블록만 적용하고 Alembic 버전 기록은 그대로 둔다. 보드 활성화 전에는
+`factortrail_board_login`으로 접속해 아래 세 표의 SELECT가 모두 참인지 확인한다.
+
+```sh
+uv run alembic upgrade --sql 20261221_hk9590_reader_grants:20261221_hk9610_mock_grants > /tmp/hk9610-factortrail-reader-grants.sql
+```
+
+```sql
+SELECT table_name,
+       has_table_privilege(session_user, table_name, 'SELECT') AS can_select
+FROM (VALUES
+    ('review.mock_strategy_orders'),
+    ('review.zone_ladder_mock_candidates'),
+    ('public.krx_official_daily_market_completions')
+) AS approved(table_name)
+ORDER BY table_name;
+```
 
 **hk 8203 — movers and daily closes.** The additive migration
 `20261202_hk8203_mover_grants` adds table `SELECT` only (no write, sequence,

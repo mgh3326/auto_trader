@@ -22,6 +22,8 @@ TABLES = {
 }
 ALLOWED_TABLES = TABLES | {
     "public.crypto_instruments",
+}
+HK9610_TABLES = {
     "review.mock_strategy_orders",
     "review.zone_ladder_mock_candidates",
     "public.krx_official_daily_market_completions",
@@ -80,7 +82,12 @@ def test_role_bootstrap_and_new_table_list_are_fail_closed() -> None:
     assert not re.search(
         r"GRANT\s+(?:ALL|INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER)\b", source
     )
+    hk9610 = directory.get_revision("20261221_hk9610_mock_grants").module
     assert set(migration.ALLOWED_TABLES) == ALLOWED_TABLES
+    assert set(migration.ALLOWED_TABLES) | set(hk9610.TABLES) == (
+        ALLOWED_TABLES | HK9610_TABLES
+    )
+    assert set(hk9610.TABLES) == HK9610_TABLES
 
 
 def test_split_runner_skips_absent_role_and_existing_roles_are_checked() -> None:

@@ -6,7 +6,7 @@ from alembic.script import ScriptDirectory
 
 from scripts.export_market_data_schema import ROOT, offline_sql
 
-REVISION = "20261221_hk9610_mock_reader_grants"
+REVISION = "20261221_hk9610_mock_grants"
 PREVIOUS = "20261221_hk9590_reader_grants"
 ROLE = "at_factortrail_reader"
 LOGIN_ROLE = "factortrail_board_login"
@@ -37,6 +37,7 @@ def test_revision_follows_current_head_and_keeps_one_line() -> None:
 
     assert migration.down_revision == PREVIOUS
     assert migration.revision == REVISION
+    assert len(REVISION) <= 32
     assert len(directory.get_heads()) == 1
     assert REVISION in {
         step.revision
@@ -56,7 +57,7 @@ def test_shape_test_is_assigned_to_exactly_one_ci_shard() -> None:
     assert len(assignments) == 1
 
 
-def test_upgrade_grants_select_only_on_the_two_explicit_tables() -> None:
+def test_upgrade_grants_select_only_on_the_three_explicit_tables() -> None:
     upgrade = offline_sql(_migration())
     grants = set(re.findall(rf"GRANT (.+?) TO {ROLE};", upgrade))
 
@@ -75,7 +76,7 @@ def test_upgrade_grants_select_only_on_the_two_explicit_tables() -> None:
         assert forbidden not in upgrade
 
 
-def test_downgrade_revokes_exactly_the_two_grants() -> None:
+def test_downgrade_revokes_exactly_the_three_grants() -> None:
     downgrade = _offline_downgrade(_migration())
     revokes = set(re.findall(rf"REVOKE (.+?) FROM {ROLE};", downgrade))
 
