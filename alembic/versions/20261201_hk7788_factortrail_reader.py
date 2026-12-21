@@ -25,7 +25,10 @@ TABLES = (
 COLUMN_SELECT = {
     "public.crypto_instruments": ("id", "venue", "venue_symbol"),
 }
-ALLOWED_TABLES = TABLES + tuple(COLUMN_SELECT)
+ALLOWED_TABLES = TABLES + tuple(COLUMN_SELECT) + (
+    "review.mock_strategy_orders",
+    "review.zone_ladder_mock_candidates",
+)
 
 
 def _acl(*, grant: bool) -> None:

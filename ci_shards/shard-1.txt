@@ -586,6 +586,7 @@ tests/test_hk9058_barlab_snapshot_date_guard_db.py
 tests/test_hk9058_barlab_snapshot_grants_migration.py
 tests/test_hk9273_minute_retention_migration.py
 tests/test_hk9590_reader_grants_migration.py
+tests/test_hk9610_mock_reader_grants_migration.py
 tests/test_import_contracts.py
 tests/test_integration.py
 tests/test_intraday_order_review_tasks.py

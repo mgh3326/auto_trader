@@ -3474,6 +3474,15 @@ FROM approved ORDER BY table_name;
 SELECT has_schema_privilege(session_user, 'review', 'USAGE') AS can_use_review;
 ```
 
+**hk 9610 — 모의 증거 직접 읽기.** `20261221_hk9610_mock_reader_grants` 추가형
+마이그레이션은 `review.mock_strategy_orders`와
+`review.zone_ladder_mock_candidates`에만 `at_factortrail_reader`의 표 단위
+`SELECT` 권한을 부여한다. `at_factortrail_reader`와
+`factortrail_board_login`이 모두 있을 때만 적용하며, 하나라도 없으면 경고 후
+건너뛴다. 다운그레이드는 같은 두 표의 권한만 회수한다. hk 7788의 명시 허용
+목록에도 두 표를 넣는다. 스키마 전체, 기본 권한, 쓰기 또는 시퀀스 권한은
+추가하지 않는다.
+
 **hk 8203 — movers and daily closes.** The additive migration
 `20261202_hk8203_mover_grants` adds table `SELECT` only (no write, sequence,
 schema or future-table grant) to the same role, applied only when both the

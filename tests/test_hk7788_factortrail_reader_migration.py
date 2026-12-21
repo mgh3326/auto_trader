@@ -20,6 +20,11 @@ TABLES = {
     "public.us_symbol_universe",
     "public.upbit_symbol_universe",
 }
+ALLOWED_TABLES = TABLES | {
+    "public.crypto_instruments",
+    "review.mock_strategy_orders",
+    "review.zone_ladder_mock_candidates",
+}
 IDENTITY_COLUMNS = "SELECT (id, venue, venue_symbol) ON TABLE public.crypto_instruments"
 
 
@@ -74,6 +79,7 @@ def test_role_bootstrap_and_new_table_list_are_fail_closed() -> None:
     assert not re.search(
         r"GRANT\s+(?:ALL|INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER)\b", source
     )
+    assert set(migration.ALLOWED_TABLES) == ALLOWED_TABLES
 
 
 def test_split_runner_skips_absent_role_and_existing_roles_are_checked() -> None:
