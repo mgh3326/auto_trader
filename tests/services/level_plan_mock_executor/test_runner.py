@@ -15,6 +15,7 @@ from app.services.brokers.binance.demo.ledger import BinanceDemoLedgerService
 from app.services.level_plan_mock_executor import runner as runner_module
 from app.services.level_plan_mock_executor.constants import GATE_ENV, LOCKED_LIMITS
 from app.services.level_plan_mock_executor.journal import (
+    StopCooldownUnknown,
     client_order_id,
     leg_intent,
     stop_cooldown_until,
@@ -952,6 +953,68 @@ async def test_stop_cooldown_scope_and_first_proven_fill(legacy_marker):
         "symbol": "BTCUSDT",
     }.items():
         assert stop_cooldown_until(rows, **{**scope, key: other}) is None
+
+
+def _legacy_stop_scope(row) -> dict[str, str]:
+    return {
+        "venue": row.venue,
+        "account_ref": row.account_ref,
+        "strategy_id": row.strategy_id,
+        "symbol": row.symbol,
+    }
+
+
+async def _legacy_stop_row(recorder):
+    origin = plan(symbol="BTCUSDT")
+    row = await recorder.record(
+        leg_intent(
+            venue="binance_spot_demo",
+            account_ref="demo-A",
+            plan=origin,
+            leg="stop",
+            seq=0,
+            side="sell",
+            qty=D("1"),
+            price=D("95"),
+            recorded_at=NOW,
+        )
+    )
+    row.status = "filled"
+    row.meta["filled_qty"] = "1"
+    assert "first_stop_fill_observed_at" not in row.meta
+    assert "fill_observed_at" not in row.meta
+    return row
+
+
+@pytest.mark.asyncio
+async def test_stop_cooldown_legacy_stop_fill_uses_recorded_at():
+    recorder = FakeRecorder()
+    row = await _legacy_stop_row(recorder)
+    row.meta["recorded_at"] = "2026-12-05T00:00:00+00:00"
+    scope = _legacy_stop_scope(row)
+    assert (
+        stop_cooldown_until([row], **scope).isoformat() == "2026-12-06T00:00:00+00:00"
+    )
+
+
+@pytest.mark.asyncio
+async def test_stop_cooldown_legacy_stop_fill_missing_all_timestamps_is_unknown():
+    recorder = FakeRecorder()
+    row = await _legacy_stop_row(recorder)
+    row.meta.pop("recorded_at")
+    scope = _legacy_stop_scope(row)
+    with pytest.raises(StopCooldownUnknown):
+        stop_cooldown_until([row], **scope)
+
+
+@pytest.mark.asyncio
+async def test_stop_cooldown_legacy_stop_fill_naive_recorded_at_is_unknown():
+    recorder = FakeRecorder()
+    row = await _legacy_stop_row(recorder)
+    row.meta["recorded_at"] = "2026-12-05T00:00:00"
+    scope = _legacy_stop_scope(row)
+    with pytest.raises(StopCooldownUnknown):
+        stop_cooldown_until([row], **scope)
 
 
 @pytest.mark.asyncio
