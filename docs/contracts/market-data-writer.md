@@ -252,6 +252,8 @@ USAGE를 `has_sequence_privilege(session_user, 시퀀스, 'USAGE')`로 확인한
 투자자 스냅샷의 충돌 제약에 포함된 `market`, `symbol`,
 `snapshot_date`, `source`에도 SELECT가 있어야 한다.
 
+hk 9658는 Fillwire의 삽입 전용 급등·급락 writer에 `invest_momentum_event_snapshots`와 `invest_momentum_event_runs`의 실제 INSERT 열 및 두 identity sequence의 USAGE만 부여하며 SELECT·UPDATE·DELETE·TRUNCATE 권한은 추가하지 않는다.
+
 ## Stored tables and conflict targets
 
 | Table | Conflict target |
