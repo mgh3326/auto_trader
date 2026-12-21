@@ -33,8 +33,8 @@ NEWS_UPDATE_COLUMNS = {
     "revised_at",
     "updated_at",
 }
-SEQUENCES = {
-    "public.news_articles_id_seq",
+NEWS_SEQUENCE = "public.news_articles_id_seq"
+INSERT_SEQUENCES = {
     "public.symbol_news_relevance_id_seq",
     "public.news_article_related_symbols_id_seq",
 }
@@ -89,7 +89,8 @@ def test_grants_are_exact_and_downgrade_revokes_the_same_set() -> None:
         f"UPDATE ({', '.join(migration.NEWS_UPDATE_COLUMNS)}) ON TABLE public.news_articles",
         "INSERT ON TABLE public.symbol_news_relevance",
         "INSERT ON TABLE public.news_article_related_symbols",
-        *(f"USAGE, SELECT ON SEQUENCE {sequence}" for sequence in SEQUENCES),
+        f"USAGE, SELECT ON SEQUENCE {NEWS_SEQUENCE}",
+        *(f"USAGE ON SEQUENCE {sequence}" for sequence in INSERT_SEQUENCES),
     }
 
     assert _grants(upgrade) == expected

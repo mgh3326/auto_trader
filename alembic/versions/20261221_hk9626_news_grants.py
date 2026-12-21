@@ -45,8 +45,8 @@ INSERT_TABLES = (
     "public.symbol_news_relevance",
     "public.news_article_related_symbols",
 )
-SEQUENCES = (
-    "public.news_articles_id_seq",
+NEWS_SEQUENCE = "public.news_articles_id_seq"
+INSERT_SEQUENCES = (
     "public.symbol_news_relevance_id_seq",
     "public.news_article_related_symbols_id_seq",
 )
@@ -62,10 +62,12 @@ def _table_statement(verb: str, direction: str, privilege: str, table: str) -> s
     """
 
 
-def _sequence_statement(verb: str, direction: str, sequence: str) -> str:
+def _sequence_statement(
+    verb: str, direction: str, privilege: str, sequence: str
+) -> str:
     return f"""
         IF pg_catalog.to_regclass('{sequence}') IS NOT NULL THEN
-            {verb} USAGE, SELECT ON SEQUENCE {sequence} {direction} {WRITER};
+            {verb} {privilege} ON SEQUENCE {sequence} {direction} {WRITER};
         ELSIF current_user = 'at_migration_owner' AND '{verb}' = 'GRANT' THEN
             RAISE EXCEPTION 'Missing KR news grant object {sequence}';
         END IF;
@@ -92,8 +94,12 @@ def _acl(*, grant: bool) -> None:
     statements.extend(
         _table_statement(verb, direction, "INSERT", table) for table in INSERT_TABLES
     )
+    statements.append(
+        _sequence_statement(verb, direction, "USAGE, SELECT", NEWS_SEQUENCE)
+    )
     statements.extend(
-        _sequence_statement(verb, direction, sequence) for sequence in SEQUENCES
+        _sequence_statement(verb, direction, "USAGE", sequence)
+        for sequence in INSERT_SEQUENCES
     )
 
     group_check = (
