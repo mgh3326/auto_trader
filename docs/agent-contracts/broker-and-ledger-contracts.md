@@ -2686,12 +2686,15 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   요구한다(기본 false, 비활성 또는 GET 외 메서드 404). 기존
   `RETRO_API_READ_TOKEN`을 재사용하며, 설정이 없으면 403, `X-Retro-Read-Token`이
   없거나 일치하지 않으면 401이다. 세션 쿠키로 토큰을 대체할 수 없다.
-- HTTP 보유 캐시 v2는 Redis의 `holdings:v2:<account_mode>:<market>` 해시에
+- HTTP 보유 캐시 v2는 Redis의 `holdings:v2:<account_mode>:<market>:<scope>` 해시에
   포지션, `read_at`, `verified_at`, 변경 신호(`dirty`)를 저장한다. 지원 키는
   `kis_live:kr`, `kis_live:us`, `toss_live:kr`, `toss_live:us`,
-  `upbit:crypto`, `manual:kr`, `manual:us`다. 요청 시장의 키만 읽고 갱신은
-  키별 single-flight로 해당 소스만 조회한다. 토스 API가 활성화된 경우 토스
-  보유 응답에서 요청 시장의 포지션을 사용한다.
+  `upbit:crypto`, `manual:kr`, `manual:us`다. `scope`는 계좌 및 실행
+  환경을 구분하는 지문이다. 요청 시장의 키만 읽고 갱신은 키별
+  single-flight로 해당 소스만 조회한다. 토스 갱신은 내부 보유 캐시를 건너뛰고
+  브로커 응답에서 요청 시장의 포지션을 사용한다. 암호화폐 수기 보유와 Redis
+  연결 장애 시의 GET은 해당 시장의 원천을 직접 읽고 같은 프로세스의 동시
+  조회를 합친다.
 - 변경 신호가 없고 `read_at`이 10분 이내인 키는 저장된 값을 제공한다.
   변경 신호가 있거나 더 오래된 값은 즉시 반환하면서 백그라운드 갱신을 시작한다.
   저장된 값이 없으면 최대 25초 기다린다. `cache_age_seconds`는 반환에 사용된
@@ -2712,8 +2715,9 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   헤더 설정을 재사용한다(미설정 403, 불일치 401). 본문은
   `{account_mode, market, reason, event_ref?}`다. `fill`과 `order_event`는
   키에 변경 신호를 표시하고 갱신한다. `periodic`은 해당 키를 다시 읽어
-  포지션이 같으면 `verified_at`을 갱신하고 다르면 값을 교체한다. 이전 조회
-  이후 변경 신호 없이 포지션이 바뀌면 계좌 모드, 시장, 변경 심볼을
+  보유 심볼·수량·평균 단가·통화가 같으면 `verified_at`과 시세 정보를
+  갱신하고, 보유 내역이 다르면 값을 교체한다. 이전 조회 이후 변경 신호 없이
+  보유 내역이 바뀌면 계좌 모드, 시장, 변경 심볼을
   `holdings_unsignalled_change` 카운트 로그에 남긴다. 이 지표 로그는
   Sentry로 전송하지 않는다. 응답은 `{status, read_at}`이며 상태는
   `unchanged`, `replaced`, `refreshed`, `error`다.

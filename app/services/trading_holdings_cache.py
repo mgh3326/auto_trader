@@ -72,7 +72,12 @@ def _changed_symbols(before: HoldingsInventory, after: HoldingsInventory) -> lis
         for index, position in enumerate(inventory.positions):
             rows[position["symbol"]].append(
                 json.dumps(
-                    [position, index in inventory.manual_toss_indexes], sort_keys=True
+                    [
+                        position["quantity"],
+                        position["average_cost"],
+                        position["currency"],
+                        index in inventory.manual_toss_indexes,
+                    ]
                 )
             )
         return {symbol: sorted(values) for symbol, values in rows.items()}
@@ -133,11 +138,13 @@ class TradingHoldingsCache:
                 ):
                     await self._release(lock_key, token)
                     if periodic:
-                        same_read = (
+                        same_inventory = (
                             observed.snapshot is not None
-                            and previous.read_at == observed.snapshot.read_at
+                            and not _changed_symbols(
+                                observed.snapshot.inventory, previous.inventory
+                            )
                         )
-                        return ("unchanged" if same_read else "replaced"), previous
+                        return ("unchanged" if same_inventory else "replaced"), previous
                     return "refreshed", previous
 
                 inventory = await read_holdings_source(key)
@@ -147,14 +154,11 @@ class TradingHoldingsCache:
                     if periodic and previous is not None
                     else []
                 )
-                equal = (
-                    previous is not None
-                    and not changed
-                    and previous.inventory.price_unavailable
-                    == inventory.price_unavailable
-                )
-                if periodic and previous is not None and equal:
-                    status, result = "unchanged", replace(previous, verified_at=now)
+                if periodic and previous is not None and not changed:
+                    status, result = (
+                        "unchanged",
+                        replace(previous, verified_at=now, inventory=inventory),
+                    )
                 else:
                     status = "replaced" if periodic else "refreshed"
                     result = Snapshot(inventory, now, now)
@@ -229,3 +233,29 @@ async def get_trading_holdings_cache() -> TradingHoldingsCache:
 
 async def mark_holdings_dirty(key: HoldingsKey) -> None:
     await (await get_trading_holdings_cache()).mark_dirty(key)
+
+
+_uncached_tasks: dict[HoldingsKey, asyncio.Task[Snapshot]] = {}
+
+
+async def _read_uncached(key: HoldingsKey) -> Snapshot:
+    async with asyncio.timeout(WAIT_SECONDS):
+        inventory = await read_holdings_source(key)
+    now = datetime.now(UTC).isoformat()
+    return Snapshot(inventory, now, now)
+
+
+async def read_uncached_holdings(key: HoldingsKey) -> Snapshot:
+    """Bound and coalesce source reads in this process when there is no Redis key."""
+    task = _uncached_tasks.get(key)
+    if task is None:
+        task = asyncio.create_task(_read_uncached(key))
+        _uncached_tasks[key] = task
+
+        def finished(done: asyncio.Task[Snapshot]) -> None:
+            _uncached_tasks.pop(key, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+    return await asyncio.shield(task)

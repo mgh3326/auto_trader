@@ -9,6 +9,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from redis.exceptions import ConnectionError
 
 from app.core.config import settings
 from app.mcp_server.tooling import portfolio_holdings
@@ -47,6 +48,8 @@ def sources(monkeypatch):
     manual = AsyncMock(return_value=([], []))
     upbit = AsyncMock(return_value=([], []))
     real_prices = portfolio_holdings._fetch_price_map_for_positions
+    real_toss = portfolio_holdings._collect_toss_api_positions
+    real_upbit = portfolio_holdings._collect_upbit_positions
     prices = AsyncMock(return_value=({}, [], {}, {}))
     monkeypatch.setattr(portfolio_holdings, "KISClient", lambda **_: kis)
     monkeypatch.setattr(portfolio_holdings, "_collect_toss_api_positions", toss)
@@ -60,6 +63,8 @@ def sources(monkeypatch):
         upbit=upbit,
         prices=prices,
         real_prices=real_prices,
+        real_toss=real_toss,
+        real_upbit=real_upbit,
     )
 
 
@@ -163,7 +168,9 @@ async def test_cold_kr_calls_only_domestic_toss_and_manual_and_caches_no_sellabl
     ]
     sources.kis.fetch_my_stocks.assert_awaited_once()
     sources.kis.fetch_my_us_stocks.assert_not_awaited()
-    sources.toss.assert_awaited_once_with("equity_kr", need_sellable=False)
+    sources.toss.assert_awaited_once_with(
+        "equity_kr", need_sellable=False, use_shared_snapshot=False
+    )
     sources.manual.assert_awaited_once_with(
         user_id=portfolio_holdings._MCP_USER_ID, market_filter="equity_kr"
     )
@@ -432,7 +439,9 @@ async def test_crypto_route_uses_read_only_price_enrichment(
     sources.kis.fetch_my_stocks.assert_not_awaited()
     sources.kis.fetch_my_us_stocks.assert_not_awaited()
     sources.toss.assert_not_awaited()
-    sources.manual.assert_not_awaited()
+    sources.manual.assert_awaited_once_with(
+        user_id=portfolio_holdings._MCP_USER_ID, market_filter="crypto"
+    )
 
 
 async def test_missing_key_times_out_without_overwriting_other_accounts(
@@ -479,3 +488,262 @@ async def test_manual_toss_is_shadowed_at_response_time(client, cache, sources):
         len(_account(await client.get(PATH, headers=TOKEN), MANUAL)["positions"]) == 2
     )
     sources.manual.assert_awaited_once()
+
+
+async def test_manual_crypto_inventory_remains_visible_without_redis_key(
+    client, cache, sources
+):
+    sources.manual.return_value = (
+        [{"symbol": "KRW-ETH", "instrument_type": "crypto", "quantity": 1}],
+        [],
+    )
+    response = await client.get(PATH, params={"market": "crypto"}, headers=TOKEN)
+    key = HoldingsKey("manual", "crypto")
+    assert _account(response, key)["positions"][0]["symbol"] == "KRW-ETH"
+    assert (await cache.get(key)).snapshot is None
+    sources.manual.assert_awaited_once_with(
+        user_id=portfolio_holdings._MCP_USER_ID, market_filter="crypto"
+    )
+    sources.kis.fetch_my_stocks.assert_not_awaited()
+    sources.toss.assert_not_awaited()
+
+
+async def test_toss_cache_isolated_by_configured_account(
+    client, cache, sources, monkeypatch
+):
+    row = {"symbol": "005930", "instrument_type": "equity_kr", "quantity": 1}
+    monkeypatch.setattr(settings, "toss_api_account_seq", 10000001)
+    first = HoldingsKey("toss_live", "kr")
+    sources.toss.return_value = ([row], [], True)
+    assert (
+        _account(await client.get(PATH, headers=TOKEN), first)["positions"][0][
+            "quantity"
+        ]
+        == "1"
+    )
+    await cache.mark_dirty(first)
+
+    monkeypatch.setattr(settings, "toss_api_account_seq", 10000002)
+    second = HoldingsKey("toss_live", "kr")
+    assert first.redis_key != second.redis_key
+    assert "10000001" not in first.redis_key and "10000002" not in second.redis_key
+    assert (await cache.get(second)).signal is None
+    sources.toss.return_value = ([{**row, "quantity": 2}], [], True)
+    assert (
+        _account(await client.get(PATH, headers=TOKEN), second)["positions"][0][
+            "quantity"
+        ]
+        == "2"
+    )
+    assert (await cache.get(first)).snapshot.inventory.positions[0]["quantity"] == "1"
+    assert (await cache.get(first)).signal is not None
+
+
+async def test_toss_event_bypasses_a_warm_inner_snapshot(
+    client, cache, sources, monkeypatch
+):
+    from app.services import toss_portfolio_service, toss_portfolio_snapshot_cache
+    from app.services.brokers.toss.dto import TossHoldings
+    from tests.test_toss_portfolio_service import _holding
+
+    broker = SimpleNamespace(
+        holdings=AsyncMock(
+            side_effect=[
+                TossHoldings(
+                    items=[
+                        _holding(
+                            symbol="005930",
+                            market_country="KR",
+                            currency="KRW",
+                            quantity="1",
+                        )
+                    ]
+                ),
+                TossHoldings(
+                    items=[
+                        _holding(
+                            symbol="005930",
+                            market_country="KR",
+                            currency="KRW",
+                            quantity="2",
+                        )
+                    ]
+                ),
+            ]
+        ),
+        aclose=AsyncMock(),
+        sellable_quantity=AsyncMock(),
+        buying_power=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        toss_portfolio_service.TossReadClient, "from_settings", lambda: broker
+    )
+    inner_cache = toss_portfolio_snapshot_cache.TossPortfolioSnapshotCache(
+        redis_client=cache.redis, ttl_seconds=60
+    )
+    monkeypatch.setattr(
+        toss_portfolio_snapshot_cache,
+        "get_shared_portfolio_snapshot_cache",
+        lambda: inner_cache,
+    )
+    await toss_portfolio_service.fetch_toss_portfolio_snapshot(need_cash=False)
+    sources.toss.side_effect = sources.real_toss
+    assert (await _refresh(client, "order_event", TOSS))["status"] == "refreshed"
+    assert (
+        _account(await client.get(PATH, headers=TOKEN), TOSS)["positions"][0][
+            "quantity"
+        ]
+        == "2.0"
+    )
+    assert broker.holdings.await_count == 2
+    broker.sellable_quantity.assert_not_awaited()
+    broker.buying_power.assert_not_awaited()
+
+
+@pytest.mark.parametrize("initialize", [False, True])
+async def test_redis_outage_reads_market_sources_once_for_overlapping_requests(
+    client, cache, sources, monkeypatch, initialize
+):
+    failure = AsyncMock(side_effect=ConnectionError("fixture Redis outage"))
+    if initialize:
+        monkeypatch.setattr(trading_holdings, "get_trading_holdings_cache", failure)
+    else:
+        monkeypatch.setattr(cache.redis, "hgetall", failure)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def broker():
+        entered.set()
+        await release.wait()
+        return [_stock()]
+
+    original = getattr(trading_holdings_cache, "read_uncached_holdings", None)
+    joined = asyncio.Event()
+    attempts = 0
+    if original is not None:
+
+        async def read(key):
+            nonlocal attempts
+            if key == KIS:
+                attempts += 1
+                if attempts == 2:
+                    joined.set()
+            return await original(key)
+
+        monkeypatch.setattr(trading_holdings, "read_uncached_holdings", read)
+    sources.kis.fetch_my_stocks.side_effect = broker
+    try:
+        async with asyncio.timeout(1), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(client.get(PATH, headers=TOKEN))
+            await entered.wait()
+            second = tasks.create_task(client.get(PATH, headers=TOKEN))
+            await joined.wait()
+            release.set()
+    finally:
+        release.set()
+    for task in (first, second):
+        response = task.result()
+        assert _account(response)["positions"][0]["symbol"] == "005930"
+        assert response.json()["cache_age_seconds"] is None
+    sources.kis.fetch_my_stocks.assert_awaited_once()
+    sources.kis.fetch_my_us_stocks.assert_not_awaited()
+    sources.upbit.assert_not_awaited()
+
+
+async def test_upbit_keeps_delisted_balance(client, sources, monkeypatch):
+    from app.services.upbit_symbol_universe_service import UpbitSymbolInactiveError
+
+    sources.upbit.side_effect = sources.real_upbit
+    monkeypatch.setattr(
+        portfolio_holdings.upbit_service,
+        "fetch_my_coins",
+        AsyncMock(
+            return_value=[{"currency": "DELISTED", "balance": "2", "locked": "1"}]
+        ),
+    )
+    monkeypatch.setattr(
+        portfolio_holdings,
+        "get_upbit_korean_name_by_coin",
+        AsyncMock(side_effect=UpbitSymbolInactiveError("fixture inactive")),
+    )
+    response = await client.get(PATH, params={"market": "crypto"}, headers=TOKEN)
+    position = _account(response, HoldingsKey("upbit", "crypto"))["positions"][0]
+    assert (position["symbol"], position["quantity"], position["current_price"]) == (
+        "KRW-DELISTED",
+        "3.0",
+        None,
+    )
+
+
+async def test_missing_average_cost_remains_null(client, sources):
+    stock = _stock()
+    stock.pop("pchs_avg_pric")
+    sources.kis.fetch_my_stocks.return_value = [stock]
+    response = await client.get(PATH, headers=TOKEN)
+    assert _account(response)["positions"][0]["average_cost"] is None
+
+
+async def test_periodic_quote_only_change_updates_quote_without_inventory_signal(
+    client, sources, caplog
+):
+    sources.kis.fetch_my_stocks.return_value = [_stock()]
+    original = _account(await client.get(PATH, headers=TOKEN))
+    sources.kis.fetch_my_stocks.return_value = [
+        {**_stock(), "prpr": "160", "evlu_amt": "160"}
+    ]
+    with caplog.at_level("INFO", logger=trading_holdings_cache.metric_logger.name):
+        result = await _refresh(client, "periodic")
+    assert result == {"status": "unchanged", "read_at": original["read_at"]}
+    assert "holdings_unsignalled_change" not in caplog.text
+    assert (
+        _account(await client.get(PATH, headers=TOKEN))["positions"][0]["current_price"]
+        == "160.0"
+    )
+
+
+async def test_periodic_coalesced_with_stale_get_compares_inventory(
+    client, cache, sources, monkeypatch
+):
+    sources.kis.fetch_my_stocks.return_value = [_stock()]
+    monkeypatch.setattr(trading_holdings_cache, "datetime", OldClock)
+    await client.get(PATH, headers=TOKEN)
+    monkeypatch.setattr(trading_holdings_cache, "datetime", datetime)
+    entered, joined, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def broker():
+        entered.set()
+        await release.wait()
+        return [_stock()]
+
+    original = cache.refresh
+
+    async def refresh(key, observed, *, periodic=False):
+        if key == KIS and periodic:
+            joined.set()
+        return await original(key, observed, periodic=periodic)
+
+    monkeypatch.setattr(cache, "refresh", refresh)
+    sources.kis.fetch_my_stocks.side_effect = broker
+    try:
+        assert _account(await client.get(PATH, headers=TOKEN))["refreshing"]
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            await entered.wait()
+            periodic = tasks.create_task(_refresh(client, "periodic"))
+            await joined.wait()
+            release.set()
+    finally:
+        release.set()
+    assert periodic.result()["status"] == "unchanged"
+    assert sources.kis.fetch_my_stocks.await_count == 2
+
+
+async def test_disabled_toss_refresh_neither_dirties_nor_publishes(
+    client, cache, sources, monkeypatch
+):
+    monkeypatch.setattr(settings, "toss_api_enabled", False)
+    assert await _refresh(client, "order_event", TOSS) == {
+        "status": "error",
+        "read_at": None,
+    }
+    assert not await cache.redis.exists(TOSS.redis_key)
+    sources.toss.assert_not_awaited()

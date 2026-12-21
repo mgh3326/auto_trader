@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 
 from app.core.config import settings
 from app.services.trading_holdings_cache import (
@@ -14,6 +15,7 @@ from app.services.trading_holdings_cache import (
     Snapshot,
     TradingHoldingsCache,
     get_trading_holdings_cache,
+    read_uncached_holdings,
 )
 from app.services.trading_holdings_source import (
     ACCOUNTS_BY_MARKET,
@@ -26,60 +28,80 @@ router = APIRouter()
 
 
 async def _get_account(
-    cache: TradingHoldingsCache,
+    cache: TradingHoldingsCache | None,
     key: HoldingsKey,
     now: datetime,
-) -> tuple[dict[str, Any], Snapshot | None]:
+) -> tuple[dict[str, Any], Snapshot | None, Snapshot | None]:
     snapshot = None
     refreshing = False
     stale = True
     error_class = None
+    cached_snapshot = None
     try:
         async with asyncio.timeout(WAIT_SECONDS):
-            state = await cache.get(key)
-            snapshot = state.snapshot
-            if snapshot is None:
-                _, snapshot = await cache.refresh(key, state)
-                stale = (await cache.get(key)).signal is not None
-            else:
-                stale = state.signal is not None or snapshot.stale(now)
-                if stale:
-                    cache.refresh_in_background(key, state)
-                    refreshing = True
-            if snapshot.inventory.price_unavailable:
+            if cache is not None:
+                try:
+                    state = await cache.get(key)
+                    snapshot = state.snapshot
+                    if snapshot is None:
+                        _, snapshot = await cache.refresh(key, state)
+                        stale = (await cache.get(key)).signal is not None
+                    else:
+                        stale = state.signal is not None or snapshot.stale(now)
+                        if stale:
+                            cache.refresh_in_background(key, state)
+                            refreshing = True
+                    cached_snapshot = snapshot
+                except RedisError:
+                    cache = None
+            if cache is None:
+                if snapshot is None:
+                    snapshot = await read_uncached_holdings(key)
+                stale = False
+            if snapshot is not None and snapshot.inventory.price_unavailable:
                 error_class = "price_unavailable"
     except Exception:
         error_class = "read_failed"
 
-    return {
-        "account": key.account_mode,
-        "status": "error" if error_class else "ok",
-        "error_class": error_class,
-        "positions": snapshot.inventory.positions if snapshot else [],
-        "read_at": snapshot.read_at if snapshot else None,
-        "verified_at": snapshot.verified_at if snapshot else None,
-        "refreshing": refreshing,
-        "stale": stale,
-    }, snapshot
+    return (
+        {
+            "account": key.account_mode,
+            "status": "error" if error_class else "ok",
+            "error_class": error_class,
+            "positions": snapshot.inventory.positions if snapshot else [],
+            "read_at": snapshot.read_at if snapshot else None,
+            "verified_at": snapshot.verified_at if snapshot else None,
+            "refreshing": refreshing,
+            "stale": stale,
+        },
+        snapshot,
+        cached_snapshot,
+    )
 
 
 @router.get("/trading/api/holdings")
 async def get_holdings(response: Response, market: Market = "kr") -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     now = datetime.now(UTC)
-    cache = await get_trading_holdings_cache()
-    results = await asyncio.gather(
-        *(
-            _get_account(cache, HoldingsKey(account, market), now)
-            for account in ACCOUNTS_BY_MARKET[market]
-            if account != "toss_live" or settings.toss_api_enabled
-        )
-    )
-    accounts = {account["account"]: account for account, _ in results}
+    try:
+        cache = await get_trading_holdings_cache()
+    except (RedisError, ValueError):
+        cache = None
+    reads = [
+        _get_account(cache, HoldingsKey(account, market), now)
+        for account in ACCOUNTS_BY_MARKET[market]
+        if account != "toss_live" or settings.toss_api_enabled
+    ]
+    if market == "crypto":
+        # Preserve manual crypto visibility without adding an eighth Redis
+        # key or accepting it on the machine refresh route.
+        reads.append(_get_account(None, HoldingsKey("manual", market), now))
+    results = await asyncio.gather(*reads)
+    accounts = {account["account"]: account for account, _, _ in results}
     toss = accounts.get("toss_live")
     if toss:
         toss_symbols = {position["symbol"] for position in toss["positions"]}
-        for account, snapshot in results:
+        for account, snapshot, _ in results:
             if account["account"] == "manual" and snapshot:
                 account["positions"] = [
                     position
@@ -90,7 +112,7 @@ async def get_holdings(response: Response, market: Market = "kr") -> dict[str, A
 
     ages = [
         max(0.0, (now - datetime.fromisoformat(snapshot.read_at)).total_seconds())
-        for _, snapshot in results
+        for _, _, snapshot in results
         if snapshot is not None
     ]
     return {
@@ -115,6 +137,8 @@ async def refresh_holdings(
     if request.account_mode not in ACCOUNTS_BY_MARKET[request.market]:
         raise HTTPException(status_code=422, detail="Unsupported account/market pair")
     response.headers["Cache-Control"] = "no-store"
+    if request.account_mode == "toss_live" and not settings.toss_api_enabled:
+        return {"status": "error", "read_at": None}
     key = HoldingsKey(request.account_mode, request.market)
     read_at = None
     try:
