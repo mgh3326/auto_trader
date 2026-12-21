@@ -849,7 +849,7 @@ def test_runner_http_status_error_does_not_log_signed_url(harness, capsys):
         "GET", "https://demo-api.binance.com/api/v3/order?signature=secret"
     )
     error = httpx.HTTPStatusError(
-        "server error",
+        f"Server error '500' for url '{request.url}'",
         request=request,
         response=httpx.Response(500, request=request),
     )
