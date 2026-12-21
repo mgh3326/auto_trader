@@ -34,6 +34,11 @@ SYSTEM_SCHEMA_SCOPE = (
     " AND left(n.nspname, 3) <> 'pg_'"
     " AND left(n.nspname, 12) <> '_timescaledb'"
 )
+# TimescaleDB's extension schemas without the leading underscore. Stock TimescaleDB
+# grants PUBLIC USAGE and SELECT on them, so only the read and USAGE scans skip them.
+EXTENSION_SCHEMA_SCOPE = (
+    "n.nspname NOT IN ('timescaledb_information', 'timescaledb_experimental')"
+)
 
 
 def _acl(*, grant: bool) -> None:
@@ -145,6 +150,7 @@ def _acl(*, grant: bool) -> None:
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
               AND {SYSTEM_SCHEMA_SCOPE}
+              AND {EXTENSION_SCHEMA_SCOPE}
               AND (n.nspname || '.' || c.relname) <> ALL (ARRAY[{allowed_tables}])
               AND (
                 has_table_privilege('{ROLE}', c.oid, 'SELECT')
@@ -179,6 +185,7 @@ def _acl(*, grant: bool) -> None:
         END IF;
         IF EXISTS (
             SELECT 1 FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE c.relkind = 'S'
               AND {SYSTEM_SCHEMA_SCOPE}
               AND (
@@ -197,12 +204,14 @@ def _acl(*, grant: bool) -> None:
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'research', 'review')
               AND n.nspname NOT LIKE 'pg_toast%'
               AND {SYSTEM_SCHEMA_SCOPE}
+              AND {EXTENSION_SCHEMA_SCOPE}
               AND has_schema_privilege('{ROLE}', n.oid, 'USAGE')
         ) OR EXISTS (
             SELECT 1 FROM pg_catalog.pg_namespace n
             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'public', 'research', 'review')
               AND n.nspname NOT LIKE 'pg_toast%'
               AND {SYSTEM_SCHEMA_SCOPE}
+              AND {EXTENSION_SCHEMA_SCOPE}
               AND has_schema_privilege('{LOGIN_ROLE}', n.oid, 'USAGE')
         ) THEN
             RAISE EXCEPTION 'Factortrail reader or login has USAGE outside approved schemas';

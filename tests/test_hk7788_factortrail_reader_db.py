@@ -48,6 +48,16 @@ BEGIN
     END IF;
 END $$
 """
+# Stand-ins for TimescaleDB's extension schemas: PUBLIC USAGE on the schema and
+# PUBLIC SELECT on a table in it, the grants that the excluded scans must ignore.
+TIMESCALE_PROBE = (
+    "CREATE SCHEMA IF NOT EXISTS timescaledb_information",
+    "CREATE TABLE IF NOT EXISTS timescaledb_information.probe (x int)",
+    "GRANT USAGE ON SCHEMA timescaledb_information TO PUBLIC",
+    "GRANT SELECT ON TABLE timescaledb_information.probe TO PUBLIC",
+    "CREATE SCHEMA IF NOT EXISTS timescaledb_experimental",
+    "GRANT USAGE ON SCHEMA timescaledb_experimental TO PUBLIC",
+)
 
 
 def _migration():
@@ -76,6 +86,8 @@ async def connection():
     async with engine.connect() as conn:
         try:
             await conn.execute(text(CREATE_ROLES))
+            for statement in TIMESCALE_PROBE:
+                await conn.execute(text(statement))
             yield conn
         finally:
             await conn.rollback()
@@ -88,6 +100,26 @@ async def test_every_rendered_scan_is_present_and_runs(connection) -> None:
     for message, expression in scans.items():
         result = await connection.execute(text(f"SELECT ({expression})"))
         assert result.scalar() is False, message
+
+
+async def test_extension_schema_scans_skip_timescale_probe(connection) -> None:
+    scans = _scans()
+    extension = _migration().EXTENSION_SCHEMA_SCOPE
+    read_and_usage = [
+        message
+        for message in SCAN_MESSAGES
+        if message.endswith("approved table list") or "USAGE outside" in message
+    ]
+    assert len(read_and_usage) == 2
+
+    for message in read_and_usage:
+        result = await connection.execute(text(f"SELECT ({scans[message]})"))
+        assert result.scalar() is False, message
+        # Without the exclusion the probe grants are visible to the scan.
+        unscoped = scans[message].replace(extension, "TRUE")
+        assert unscoped != scans[message]
+        result = await connection.execute(text(f"SELECT ({unscoped})"))
+        assert result.scalar() is True, message
 
 
 async def test_the_write_scan_ignores_the_catalog_trap(connection) -> None:

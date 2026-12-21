@@ -158,3 +158,10 @@ def test_every_catalog_scan_counts_only_non_system_schemas() -> None:
     assert len(scoped) + len(public_only) == len(chunks)
     assert len(scoped) == 6  # write, SELECT, sequence, two USAGE, CREATE scans
     assert len(public_only) == 2  # crypto_instruments: name-filtered, unchanged
+    # Every scan that names n.nspname must bind it; the sequence scan once did not.
+    assert all("pg_namespace n" in chunk for chunk in scoped)
+
+    # Read and USAGE scans also skip TimescaleDB's extension schemas by name.
+    extension = migration.EXTENSION_SCHEMA_SCOPE
+    assert "'timescaledb_information', 'timescaledb_experimental'" in extension
+    assert len([chunk for chunk in chunks if extension in chunk]) == 3
