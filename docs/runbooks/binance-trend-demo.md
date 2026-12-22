@@ -30,8 +30,12 @@ TREND-TSMOM-v1 Futures Demo 러너(hk 4753, 3796 CT-5a)를 NCP에서 운영자�
    러너는 그대로다.
 5. **정지 순서는 watcher 먼저, runner 나중**(§7)이고 러너는 Ctrl-C로 멈춘다.
    `docker stop`은 SIGTERM이라 설계상 `stopped` 알림을 낸다. pi 배포는 같은 이유로
-   `docker stop -t 60` 을 쓰며(60초 = 진행 중인 틱을 끝내고 advisory 잠금을 놓는 시간),
-   그 `stopped` 알림은 운영자 결정으로 받아들였다.
+   `docker stop -t 60` 을 쓰며(60초 = 진행 중인 틱을 끝내고 advisory 잠금을 놓는 시간).
+   계획된 교체(`swap-trend-pair.sh`)는 정지 직전에 러너 nonce 를 이름으로 담은 표식
+   (`<AT_RUN_DIR>/trend-swap/planned-stop.json`, TTL 120초)을 쓰고, 러너는 그 표식이 자기
+   것이고 신선할 때만 SIGTERM 을 계획된 정지로 보아 `stopped` 알림 없이 로그만 남긴다(hk 9524).
+   표식이 없거나, 틀리거나, 오래됐거나, 읽을 수 없으면 예전처럼 알린다. 배포 전에 뜬 러너는
+   nonce 라벨이 없어 첫 교체에서 한 번 알림이 난다. 알림 없이 멈추는 것은 이 계획된 교체뿐이다.
 
 ## 2. 변수
 

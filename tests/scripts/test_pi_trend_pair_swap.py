@@ -31,9 +31,14 @@ READY_RUNNER = '{"decision_ts": 1764374400000, "decisions": [], "events": []}'
 READY_WATCHER = '{"runner_seen": true, "verdict": "ok"}'
 BLOCKED_RUNNER = '{"event": "blocked", "error_class": "RuntimeError"}'
 
+# 교체 표식(hk 9524): 러너는 실행마다 새 nonce 를 라벨과 환경에 붙이고, 표식 디렉터리를 읽기 전용으로 마운트한다.
+# calls() 가 nonce 와 마운트 경로를 자리표시자로 바꾸므로 아래 줄은 고정 문자열이다.
+NONCE = "NONCE"
 RUNNER_RUN = (
     f"run -d --init --name {RUNNER} --network host "
     "--user appuser --workdir /app "
+    f"--label at.trend.swap_nonce={NONCE} -e AT_TREND_SWAP_NONCE={NONCE} "
+    "-v SWAPDIR:/run/at-trend-swap:ro "
     "--env-file /srv/at/secrets/.env.api --env-file /srv/at/secrets/.env.scheduler "
     "-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true "
     "-e BINANCE_FUTURES_DEMO_ENABLED=true "
@@ -69,10 +74,17 @@ case "$cmd" in
       *State.Running*) cat "$S/r/$name" ;;
       *State.Restarting*) if [[ -f "$S/x/$name" ]]; then echo true; else echo false; fi ;;
       *Config.Image*) cat "$S/i/$name" ;;
+      *Config.Labels*) cat "$S/n/$name" 2>/dev/null || true ;;
       *) echo "id-$name" ;;
     esac ;;
   stop)
     name="${@: -1}"
+    # 첫 정지(옛 러너)의 순간 표식을 남긴다: 테스트가 "정지 직전에 표식이 있었다"를 확인한다.
+    # 복원 중 새 러너를 다시 정지하는 두 번째 호출은 기록하지 않는다.
+    if [[ "$name" == at-trend-demo && -n "${FAKE_MARKER:-}" && ! -e "$S/first-stop-done" ]]; then
+      touch "$S/first-stop-done"
+      if [[ -f "$FAKE_MARKER" ]]; then cp -f "$FAKE_MARKER" "$S/seen-marker"; fi
+    fi
     [[ "${FAKE_STOP_FAIL:-}" != "$name" ]] || exit 1
     if [[ "${FAKE_NEW_STOP_FAIL:-}" == "$name" && "$(cat "$S/c/$name" 2>/dev/null)" == "new $name" ]]; then exit 1; fi
     echo false > "$S/r/$name" ;;
@@ -82,11 +94,12 @@ case "$cmd" in
     echo false > "$S/r/$name" ;;
   rename)
     [[ -f "$S/c/$1" ]] || exit 1
-    mv "$S/c/$1" "$S/c/$2"; mv "$S/r/$1" "$S/r/$2"; mv "$S/i/$1" "$S/i/$2"; mv "$S/l/$1" "$S/l/$2" ;;
+    mv "$S/c/$1" "$S/c/$2"; mv "$S/r/$1" "$S/r/$2"; mv "$S/i/$1" "$S/i/$2"; mv "$S/l/$1" "$S/l/$2"
+    if [[ -f "$S/n/$1" ]]; then mv "$S/n/$1" "$S/n/$2"; fi ;;
   rm)
     for name in "$@"; do
       [[ "$name" == -* ]] && continue
-      rm -f "$S/c/$name" "$S/r/$name" "$S/i/$name" "$S/l/$name"
+      rm -f "$S/c/$name" "$S/r/$name" "$S/i/$name" "$S/l/$name" "$S/n/$name"
     done ;;
   start)
     name="${@: -1}"
@@ -97,9 +110,10 @@ case "$cmd" in
     [[ "${FAKE_LOGS_FAIL:-}" != "$name" ]] || exit 1
     cat "$S/l/$name" 2>/dev/null ;;
   run)
-    name=""; prev=""; image=""
+    name=""; prev=""; image=""; label=""
     for arg in "$@"; do
       [[ "$prev" == --name ]] && name="$arg"
+      [[ "$prev" == --label ]] && label="$arg"
       [[ "$arg" == ghcr.io/* ]] && image="$arg"
       prev="$arg"
     done
@@ -108,6 +122,8 @@ case "$cmd" in
     echo "new $name" > "$S/c/$name"
     echo true > "$S/r/$name"
     echo "$image" > "$S/i/$name"
+    mkdir -p "$S/n"
+    if [[ "$label" == at.trend.swap_nonce=* ]]; then echo "${label#at.trend.swap_nonce=}" > "$S/n/$name"; else rm -f "$S/n/$name"; fi
     case "$name" in
       at-trend-demo) printf '%s\n' "$FAKE_RUNNER_LOG" > "$S/l/$name" ;;
       at-trend-watch) printf '%s\n' "$FAKE_WATCHER_LOG" > "$S/l/$name" ;;
@@ -144,22 +160,37 @@ def host(tmp_path: Path) -> dict:
         "AT_TREND_WAIT_SLEEP": "0",
         "FAKE_RUNNER_LOG": READY_RUNNER,
         "FAKE_WATCHER_LOG": READY_WATCHER,
+        "FAKE_MARKER": str(run / "trend-swap" / "planned-stop.json"),
     }
     return {"state": state, "run": run, "env": env, "tmp": tmp_path}
 
 
 def seed(
-    host: dict, name: str, image: str, *, running: bool = True, log: str = ""
+    host: dict,
+    name: str,
+    image: str,
+    *,
+    running: bool = True,
+    log: str = "",
+    nonce: str | None = None,
 ) -> None:
     state = host["state"]
     (state / "c" / name).write_text(f"old {name}\n")
     (state / "r" / name).write_text("true\n" if running else "false\n")
     (state / "i" / name).write_text(image + "\n")
     (state / "l" / name).write_text(log + "\n")
+    if nonce is not None:
+        (state / "n").mkdir(exist_ok=True)
+        (state / "n" / name).write_text(nonce + "\n")
 
 
 def calls(host: dict) -> list[str]:
-    return (host["state"] / "log").read_text().splitlines()
+    text = (host["state"] / "log").read_text()
+    text = re.sub(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", NONCE, text)
+    text = re.sub(
+        r"-v \S+:/run/at-trend-swap:ro", "-v SWAPDIR:/run/at-trend-swap:ro", text
+    )
+    return text.splitlines()
 
 
 def exists(host: dict, name: str) -> bool:
@@ -695,3 +726,107 @@ def test_runbook_names_the_pair_and_installs_the_script() -> None:
     assert all(
         "deploy/shiftgate/pi/swap-trend-pair.sh" in line for line in script_installs
     )
+
+
+# --- 계획된 교체 표식 (hk 9524) ----------------------------------------------------------------
+# 러너는 SIGTERM 을 받았을 때 표식이 자기 nonce 를 이름으로 담고 있으면 계획된 정지로 보고 알림을 내지 않는다.
+# 표식은 정지 직전에 쓰고, 성공·실패·다음 교체 시작 때 지운다. 표식이 없으면 예전처럼 알림이 난다.
+
+OLD_NONCE = "0123456789abcdef0123456789abcdef"
+STALE_NONCE = "fedcba9876543210fedcba9876543210"
+
+
+def marker_path(host: dict) -> Path:
+    return host["run"] / "trend-swap" / "planned-stop.json"
+
+
+def seen_marker(host: dict) -> str | None:
+    """The marker as it was when the runner was stopped, or None if it was absent then."""
+    path = host["state"] / "seen-marker"
+    return path.read_text() if path.exists() else None
+
+
+def test_planned_marker_names_the_old_runner_and_exists_when_it_is_stopped(
+    host: dict,
+) -> None:
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    import json
+
+    seen = json.loads(seen_marker(host) or "null")
+    assert seen is not None, "the marker must exist before the runner is stopped"
+    assert seen["runner_nonce"] == OLD_NONCE
+    assert seen["container"] == RUNNER
+    assert isinstance(seen["written_at"], int)
+    assert "planned swap marker written" in result.stderr
+
+
+def test_the_new_runner_gets_a_fresh_nonce_that_matches_its_label_and_env(
+    host: dict,
+) -> None:
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    assert swap(host, PINNED).returncode == 0
+    new_nonce = (host["state"] / "n" / RUNNER).read_text().strip()
+    assert re.fullmatch(r"[0-9a-f]{32}", new_nonce)
+    assert new_nonce != OLD_NONCE
+    assert f"at.trend.swap_nonce={new_nonce}" not in calls(host)  # calls() masks it
+    assert seen_marker(host) is not None and OLD_NONCE in seen_marker(host)
+
+
+def test_marker_is_removed_after_a_successful_swap(host: dict) -> None:
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    assert swap(host, PINNED).returncode == 0
+    assert not marker_path(host).exists()
+
+
+def test_marker_is_removed_after_a_failed_swap(host: dict) -> None:
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_RUNNER_LOG=BLOCKED_RUNNER)
+    assert result.returncode == 1
+    assert seen_marker(host) is not None  # it was there when the runner was stopped
+    assert not marker_path(host).exists()
+
+
+def test_marker_is_removed_when_the_truth_gate_fails(host: dict) -> None:
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED, FAKE_GATE_RC="2")
+    assert result.returncode == 1
+    assert not marker_path(host).exists()
+
+
+def test_a_stale_marker_from_an_earlier_swap_is_reset_by_the_next_swap(
+    host: dict,
+) -> None:
+    import json
+
+    stale = marker_path(host)
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text(
+        json.dumps({"runner_nonce": STALE_NONCE, "container": RUNNER, "written_at": 1})
+    )
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    assert swap(host, PINNED).returncode == 0
+    seen = json.loads(seen_marker(host) or "null")
+    assert (
+        seen is not None and seen["runner_nonce"] == OLD_NONCE
+    )  # rewritten, not the stale one
+    assert not marker_path(host).exists()
+
+
+def test_an_old_runner_without_the_label_gets_no_marker_and_still_alerts(
+    host: dict,
+) -> None:
+    seed(host, RUNNER, OLD)  # started before the label existed
+    seed(host, WATCHER, OLD)
+    result = swap(host, PINNED)
+    assert result.returncode == 0, result.stderr
+    assert seen_marker(host) is None
+    assert "no planned swap marker" in result.stderr
+    assert not marker_path(host).exists()

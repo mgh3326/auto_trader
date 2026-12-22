@@ -41,6 +41,13 @@ readonly TRUTH_GATE="at-trend-truth-gate"
 readonly -a TREND_RUNNER_ENV=(-e BINANCE_TREND_DEMO_ENABLED=true -e BINANCE_TREND_ALERT_ENABLED=true -e BINANCE_FUTURES_DEMO_ENABLED=true)
 SCRIPT_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_DIRECTORY="${AT_RUN_DIR:-/root/at-run}"
+# 계획된 교체 표식(hk 9524). 러너가 SIGTERM 을 받았을 때 '계획된 정지'인지 판단하는 근거다.
+# 표식은 러너 컨테이너에 읽기 전용으로 마운트된 디렉터리에 있다. 러너 자신의 nonce(실행 때 붙인 라벨·환경)와
+# 표식의 runner_nonce 가 같을 때만 계획된 정지다. 그래서 다른 컨테이너의 표식은 맞지 않는다.
+readonly SWAP_NONCE_LABEL="at.trend.swap_nonce"
+SWAP_DIRECTORY="${RUN_DIRECTORY}/trend-swap"
+MARKER_FILE="${SWAP_DIRECTORY}/planned-stop.json"
+RUNNER_NONCE=""
 ENV_API="${AT_ENV_API:-/srv/at/secrets/.env.api}"
 ENV_SCHEDULER="${AT_ENV_SCHEDULER:-/srv/at/secrets/.env.scheduler}"
 WAIT_ATTEMPTS="${AT_TREND_WAIT_ATTEMPTS:-120}"
@@ -80,6 +87,9 @@ done
 runner_run() {
   docker run -d --init --name "$RUNNER" --network host \
     --user appuser --workdir /app \
+    --label "${SWAP_NONCE_LABEL}=${RUNNER_NONCE}" \
+    -e "AT_TREND_SWAP_NONCE=${RUNNER_NONCE}" \
+    -v "${SWAP_DIRECTORY}:/run/at-trend-swap:ro" \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
     "${TREND_RUNNER_ENV[@]}" \
     "$IMAGE" python -m scripts.binance_trend_demo --loop --confirm-demo >/dev/null
@@ -106,6 +116,26 @@ truth_gate_run() {
 # --- 상태 조회·대기·정지 ---------------------------------------------------------------------------
 
 exists() { docker inspect --format '{{.Id}}' "$1" >/dev/null 2>&1; }
+
+new_nonce() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
+
+# 계획된 교체 표식: 정지 직전에 옛 러너의 nonce 라벨을 읽어 파일로 쓴다(hk 9524).
+# 라벨이 없으면(이 변경 전에 뜬 컨테이너) 표식을 쓰지 않는다. 그 정지는 예전처럼 알림이 난다.
+planned_stop_marker_write() {
+  local nonce tmp
+  nonce="$(docker inspect --format '{{index .Config.Labels "at.trend.swap_nonce"}}' "$RUNNER" 2>/dev/null || true)"
+  [[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || return 1
+  tmp="$(umask 077; mktemp "${SWAP_DIRECTORY}/.planned-stop.XXXXXX")" || return 1
+  if printf '{"runner_nonce": "%s", "container": "%s", "written_at": %s}\n' \
+      "$nonce" "$RUNNER" "$(date -u +%s)" >"$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$MARKER_FILE"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# 표식은 교체가 끝나거나 실패할 때, 그리고 다음 교체가 시작할 때 지운다(stale 표식은 TTL 밖이라 무효다).
+planned_stop_marker_clear() { rm -f -- "$MARKER_FILE" 2>/dev/null || true; }
 
 is_running() {
   [[ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]] \
@@ -247,6 +277,7 @@ restore_pair() {
 
 fail() {
   trap - INT TERM HUP
+  planned_stop_marker_clear
   printf 'trend pair swap FAILED at %s; restoring the previous pair\n' "$1" >&2
   if ! restore_pair; then
     printf 'trend pair restore incomplete; check both containers by hand\n' >&2
@@ -257,6 +288,7 @@ fail() {
 
 on_signal() {
   trap - INT TERM HUP
+  planned_stop_marker_clear
   printf 'trend pair swap interrupted by a signal; restoring the previous pair\n' >&2
   restore_pair || printf 'trend pair restore incomplete; check both containers by hand\n' >&2
   exit 1
@@ -272,6 +304,9 @@ fi
 source "${SCRIPT_DIRECTORY}/host-lock.sh"
 acquire_host_lock || exit "$?"
 trap on_signal INT TERM HUP
+# 이전 교체의 표식이 남아 있어도 이번 교체가 이어받지 않는다(hk 9524 reset). 표식 디렉터리는 정지 전에 있어야 한다.
+mkdir -p -- "$SWAP_DIRECTORY" || { printf 'cannot create %s\n' "$SWAP_DIRECTORY" >&2; exit 1; }
+planned_stop_marker_clear
 
 # 0. 상태 판독 한 번으로 분기한다. 판단은 토큰으로만 한다.
 state="$(trend_status "$IMAGE")"
@@ -297,8 +332,13 @@ esac
 # 1. 감시자 정지
 STOPPED+="$WATCHER "
 stop_watcher || fail "stop $WATCHER"
-# 2. 러너 정지 (SIGINT)
+# 2. 러너 정지 (SIGTERM). 정지 직전에 계획된 교체 표식을 쓴다. 쓰지 못하면 그 정지는 알림이 난다.
 STOPPED+="$RUNNER "
+if planned_stop_marker_write; then
+  printf 'planned swap marker written for %s\n' "$RUNNER" >&2
+else
+  printf 'warning: no planned swap marker for %s (its stop will alert)\n' "$RUNNER" >&2
+fi
 stop_runner "$RUNNER" || fail "stop $RUNNER"
 # 3. 두 옛 컨테이너 보관 (-prev 잔재는 위에서 이미 막았다)
 docker rename "$RUNNER" "${RUNNER}-prev" || fail "rename $RUNNER"
@@ -314,6 +354,8 @@ else
   fail "truth gate"
 fi
 # 5. 새 러너와 첫 틱
+RUNNER_NONCE="$(new_nonce)"
+[[ "$RUNNER_NONCE" =~ ^[0-9a-f]{32}$ ]] || fail "swap nonce"
 STARTED+="$RUNNER "
 runner_run || fail "docker run $RUNNER"
 tick="$(wait_for_line "$RUNNER" '"decision_ts"')" || { save_failure_logs "$RUNNER"; fail "first tick of $RUNNER"; }
@@ -330,6 +372,8 @@ wait_for_line "$WATCHER" '"verdict": "ok"' >/dev/null || { save_failure_logs "$W
 trap - INT TERM HUP
 STARTED=" "
 RENAMED=" "
+# 표식은 새 쌍이 준비된 뒤 지운다. 옛 컨테이너의 로그 보관이 실패해도 표식은 남기지 않는다.
+planned_stop_marker_clear
 # 7. 둘 다 준비된 뒤에만 옛 컨테이너의 로그를 보관하고 지운다. 보관에 실패하면 옛 컨테이너를 남기고 실패로 끝낸다.
 if ! save_old_logs "${RUNNER}-prev" || ! save_old_logs "${WATCHER}-prev"; then
   printf 'the new pair is healthy and running, but the old containers were kept because their logs could not be saved; save and remove %s-prev and %s-prev by hand\n' \
