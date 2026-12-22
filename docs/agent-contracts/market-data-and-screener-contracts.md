@@ -3243,7 +3243,7 @@ venue만으로는 자격이 서지 않는다(통합 피드의 거래소는 미�
 `at_marketdata_writer`가 없으면 마이그레이션은 hk 7488과 같은
 `Market-data grants skipped: at_marketdata_writer is absent` 경고를 낸다. 그
 replay는 hk 7488의 grant 집합에서 이 표를 제외하므로, 복구는
-[docs/contracts/market-data-writer.md](../../contracts/market-data-writer.md)의 절차대로
+[docs/contracts/market-data-writer.md](../contracts/market-data-writer.md)의 절차대로
 이 revision의 grant DO 블록까지 재생해야 한다.
 
 수집기(hk 7544), NXT 시간외 연속 호가, 스케줄과 주문 연결은 별도 범위다.

@@ -10,7 +10,7 @@
 | Scheduled scanner implementation | `app/jobs/daily_scan.py` | Strategy and crash-detection scanner runtime |
 | KOSPI200 sync/update jobs | `app/jobs/kospi200.py` | Index constituent update and sync routines |
 | Screener job module | `app/jobs/screener.py` | Specialized screening path |
-| Scheduled task declarations | `app/tasks/daily_scan_tasks.py` | Only `@broker.task(...)` schedule definitions |
+| Task declarations | `app/tasks/*_tasks.py` | One module per domain; `@broker.task(...)` declarations live here |
 | Worker/scheduler wiring | `app/core/taskiq_broker.py`, `app/core/scheduler.py` | TaskIQ broker and scheduler entrypoints |
 
 ## CONVENTIONS
@@ -27,5 +27,5 @@
 - Do not hide long-running side effects without explicit notification/error handling paths.
 
 ## NOTES
-- Current schedule cron/timezone values are hardcoded in `app/tasks/daily_scan_tasks.py` (`cron_offset: Asia/Seoul`).
+- Most tasks in `app/tasks/` ship without a schedule. A task that has one attaches `schedule=` labels only when its settings flag is on; other recurrence is registered outside the repository.
 - Router-triggered direct async job calls and TaskIQ-scheduled flows coexist; keep boundary explicit when adding new jobs.

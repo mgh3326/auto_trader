@@ -19,7 +19,6 @@ description: 체결(fill) 이벤트, 특히 매도 체결 후 현금 재배치 �
 2. `get_cash_balance(...)` — **매도 체결 후 현금/주문가능금액 재확인 (핵심)**. 특히 sell fill에서 어떤 통화로 얼마가 풀렸는지, 주문가능금액의 변화까지 같이 본다.
 3. `get_portfolio_allocation(include_cash=true)` — 활성 MCP profile에 해당 도구가 노출되어 있는 경우에만 호출한다. 매도 후 포트폴리오 비중 변화 / 현금 비율의 타겟 괴리를 점검한다.
 4. `session_context_get_recent(market=<market>, limit=10)` — 직전 트리아지·결정 핸드오프(decision/next_action/open_question). "지난번에 뭘 보고 뭘 미뤘나".
-5. `session_context_append(...)` — refs에 `{event_key, ledger_id, correlation_id, symbols}` 포함해 다음 신선 런이 읽을 핸드오프를 적재.
 
 ## 2. 분석
 

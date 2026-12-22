@@ -1,7 +1,7 @@
 # DATA KNOWLEDGE BASE
 
 ## OVERVIEW
-`data/` now holds maintained Python loader modules for non-DB reference datasets.
+`data/` is a package placeholder: it holds only `__init__.py` and this file. Symbol universes are DB-backed (see below).
 
 ## WHERE TO LOOK
 | Task | Location | Notes |
@@ -23,4 +23,3 @@
 ## NOTES
 - Disclosure lookup no longer uses a repo-local corp index under `data/`; OpenDartReader runtime cache is managed outside the repository.
 - KR/US/Upbit symbol sources are DB-backed and maintained through dedicated sync scripts/services, not under `data/`.
-- Root `pyproject.toml` excludes data directories from Ruff checks, so local validation may need explicit targeted checks.

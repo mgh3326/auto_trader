@@ -22,8 +22,8 @@ These are **procedure contracts, not operator instructions.** They describe the
 _shape_ of the decision flow only. They contain no account numbers, balances,
 asset size, credentials, or routing secrets — see the
 [report-workflows boundary](../invest/report-workflows/README.md#procedure-contract-vs-operator-instruction)
-for the full rule. Threshold numbers are captured once in the `policy_keys:` block
-(accepted public exposure; ROB-646 YAML becomes authoritative once it lands).
+for the full rule. The `policy_keys:` block keeps the 2026-07-02 captured values as a
+historical seed; `config/trading_policy.yaml` is authoritative.
 
 ## Drift control
 
