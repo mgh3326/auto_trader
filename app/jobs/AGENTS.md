@@ -27,5 +27,5 @@
 - Do not hide long-running side effects without explicit notification/error handling paths.
 
 ## NOTES
-- Most tasks in `app/tasks/` ship without a schedule. A task that has one attaches `schedule=` labels only when its settings flag is on; other recurrence is registered outside the repository.
+- Schedules are `schedule=` labels in `app/tasks/`. Some modules hard-code them (`grep -n 'schedule=\[' app/tasks/*.py`), so they are active whenever the TaskIQ scheduler (`app/core/scheduler.py`) runs. Others build the label from a settings flag and stay unscheduled while it is off.
 - Router-triggered direct async job calls and TaskIQ-scheduled flows coexist; keep boundary explicit when adding new jobs.

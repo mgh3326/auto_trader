@@ -553,9 +553,9 @@ shadow_experiments:
 - **Gaps:**
   1. Analysis artifact structured storage now exists (ROB-637) but is not yet the
      default habit of every lane.
-  2. **Post-hoc verification is not a lane step.** `save_trade_retrospective`,
-     `get_trade_retrospectives` and `get_retrospective_aggregate` exist, but no
-     lane sequence above calls them to check a verdict against fills / returns.
+  2. **Post-hoc verification is not a lane step.** `save_trade_retrospective`
+     and `get_trade_retrospectives` exist, but no lane sequence above calls them
+     to check a verdict against fills / returns.
 
 ---
 
