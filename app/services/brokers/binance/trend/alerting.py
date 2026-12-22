@@ -20,6 +20,11 @@ provider is added here.
 There is no exchange-side stop in this lane, so every kind means stop-loss
 observation is degraded while a position is open.
 
+A ``stopped`` for a SIGTERM is not paged when a planned pi pair swap named this
+runner in a fresh marker (:func:`planned_swap_stop`, hk 9524). Any other SIGTERM,
+a missing, stale or unreadable marker, or a marker for another container still
+pages exactly as before.
+
 Nothing here touches the broker, a ledger or any trading state. Delivery is
 best-effort, bounded by a timeout and sent off the tick path; a failed or slow
 webhook never changes what the runner does or when its next tick starts. Every
@@ -31,7 +36,11 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
+import os
+import re
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -52,6 +61,18 @@ SEND_TIMEOUT_SECONDS = 5.0
 READ_TIMEOUT_SECONDS = 15.0
 DRAIN_TIMEOUT_SECONDS = SEND_TIMEOUT_SECONDS + 2.0
 _SIGNATURE_MAX = 120
+
+# Planned pi swap (hk 9524). swap-trend-pair.sh writes a marker just before it
+# stops this container: the file names the launch nonce of the container being
+# stopped. The runner gets its own nonce from the environment at launch, so a
+# marker can match only the container it was written for. The file is bind-
+# mounted read-only, so the runner never writes it.
+SWAP_NONCE_ENV = "AT_TREND_SWAP_NONCE"
+SWAP_MARKER_PATH = "/run/at-trend-swap/planned-stop.json"
+SWAP_MARKER_TTL_SECONDS = 120.0
+SWAP_MARKER_MAX_SKEW_SECONDS = 5.0
+SWAP_MARKER_MAX_BYTES = 4096
+_SWAP_NONCE = re.compile(r"[0-9a-f]{32}")
 
 
 class AlertKind(StrEnum):
@@ -75,6 +96,84 @@ class AlertChannel(Protocol):
 def alert_enabled(environ: Mapping[str, str]) -> bool:
     """Exact-string gate like the other demo flags: only lowercase ``true``."""
     return environ.get(ALERT_ENABLED_ENV) == "true"
+
+
+def _read_marker_bytes(path: str) -> bytes | None:
+    """Read a regular file without blocking on FIFOs, devices or directories.
+
+    The open is nonblocking and the descriptor is checked with fstat before any
+    read, so a FIFO with no writer returns at once instead of freezing the
+    signal callback. Returns None for anything that is not a regular file or is
+    over the size limit.
+    """
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= SWAP_MARKER_MAX_BYTES:
+            chunk = os.read(fd, SWAP_MARKER_MAX_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > SWAP_MARKER_MAX_BYTES:
+        return None
+    return data
+
+
+def planned_swap_stop(
+    *,
+    reason: str,
+    environ: Mapping[str, str],
+    now: dt.datetime,
+    marker_path: str = SWAP_MARKER_PATH,
+) -> bool:
+    """True only for a SIGTERM that a fresh swap marker names as this container's.
+
+    Fail-closed: any doubt (no nonce, no file, unreadable, oversized, malformed,
+    another container's nonce, a stale or far-future timestamp) returns False,
+    so the stop alerts exactly as it does without a marker. Only ``sigterm``
+    can be planned; an operator Ctrl-C, an exception and a cancellation never
+    read the marker.
+    """
+    if reason != "sigterm":
+        return False
+    own = environ.get(SWAP_NONCE_ENV, "")
+    if not _SWAP_NONCE.fullmatch(own):
+        return False
+    if now.tzinfo is None:
+        raise ValueError("aware timestamp required")
+    try:
+        raw = _read_marker_bytes(marker_path)
+    except OSError:
+        return False
+    if raw is None:
+        return False
+    try:
+        marker = json.loads(raw)
+    except (ValueError, RecursionError):  # deep nesting raises RecursionError
+        return False
+    if not isinstance(marker, dict) or marker.get("runner_nonce") != own:
+        return False
+    written = marker.get("written_at")
+    if type(written) is not int:  # bool is an int subclass; refuse it
+        return False
+    # Integer arithmetic only: a huge written_at must not overflow a float conversion.
+    age = int(now.timestamp()) - written
+    return -SWAP_MARKER_MAX_SKEW_SECONDS <= age <= SWAP_MARKER_TTL_SECONDS
+
+
+def planned_stop_record() -> str:
+    """The stdout line the runner prints for a planned stop (no alert is sent)."""
+    return json.dumps(
+        {"event": "planned_stop", "reason": "sigterm", "alert": False}, sort_keys=True
+    )
 
 
 def _utcnow() -> dt.datetime:
@@ -282,8 +381,14 @@ class TrendRunMonitor:
         # "exception was never retrieved" report on the runner's loop.
         _ = task.cancelled() or task.exception()
 
-    async def stopped(self, *, operator: bool, reason: str) -> None:
+    async def stopped(
+        self, *, operator: bool, reason: str, planned: bool = False
+    ) -> None:
         if operator:
+            return
+        if planned:
+            # A swap the pi deploy asked for (see planned_swap_stop): log, do not page.
+            logger.info("trend runner stopped by a planned pair swap; no alert")
             return
         try:
             await self._alerter.fire(AlertKind.STOPPED, reason)

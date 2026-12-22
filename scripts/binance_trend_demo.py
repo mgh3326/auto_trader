@@ -39,6 +39,8 @@ from app.services.brokers.binance.trend.alerting import (
     TrendRunMonitor,
     alert_enabled,
     build_default_channel,
+    planned_stop_record,
+    planned_swap_stop,
 )
 from app.services.brokers.binance.trend.constants import (
     IDENTITY,
@@ -110,6 +112,18 @@ class _StopState:
         self.installed = False
         self.operator = False
         self.reason = "cancelled"
+        # Decided when the signal lands: the swap marker's TTL measures that moment (hk 9524).
+        self.planned = False
+
+
+def _planned_stop_at_signal(reason: str) -> bool:
+    """Marker check for a signal; any error means an unplanned stop (fail-closed)."""
+    try:
+        return planned_swap_stop(
+            reason=reason, environ=os.environ, now=dt.datetime.now(dt.UTC)
+        )
+    except Exception:  # noqa: BLE001 - a marker problem must never block the stop
+        return False
 
 
 def _install_stop_signals(stop: _StopState) -> None:
@@ -121,7 +135,11 @@ def _install_stop_signals(stop: _StopState) -> None:
 
     def _on_signal(reason: str, operator: bool) -> None:
         stop.reason, stop.operator = reason, operator
-        task.cancel()
+        try:
+            stop.planned = _planned_stop_at_signal(reason)
+        finally:
+            # Cancellation always happens, whatever the marker check did.
+            task.cancel()
 
     try:
         loop.add_signal_handler(signal.SIGINT, _on_signal, "sigint", True)
@@ -142,11 +160,13 @@ def _alert_pairs(failures: tuple[TickFailure, ...]) -> tuple[tuple[str, str], ..
 
 
 async def _report_stop(
-    monitor: TrendRunMonitor, *, operator: bool, reason: str
+    monitor: TrendRunMonitor, *, operator: bool, reason: str, planned: bool = False
 ) -> None:
     """Send the stop alert even if stop signals keep landing while it is in flight."""
     loop = asyncio.get_running_loop()
-    report = asyncio.ensure_future(monitor.stopped(operator=operator, reason=reason))
+    report = asyncio.ensure_future(
+        monitor.stopped(operator=operator, reason=reason, planned=planned)
+    )
     deadline = loop.time() + SEND_TIMEOUT_SECONDS + 1
     interrupted = False
     while not report.done() and loop.time() < deadline:
@@ -218,7 +238,12 @@ async def _run_ticks(
     except asyncio.CancelledError:
         if not monitor.enabled:
             raise
-        await _report_stop(monitor, operator=stop.operator, reason=stop.reason)
+        if stop.planned:
+            # Stdout, like the tick records: the CLI does not configure logging.
+            print(planned_stop_record(), flush=True)
+        await _report_stop(
+            monitor, operator=stop.operator, reason=stop.reason, planned=stop.planned
+        )
         if not stop.installed:
             raise
         return 130 if stop.operator else 143
