@@ -167,3 +167,62 @@ def test_the_marker_is_only_ever_read_never_written():
     )[0]
     assert "O_RDONLY" in body and "O_WRONLY" not in body and "O_CREAT" not in body
     assert "O_NONBLOCK" in body
+
+
+# --- review round 1 (hk 9524): parser and signal-path hardening ----------------------------
+
+
+def test_a_huge_integer_timestamp_is_refused_without_an_overflow(tmp_path):
+    # Float conversion of a 401-digit integer overflows; integer arithmetic does not.
+    assert _planned(_marker(tmp_path, written_at=10**400)) is False
+
+
+def test_deeply_nested_json_is_refused_not_raised(tmp_path):
+    # Guard, not a fail-before test: on CPython 3.13 the json recursion limit is above
+    # 5000 levels and the 4 KiB cap allows at most ~2000 bracket levels, so this input
+    # never reaches RecursionError. The test pins that the parser never raises here.
+    path = tmp_path / "nested.json"
+    text = "[" * 2000 + "]" * 2000
+    assert len(text) <= 4096
+    path.write_text(text)
+    assert _planned(str(path)) is False
+
+
+def test_a_fifo_with_no_writer_is_refused_without_blocking(tmp_path):
+    import os
+    import threading
+
+    fifo = tmp_path / "fifo.json"
+    os.mkfifo(fifo)
+    result: dict[str, bool] = {}
+    worker = threading.Thread(
+        target=lambda: result.setdefault("planned", _planned(str(fifo))), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "reading a FIFO must not block the signal callback"
+    assert result == {"planned": False}
+
+
+def test_a_marker_lookup_error_never_escapes_the_signal_path(monkeypatch):
+    from scripts import binance_trend_demo
+
+    def boom(**_kwargs):
+        raise RuntimeError("lookup failed")
+
+    monkeypatch.setattr(binance_trend_demo, "planned_swap_stop", boom)
+    assert binance_trend_demo._planned_stop_at_signal("sigterm") is False
+
+
+def test_the_planned_stop_record_is_one_json_line_that_alerts_nothing():
+    import json
+
+    from app.services.brokers.binance.trend.alerting import planned_stop_record
+
+    line = planned_stop_record()
+    assert "\n" not in line
+    assert json.loads(line) == {
+        "event": "planned_stop",
+        "reason": "sigterm",
+        "alert": False,
+    }
