@@ -306,6 +306,8 @@ acquire_host_lock || exit "$?"
 trap on_signal INT TERM HUP
 # 이전 교체의 표식이 남아 있어도 이번 교체가 이어받지 않는다(hk 9524 reset). 표식 디렉터리는 정지 전에 있어야 한다.
 mkdir -p -- "$SWAP_DIRECTORY" || { printf 'cannot create %s\n' "$SWAP_DIRECTORY" >&2; exit 1; }
+# 0755 명시: 수동 배포의 umask 077 이 디렉터리를 0700 으로 만들면 러너(appuser)가 마운트 안을 읽지 못한다.
+chmod 0755 "$SWAP_DIRECTORY" || { printf 'cannot chmod %s\n' "$SWAP_DIRECTORY" >&2; exit 1; }
 planned_stop_marker_clear
 
 # 0. 상태 판독 한 번으로 분기한다. 판단은 토큰으로만 한다.
@@ -329,6 +331,9 @@ case "$state" in
     exit 0 ;;
 esac
 
+# 0b. nonce 는 어떤 컨테이너도 멈추기 전에 만들고 검증한다. 여기서 실패하면 쌍은 그대로다(hk 9524 review).
+RUNNER_NONCE="$(new_nonce)" || { printf 'cannot make a swap nonce; nothing was stopped\n' >&2; exit 1; }
+[[ "$RUNNER_NONCE" =~ ^[0-9a-f]{32}$ ]] || { printf 'swap nonce is malformed; nothing was stopped\n' >&2; exit 1; }
 # 1. 감시자 정지
 STOPPED+="$WATCHER "
 stop_watcher || fail "stop $WATCHER"
@@ -354,8 +359,6 @@ else
   fail "truth gate"
 fi
 # 5. 새 러너와 첫 틱
-RUNNER_NONCE="$(new_nonce)"
-[[ "$RUNNER_NONCE" =~ ^[0-9a-f]{32}$ ]] || fail "swap nonce"
 STARTED+="$RUNNER "
 runner_run || fail "docker run $RUNNER"
 tick="$(wait_for_line "$RUNNER" '"decision_ts"')" || { save_failure_logs "$RUNNER"; fail "first tick of $RUNNER"; }

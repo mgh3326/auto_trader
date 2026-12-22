@@ -830,3 +830,31 @@ def test_an_old_runner_without_the_label_gets_no_marker_and_still_alerts(
     assert seen_marker(host) is None
     assert "no planned swap marker" in result.stderr
     assert not marker_path(host).exists()
+
+
+def test_the_nonce_is_made_before_any_container_is_stopped(host: dict) -> None:
+    """A nonce failure must leave the old pair running, not stopped and renamed (hk 9524 review)."""
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    shim = host["tmp"] / "bin" / "od"
+    shim.write_text("#!/usr/bin/env bash\nexit 1\n")
+    shim.chmod(0o755)
+    result = swap(host, PINNED)
+    assert result.returncode != 0
+    assert mutating(calls(host)) == []
+    assert running(host, RUNNER) and running(host, WATCHER)
+    assert not exists(host, f"{RUNNER}-prev") and not exists(host, f"{WATCHER}-prev")
+
+
+def test_the_marker_directory_is_world_traversable_even_if_it_was_made_strict(
+    host: dict,
+) -> None:
+    """A strict umask on a manual deploy must not leave the runner unable to read the mount."""
+    directory = host["run"] / "trend-swap"
+    directory.mkdir(mode=0o700)
+    directory.chmod(0o700)
+    seed(host, RUNNER, OLD, nonce=OLD_NONCE)
+    seed(host, WATCHER, OLD)
+    assert swap(host, PINNED).returncode == 0
+    mode = directory.stat().st_mode & 0o777
+    assert mode & 0o055 == 0o055, oct(mode)

@@ -255,6 +255,7 @@ tests/services/brokers/binance/spot_demo_streams/test_parsing.py
 tests/services/brokers/binance/spot_demo_streams/test_static_guard.py
 tests/services/brokers/binance/test_ws_client.py
 tests/services/brokers/binance/test_ws_reconnect.py
+tests/services/brokers/binance/trend/test_swap_marker.py
 tests/services/brokers/bithumb/test_live_pilot.py
 tests/services/brokers/bithumb/test_readonly.py
 tests/services/brokers/kis/test_flow_signals.py

@@ -156,13 +156,14 @@ async def test_an_unplanned_sigterm_still_alerts_stopped():
 
 
 def test_the_marker_is_only_ever_read_never_written():
-    text = (
+    source = (
         Path(__file__)
         .parents[5]
         .joinpath("app/services/brokers/binance/trend/alerting.py")
         .read_text()
     )
-    assert 'open(marker_path, "rb")' in text
-    assert (
-        "write" not in text.split("def planned_swap_stop", 1)[1].split("\n\n\n", 1)[0]
-    )
+    body = source.split("def _read_marker_bytes", 1)[1].split(
+        "def planned_stop_record", 1
+    )[0]
+    assert "O_RDONLY" in body and "O_WRONLY" not in body and "O_CREAT" not in body
+    assert "O_NONBLOCK" in body

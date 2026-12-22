@@ -38,7 +38,9 @@ import asyncio
 import datetime as dt
 import json
 import logging
+import os
 import re
+import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -96,6 +98,35 @@ def alert_enabled(environ: Mapping[str, str]) -> bool:
     return environ.get(ALERT_ENABLED_ENV) == "true"
 
 
+def _read_marker_bytes(path: str) -> bytes | None:
+    """Read a regular file without blocking on FIFOs, devices or directories.
+
+    The open is nonblocking and the descriptor is checked with fstat before any
+    read, so a FIFO with no writer returns at once instead of freezing the
+    signal callback. Returns None for anything that is not a regular file or is
+    over the size limit.
+    """
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= SWAP_MARKER_MAX_BYTES:
+            chunk = os.read(fd, SWAP_MARKER_MAX_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > SWAP_MARKER_MAX_BYTES:
+        return None
+    return data
+
+
 def planned_swap_stop(
     *,
     reason: str,
@@ -119,23 +150,30 @@ def planned_swap_stop(
     if now.tzinfo is None:
         raise ValueError("aware timestamp required")
     try:
-        with open(marker_path, "rb") as handle:
-            raw = handle.read(SWAP_MARKER_MAX_BYTES + 1)
+        raw = _read_marker_bytes(marker_path)
     except OSError:
         return False
-    if len(raw) > SWAP_MARKER_MAX_BYTES:
+    if raw is None:
         return False
     try:
         marker = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):  # deep nesting raises RecursionError
         return False
     if not isinstance(marker, dict) or marker.get("runner_nonce") != own:
         return False
     written = marker.get("written_at")
     if type(written) is not int:  # bool is an int subclass; refuse it
         return False
-    age = now.timestamp() - written
+    # Integer arithmetic only: a huge written_at must not overflow a float conversion.
+    age = int(now.timestamp()) - written
     return -SWAP_MARKER_MAX_SKEW_SECONDS <= age <= SWAP_MARKER_TTL_SECONDS
+
+
+def planned_stop_record() -> str:
+    """The stdout line the runner prints for a planned stop (no alert is sent)."""
+    return json.dumps(
+        {"event": "planned_stop", "reason": "sigterm", "alert": False}, sort_keys=True
+    )
 
 
 def _utcnow() -> dt.datetime:

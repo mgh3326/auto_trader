@@ -39,6 +39,7 @@ from app.services.brokers.binance.trend.alerting import (
     TrendRunMonitor,
     alert_enabled,
     build_default_channel,
+    planned_stop_record,
     planned_swap_stop,
 )
 from app.services.brokers.binance.trend.constants import (
@@ -115,6 +116,16 @@ class _StopState:
         self.planned = False
 
 
+def _planned_stop_at_signal(reason: str) -> bool:
+    """Marker check for a signal; any error means an unplanned stop (fail-closed)."""
+    try:
+        return planned_swap_stop(
+            reason=reason, environ=os.environ, now=dt.datetime.now(dt.UTC)
+        )
+    except Exception:  # noqa: BLE001 - a marker problem must never block the stop
+        return False
+
+
 def _install_stop_signals(stop: _StopState) -> None:
     """Ctrl-C is the operator's own stop; SIGTERM and anything else is not."""
     task = asyncio.current_task()
@@ -124,10 +135,11 @@ def _install_stop_signals(stop: _StopState) -> None:
 
     def _on_signal(reason: str, operator: bool) -> None:
         stop.reason, stop.operator = reason, operator
-        stop.planned = planned_swap_stop(
-            reason=reason, environ=os.environ, now=dt.datetime.now(dt.UTC)
-        )
-        task.cancel()
+        try:
+            stop.planned = _planned_stop_at_signal(reason)
+        finally:
+            # Cancellation always happens, whatever the marker check did.
+            task.cancel()
 
     try:
         loop.add_signal_handler(signal.SIGINT, _on_signal, "sigint", True)
@@ -226,6 +238,9 @@ async def _run_ticks(
     except asyncio.CancelledError:
         if not monitor.enabled:
             raise
+        if stop.planned:
+            # Stdout, like the tick records: the CLI does not configure logging.
+            print(planned_stop_record(), flush=True)
         await _report_stop(
             monitor, operator=stop.operator, reason=stop.reason, planned=stop.planned
         )
