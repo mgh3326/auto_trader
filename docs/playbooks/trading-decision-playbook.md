@@ -2,10 +2,10 @@
 
 **Status:** as-is baseline (descriptive, not prescriptive-yet). Captures the
 procedure the live Claude session actually ran over 2026-06-19 → 2026-07-02.
-**Purpose:** the first step toward reproducibility. Today the frame lives only
-in prompt/context, so the same prompt drifts in direction and outcome across
-sessions and models. This document names the frame so it can later be moved into
-MCP-side tools and policy (ROB-649 `route_request`, ROB-646 trading policy YAML).
+**Purpose:** the first step toward reproducibility: name the decision frame so
+the same prompt does not drift in direction and outcome across sessions and
+models. Thresholds live in `config/trading_policy.yaml` (ROB-646) and lane
+routing in `route_request` (ROB-649).
 
 **This is a procedure contract, not an operator instruction.** It describes the
 _shape_ of the decision flow — which tools run in which order, which gates apply,
@@ -21,10 +21,10 @@ for the procedure-contract vs. operator-instruction boundary.
 - **Machine-readable blocks** (fenced ` ```yaml `) are the canonical source:
   - `lanes:` — the per-lane standard tool sequence and gates. This is the
     lane-definition source for **ROB-649** (`route_request`).
-  - `policy_keys:` — every threshold captured **once**, as of 2026-07-02. This
-    is the initial-value capture source for **ROB-646**. Once the ROB-646
-    `trading_policy.yaml` lands, **it becomes the single authoritative source**;
-    do not add new readers of the numbers below — read the policy YAML instead.
+  - `policy_keys:` — thresholds as captured on 2026-07-02, kept as the historical
+    seed of **ROB-646**. `config/trading_policy.yaml` is the single authoritative
+    source; read current values with `get_trading_policy(market, lane)`, not from
+    this block.
 - **Thresholds are not hardcoded in the prose.** Numbers appear in exactly one
   place — the `policy_keys:` block — to avoid double maintenance. The repo is
   public; exposing these captured values is an accepted decision.
@@ -553,11 +553,9 @@ shadow_experiments:
 - **Gaps:**
   1. Analysis artifact structured storage now exists (ROB-637) but is not yet the
      default habit of every lane.
-  2. **No post-hoc verification (retrospective) loop** — no procedure
-     automatically checks "was that verdict right?" against fills / returns.
-  3. Verdict thresholds (the `policy_keys` below) live only in prompt/context
-     until ROB-646 makes them a policy file — so they drift when the session or
-     model changes.
+  2. **Post-hoc verification is not a lane step.** `save_trade_retrospective`,
+     `get_trade_retrospectives` and `get_retrospective_aggregate` exist, but no
+     lane sequence above calls them to check a verdict against fills / returns.
 
 ---
 
@@ -569,18 +567,17 @@ shadow_experiments:
    itself.
 4. Verdict thresholds are **implicit** (model discretion).
 
-→ Direction: codify §1–§3 as MCP-side higher-order tools/policy (e.g.
-`buy_plan_generate`, `sell_verdict_evaluate`, `discovery_run` / `route_request`),
-make thresholds a policy file, and add a retrospective loop. Concrete design
-lives in the tradingcodex-absorption issues (ROB-646 / ROB-649).
+→ Direction: codify §1–§3 as MCP-side higher-order tools (e.g.
+`buy_plan_generate`, `sell_verdict_evaluate`, `discovery_run`). `route_request`
+(ROB-649) and the policy file (ROB-646) already exist.
 
 ---
 
 ## Policy-key capture (ROB-646 initial values)
 
 Captured as-of **2026-07-02** from the 2026-06-19 → 2026-07-02 live sessions.
-Once ROB-646 `trading_policy.yaml` lands it is the single authoritative source;
-these values are the seed, not a second source of truth.
+These values are the historical seed. `config/trading_policy.yaml` is
+authoritative and differs from this block where the policy has since changed.
 
 > **Authority (ROB-646, landed):** `config/trading_policy.yaml` is now the
 > single authoritative source of these values; this block is the historical

@@ -72,7 +72,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 
 비자명한 작업은 rstack의 `robin-mode` 스킬로 한다: 목표 재진술 → 데이터 형태 → 닫힌 Acceptance 목록 → 플레이북 하나 → 실물로 검증. 이 절은 위 필독 계약과 최소 하드룰을 대체하지 않으며, 충돌하면 하드룰이 우선한다.
 
-- 탐색·근거 수집·검증은 세션 안 서브에이전트에 맡긴다. 모델·effort는 `robin-mode/roles.md` 표를 따르고, 검증 모델은 고정한다.
+- 서브에이전트는 여러 파일을 넓게 훑는 조사처럼 독립적이고 큰 일에만 쓴다. 몇 번의 도구 호출로 끝나는 탐색과 검증은 본 세션이 직접 하고, 맡긴 일은 다시 하지 않는다. 쓸 때는 모델·effort를 `robin-mode/roles.md` 표에 따르고, 검증 모델은 고정한다.
 - `runtug spawn` 워커는 독립적으로 머지 가능한 큰 단위(자기 PR·자기 Acceptance)만 띄운다. 리뷰 지적은 작성자가 직접 고치고 fix 워커를 띄우지 않는다.
 - 머지: mergewake 리뷰 완료 + 필수 CI 초록 + critical/high 0 + 모든 medium/low에 처분이 있을 때 integrator가 head 고정으로 머지한다(`wake` 스킬의 머지 게이트).
 - PR 본문·커밋에는 `Mergewake-Author-Family`, `Mergewake-Author-Profile`, `Mergewake-Task: <숫자 hk task id>` 트레일러를 단다. 숫자가 아닌 값은 알림 경로를 잃는다.
@@ -214,7 +214,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 
 ### 브랜치 역할
 - **main**: 개발 브랜치 (모든 PR의 base)
-- **production**: 배포 브랜치 (GHCR 이미지 빌드 트리거)
+- **production**: 이전 배포 브랜치. 앱 이미지 빌드는 `main`에서 시작하고(`deploy.yml`), 이 브랜치 push는 `build-caddy.yml`만 실행한다
 
 ### 브랜치 네이밍
 ```
@@ -232,7 +232,7 @@ PR 본문 trailer: Mergewake-Task: <id>
 2. 코드 변경 후 커밋
 3. `hk <id>: <설명>` 형식으로 PR 생성 (base: `main`)
 4. 리뷰 후 머지
-5. 배포 시 `main` → `production` 머지
+5. 배포: `main` push의 전체 스위트가 초록이면 이미지 빌드와 pi 배포가 이어진다(보류 조건은 [개발 참고 계약](docs/agent-contracts/developer-reference-contracts.md)의 「pi 자동 배포」)
 
 ### Worktree 운영 규칙 (필수)
 
