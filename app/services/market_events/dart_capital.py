@@ -415,17 +415,35 @@ def _dividend_record_date(
                 return None
             if archive.getinfo(name).file_size > _MAX_BODY:
                 raise DartDetailError("OpenDART filing XML exceeds size limit")
-            root = _parse_xml(archive.read(name))
+            document = archive.read(name)
+            if document.lstrip().lower().startswith((b"<html", b"<!doctype html")):
+                # lxml can replace invalid UTF-8 while recovering HTML. Validate
+                # first because DART's HTML metadata can claim another charset.
+                document.decode("utf-8")
+                parser = etree.HTMLParser(encoding="utf-8", no_network=True)
+                root = etree.fromstring(document, parser)
+                if not any(_tag_name(node) == "table" for node in root.iter()):
+                    raise DartDetailError("OpenDART filing HTML has no table")
+            else:
+                root = _parse_xml(document)
     except DartDetailError:
         raise
-    except (BadZipFile, etree.XMLSyntaxError, RuntimeError):
+    except (
+        BadZipFile,
+        etree.XMLSyntaxError,
+        etree.ParserError,
+        RuntimeError,
+        UnicodeDecodeError,
+    ):
         raise DartDetailError("OpenDART filing document is malformed") from None
     dates: set[date] = set()
-    for row in root.iter("TR"):
+    for row in root.iter():
+        if _tag_name(row) != "tr":
+            continue
         cells = [
             "".join(cell.itertext()).strip()
             for cell in row
-            if cell.tag in ("TD", "TH", "TU")
+            if _tag_name(cell) in ("td", "th", "tu")
         ]
         for label, value in zip(cells[:-1], cells[1:], strict=True):
             label = re.sub(r"\s+", "", label)
@@ -441,6 +459,12 @@ def _dividend_record_date(
                 if parsed:
                     dates.add(parsed)
     return next(iter(dates)) if len(dates) == 1 else None
+
+
+def _tag_name(node: etree._Element) -> str | None:
+    if not isinstance(node.tag, str):
+        return None
+    return etree.QName(node).localname.casefold()
 
 
 async def enrich_capital_event(

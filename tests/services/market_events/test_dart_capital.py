@@ -4,6 +4,7 @@ import json
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock
 from zipfile import ZipFile
 
@@ -304,6 +305,92 @@ async def test_dividend_uses_labelled_date_and_company_fiscal_month(monkeypatch)
     assert dart_capital.capital_endpoint(event["title"]) == "document"
     assert [value["value_details"]["actual"] for value in values] == ["20260930", "9"]
     assert transport.call_args.args == ("company.json", {"corp_code": CORP})
+
+
+def _filing_archive(document: bytes, receipt: str = "20261211900567") -> bytes:
+    archive = BytesIO()
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr(f"{receipt}.xml", document)
+    return archive.getvalue()
+
+
+def test_dividend_record_date_reads_html_fixture_with_existing_label_rules():
+    fixture = (
+        Path(__file__).parents[2] / "fixtures" / "dart_capital" / "20261211900567.html"
+    ).read_bytes()
+    archive = _filing_archive(fixture)
+
+    assert dart_capital._dividend_record_date(
+        archive, "20261211900567", allow_generic=True
+    ) == date(2026, 12, 31)
+    assert (
+        dart_capital._dividend_record_date(
+            archive, "20261211900567", allow_generic=False
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_html_dividend_document_enriches_real_shareholder_closing_title(
+    monkeypatch,
+):
+    fixture = (
+        Path(__file__).parents[2] / "fixtures" / "dart_capital" / "20261211900567.html"
+    ).read_bytes()
+    monkeypatch.setattr(
+        dart_capital,
+        "_get_bytes",
+        Mock(return_value=_filing_archive(fixture)),
+    )
+    event = {
+        "source_event_id": "20261211900567",
+        "title": "현금ㆍ현물배당을 위한 주주명부폐쇄(기준일) 결정",
+        "company_name": "나래나노텍",
+        "symbol": "137080",
+        "raw_payload_json": {},
+    }
+
+    values = await dart_capital.enrich_capital_event("document", {}, event, {}, {})
+
+    assert [
+        value["value_details"]["actual"]
+        for value in values
+        if value["metric_name"] == "dividend_record_date"
+    ] == ["20261231"]
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        b"<html><head></head><body>no table</body></html>",
+        b"<html><table>\xff</table></html>",
+        b"<ROOT><TR>",
+    ],
+)
+def test_malformed_filing_documents_still_raise_bad_response(document):
+    receipt = "20261211900567"
+    with pytest.raises(dart_capital.DartDetailError) as error:
+        dart_capital._dividend_record_date(
+            _filing_archive(document, receipt), receipt, allow_generic=True
+        )
+
+    assert error.value.failure_code == "bad_response"
+
+
+def test_html_dividend_with_multiple_distinct_record_dates_is_ambiguous():
+    receipt = "20261211900567"
+    document = (
+        "<html><table><tr><td>1. 배당기준일</td><td>2026-12-31</td></tr>"
+        "<tr><td>2. 배당기준일</td><td>2027-01-15</td></tr></table></html>"
+    ).encode()
+
+    assert (
+        dart_capital._dividend_record_date(
+            _filing_archive(document, receipt), receipt, allow_generic=True
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
