@@ -551,6 +551,8 @@ tests/test_hk7406_tradingview_migration.py
 tests/test_hk7561_p6_entry_block_migration.py
 tests/test_hk8200_kofia_freesis_migration.py
 tests/test_hk9079_pattern_store_migration.py
+tests/test_hk9911_writer_guard_db.py
+tests/test_hk9911_writer_guard_migration.py
 tests/test_ingest_benzinga_call_summaries_cli.py
 tests/test_ingest_validated_run_card_cli.py
 tests/test_invest_api_scalping_router.py

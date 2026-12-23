@@ -8,6 +8,7 @@ and nothing else: the source list, the column allowlists and the message texts a
 unchanged. Downgrade restores the hk 9670 body.
 """
 
+# expand-contract: contract-step 9911
 from alembic import op
 
 revision = "20261223_hk9911_writer_guard"
