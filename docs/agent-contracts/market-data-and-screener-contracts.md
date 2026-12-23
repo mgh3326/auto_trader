@@ -246,7 +246,7 @@ KR Naver 업종과 US Yahoo Finance Industry/Sector를 `symbol_sectors` 테이�
   공시 반올림을 계승한다. 양수 입력이 하나라도 없으면 값은 `null`이고 누락 항목을 `reason`에 남긴다.
   최저 조정가 근거는 이벤트 원본에 보존한다.
 - 배당 공시에 명시된 배당기준일을 [공시 원문 API](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019003)에서
-  읽어 `YYYYMMDD` 값으로 저장한다. 확인 가능한 회계연도 종료월은
+  읽어 `YYYYMMDD` 값으로 저장하며, 접수번호 XML 항목에 담긴 HTML 원문도 UTF-8로 읽고 `배당기준일` 또는 허용된 `기준일` 표 셀 규칙을 적용한다. 확인 가능한 회계연도 종료월은
   [기업개황 `acc_mt`](https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019002)를 따른다.
 - HTTP 200의 본문 상태 `013/014`는 정상 빈 결과다. `020`은 1초·2초 백오프 후 재시도하고,
   `010/011/012/901`(인증 거절), `800`(서비스 불가), `021/100`(요청 제약/인자 오류)은 유형별 실패다.
