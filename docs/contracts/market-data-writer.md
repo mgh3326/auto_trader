@@ -107,9 +107,11 @@ five table SELECT privileges and zero table write privileges using
 삽입 시각이므로 UPDATE 권한에서 제외한다. 그룹 `at_marketdata_writer`와
 전용 로그인 `fillwire_marketdata_login`이 모두 있을 때만 권한을 부여하며,
 그렇지 않으면 `Market-data grants skipped` 경고 후 건너뛴다. BEFORE UPDATE
-트리거는 `at_marketdata_writer` 구성원의 행 변경을 `upbit_notice` 또는
-`bithumb_notice` 원천에 한정하고 `source` 변경을 거부한다. 따라서 DART와
-그 밖의 원천은 이 column-level UPDATE로 수정되지 않는다. 다운그레이드는
+트리거는 `at_marketdata_writer` 구성원이고 슈퍼유저가 아닌 세션의 행 변경을
+`upbit_notice`, `bithumb_notice`, `dart`, `finnhub`, `kis_ksd`, `benzinga` 원천에
+한정하고 `source` 변경을 거부한다(hk 9911: 구성원 검사에 `NOT rolsuper`를 더했다.
+슈퍼유저 세션은 `pg_has_role`이 항상 참이어서 이전에는 수집기의 다른 원천 갱신까지
+막혔다). 따라서 이 목록 밖의 원천은 이 column-level UPDATE로 수정되지 않는다. 다운그레이드는
 같은 표·열·시퀀스 권한과 이 트리거·함수를 회수한다. 마이그레이션은
 `20261221_hk9607_notice_grants`다.
 
