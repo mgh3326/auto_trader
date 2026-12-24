@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 from uuid import uuid4
 
+from app.core.symbol import KR_SHORT_CODE
 from app.schemas.research_reports import ResearchReportIngestionRequest
 from app.services.research_reports.ingestion import ingest_research_reports_v1
 from app.services.research_reports.naver_client import (
@@ -66,7 +67,10 @@ def map_report(
         raise ValueError("invalid_write_date")
     if date_text:
         # Validate the calendar date while preserving date-only precision.
-        datetime.strptime(date_text, "%Y-%m-%d")
+        try:
+            datetime.strptime(date_text, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError("invalid_write_date") from None
     published_date = date.fromisoformat(date_text) if date_text else None
 
     target_value = detail.get("goalPrice")
@@ -86,7 +90,7 @@ def map_report(
     item_name = item.get("itemName")
     symbols: list[dict[str, Any]] = []
     if item_code:
-        if type(item_code) is not str or not re.fullmatch(r"[0-9]{6}", item_code):
+        if type(item_code) is not str or not KR_SHORT_CODE.fullmatch(item_code):
             raise ValueError("invalid_item_code")
         symbols.append(
             {
@@ -148,6 +152,7 @@ async def collect_naver_reports(
     *,
     categories: tuple[str, ...] = CATEGORIES,
     size: int = PAGE_SIZE,
+    rescan_pages: int | None = None,
 ) -> CollectionResult:
     reports: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
@@ -175,17 +180,29 @@ async def collect_naver_reports(
                 reached_known = False
                 for item in items:
                     if item["nid"] in known:
-                        reached_known = True
-                        break
+                        if rescan_pages is None:
+                            reached_known = True
+                            break
+                        continue
                     if item["nid"] in seen_this_run:
                         continue
                     detail = await client.detail(category, item["nid"])
-                    category_reports.append(map_report(category, item, detail))
+                    try:
+                        report = map_report(category, item, detail)
+                    except ValueError as exc:
+                        errors[f"{category}:{item['nid']}"] = (
+                            str(exc)[:160] or type(exc).__name__
+                        )
+                        continue
+                    category_reports.append(report)
                     seen_this_run.add(item["nid"])
                     count += 1
                 if reached_known or not page["hasNext"]:
                     break
-                if pages >= MAX_PAGES_PER_CATEGORY:
+                page_limit = rescan_pages or MAX_PAGES_PER_CATEGORY
+                if pages >= page_limit:
+                    if rescan_pages is not None:
+                        break
                     truncated[category] = True
                     logger.warning(
                         "Naver research category truncated at page cap: "
@@ -194,7 +211,7 @@ async def collect_naver_reports(
                         pages,
                     )
                     break
-                index += len(items)
+                index += 1
         except Exception as exc:
             errors[category] = str(exc)[:160] or type(exc).__name__
             count = 0
@@ -215,10 +232,13 @@ async def run_naver_research_ingestion(
     *,
     categories: tuple[str, ...] = CATEGORIES,
     size: int = PAGE_SIZE,
+    rescan_pages: int | None = None,
     now: datetime | None = None,
 ) -> tuple[CollectionResult, Any | None]:
     repo = ResearchReportsRepository(db)
-    result = await collect_naver_reports(client, repo, categories=categories, size=size)
+    result = await collect_naver_reports(
+        client, repo, categories=categories, size=size, rescan_pages=rescan_pages
+    )
     started_at = now or datetime.now(UTC)
     request = ResearchReportIngestionRequest.model_validate(
         {

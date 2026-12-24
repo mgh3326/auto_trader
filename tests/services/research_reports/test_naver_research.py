@@ -247,7 +247,12 @@ async def test_collector_uses_page_numbers_and_collects_three_pages():
 
     assert client.list_calls == [("company", 0), ("company", 1), ("company", 2)]
     assert [row["source_report_id"] for row in result.reports] == [
-        "300", "299", "298", "297", "296", "295"
+        "300",
+        "299",
+        "298",
+        "297",
+        "296",
+        "295",
     ]
 
 
@@ -290,6 +295,62 @@ async def test_collector_accepts_alphanumeric_code_and_skips_only_invalid_item()
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_rescan_reads_fixed_pages_skips_known_details_and_is_not_truncated():
+    from app.services.research_reports.naver_collector import collect_naver_reports
+
+    class RescanClient(_FakeClient):
+        async def list_reports(self, category: str, *, size: int, index: int):
+            self.list_calls.append((category, index))
+            nid = str(200 - index)
+            items = [
+                {
+                    "nid": nid,
+                    "title": nid,
+                    "content": "",
+                    "brokerName": None,
+                    "brokerCode": None,
+                    "writeDate": None,
+                    "itemCode": None,
+                    "itemName": None,
+                    "goalPrice": None,
+                    "opinionText": None,
+                    "opinionType": None,
+                }
+            ]
+            if index == 0:
+                items.append({**items[0], "nid": "199", "title": "199"})
+            return {"hasNext": index < 2, "index": index, "items": items}
+
+    client = RescanClient()
+    result = await collect_naver_reports(
+        client,
+        _FakeRepository({"200"}),
+        categories=("company",),
+        size=2,
+        rescan_pages=3,
+    )
+
+    assert client.list_calls == [("company", 0), ("company", 1), ("company", 2)]
+    assert client.detail_calls == [
+        ("company", "199"),
+        ("company", "198"),
+    ]
+    assert [row["source_report_id"] for row in result.reports] == ["199", "198"]
+    assert result.category_truncated == {"company": False}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", ["0", "51", "nope"])
+def test_cli_rescan_pages_invalid_value_is_argparse_error(value):
+    from scripts.ingest_naver_research import parse_args
+
+    with pytest.raises(SystemExit) as exc_info:
+        parse_args(["--dry-run", "--rescan-pages", value])
+    assert exc_info.value.code == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_collector_scopes_known_ids_and_deduplication_to_category():
     from app.services.research_reports.naver_collector import collect_naver_reports
 
@@ -316,7 +377,7 @@ async def test_collector_skips_nid_repeated_by_offset_page_shift():
             self.list_calls.append((category, index))
             rows = {
                 0: ["200", "100"],
-                2: ["100", "90"],
+                1: ["100", "90"],
             }[index]
             return {
                 "hasNext": index == 0,
@@ -511,14 +572,16 @@ async def test_cli_dry_run_collects_metadata_without_opening_database(
     import scripts.ingest_naver_research as cli
 
     client = _FakeClient()
+    observed_rescan_pages: list[int | None] = []
 
     class Client:
         def __new__(cls):
             return client
 
-    async def no_database_collection(got_client, repository):
+    async def no_database_collection(got_client, repository, *, rescan_pages=None):
         assert got_client is client
         assert isinstance(repository, cli._EmptyRepository)
+        observed_rescan_pages.append(rescan_pages)
         from app.services.research_reports.naver_collector import CollectionResult
 
         return CollectionResult(
@@ -529,6 +592,38 @@ async def test_cli_dry_run_collects_metadata_without_opening_database(
     monkeypatch.setattr(collector, "collect_naver_reports", no_database_collection)
     assert await cli.main_async(["--dry-run"]) == 0
     assert json.loads(capsys.readouterr().out)["dry_run"] is True
+    assert await cli.main_async(["--dry-run", "--rescan-pages", "3"]) == 0
+    assert json.loads(capsys.readouterr().out)["dry_run"] is True
+    assert observed_rescan_pages == [None, 3]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cli_returns_one_when_a_single_item_mapping_error_is_recorded(
+    monkeypatch, capsys
+):
+    import app.services.research_reports.naver_collector as collector
+    import scripts.ingest_naver_research as cli
+    from app.services.research_reports.naver_collector import CollectionResult
+
+    class Client:
+        async def aclose(self):
+            return None
+
+    async def item_error(got_client, repository, *, rescan_pages=None):
+        return CollectionResult(
+            reports=[],
+            category_errors={"company:199": "invalid_item_code"},
+            category_counts={"company": 0},
+            category_truncated={"company": False},
+        )
+
+    monkeypatch.setattr(cli, "NaverResearchClient", Client)
+    monkeypatch.setattr(collector, "collect_naver_reports", item_error)
+    assert await cli.main_async(["--dry-run"]) == 1
+    assert json.loads(capsys.readouterr().out)["category_errors"] == {
+        "company:199": "invalid_item_code"
+    }
 
 
 @pytest.mark.unit
