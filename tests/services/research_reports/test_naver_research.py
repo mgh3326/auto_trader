@@ -213,6 +213,83 @@ async def test_collector_stops_at_known_nid_without_fetching_or_returning_it():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_collector_uses_page_numbers_and_collects_three_pages():
+    from app.services.research_reports.naver_collector import collect_naver_reports
+
+    class ThreePageClient(_FakeClient):
+        async def list_reports(self, category: str, *, size: int, index: int):
+            self.list_calls.append((category, index))
+            return {
+                "hasNext": index < 2,
+                "index": index,
+                "items": [
+                    {
+                        "nid": str(300 - index * 2 - offset),
+                        "title": str(300 - index * 2 - offset),
+                        "content": "",
+                        "brokerName": None,
+                        "brokerCode": None,
+                        "writeDate": None,
+                        "itemCode": None,
+                        "itemName": None,
+                        "goalPrice": None,
+                        "opinionText": None,
+                        "opinionType": None,
+                    }
+                    for offset in range(2)
+                ],
+            }
+
+    client = ThreePageClient()
+    result = await collect_naver_reports(
+        client, _FakeRepository(), categories=("company",), size=2
+    )
+
+    assert client.list_calls == [("company", 0), ("company", 1), ("company", 2)]
+    assert [row["source_report_id"] for row in result.reports] == [
+        "300", "299", "298", "297", "296", "295"
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_collector_accepts_alphanumeric_code_and_skips_only_invalid_item():
+    from app.services.research_reports.naver_collector import collect_naver_reports
+
+    class ItemCodeClient(_FakeClient):
+        async def list_reports(self, category: str, *, size: int, index: int):
+            self.list_calls.append((category, index))
+            items = []
+            for nid, item_code in (("200", "0156T0"), ("199", "0156t0"), ("198", None)):
+                items.append(
+                    {
+                        "nid": nid,
+                        "title": nid,
+                        "content": "",
+                        "brokerName": None,
+                        "brokerCode": None,
+                        "writeDate": None,
+                        "itemCode": item_code,
+                        "itemName": None,
+                        "goalPrice": None,
+                        "opinionText": None,
+                        "opinionType": None,
+                    }
+                )
+            return {"hasNext": False, "index": index, "items": items}
+
+    client = ItemCodeClient()
+    result = await collect_naver_reports(
+        client, _FakeRepository(), categories=("company",), size=3
+    )
+
+    assert [row["source_report_id"] for row in result.reports] == ["200", "198"]
+    assert result.reports[0]["symbol_candidates"][0]["symbol"] == "0156T0"
+    assert result.category_errors == {"company:199": "invalid_item_code"}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_collector_scopes_known_ids_and_deduplication_to_category():
     from app.services.research_reports.naver_collector import collect_naver_reports
 
