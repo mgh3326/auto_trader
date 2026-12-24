@@ -19,6 +19,7 @@ from app.services.market_events.session_calendar import regular_session_bounds
 KST = provisional.KST
 DAY = date(2026, 11, 30)  # Monday: KR and US trading sessions
 PREVIOUS = date(2026, 11, 27)
+FIRST_SESSION = date(2026, 11, 25)  # the earliest eligible session in the fixtures
 KR_CUTOFF = datetime(2026, 11, 30, 5, tzinfo=UTC)  # 14:00 KST, KRX regular
 US_CUTOFF = datetime(2026, 11, 30, 16, tzinfo=UTC)  # 11:00 ET, US regular
 CRYPTO_CUTOFF = datetime(2026, 11, 30, 18, tzinfo=UTC)
@@ -211,6 +212,71 @@ def test_binance_has_no_intraday_move_and_reports_not_applicable():
     assert payload["factor_validation"]["intraday_move"]["source_state"] == (
         "not_applicable"
     )
+
+
+def test_first_session_statements_are_ordered_lookups_with_the_same_filters():
+    for statement in (provisional._FIRST_KR_MINUTE, provisional._FIRST_US_MINUTE):
+        sql = str(statement)
+
+        assert "min(" not in sql.lower()
+        assert "ORDER BY b.time" in sql
+        assert "LIMIT 1" in sql
+        assert "b.retrieved_at < :cutoff" in sql
+        assert provisional._NOT_FIRST_RECEIPT in sql
+
+
+@pytest.mark.asyncio
+async def test_first_session_is_kept_for_later_cutoffs_and_not_replaced_by_earlier():
+    db = FakeDb(first=date(2026, 11, 25))
+    later = KR_CUTOFF + timedelta(hours=1)
+
+    assert await provisional._first_minute_session(db, "kr", KR_CUTOFF) == FIRST_SESSION
+    assert await provisional._first_minute_session(db, "kr", later) == FIRST_SESSION
+    assert len(db.calls) == 1
+
+    # An earlier cutoff queries again and returns what it finds, but the kept
+    # value (found for the later cutoff) stays for the cutoffs after it.
+    db.first = date(2026, 11, 20)
+    earlier = KR_CUTOFF - timedelta(hours=1)
+    assert await provisional._first_minute_session(db, "kr", earlier) == date(
+        2026, 11, 20
+    )
+    assert len(db.calls) == 2
+    assert await provisional._first_minute_session(db, "kr", later) == FIRST_SESSION
+    assert len(db.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_none_first_session_is_queried_again_and_never_kept():
+    db = FakeDb(first=None)
+
+    assert await provisional._first_minute_session(db, "us", US_CUTOFF) is None
+    assert await provisional._first_minute_session(db, "us", US_CUTOFF) is None
+    assert len(db.calls) == 2
+
+    db.first = date(2026, 11, 25)
+    assert await provisional._first_minute_session(db, "us", US_CUTOFF) == FIRST_SESSION
+    assert len(db.calls) == 3
+    later = US_CUTOFF + timedelta(hours=1)
+    assert await provisional._first_minute_session(db, "us", later) == FIRST_SESSION
+    assert len(db.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_the_kept_session_is_per_market_for_kr_us_and_upbit():
+    db = FakeDb(first=datetime(2026, 11, 29, tzinfo=UTC))
+
+    assert await provisional._first_minute_session(db, "upbit", CRYPTO_CUTOFF) == (
+        date(2026, 11, 29)
+    )
+    db.first = date(2026, 11, 25)
+    assert await provisional._first_minute_session(db, "kr", KR_CUTOFF) == FIRST_SESSION
+    assert await provisional._first_minute_session(db, "us", US_CUTOFF) == FIRST_SESSION
+    assert len(db.calls) == 3
+    assert await provisional._first_minute_session(db, "upbit", CRYPTO_CUTOFF) == (
+        date(2026, 11, 29)
+    )
+    assert len(db.calls) == 3
 
 
 # --- the move itself ------------------------------------------------------

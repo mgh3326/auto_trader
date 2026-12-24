@@ -394,3 +394,92 @@ async def test_rsi_5m_is_computed_from_the_minute_rows_at_the_cutoff(db):
         "000300": {"reason": "not_collected", "source": None},
     }
     assert evidence["first_stored_session"] == PREVIOUS
+
+
+async def test_the_first_session_is_the_earliest_eligible_row_for_kr_and_us(db):
+    kr_insert = text("""
+        INSERT INTO public.kr_candles_1m
+            (time, session_date_kst, symbol, venue, session_segment, source,
+             open, high, low, close, volume, value, retrieved_at, batch_id)
+        VALUES (:time, :day, '000660', 'KRX', 'KRX_REGULAR', 'KIS',
+                1, 1, 1, 1, 100, NULL, :received, :batch)
+    """)
+    us_insert = text("""
+        INSERT INTO public.us_candles_1m
+            (time, session_date, symbol, exchange, session_segment, source,
+             open, high, low, close, volume, value, retrieved_at, batch_id)
+        VALUES (:time, :day, 'HK7912', 'NASD', 'US_REGULAR', 'KIS',
+                1, 1, 1, 1, 100, 1000, :received, :batch)
+    """)
+    kr_rows = (
+        # The earliest row by time is a backfill, not a first receipt.
+        (
+            datetime(2026, 11, 10, 4, 57, tzinfo=UTC),
+            date(2026, 11, 10),
+            datetime(2026, 11, 10, 5, 0, tzinfo=UTC),
+            "backfill-x",
+        ),
+        # Received after the cutoff: not eligible for this cutoff.
+        (
+            datetime(2026, 11, 11, 4, 57, tzinfo=UTC),
+            date(2026, 11, 11),
+            datetime(2026, 11, 30, 6, 0, tzinfo=UTC),
+            "session-x",
+        ),
+        # Two eligible rows on different sessions: the earlier one wins.
+        (
+            datetime(2026, 11, 26, 4, 57, tzinfo=UTC),
+            date(2026, 11, 26),
+            datetime(2026, 11, 26, 5, 0, tzinfo=UTC),
+            "session-x",
+        ),
+        (
+            datetime(2026, 11, 27, 4, 57, tzinfo=UTC),
+            date(2026, 11, 27),
+            datetime(2026, 11, 27, 5, 0, tzinfo=UTC),
+            "session-x",
+        ),
+    )
+    us_rows = (
+        (
+            datetime(2026, 11, 10, 14, 30, tzinfo=UTC),
+            date(2026, 11, 10),
+            datetime(2026, 11, 10, 14, 31, tzinfo=UTC),
+            "backfill-x",
+        ),
+        (
+            datetime(2026, 11, 11, 14, 30, tzinfo=UTC),
+            date(2026, 11, 11),
+            datetime(2026, 11, 30, 17, 0, tzinfo=UTC),
+            "session-x",
+        ),
+        (
+            datetime(2026, 11, 26, 14, 30, tzinfo=UTC),
+            date(2026, 11, 26),
+            datetime(2026, 11, 26, 14, 31, tzinfo=UTC),
+            "session-x",
+        ),
+        (
+            datetime(2026, 11, 27, 14, 30, tzinfo=UTC),
+            date(2026, 11, 27),
+            datetime(2026, 11, 27, 14, 31, tzinfo=UTC),
+            "session-x",
+        ),
+    )
+    for moment, day, received, batch in kr_rows:
+        await db.execute(
+            kr_insert,
+            {"time": moment, "day": day, "received": received, "batch": batch},
+        )
+    for moment, day, received, batch in us_rows:
+        await db.execute(
+            us_insert,
+            {"time": moment, "day": day, "received": received, "batch": batch},
+        )
+
+    assert await provisional._first_minute_session(db, "kr", KR_CUTOFF) == date(
+        2026, 11, 26
+    )
+    assert await provisional._first_minute_session(db, "us", US_CUTOFF) == date(
+        2026, 11, 26
+    )

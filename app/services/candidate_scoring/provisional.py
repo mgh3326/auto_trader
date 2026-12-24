@@ -232,14 +232,22 @@ _TRADE_BARS_UPBIT = text("""
 # The source's first stored session, the baseline hk 7858 validates against.
 # Market-wide and under the same eligible-receipt rules as the price read: a
 # board's candidate rotation must not move it, and a promote/backfill row is
-# never the source's start.
+# never the source's start. The session date never decreases as ``time`` grows,
+# so the earliest eligible row by ``time`` carries the same value as min() over
+# the session dates, and the ordered LIMIT 1 reads one index entry instead of
+# scanning every eligible row of the minute table (a per-run min() over the US
+# table read gigabytes from disk on every scoring run).
 _FIRST_KR_MINUTE = text(f"""
-    SELECT min(b.session_date_kst) FROM public.kr_candles_1m_evidence AS b
+    SELECT b.session_date_kst FROM public.kr_candles_1m_evidence AS b
      WHERE b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
+     ORDER BY b.time
+     LIMIT 1
 """)
 _FIRST_US_MINUTE = text(f"""
-    SELECT min(b.session_date) FROM public.us_candles_1m_evidence AS b
+    SELECT b.session_date FROM public.us_candles_1m_evidence AS b
      WHERE b.retrieved_at < :cutoff AND {_NOT_FIRST_RECEIPT}
+     ORDER BY b.time
+     LIMIT 1
 """)
 _FIRST_UPBIT_MINUTE = text("""
     SELECT (
@@ -753,10 +761,26 @@ def intraday_move_observations(
     return observations, reasons
 
 
+# The first eligible session per market, kept for this process with the cutoff it
+# was found for. A later cutoff reuses it without a query: the source's first
+# session is a fixed history, and a row stored later with an earlier session is
+# not picked up until the process restarts. A value found for an earlier cutoff
+# never replaces the kept one. A None is never kept: an absent source may appear
+# later and must be asked again.
+_FIRST_SESSION_KEPT: dict[str, tuple[datetime, date]] = {}
+
+
 async def _first_minute_session(
     db: AsyncSession, market: str, cutoff: datetime
 ) -> date | None:
-    """The source's first eligible stored session, market-wide."""
+    """The source's first eligible stored session, market-wide.
+
+    The value is kept in-process per market with the cutoff it was found for;
+    a call whose cutoff is at or after that cutoff returns it without a query.
+    """
+    kept = _FIRST_SESSION_KEPT.get(market)
+    if kept is not None and cutoff >= kept[0]:
+        return kept[1]
     statement = {
         "kr": _FIRST_KR_MINUTE,
         "us": _FIRST_US_MINUTE,
@@ -765,9 +789,10 @@ async def _first_minute_session(
     first = (await db.execute(statement, {"cutoff": cutoff})).scalar()
     if first is None:
         return None
-    if isinstance(first, datetime):
-        return first.astimezone(UTC).date()
-    return first
+    session = first.astimezone(UTC).date() if isinstance(first, datetime) else first
+    if kept is None:
+        _FIRST_SESSION_KEPT[market] = (cutoff, session)
+    return session
 
 
 async def _official_closes(
