@@ -140,8 +140,15 @@ def dart_page(
             if all_missing:
                 missing_facts.setdefault(fact.key, fact)
                 continue
-            prior = facts.setdefault(fact.key, fact)
-            if prior.state != fact.state:
+            prior = facts.get(fact.key)
+            if prior is None:
+                facts[fact.key] = fact
+            elif prior.value is None and fact.value is not None:
+                # A populated amount wins over a missing one (hk 10448): not a conflict.
+                facts[fact.key] = fact
+            elif fact.value is None and prior.value is not None:
+                continue
+            elif prior.state != fact.state:
                 # The fact key carries the account code, so the current row's code is the
                 # key's code: only the placeholder may be left out, not a standard code.
                 if code != UNSTANDARDIZED_ACCOUNT:

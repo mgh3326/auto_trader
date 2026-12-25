@@ -309,3 +309,22 @@ def test_identical_placeholder_rows_collapse_and_count_nothing():
 def test_a_standard_account_with_two_amounts_still_rejects_the_filing(rows):
     with pytest.raises(ProviderError, match="dart_conflicting_account"):
         _annual(rows)
+
+
+@pytest.mark.parametrize(
+    "missing_first", [True, False], ids=["missing-first", "populated-first"]
+)
+@pytest.mark.parametrize(
+    "code", [UNSTANDARDIZED, "ifrs-full_Revenue"], ids=["placeholder", "standard"]
+)
+def test_a_missing_amount_does_not_conflict_with_a_populated_one(missing_first, code):
+    """hk 10448 review: a missing amount is not a populated state, so it neither
+    conflicts nor leaves the key out; the populated amount is kept in either order."""
+    populated = _dart_line(code, "계속영업손익", "10", "5", "1")
+    missing = _dart_line(code, "계속영업손익", "-", "5", "1")
+    rows = [missing, populated] if missing_first else [populated, missing]
+    page = _annual(rows)
+    labels = {(f.account_name, f.period_label): f.value for f in page.statements}
+    assert labels[("계속영업손익", "2025/12")] == Decimal(10)
+    assert labels[("계속영업손익", "2024/12")] == Decimal(5)
+    assert page.conflicting_facts == 0
