@@ -143,18 +143,23 @@ def dart_page(
             prior = facts.get(fact.key)
             if prior is None:
                 facts[fact.key] = fact
-            elif prior.value is None and fact.value is not None:
-                # A populated amount wins over a missing one (hk 10448): not a conflict.
-                facts[fact.key] = fact
-            elif fact.value is None and prior.value is not None:
+            elif prior.state == fact.state:
                 continue
-            elif prior.state != fact.state:
+            elif code != UNSTANDARDIZED_ACCOUNT:
                 # The fact key carries the account code, so the current row's code is the
-                # key's code: only the placeholder may be left out, not a standard code.
-                if code != UNSTANDARDIZED_ACCOUNT:
-                    raise ProviderError("dart_conflicting_account")
+                # key's code: a standard code keeps the rule it always had.
+                raise ProviderError("dart_conflicting_account")
+            elif prior.value is None and fact.value is not None:
+                # Placeholder (hk 10448): a populated amount wins over an absent one.
+                facts[fact.key] = fact
+            elif prior.value is not None and fact.value is None:
+                continue
+            elif prior.value is not None and fact.value is not None:
+                # Two different populated amounts: the key is left out, in any row order.
                 facts.pop(fact.key, None)
                 left_out.add(fact.key)
+            # Both absent with different reasons: no amount on either side, so no conflict;
+            # the first absent state stays until a populated amount replaces it.
     for key, fact in missing_facts.items():
         if key not in left_out:
             facts.setdefault(key, fact)

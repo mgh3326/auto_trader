@@ -1,5 +1,6 @@
 """Provider response shapes, with no network or database."""
 
+import itertools
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -311,20 +312,69 @@ def test_a_standard_account_with_two_amounts_still_rejects_the_filing(rows):
         _annual(rows)
 
 
+def _thstrm_rows(*thstrm_values: str, code: str = UNSTANDARDIZED):
+    """Rows of one line that differ only in the 2025 amount."""
+    return [
+        _dart_line(code, "계속영업손익", value, "5", "1") for value in thstrm_values
+    ]
+
+
 @pytest.mark.parametrize(
-    "missing_first", [True, False], ids=["missing-first", "populated-first"]
+    "order", list(itertools.permutations(range(3))), ids=lambda o: "".join(map(str, o))
 )
 @pytest.mark.parametrize(
-    "code", [UNSTANDARDIZED, "ifrs-full_Revenue"], ids=["placeholder", "standard"]
+    "values",
+    [("-", "10", "abc"), ("abc", "-", "10"), ("abc", "-", "-")],
+    ids=[
+        "missing-populated-unparsable",
+        "unparsable-missing-populated",
+        "two-absent-reasons",
+    ],
 )
-def test_a_missing_amount_does_not_conflict_with_a_populated_one(missing_first, code):
-    """hk 10448 review: a missing amount is not a populated state, so it neither
-    conflicts nor leaves the key out; the populated amount is kept in either order."""
-    populated = _dart_line(code, "계속영업손익", "10", "5", "1")
-    missing = _dart_line(code, "계속영업손익", "-", "5", "1")
-    rows = [missing, populated] if missing_first else [populated, missing]
-    page = _annual(rows)
+def test_a_placeholder_populated_amount_survives_any_order_of_absent_rows(
+    order, values
+):
+    """hk 10448 review: absent amounts never conflict with each other or with a value, so
+    the populated amount is kept (and the key is not left out) in every row order."""
+    rows = [_thstrm_rows(*values)[index] for index in order]
+    page = _annual(_REVENUE + rows)
     labels = {(f.account_name, f.period_label): f.value for f in page.statements}
-    assert labels[("계속영업손익", "2025/12")] == Decimal(10)
+    expected = Decimal(10) if "10" in values else None
+    assert labels.get(("계속영업손익", "2025/12")) == expected
     assert labels[("계속영업손익", "2024/12")] == Decimal(5)
     assert page.conflicting_facts == 0
+
+
+@pytest.mark.parametrize(
+    "order", list(itertools.permutations(range(3))), ids=lambda o: "".join(map(str, o))
+)
+@pytest.mark.parametrize(
+    "values",
+    [("-", "10", "11"), ("10", "11", "-")],
+    ids=["absent-then-two-amounts", "two-amounts-then-absent"],
+)
+def test_a_placeholder_key_with_two_amounts_is_left_out_with_an_absent_row(
+    order, values
+):
+    rows = [_thstrm_rows(*values)[index] for index in order]
+    page = _annual(_REVENUE + rows)
+    assert ("계속영업손익", "2025/12") not in {
+        (f.account_name, f.period_label) for f in page.statements
+    }
+    assert page.conflicting_facts == 1
+
+
+@pytest.mark.parametrize(
+    "values",
+    [("-", "10"), ("10", "-"), ("abc", "10"), ("-", "abc")],
+    ids=[
+        "missing-first",
+        "populated-first",
+        "unparsable-populated",
+        "missing-unparsable",
+    ],
+)
+def test_a_standard_code_with_an_absent_and_a_populated_amount_still_rejects(values):
+    """A standard account code keeps the rule it always had: any differing state rejects."""
+    with pytest.raises(ProviderError, match="dart_conflicting_account"):
+        _annual(_thstrm_rows(*values, code="ifrs-full_Revenue") + _REVENUE)
