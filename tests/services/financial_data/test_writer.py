@@ -36,6 +36,9 @@ class _Result:
     def scalar_one_or_none(self):
         return self._scalar
 
+    def first(self):
+        return self._rows[0] if self._rows else None
+
 
 class FakeSession:
     """Answers the observation insert and the revision history; records inserts.
@@ -45,16 +48,31 @@ class FakeSession:
     the next id from ``first_new_id`` and is returned the way ``RETURNING`` does.
     """
 
-    def __init__(self, *, observation_exists=False, latest=None, first_new_id=1000):
+    def __init__(
+        self,
+        *,
+        observation_exists=False,
+        latest=None,
+        first_new_id=1000,
+        newest_observation=None,
+    ):
         self.observation_exists = observation_exists
         self.latest = latest or []
+        self.newest_observation = newest_observation
         self.inserts: list[tuple[str, list[dict]]] = []
         self.statements: list[str] = []
+        self.lookups: list[str] = []
         self._next_id = first_new_id
 
     async def execute(self, statement):
         text = str(statement.compile(dialect=postgresql.dialect()))
         self.statements.append(text)
+        if text.startswith("SELECT collection_observations.source_url"):
+            # hk 10448: the newest observation of the page (source_url, status, row_count).
+            self.lookups.append(text)
+            return _Result(
+                rows=[self.newest_observation] if self.newest_observation else []
+            )
         if text.startswith("INSERT INTO collection_observations"):
             self.inserts.append(("observation", [dict(statement.compile().params)]))
             return _Result(scalar=None if self.observation_exists else 7)
@@ -334,3 +352,129 @@ async def test_a_backfilled_page_marks_each_confirmation_with_its_own_cell_proof
     assert observation["source_committed_at"] == datetime(
         2026, 11, 26, 1, 0, 5, tzinfo=UTC
     )
+
+
+# --- hk 10448 A: an OpenDART page that repeats the newest observation writes nothing ---
+
+
+def _receipt(page, url: str):
+    return replace(page, source_url=url)
+
+
+def _newest(parsed, *, url=None, status=None, row_count=None):
+    """The newest observation row the lookup returns for ``parsed``."""
+    return (
+        url if url is not None else parsed.source_url,
+        status if status is not None else parsed.status,
+        row_count if row_count is not None else parsed.value_count,
+    )
+
+
+def _no_insert(session) -> bool:
+    return not any(s.startswith("INSERT") for s in session.statements)
+
+
+@pytest.mark.asyncio
+async def test_same_receipt_status_and_row_count_write_nothing_at_all():
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    session = FakeSession(newest_observation=_newest(parsed))
+    outcome = await FinancialDataWriter(session, source="opendart").write_page(parsed)
+    assert outcome.inserted is False and outcome.unchanged is True
+    assert (outcome.statement_rows, outcome.estimate_rows, outcome.report_rows) == (
+        0,
+        0,
+        0,
+    )
+    assert outcome.confirmation_rows == 0
+    assert len(session.lookups) == 1
+    assert _no_insert(session)
+
+
+@pytest.mark.asyncio
+async def test_a_different_receipt_is_written():
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    session = FakeSession(
+        newest_observation=_newest(parsed, url="https://dart.fss.or.kr/old")
+    )
+    outcome = await FinancialDataWriter(session, source="opendart").write_page(parsed)
+    assert outcome.inserted is True and outcome.unchanged is False
+    assert [name for name, _ in session.inserts][0] == "observation"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "newest",
+    [
+        {"row_count": 1},
+        {"status": "no_values", "row_count": 0},
+    ],
+    ids=["row_count", "status"],
+)
+async def test_equal_receipt_with_a_different_row_count_or_status_is_written(newest):
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    session = FakeSession(newest_observation=_newest(parsed, **newest))
+    outcome = await FinancialDataWriter(session, source="opendart").write_page(parsed)
+    assert outcome.inserted is True and outcome.unchanged is False
+
+
+@pytest.mark.asyncio
+async def test_receipts_a_b_then_a_again_writes_the_third_page():
+    """Only the newest observation is compared, so a return to an earlier receipt is new."""
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    receipt_a = _receipt(parsed, "https://dart.fss.or.kr/a")
+    receipt_b = _receipt(parsed, "https://dart.fss.or.kr/b")
+    first = FakeSession()
+    assert (
+        await FinancialDataWriter(first, source="opendart").write_page(receipt_a)
+    ).inserted
+    second = FakeSession(newest_observation=_newest(receipt_a))
+    assert (
+        await FinancialDataWriter(second, source="opendart").write_page(receipt_b)
+    ).inserted
+    third = FakeSession(newest_observation=_newest(receipt_b))
+    outcome = await FinancialDataWriter(third, source="opendart").write_page(receipt_a)
+    assert outcome.inserted is True and outcome.unchanged is False
+
+
+@pytest.mark.asyncio
+async def test_the_lookup_takes_only_the_newest_observation_of_this_page():
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    session = FakeSession()
+    await FinancialDataWriter(session, source="opendart").write_page(parsed)
+    [lookup] = session.lookups
+    assert "collection_observations.observed_date <=" in lookup
+    assert "ORDER BY collection_observations.observed_date DESC" in lookup
+    assert "collection_observations.id DESC" in lookup
+    assert "LIMIT" in lookup
+    assert "collection_observations.page" in lookup
+    assert "collection_observations.dataset" in lookup
+    assert "collection_observations.symbol" in lookup
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "backfilled"),
+    [("fnguide", False), ("naver", False), ("opendart", True)],
+    ids=["fnguide", "naver", "opendart-backfill"],
+)
+async def test_other_sources_and_backfills_never_run_the_lookup(source, backfilled):
+    """Even when the newest observation would match, these paths write as they always did:
+    the observation, one confirmation per fact (the unchanged ones too) and no skip."""
+    parsed = pages.parse(pages.finance_page(), "724900", "Finance")
+    history = [
+        _history(
+            fact, parsed.observed_date, 1, 500 + index, fact.value, fact.value_reason
+        )
+        for index, fact in enumerate(parsed.statements)
+    ]
+    session = FakeSession(
+        latest=history, newest_observation=_newest(parsed), first_new_id=900
+    )
+    outcome = await FinancialDataWriter(session, source=source).write_page(
+        parsed, backfilled=backfilled
+    )
+    assert session.lookups == []
+    assert outcome.inserted is True and outcome.unchanged is False
+    assert outcome.statements_unchanged == len(parsed.statements)
+    assert outcome.statement_rows == 0
+    assert outcome.confirmation_rows == len(parsed.statements)

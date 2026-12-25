@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from datetime import datetime
 
 import httpx
@@ -42,6 +43,34 @@ def rotated_universe(symbols: list[str], now: datetime) -> list[str]:
         return []
     offset = (now.toordinal() * 397 + now.hour * 173) % len(symbols)
     return symbols[offset:] + symbols[:offset]
+
+
+#: errors that stop a whole source or the registry: the run always fails on them (hk 10448)
+_RUN_STOPPING_ERRORS = frozenset(
+    {"error_dart_registry", "error_http_429", "error_naver_http_429"}
+)
+#: per-symbol errors tolerated up to max(this, 1% of symbols) before the run fails
+_PER_SYMBOL_ERROR_FLOOR = 5
+
+
+def exit_code_for(counts: Mapping[str, int]) -> int:
+    """0 or 1 for a finished run from its counters (hk 10448 D).
+
+    1 when no symbol was processed, when a source stopped (``dart_stop_*``, ``http_429``
+    from either source, the corporate-code registry), or when the other ``error_*``
+    counters total more than ``max(5, symbols // 100)``. Otherwise 0.
+    """
+    symbols = counts.get("symbols", 0)
+    if symbols <= 0:
+        return 1
+    per_symbol = 0
+    for key, count in counts.items():
+        if not key.startswith("error_") or count <= 0:
+            continue
+        if key in _RUN_STOPPING_ERRORS or key.startswith("error_dart_stop_"):
+            return 1
+        per_symbol += count
+    return int(per_symbol > max(_PER_SYMBOL_ERROR_FLOOR, symbols // 100))
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -83,12 +112,16 @@ async def run(args: argparse.Namespace) -> int:
             return
         counts[f"{source}_pages"] += 1
         counts[f"{source}_facts"] += page.value_count
+        if source == DART_SOURCE and page.conflicting_facts:
+            counts["opendart_conflicting_facts"] += page.conflicting_facts
         if args.commit:
             async with AsyncSessionLocal.begin() as session:
                 result = await FinancialDataWriter(session, source=source).write_page(
                     page
                 )
             counts[f"{source}_inserted"] += int(result.inserted)
+            if result.unchanged:
+                counts["opendart_unchanged"] += 1
 
     today = datetime.now(KST).date()
     # Refresh the prior fiscal year and all ended interim periods of this year.
@@ -148,7 +181,7 @@ async def run(args: argparse.Namespace) -> int:
     if args.source != NAVER_SOURCE:
         counts["dart_budget_used"] = budget.calls
     print(json.dumps({"commit": args.commit, **counts}, sort_keys=True))
-    return int(not symbols or any(key.startswith("error_") for key in counts))
+    return exit_code_for(counts)
 
 
 def main() -> int:

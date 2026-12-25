@@ -1,5 +1,6 @@
 """Provider response shapes, with no network or database."""
 
+import itertools
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -220,3 +221,160 @@ def test_budget_rotation_moves_the_entire_batch_on_later_runs():
     assert sorted(batch) == symbols
     assert rotated_universe(symbols, now + timedelta(hours=1))[0] != batch[0]
     assert rotated_universe(symbols, now + timedelta(days=1))[0] != batch[0]
+
+
+# --- hk 10448 C: a company-specific (-표준계정코드 미사용-) account with two amounts ---
+
+UNSTANDARDIZED = "-표준계정코드 미사용-"
+
+
+def _dart_line(code: str, name: str, thstrm: str, frmtrm: str = "-", bfe: str = "-"):
+    return {
+        **DART_PAYLOAD["list"][0],
+        "account_id": code,
+        "account_nm": name,
+        "account_detail": "-",
+        "thstrm_amount": thstrm,
+        "frmtrm_amount": frmtrm,
+        "bfefrmtrm_amount": bfe,
+    }
+
+
+def _annual(rows):
+    return dart_page(
+        "005930", 2025, "11011", "CFS", rows, datetime(2026, 12, 12, tzinfo=UTC)
+    )
+
+
+_REVENUE = [
+    _dart_line("ifrs-full_Revenue", "매출액", "300", "200", "100"),
+]
+_LINE_10 = _dart_line(UNSTANDARDIZED, "계속영업손익", "10", "5", "1")
+_LINE_11 = _dart_line(UNSTANDARDIZED, "계속영업손익", "11", "5", "1")
+_LINE_MISSING = _dart_line(UNSTANDARDIZED, "계속영업손익", "-", "-", "-")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [_LINE_10, _LINE_11],
+        [_LINE_11, _LINE_10],
+        [_LINE_10, _LINE_10, _LINE_11],
+        [_LINE_11, _LINE_11, _LINE_10],
+        [_LINE_10, _LINE_11, _LINE_MISSING],
+        [_LINE_MISSING, _LINE_10, _LINE_11, _LINE_11],
+        [_LINE_11, _LINE_MISSING, _LINE_10],
+    ],
+    ids=[
+        "10-11",
+        "11-10",
+        "10-10-11",
+        "11-11-10",
+        "then-all-missing",
+        "missing-first-repeated",
+        "missing-between",
+    ],
+)
+def test_a_placeholder_key_with_two_amounts_is_left_out_in_any_order(extra):
+    page = _annual(_REVENUE + extra)
+    labels = {(f.account_name, f.period_label): f.value for f in page.statements}
+    # The conflicting key is absent: neither amount, and no all-missing value re-adds it.
+    assert ("계속영업손익", "2025/12") not in labels
+    # The filing's other facts are stored, including the same line's other periods.
+    assert labels[("매출액", "2025/12")] == Decimal(300)
+    assert labels[("매출액", "2024/12")] == Decimal(200)
+    assert labels[("계속영업손익", "2024/12")] == Decimal(5)
+    assert page.conflicting_facts == 1
+
+
+def test_identical_placeholder_rows_collapse_and_count_nothing():
+    page = _annual(
+        _REVENUE
+        + [_LINE_10, _dart_line(UNSTANDARDIZED, "계속영업손익", "10", "5", "1")]
+    )
+    assert ("계속영업손익", "2025/12") in {
+        (f.account_name, f.period_label) for f in page.statements
+    }
+    assert page.conflicting_facts == 0
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [_REVENUE[0], _dart_line("ifrs-full_Revenue", "매출액", "301")],
+        [_dart_line("ifrs-full_Revenue", "매출액", "301"), _REVENUE[0]],
+        [_LINE_10, _dart_line("ifrs-full_Revenue", "매출액", "301"), _REVENUE[0]],
+    ],
+    ids=["standard-first", "standard-second", "placeholder-before"],
+)
+def test_a_standard_account_with_two_amounts_still_rejects_the_filing(rows):
+    with pytest.raises(ProviderError, match="dart_conflicting_account"):
+        _annual(rows)
+
+
+def _thstrm_rows(*thstrm_values: str, code: str = UNSTANDARDIZED):
+    """Rows of one line that differ only in the 2025 amount."""
+    return [
+        _dart_line(code, "계속영업손익", value, "5", "1") for value in thstrm_values
+    ]
+
+
+@pytest.mark.parametrize(
+    "order", list(itertools.permutations(range(3))), ids=lambda o: "".join(map(str, o))
+)
+@pytest.mark.parametrize(
+    "values",
+    [("-", "10", "abc"), ("abc", "-", "10"), ("abc", "-", "-")],
+    ids=[
+        "missing-populated-unparsable",
+        "unparsable-missing-populated",
+        "two-absent-reasons",
+    ],
+)
+def test_a_placeholder_populated_amount_survives_any_order_of_absent_rows(
+    order, values
+):
+    """hk 10448 review: absent amounts never conflict with each other or with a value, so
+    the populated amount is kept (and the key is not left out) in every row order."""
+    rows = [_thstrm_rows(*values)[index] for index in order]
+    page = _annual(_REVENUE + rows)
+    labels = {(f.account_name, f.period_label): f.value for f in page.statements}
+    expected = Decimal(10) if "10" in values else None
+    assert labels.get(("계속영업손익", "2025/12")) == expected
+    assert labels[("계속영업손익", "2024/12")] == Decimal(5)
+    assert page.conflicting_facts == 0
+
+
+@pytest.mark.parametrize(
+    "order", list(itertools.permutations(range(3))), ids=lambda o: "".join(map(str, o))
+)
+@pytest.mark.parametrize(
+    "values",
+    [("-", "10", "11"), ("10", "11", "-")],
+    ids=["absent-then-two-amounts", "two-amounts-then-absent"],
+)
+def test_a_placeholder_key_with_two_amounts_is_left_out_with_an_absent_row(
+    order, values
+):
+    rows = [_thstrm_rows(*values)[index] for index in order]
+    page = _annual(_REVENUE + rows)
+    assert ("계속영업손익", "2025/12") not in {
+        (f.account_name, f.period_label) for f in page.statements
+    }
+    assert page.conflicting_facts == 1
+
+
+@pytest.mark.parametrize(
+    "values",
+    [("-", "10"), ("10", "-"), ("abc", "10"), ("-", "abc")],
+    ids=[
+        "missing-first",
+        "populated-first",
+        "unparsable-populated",
+        "missing-unparsable",
+    ],
+)
+def test_a_standard_code_with_an_absent_and_a_populated_amount_still_rejects(values):
+    """A standard account code keeps the rule it always had: any differing state rejects."""
+    with pytest.raises(ProviderError, match="dart_conflicting_account"):
+        _annual(_thstrm_rows(*values, code="ifrs-full_Revenue") + _REVENUE)

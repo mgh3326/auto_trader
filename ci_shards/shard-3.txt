@@ -309,6 +309,7 @@ tests/services/execution_ledger/test_run_scope.py
 tests/services/execution_ledger/test_run_scope_readers_db.py
 tests/services/execution_ledger/test_supersede.py
 tests/services/financial_data/test_backfill.py
+tests/services/financial_data/test_collect_exit_code.py
 tests/services/financial_data/test_financial_data_db.py
 tests/services/financial_data/test_interim_rollover.py
 tests/services/financial_data/test_migration_shape.py

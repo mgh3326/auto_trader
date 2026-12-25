@@ -17,6 +17,8 @@ NAVER_INTEGRATION_URL = "https://m.stock.naver.com/api/stock/{code}/integration"
 DART_PROFILE_URL = "https://opendart.fss.or.kr/api/company.json"
 DART_SOURCE = "opendart"
 NAVER_SOURCE = "naver"
+#: OpenDART's placeholder for a line with no standard account code (hk 10448)
+UNSTANDARDIZED_ACCOUNT = "-표준계정코드 미사용-"
 REPORT_MONTH = {"11013": 3, "11012": 6, "11014": 9, "11011": 12}
 CATEGORIES = {
     "BS": "balance",
@@ -70,6 +72,9 @@ def dart_page(
     receipt = receipts.pop()
     facts: dict[tuple, StatementFact] = {}
     missing_facts: dict[tuple, StatementFact] = {}
+    # hk 10448: keys whose unstandardized account carries two differing amounts. Left out
+    # whatever the row order; a later row cannot re-add them, whether populated or not.
+    left_out: set[tuple] = set()
     for row in rows:
         sheet = row.get("sj_div")
         if sheet not in CATEGORIES or not isinstance(row.get("account_nm"), str):
@@ -130,17 +135,38 @@ def dart_page(
                 None,
                 None,
             )
+            if fact.key in left_out:
+                continue
             if all_missing:
                 missing_facts.setdefault(fact.key, fact)
                 continue
-            prior = facts.setdefault(fact.key, fact)
-            if prior.state != fact.state:
+            prior = facts.get(fact.key)
+            if prior is None:
+                facts[fact.key] = fact
+            elif prior.state == fact.state:
+                continue
+            elif code != UNSTANDARDIZED_ACCOUNT:
+                # The fact key carries the account code, so the current row's code is the
+                # key's code: a standard code keeps the rule it always had.
                 raise ProviderError("dart_conflicting_account")
+            elif prior.value is None and fact.value is not None:
+                # Placeholder (hk 10448): a populated amount wins over an absent one.
+                facts[fact.key] = fact
+            elif prior.value is not None and fact.value is None:
+                continue
+            elif prior.value is not None and fact.value is not None:
+                # Two different populated amounts: the key is left out, in any row order.
+                facts.pop(fact.key, None)
+                left_out.add(fact.key)
+            # Both absent with different reasons: no amount on either side, so no conflict;
+            # the first absent state stays until a populated amount replaces it.
     for key, fact in missing_facts.items():
-        facts.setdefault(key, fact)
+        if key not in left_out:
+            facts.setdefault(key, fact)
     url = f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}"
     page = _page(symbol, f"DART:{year}:{report}", received, url, len(facts))
     page.statements.extend(facts.values())
+    page.conflicting_facts = len(left_out)
     return page
 
 

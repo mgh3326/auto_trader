@@ -146,6 +146,9 @@ class ParsedPage:
     derived_skipped: int = 0
     unplaced_skipped: int = 0
     unmapped_sections: dict[str, int] = field(default_factory=dict)
+    #: OpenDART only (hk 10448): fact keys left out of the page because a company-specific
+    #: account carried two differing amounts
+    conflicting_facts: int = 0
     notes: list[str] = field(default_factory=list)
 
     @property
