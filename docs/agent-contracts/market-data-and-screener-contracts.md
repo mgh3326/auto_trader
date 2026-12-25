@@ -1736,6 +1736,9 @@ DELL·URBN 이 프리마켓(04:xx ET) 급락 목록에 있었지만 그 세션�
   목표가와 의견의 제공자 기준일 `createDate`는 `source_label`에 보존한다.
   EPS 응답은 회계 기간이나 제공자 기준일을 표시하지 않는다. 세 값의 PIT는 모두 실제 수신·기록 시각을 따른다.
   [네이버 모바일 integration 응답](https://m.stock.naver.com/api/stock/005930/integration)
+- hk 10448 — 같은 접수번호는 다시 저장하지 않는다(A): `source='opendart'`이고 `backfilled=False`인 페이지는 같은 종목·데이터셋·페이지의 가장 최근 관측(관측일이 페이지 관측일 이하인 행 중 관측일·`id` 내림차순 첫 행)과 `source_url`(접수번호)·`status`·`row_count`가 모두 같으면 관측·개정·확인 행을 하나도 쓰지 않고 `inserted=False`, `unchanged=True`를 돌려준다. 그 밖의 경우는 기존과 같다. 정정 공시(새 접수번호)는 쓰고, 이전 접수번호로 되돌아가는 경우(A→B→A)도 가장 최근 관측만 비교하므로 쓴다. `row_count`를 비교에 넣어 같은 공시에서 더 많은 계정을 읽는 파서 변경은 저장된다. `fnguide`·`naver` 페이지와 `backfilled=True` 페이지는 이 조회를 하지 않으며, 변하지 않은 값도 기존처럼 값마다 확인 행을 쓴다.
+- hk 10448 — 회사 고유 계정 충돌은 그 키만 뺀다(C): 같은 사실 키에 서로 다른 금액이 두 번 들어오면, 그 행의 계정 코드가 `-표준계정코드 미사용-`일 때만 그 키를 페이지에서 뺀다. 행 순서와 중복 횟수와 무관하게 그 키의 값을 모두 버리며, 전액 결측 행이 다시 넣지 않는다. 페이지는 나머지 사실을 저장하고 뺀 키 수를 `conflicting_facts`로 센다. 다른 계정 코드의 충돌은 여전히 `dart_conflicting_account`로 공시 전체를 거부한다. 동일한 중복은 하나로 합치고, 금액이 있는 행이 전액 결측 행보다 우선하는 규칙은 그대로다.
+- hk 10448 — 종료 코드와 요약(D): `scripts/collect_financial_data.py`의 `exit_code_for(counts)`가 결과를 정한다. 종목 수가 0이거나, `dart_stop_*`(`dart_stop_budget` 포함), 어느 소스든 `http_429`(`error_http_429`·`error_naver_http_429`), `error_dart_registry`가 있으면 항상 1이다. 그 밖의 `error_*`는 종목별 오류로 합산하며, 합계가 `max(5, 종목 수 // 100)`(정수 나눗셈)를 넘을 때만 1, 그 밖에는 0이다. 요약에는 모든 `error_*` 카운터와 함께, 0이 아닐 때 `opendart_unchanged`(A로 건너뛴 페이지 수)와 `opendart_conflicting_facts`(C로 뺀 키 수)를 출력한다.
 
 ### KR 관리·시장경고·정리매매·거래정지 플래그 (hk 6503)
 

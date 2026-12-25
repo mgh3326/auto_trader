@@ -41,6 +41,7 @@ from app.services.financial_data.facts import EstimateFact, StatementFact
 from app.services.fnguide_consensus.parser import ParsedPage
 
 SOURCE = "fnguide"
+OPENDART_SOURCE = "opendart"
 DATASET_STATEMENTS = "financial_statements"
 DATASET_ESTIMATES = "consensus_estimates"
 _CHUNK = 500
@@ -72,6 +73,9 @@ class WriteOutcome:
     report_rows: int
     #: confirmations written: one per statement fact of the page, changed or not
     confirmation_rows: int = 0
+    #: OpenDART only (hk 10448): the newest observation has the same receipt, status and
+    #: row count, so the page wrote nothing at all
+    unchanged: bool = False
 
 
 _StatementState = tuple[Decimal | None, str | None, str | None]
@@ -327,6 +331,37 @@ class FinancialDataWriter:
             )
         return len(payload)
 
+    async def _same_receipt_seen(self, parsed: ParsedPage) -> bool:
+        """True when the newest observation of this page (on or before its date) has the
+        same receipt, status and row count. Only the newest row is compared, so a return
+        to an earlier receipt (A -> B -> A) is written, not skipped."""
+        newest = (
+            await self._session.execute(
+                select(
+                    CollectionObservation.source_url,
+                    CollectionObservation.status,
+                    CollectionObservation.row_count,
+                )
+                .where(
+                    CollectionObservation.source == self._source,
+                    CollectionObservation.dataset == dataset_of(parsed.page),
+                    CollectionObservation.page == parsed.page,
+                    CollectionObservation.symbol == parsed.symbol,
+                    CollectionObservation.observed_date <= parsed.observed_date,
+                )
+                .order_by(
+                    CollectionObservation.observed_date.desc(),
+                    CollectionObservation.id.desc(),
+                )
+                .limit(1)
+            )
+        ).first()
+        return newest is not None and tuple(newest) == (
+            parsed.source_url,
+            parsed.status,
+            parsed.value_count,
+        )
+
     async def write_page(
         self,
         parsed: ParsedPage,
@@ -349,6 +384,24 @@ class FinancialDataWriter:
                 )
             )
         )
+        # hk 10448: a live OpenDART page that repeats the newest observation writes
+        # nothing. Other sources and backfills always take the path below.
+        if (
+            self._source == OPENDART_SOURCE
+            and not backfilled
+            and await self._same_receipt_seen(parsed)
+        ):
+            return WriteOutcome(
+                symbol=parsed.symbol,
+                page=parsed.page,
+                observed_date=parsed.observed_date.isoformat(),
+                inserted=False,
+                statement_rows=0,
+                statements_unchanged=0,
+                estimate_rows=0,
+                report_rows=0,
+                unchanged=True,
+            )
         observation: dict[str, Any] = {
             "source": self._source,
             "dataset": dataset_of(parsed.page),

@@ -604,3 +604,66 @@ async def test_a_live_claim_of_the_page_day_is_a_conflict_not_a_replay(db_sessio
         )
     ).scalar_one()
     assert imported is None
+
+
+async def test_an_opendart_filing_written_again_on_a_later_day_adds_nothing(db_session):
+    """hk 10448 A: the same receipt on a later day adds no observation, revision or
+    confirmation; a new receipt is written as usual."""
+    code = _symbol()
+    receipt = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20890105000001"
+    other = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20890107000002"
+    facts = [_fact("매출액", 100), _fact("자산총계", 200)]
+
+    async def filing(observed: date, url: str) -> ParsedPage:
+        return ParsedPage(
+            symbol=code,
+            page="DART:2088:11011",
+            observed_date=observed,
+            fetched_at=(await _clock(db_session)) - timedelta(minutes=1),
+            source_url=url,
+            page_title=None,
+            company_name=None,
+            status="parsed",
+            reason=None,
+            values=[],
+            reports=[],
+            statements=list(facts),
+        )
+
+    async def confirmations() -> int:
+        return (
+            await db_session.execute(
+                select(func.count())
+                .select_from(FinancialStatementConfirmation)
+                .join(
+                    CollectionObservation,
+                    CollectionObservation.id
+                    == FinancialStatementConfirmation.observation_id,
+                )
+                .where(CollectionObservation.symbol == code)
+            )
+        ).scalar_one()
+
+    writer = FinancialDataWriter(db_session, source="opendart")
+    first = await writer.write_page(await filing(D1, receipt))
+    await db_session.commit()
+    before = (
+        await _count(db_session, CollectionObservation, code),
+        await _count(db_session, FinancialStatementValue, code),
+        await confirmations(),
+    )
+
+    again = await writer.write_page(await filing(D2, receipt))
+    await db_session.commit()
+    assert first.inserted is True and first.statement_rows == len(facts)
+    assert again.inserted is False and again.unchanged is True
+    assert (
+        await _count(db_session, CollectionObservation, code),
+        await _count(db_session, FinancialStatementValue, code),
+        await confirmations(),
+    ) == before
+
+    corrected = await writer.write_page(await filing(D3, other))
+    await db_session.commit()
+    assert corrected.inserted is True and corrected.unchanged is False
+    assert await _count(db_session, CollectionObservation, code) == before[0] + 1
