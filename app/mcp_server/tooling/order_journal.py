@@ -233,7 +233,9 @@ async def _link_journal_to_fill(
             if journal_id is not None:
                 stmt = stmt.where(TradeJournal.id == journal_id)
 
-            stmt = stmt.order_by(desc(TradeJournal.created_at)).limit(1)
+            stmt = stmt.order_by(
+                desc(TradeJournal.created_at), TradeJournal.id.desc()
+            ).limit(1)
             result = await session.execute(stmt)
             journal = result.scalars().first()
 
@@ -735,7 +737,9 @@ async def list_active_journals(
         if account:
             stmt = stmt.where(TradeJournal.account == account)
 
-        stmt = stmt.order_by(TradeJournal.created_at.desc()).limit(limit)
+        stmt = stmt.order_by(
+            TradeJournal.created_at.desc(), TradeJournal.id.desc()
+        ).limit(limit)
         result = await db.execute(stmt)
         journals = result.scalars().all()
 

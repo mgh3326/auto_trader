@@ -20,7 +20,6 @@ gross_pnl / net_pnl). Used only on the confirm path.
 
 from __future__ import annotations
 
-import datetime
 import logging
 import math
 import time
@@ -29,6 +28,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.core.symbol import to_db_symbol
+from app.core.timezone import now_kst
 from app.mcp_server.tooling.kis_mock_ledger import _save_kis_mock_order_ledger
 from app.mcp_server.tooling.order_execution import (
     OrderSendOutcomeUnknown,
@@ -480,7 +480,7 @@ class KisMockBroker:
                 "order_no_missing",
                 "submit response carried no odno",
             )
-        today = datetime.datetime.now().strftime("%Y%m%d")
+        today = now_kst().strftime("%Y%m%d")
         try:
             client = self._get_mock_client()
             rows = await client.inquire_daily_order_domestic(

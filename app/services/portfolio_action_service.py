@@ -162,7 +162,7 @@ class PortfolioActionService:
             .join(ResearchSession.stock_info)
             .where(StockInfo.symbol == symbol)
             .options(selectinload(ResearchSession.summaries))
-            .order_by(ResearchSession.created_at.desc())
+            .order_by(ResearchSession.created_at.desc(), ResearchSession.id.desc())
             .limit(1)
         )
         row = (await self.db.execute(stmt)).scalars().first()

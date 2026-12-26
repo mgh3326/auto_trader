@@ -208,7 +208,9 @@ async def list_live_orders_for_symbol(
                         LiveOrderLedger.market == market_value,
                         LiveOrderLedger.created_at >= cutoff,
                     )
-                    .order_by(LiveOrderLedger.created_at.desc())
+                    .order_by(
+                        LiveOrderLedger.created_at.desc(), LiveOrderLedger.id.desc()
+                    )
                     .limit(limit)
                 )
             )
@@ -227,7 +229,10 @@ async def list_live_orders_for_symbol(
                         KISLiveOrderLedger.symbol == match_sym,
                         KISLiveOrderLedger.created_at >= cutoff,
                     )
-                    .order_by(KISLiveOrderLedger.created_at.desc())
+                    .order_by(
+                        KISLiveOrderLedger.created_at.desc(),
+                        KISLiveOrderLedger.id.desc(),
+                    )
                     .limit(limit)
                 )
             )
@@ -247,7 +252,10 @@ async def list_live_orders_for_symbol(
                         TossLiveOrderLedger.market == market_value,
                         TossLiveOrderLedger.created_at >= cutoff,
                     )
-                    .order_by(TossLiveOrderLedger.created_at.desc())
+                    .order_by(
+                        TossLiveOrderLedger.created_at.desc(),
+                        TossLiveOrderLedger.id.desc(),
+                    )
                     .limit(limit)
                 )
             )

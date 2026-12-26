@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from app.core.config import settings
 
@@ -28,7 +28,7 @@ async def main() -> None:
     target_date = sys.argv[1] if len(sys.argv) > 1 else None
     if target_date is None:
         # Default: today + next 3 days
-        today = datetime.now()
+        today = datetime.now(UTC)
         from_date = today.strftime("%Y-%m-%d")
         to_date = (today + timedelta(days=3)).strftime("%Y-%m-%d")
     else:

@@ -286,7 +286,7 @@ async def list_user_research_runs(
         )
         .where(ResearchRun.user_id == user_id)
         .group_by(ResearchRun.id)
-        .order_by(ResearchRun.generated_at.desc())
+        .order_by(ResearchRun.generated_at.desc(), ResearchRun.id.desc())
         .limit(limit)
         .offset(offset)
     )

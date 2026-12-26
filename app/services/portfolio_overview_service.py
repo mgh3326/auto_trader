@@ -12,7 +12,6 @@ import app.services.brokers.yahoo.client as yahoo_service
 from app.core.normalizers import to_float as _to_float
 from app.core.symbol import to_db_symbol, to_upbit_symbol
 from app.mcp_server.tooling.portfolio_helpers import min_order_krw
-from app.models.manual_holdings import MarketType
 from app.services.brokers.kis.client import KISClient
 from app.services.exchange_rate_service import get_usd_krw_rate
 from app.services.manual_holdings_service import ManualHoldingsService
@@ -40,30 +39,6 @@ def _kis_percent_to_decimal(value: Any) -> float | None:
         return float(value) / 100.0
     except (TypeError, ValueError):
         return None
-
-
-def _normalize_market_type(value: Any) -> str | None:
-    if isinstance(value, MarketType):
-        normalized = value.value.upper()
-    elif value is None:
-        return None
-    else:
-        normalized = str(value).strip().upper()
-
-    if normalized == "COIN":
-        return _MARKET_CRYPTO
-    if normalized in {_MARKET_KR, _MARKET_US, _MARKET_CRYPTO}:
-        return normalized
-    return None
-
-
-def _normalize_symbol(symbol: str, market_type: str) -> str:
-    normalized = str(symbol or "").strip().upper()
-    if market_type == _MARKET_CRYPTO:
-        if "-" in normalized:
-            return normalized
-        return f"KRW-{normalized}"
-    return normalized
 
 
 class PortfolioOverviewService:

@@ -72,7 +72,7 @@ class JournalSnapshotCollector:
         recent_stmt = (
             select(TradeJournal)
             .where(*scope_filters, TradeJournal.status.in_(_RETROSPECTIVE_STATUSES))
-            .order_by(desc(TradeJournal.updated_at))
+            .order_by(desc(TradeJournal.updated_at), TradeJournal.id.desc())
             .limit(self._recent_limit)
         )
 

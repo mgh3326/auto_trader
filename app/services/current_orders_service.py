@@ -11,6 +11,7 @@ from typing import Any, Literal, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.core.timezone import KST, now_kst
 from app.schemas.open_orders import (
     OpenOrderDataState,
@@ -181,8 +182,7 @@ def _default_toss_client() -> Any:
 
 
 def _toss_market(symbol: str) -> Literal["kr", "us"]:
-    normalized = symbol.strip().upper()
-    return "kr" if len(normalized) == 6 and normalized.isdigit() else "us"
+    return "kr" if looks_like_kr_equity_code(symbol) else "us"
 
 
 def normalize_toss_order(order: TossOrder) -> OpenOrderRow:

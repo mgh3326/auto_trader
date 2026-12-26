@@ -15,6 +15,7 @@ from typing import Any
 
 import pandas as pd
 
+from app.core.market import market_key
 from app.services.tvscreener_capabilities import (
     _CAPABILITY_CACHE_MISS as _CAPABILITY_CACHE_MISS,
 )
@@ -286,11 +287,10 @@ class TvScreenerService:
     @staticmethod
     def _normalize_stock_market(market: str) -> str:
         normalized = str(market or "").strip().lower()
-        if normalized in {"kr", "kospi", "kosdaq", "korea"}:
-            return "kr"
-        if normalized in {"us", "america", "united states"}:
+        # TradingView's own names for the US market.
+        if normalized in {"america", "united states"}:
             return "us"
-        return normalized
+        return market_key(normalized) or normalized
 
     async def _resolve_capability_fields(
         self,

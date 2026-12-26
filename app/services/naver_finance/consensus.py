@@ -4,6 +4,7 @@ from typing import Any
 
 import httpx
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.services.naver_finance.parser import DEFAULT_HEADERS
 
 NAVER_INTEGRATION_URL = "https://m.stock.naver.com/api/stock/{code}/integration"
@@ -13,13 +14,13 @@ async def fetch_analyst_consensus(code: str) -> dict[str, Any]:
     """Fetch analyst consensus from Naver mobile integration API.
 
     Args:
-        code: 6-digit Korean stock code (e.g. "005930").
+        code: KRX short code (e.g. "005930", "0256C0").
 
     Returns:
         Dict containing recomm_mean, price_target_mean, and warnings.
     """
-    code = (code or "").strip()
-    if not (len(code) == 6 and code.isdigit()):
+    code = (code or "").strip().upper()
+    if not looks_like_kr_equity_code(code):
         raise ValueError(f"Invalid Korean stock code: {code}")
 
     url = NAVER_INTEGRATION_URL.format(code=code)

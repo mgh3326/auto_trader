@@ -600,7 +600,10 @@ class AlpacaPaperLedgerService:
         stmt = (
             select(AlpacaPaperOrderLedger)
             .where(*conditions)
-            .order_by(AlpacaPaperOrderLedger.created_at.desc())
+            .order_by(
+                AlpacaPaperOrderLedger.created_at.desc(),
+                AlpacaPaperOrderLedger.id.desc(),
+            )
             .limit(limit)
         )
         result = await self._db.execute(stmt)

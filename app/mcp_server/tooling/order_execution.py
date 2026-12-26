@@ -191,8 +191,12 @@ def _get_crypto_trade_cooldown_service() -> CryptoTradeCooldownService:
 
 
 def _calculate_date_range(days: int) -> tuple[str, str]:
-    """Calculate date range for order lookup."""
-    today = datetime.datetime.now()
+    """Calculate the KST date range for an order lookup.
+
+    KIS keys domestic history by KST date; for overseas history the KST date is
+    never earlier than the US one, so the end bound covers both markets.
+    """
+    today = now_kst()
     start_date = (today - datetime.timedelta(days=days)).strftime("%Y%m%d")
     end_date = today.strftime("%Y%m%d")
     return start_date, end_date

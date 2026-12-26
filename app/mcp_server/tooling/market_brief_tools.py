@@ -142,7 +142,9 @@ async def get_market_reports(
                     StockInfo.symbol == symbol,
                     StockAnalysisResult.created_at >= cutoff,
                 )
-                .order_by(desc(StockAnalysisResult.created_at))
+                .order_by(
+                    desc(StockAnalysisResult.created_at), StockAnalysisResult.id.desc()
+                )
                 .limit(limit)
             )
 

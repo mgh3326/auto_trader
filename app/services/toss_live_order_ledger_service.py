@@ -575,7 +575,9 @@ class TossLiveOrderLedgerService:
             stmt = stmt.where(TossLiveOrderLedger.market == market)
         if symbol:
             stmt = stmt.where(TossLiveOrderLedger.symbol == symbol)
-        stmt = stmt.order_by(TossLiveOrderLedger.created_at.asc()).limit(limit)
+        stmt = stmt.order_by(
+            TossLiveOrderLedger.created_at.asc(), TossLiveOrderLedger.id.asc()
+        ).limit(limit)
         rows = list((await self._db.execute(stmt)).scalars().all())
 
         candidates = [

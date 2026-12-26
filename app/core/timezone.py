@@ -6,9 +6,12 @@ for all datetime operations throughout the application.
 """
 
 from datetime import UTC, date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 # KST (한국 표준시, UTC+9)
 KST = timezone(timedelta(hours=9))
+# 미국 거래소 현지 시간대 (서머타임 반영)
+US_EASTERN = ZoneInfo("America/New_York")
 
 
 def now_kst() -> datetime:
@@ -28,6 +31,15 @@ def today_kst() -> date:
     KST date from 00:00 to 09:00 KST.
     """
     return datetime.now(KST).date()
+
+
+def today_us() -> date:
+    """Current calendar date in New York, independent of the host timezone.
+
+    The US counterpart of ``today_kst``. This is the calendar date, not the
+    20:00-ET-rollover trading day used by the order ledgers.
+    """
+    return datetime.now(US_EASTERN).date()
 
 
 def now_kst_naive() -> datetime:

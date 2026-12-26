@@ -108,7 +108,7 @@ async def research_session_list_recent_impl(limit: int = 10) -> dict[str, Any]:
             result = await db.execute(
                 select(ResearchSession)
                 .options(selectinload(ResearchSession.summaries))
-                .order_by(ResearchSession.created_at.desc())
+                .order_by(ResearchSession.created_at.desc(), ResearchSession.id.desc())
                 .limit(limit)
             )
             sessions = result.scalars().all()

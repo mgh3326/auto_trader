@@ -501,7 +501,9 @@ class PaperTradingService:
             cutoff = now_kst() - timedelta(days=days)
             stmt = stmt.where(PaperTrade.executed_at >= cutoff)
 
-        stmt = stmt.order_by(PaperTrade.executed_at.desc()).limit(limit)
+        stmt = stmt.order_by(PaperTrade.executed_at.desc(), PaperTrade.id.desc()).limit(
+            limit
+        )
         result = await self.db.execute(stmt)
         trades = result.scalars().all()
 

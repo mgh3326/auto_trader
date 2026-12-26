@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.market import market_instrument_type
-from app.core.symbol import to_db_symbol, to_upbit_symbol
+from app.core.symbol import to_upbit_symbol
 from app.core.timezone import now_kst
 from app.models.paper_trading import PaperTrade
 from app.models.review import (
@@ -44,6 +44,10 @@ from app.services.alpaca_paper_ledger_service import (
     RECORD_KIND_RECONCILE as _ALPACA_PAPER_RECORD_KIND_RECONCILE,
 )
 from app.services.brokers.kis.mock_scalping_exec.ledger_state import real_order_filter
+from app.services.trade_journal._common import average_or_none as _avg
+from app.services.trade_journal._common import (
+    normalize_instrument_symbol as _normalize_symbol,
+)
 from app.services.trade_journal.pnl_status import (
     PNL_STATUS_BUY_LEG as PNL_STATUS_BUY_LEG,
 )
@@ -196,18 +200,6 @@ def _coerce_next_actions(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _normalize_symbol(symbol: str, instrument_type: str) -> str:
-    """Instrument-aware symbol normalization."""
-    normalized = symbol.strip().upper()
-    if instrument_type == "crypto":
-        if normalized and "-" not in normalized:
-            return f"KRW-{normalized}"
-        return normalized
-    if instrument_type == "equity_us":
-        return to_db_symbol(normalized).upper()
-    return normalized
-
-
 def _infer_currency(instrument_type: str) -> str | None:
     """Best-effort settlement currency for an absolute realized_pnl amount."""
     if instrument_type in ("equity_kr", "crypto"):
@@ -219,20 +211,6 @@ def _infer_currency(instrument_type: str) -> str | None:
 
 def _to_decimal(x: float | None) -> Decimal | None:
     return Decimal(str(x)) if x is not None else None
-
-
-def _avg(values: list) -> float | None:
-    nums: list[Decimal] = []
-    for v in values:
-        if v is None:
-            continue
-        try:
-            nums.append(Decimal(str(v)))
-        except (InvalidOperation, TypeError, ValueError):
-            continue
-    if not nums:
-        return None
-    return float(sum(nums) / len(nums))
 
 
 def serialize_retrospective(
@@ -872,7 +850,7 @@ async def get_retrospectives(
     stmt = (
         select(TradeRetrospective)
         .where(*filters)
-        .order_by(TradeRetrospective.created_at.desc())
+        .order_by(TradeRetrospective.created_at.desc(), TradeRetrospective.id.desc())
         .limit(limit)
         .offset(offset)
     )
@@ -958,7 +936,7 @@ async def get_open_next_actions(
     stmt = (
         select(TradeRetrospective)
         .where(*filters)
-        .order_by(TradeRetrospective.created_at.desc())
+        .order_by(TradeRetrospective.created_at.desc(), TradeRetrospective.id.desc())
         .limit(limit)
     )
     rows = (await db.execute(stmt)).scalars().all()
@@ -1728,7 +1706,9 @@ async def build_retrospective_pending(
                 KISLiveOrderLedger.trade_date >= window_start,
                 KISLiveOrderLedger.trade_date <= window_end,
             )
-            .order_by(KISLiveOrderLedger.trade_date.desc())
+            .order_by(
+                KISLiveOrderLedger.trade_date.desc(), KISLiveOrderLedger.id.desc()
+            )
             .limit(_PENDING_LEDGER_FETCH_CAP)
         )
         for row in (await db.execute(stmt)).scalars().all():
@@ -1761,7 +1741,7 @@ async def build_retrospective_pending(
         stmt = (
             select(LiveOrderLedger)
             .where(*gfilters)
-            .order_by(LiveOrderLedger.trade_date.desc())
+            .order_by(LiveOrderLedger.trade_date.desc(), LiveOrderLedger.id.desc())
             .limit(_PENDING_LEDGER_FETCH_CAP)
         )
         for row in (await db.execute(stmt)).scalars().all():
@@ -1793,7 +1773,9 @@ async def build_retrospective_pending(
                 TossLiveOrderLedger.trade_date >= window_start,
                 TossLiveOrderLedger.trade_date <= window_end,
             )
-            .order_by(TossLiveOrderLedger.trade_date.desc())
+            .order_by(
+                TossLiveOrderLedger.trade_date.desc(), TossLiveOrderLedger.id.desc()
+            )
             .limit(_PENDING_LEDGER_FETCH_CAP)
         )
         for row in (await db.execute(stmt)).scalars().all():
@@ -1826,7 +1808,7 @@ async def build_retrospective_pending(
                         PaperTrade.executed_at >= window_start,
                         PaperTrade.executed_at <= window_end,
                     )
-                    .order_by(PaperTrade.executed_at.desc())
+                    .order_by(PaperTrade.executed_at.desc(), PaperTrade.id.desc())
                     .limit(_PENDING_LEDGER_FETCH_CAP)
                 )
             )
@@ -1875,7 +1857,9 @@ async def build_retrospective_pending(
                 # ROB-843 P2: never retrospect a control/reservation row.
                 real_order_filter(),
             )
-            .order_by(KISMockOrderLedger.trade_date.desc())
+            .order_by(
+                KISMockOrderLedger.trade_date.desc(), KISMockOrderLedger.id.desc()
+            )
             .limit(_PENDING_LEDGER_FETCH_CAP)
         )
         for row in (await db.execute(stmt)).scalars().all():

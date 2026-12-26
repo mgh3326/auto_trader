@@ -49,6 +49,8 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
+from app.core.timezone import today_us
+
 
 class FinnhubQuotaExceededError(Exception):
     """Raised when Finnhub returns HTTP 429 (daily/per-minute quota exhausted).
@@ -206,9 +208,9 @@ async def fetch_earnings_calendar_finnhub(
     )
 
     if not from_date:
-        from_date = datetime.date.today().isoformat()
+        from_date = today_us().isoformat()
     if not to_date:
-        to_date = (datetime.date.today() + datetime.timedelta(days=30)).isoformat()
+        to_date = (today_us() + datetime.timedelta(days=30)).isoformat()
 
     api_key = _finnhub_api_key()  # ValueError if unset — fails once, closed
 

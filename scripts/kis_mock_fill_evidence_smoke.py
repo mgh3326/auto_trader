@@ -25,11 +25,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import datetime
 import logging
 import sys
 
 from app.core.config import settings
+from app.core.timezone import now_kst
 from app.mcp_server.tooling.order_execution import _create_kis_client
 from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
     classify_fill_evidence,
@@ -42,7 +42,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="KIS mock fill-evidence read-only smoke"
     )
-    today = datetime.datetime.now().strftime("%Y%m%d")
+    today = now_kst().strftime("%Y%m%d")
     parser.add_argument("--from-date", default=today, help="YYYYMMDD (default: today)")
     parser.add_argument("--to-date", default=today, help="YYYYMMDD (default: today)")
     parser.add_argument(

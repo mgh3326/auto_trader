@@ -169,7 +169,7 @@ async def _load_pending_orders(
             PendingOrder.symbol.in_(sorted(variants)),
             or_(PendingOrder.status == "open", PendingOrder.status == "partial_fill"),
         )
-        .order_by(PendingOrder.ordered_at.desc().nullslast())
+        .order_by(PendingOrder.ordered_at.desc().nullslast(), PendingOrder.id.desc())
         .limit(limit)
     )
     result = await db.execute(stmt)

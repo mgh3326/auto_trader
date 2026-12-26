@@ -128,7 +128,10 @@ async def _linked_sessions(
                 == run_uuid_str,
             )
             .distinct()
-            .order_by(TradingDecisionSession.created_at.desc())
+            .order_by(
+                TradingDecisionSession.created_at.desc(),
+                TradingDecisionSession.id.desc(),
+            )
             .limit(5)
         )
         result = await db.execute(stmt)

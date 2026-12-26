@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.schemas.invest_screener import (
     ChangeDirection,
     ScreenerCandidateContext,
@@ -1672,7 +1673,7 @@ def _normalize_symbol(row: dict[str, Any], market: str) -> tuple[str, list[str]]
 
     if market == "kr":
         _, sep, suffix = symbol.rpartition(":")
-        if sep and suffix.isdigit() and len(suffix) == 6:
+        if sep and looks_like_kr_equity_code(suffix):
             symbol = suffix
         return symbol, []
 

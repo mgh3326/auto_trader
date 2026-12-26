@@ -9,6 +9,7 @@ from uuid import uuid4
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.core.timezone import KST
 
 from .protocol import (
@@ -453,7 +454,7 @@ class ExecutionMessageParser:
             return None
 
         symbol = fields[DOMESTIC_OFFICIAL_FILL_FIELDS["symbol"]].strip()
-        if not (symbol.isdigit() and len(symbol) == 6):
+        if not looks_like_kr_equity_code(symbol):
             return None
 
         side_token = fields[DOMESTIC_OFFICIAL_FILL_FIELDS["side"]].strip().upper()
@@ -496,7 +497,7 @@ class ExecutionMessageParser:
             return None
 
         symbol = fields[DOMESTIC_COMPACT_FILL_FIELDS["symbol"]].strip()
-        if not (symbol.isdigit() and len(symbol) == 6):
+        if not looks_like_kr_equity_code(symbol):
             return None
 
         side_token = fields[DOMESTIC_COMPACT_FILL_FIELDS["side"]].strip().upper()
@@ -573,7 +574,7 @@ class ExecutionMessageParser:
     def _extract_symbol(self, fields: list[str], market: str) -> str | None:
         for token in fields:
             stripped = token.strip()
-            if market == "kr" and stripped.isdigit() and len(stripped) == 6:
+            if market == "kr" and looks_like_kr_equity_code(stripped):
                 return stripped
             if market != "us":
                 continue

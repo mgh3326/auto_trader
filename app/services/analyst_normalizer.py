@@ -181,7 +181,7 @@ def _resolve_as_of_date(
     ``cutoff`` is anchor minus ``window_months`` months.
     """
     if as_of is not None:
-        anchor = _coerce_date(as_of) or date.today()
+        anchor = _coerce_date(as_of) or datetime.now(UTC).date()
     elif now is not None:
         anchor = now.date() if isinstance(now, datetime) else now
     else:

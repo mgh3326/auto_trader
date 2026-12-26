@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
-from typing import override
 from unittest.mock import AsyncMock
 
 import httpx
@@ -1162,12 +1161,6 @@ async def test_get_orderbook_kr_empty_book_sets_diagnostics(
 async def test_get_short_interest_maps_rows_and_uses_naver_name_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FixedDate(dt.date):
-        @override
-        @classmethod
-        def today(cls) -> FixedDate:
-            return cls(2026, 2, 20)
-
     class DummyKIS:
         async def inquire_short_selling(
             self,
@@ -1219,7 +1212,7 @@ async def test_get_short_interest_maps_rows_and_uses_naver_name_fallback(
         assert code == "005930"
         return {"name": "삼성전자"}
 
-    monkeypatch.setattr("app.services.market_data.service.dt.date", FixedDate)
+    monkeypatch.setattr(market_data_service, "today_kst", lambda: dt.date(2026, 2, 20))
     monkeypatch.setattr(market_data_service, "KISClient", lambda: DummyKIS())
     monkeypatch.setattr(
         "app.services.market_data.service.naver_finance.fetch_company_profile",
@@ -1259,12 +1252,6 @@ async def test_get_short_interest_maps_rows_and_uses_naver_name_fallback(
 async def test_get_short_interest_returns_clean_no_data_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FixedDate(dt.date):
-        @override
-        @classmethod
-        def today(cls) -> FixedDate:
-            return cls(2026, 2, 20)
-
     class DummyKIS:
         async def inquire_short_selling(
             self,
@@ -1287,7 +1274,7 @@ async def test_get_short_interest_returns_clean_no_data_payload(
     async def fake_fetch_company_profile(_code: str) -> dict[str, str | None]:
         raise RuntimeError("lookup failed")
 
-    monkeypatch.setattr("app.services.market_data.service.dt.date", FixedDate)
+    monkeypatch.setattr(market_data_service, "today_kst", lambda: dt.date(2026, 2, 20))
     monkeypatch.setattr(market_data_service, "KISClient", lambda: DummyKIS())
     monkeypatch.setattr(
         "app.services.market_data.service.naver_finance.fetch_company_profile",
@@ -1311,12 +1298,6 @@ async def test_get_short_interest_returns_clean_no_data_payload(
 async def test_get_short_interest_caps_days_above_60(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FixedDate(dt.date):
-        @override
-        @classmethod
-        def today(cls) -> FixedDate:
-            return cls(2026, 2, 20)
-
     class DummyKIS:
         async def inquire_short_selling(
             self,
@@ -1331,7 +1312,7 @@ async def test_get_short_interest_caps_days_above_60(
             assert market == "J"
             return ({"hts_kor_isnm": "삼성전자"}, [])
 
-    monkeypatch.setattr("app.services.market_data.service.dt.date", FixedDate)
+    monkeypatch.setattr(market_data_service, "today_kst", lambda: dt.date(2026, 2, 20))
     monkeypatch.setattr(market_data_service, "KISClient", lambda: DummyKIS())
 
     result = await market_data_service.get_short_interest("005930", days=100)

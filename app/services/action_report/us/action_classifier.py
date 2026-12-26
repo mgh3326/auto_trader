@@ -12,6 +12,10 @@ from app.schemas.us_action_report import (
     USHolding,
     USOpenOrder,
 )
+from app.services.action_report.us._journal_lookup import (
+    _journal_map,
+    _journal_value,
+)
 
 _STOP_LOSS_PNL_THRESHOLD = -10.0
 _ADD_DRAWDOWN_THRESHOLD = -5.0
@@ -42,19 +46,6 @@ def _datetime_or_none(value: Any) -> datetime | None:
     return None
 
 
-def _journal_value(journal: Mapping[str, Any] | Any | None, *keys: str) -> Any:
-    if journal is None:
-        return None
-    for key in keys:
-        if isinstance(journal, Mapping):
-            value = journal.get(key)
-        else:
-            value = getattr(journal, key, None)
-        if value is not None:
-            return value
-    return None
-
-
 def _journal_status(journal: Mapping[str, Any] | Any | None) -> str:
     if journal is None:
         return "missing"
@@ -67,16 +58,6 @@ def _journal_status(journal: Mapping[str, Any] | Any | None) -> str:
     if status in {"active", "draft"}:
         return status
     return "inactive"
-
-
-def _journal_map(
-    journals_by_symbol: Mapping[str, Mapping[str, Any] | Any] | None,
-) -> dict[str, Mapping[str, Any] | Any]:
-    return {
-        _normal_symbol(symbol): journal
-        for symbol, journal in (journals_by_symbol or {}).items()
-        if symbol
-    }
 
 
 def _pending_by_symbol(

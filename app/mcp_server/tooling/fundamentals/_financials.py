@@ -11,7 +11,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import AsyncSessionLocal
-from app.core.symbol import to_db_symbol
+from app.core.symbol import looks_like_kr_equity_code, to_db_symbol
+from app.core.timezone import today_kst, today_us
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.mcp_server.tooling.fundamentals._helpers import (
     normalize_equity_market,
@@ -200,7 +201,7 @@ def _normalize_kr_calendar_symbol(symbol: str | None) -> str | None:
     if symbol is None:
         return None
     normalized = symbol.strip().upper()
-    if len(normalized) == 7 and normalized.startswith("A") and normalized[1:].isdigit():
+    if normalized.startswith("A") and looks_like_kr_equity_code(normalized[1:]):
         normalized = normalized[1:]
     if normalized.isdigit() and len(normalized) < 6:
         normalized = normalized.zfill(6)
@@ -209,16 +210,18 @@ def _normalize_kr_calendar_symbol(symbol: str | None) -> str | None:
 
 def _is_kr_earnings_calendar_symbol(symbol: str) -> bool:
     normalized = symbol.strip().upper()
-    return (len(normalized) == 6 and normalized.isdigit()) or (
-        len(normalized) == 7 and normalized.startswith("A") and normalized[1:].isdigit()
+    return looks_like_kr_equity_code(normalized) or (
+        normalized.startswith("A") and looks_like_kr_equity_code(normalized[1:])
     )
 
 
 def _normalize_calendar_date_window(
     from_date: str | None,
     to_date: str | None,
+    *,
+    today: datetime.date,
 ) -> tuple[datetime.date, datetime.date]:
-    start = _parse_iso_date(from_date, field_name="from_date") or datetime.date.today()
+    start = _parse_iso_date(from_date, field_name="from_date") or today
     end = _parse_iso_date(to_date, field_name="to_date") or (
         start + datetime.timedelta(days=30)
     )
@@ -267,12 +270,10 @@ async def _fetch_earnings_calendar_market_events_kr(
     to_date: str | None,
 ) -> dict[str, Any]:
     normalized_symbol = _normalize_kr_calendar_symbol(symbol)
-    if normalized_symbol and not (
-        len(normalized_symbol) == 6 and normalized_symbol.isdigit()
-    ):
+    if normalized_symbol and not looks_like_kr_equity_code(normalized_symbol):
         raise CallerInputError("KR earnings calendar requires a Korean equity code")
 
-    start, end = _normalize_calendar_date_window(from_date, to_date)
+    start, end = _normalize_calendar_date_window(from_date, to_date, today=today_kst())
 
     async with AsyncSessionLocal() as db:
         svc = MarketEventsQueryService(db)
@@ -581,7 +582,7 @@ async def handle_get_earnings_calendar(
     if symbol and _is_kr_earnings_calendar_symbol(symbol):
         raise CallerInputError("Use market='kr' for Korean equities")
 
-    start, end = _normalize_calendar_date_window(from_date, to_date)
+    start, end = _normalize_calendar_date_window(from_date, to_date, today=today_us())
 
     try:
         payload = await _fetch_earnings_calendar_finnhub(

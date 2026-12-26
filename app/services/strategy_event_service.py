@@ -145,7 +145,10 @@ async def list_strategy_events(
         )
 
     base = (
-        base.order_by(TradingDecisionStrategyEvent.created_at.desc())
+        base.order_by(
+            TradingDecisionStrategyEvent.created_at.desc(),
+            TradingDecisionStrategyEvent.id.desc(),
+        )
         .limit(limit)
         .offset(offset)
     )

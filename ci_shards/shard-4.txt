@@ -12,6 +12,7 @@ tests/ci/test_experiment_registry_lint.py
 tests/ci/test_file_shard_plan.py
 tests/ci/test_pr_gate_workflow_contract.py
 tests/ci/test_toolchain_cache_contract.py
+tests/core/test_consistency_helpers.py
 tests/core/test_normalizers.py
 tests/core/test_numeric_bind.py
 tests/infra/test_run_owned_database.py

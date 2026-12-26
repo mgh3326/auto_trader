@@ -1179,8 +1179,9 @@ async def _record_order_history(
             return
 
         redis = await redis_async.from_url(redis_url)
-        today = datetime.datetime.now().strftime("%Y-%m-%d")
-        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        recorded_at = now_kst()
+        today = recorded_at.strftime("%Y-%m-%d")
+        timestamp = recorded_at.strftime("%Y-%m-%d %H:%M:%S")
 
         key = f"order_history:{today}"
         record = {

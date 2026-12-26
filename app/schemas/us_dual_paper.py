@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -60,6 +60,6 @@ class DualBrokerPreviewPacket(BaseModel):
     order_type: str = "limit"  # limit only this issue
     limit_price_source: str  # "quote" | "operator_input" | "report_item"
     notional_cap_usd: float
-    generated_at: datetime = Field(default_factory=lambda: datetime.now())
+    generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     submit_enabled: bool = False  # always False on premarket path
     brokers: dict[str, BrokerPreviewResult] = Field(default_factory=dict)

@@ -119,7 +119,10 @@ async def get_all_users(
 
     # Get paginated users
     result = await db.execute(
-        select(User).order_by(User.created_at.desc()).offset(skip).limit(limit)
+        select(User)
+        .order_by(User.created_at.desc(), User.id.desc())
+        .offset(skip)
+        .limit(limit)
     )
     users = result.scalars().all()
 
