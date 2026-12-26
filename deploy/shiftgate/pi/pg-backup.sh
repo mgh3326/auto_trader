@@ -53,6 +53,21 @@ validate_remote_target() {
 
 client_mode=""
 declare -a client_prefix=()
+# pg_dump flags for tables whose rows are archived elsewhere (hk 11003). The
+# definitions stay in the dump; only the rows are left out.
+declare -a exclude_args=()
+
+build_exclude_args() {
+  exclude_args=()
+  local -a patterns=()
+  local pattern
+  # read -a splits without expanding globs against the working directory.
+  read -r -a patterns <<<"${PG_BACKUP_EXCLUDE_TABLE_DATA:-}"
+  for pattern in ${patterns[@]+"${patterns[@]}"}; do
+    [[ "$pattern" =~ ^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_*]*$ ]] || die "invalid PG_BACKUP_EXCLUDE_TABLE_DATA pattern: ${pattern}"
+    exclude_args+=("--exclude-table-data=${pattern}")
+  done
+}
 
 select_client() {
   # PG_BACKUP_CLIENT=auto|host|docker. "docker" pins the containerised client
@@ -89,9 +104,9 @@ run_pg_dump() {
   local database="$1"
   local output="$2"
   if [[ "$client_mode" == host-pg_dump ]]; then
-    pg_dump -Fc --no-owner --no-privileges --file "$output" --dbname "$database"
+    pg_dump -Fc --no-owner --no-privileges ${exclude_args[@]+"${exclude_args[@]}"} --file "$output" --dbname "$database"
   else
-    "${client_prefix[@]}" pg_dump -Fc --no-owner --no-privileges --file "$output" --dbname "$database"
+    "${client_prefix[@]}" pg_dump -Fc --no-owner --no-privileges ${exclude_args[@]+"${exclude_args[@]}"} --file "$output" --dbname "$database"
   fi
 }
 
@@ -166,8 +181,10 @@ main() {
   [[ -n "${PGPASSWORD:-}" || -n "${PGPASSFILE:-}" ]] || die "missing PostgreSQL authentication environment variable: PGPASSWORD or PGPASSFILE"
   [[ -z "${PGPASSFILE:-}" || -r "$PGPASSFILE" ]] || die "PGPASSFILE is not readable"
   install -d -m 0700 "$PG_BACKUP_DIRECTORY" || die "cannot create PG_BACKUP_DIRECTORY"
+  build_exclude_args
   select_client
   report "pg-backup: client=${client_mode}"
+  report "pg-backup: excluded_table_data=${PG_BACKUP_EXCLUDE_TABLE_DATA:-none}"
 
   local stamp database partial output error_file globals_partial globals checksum_partial checksum
   stamp="$(date +%Y%m%d-%H%M)"
