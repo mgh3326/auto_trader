@@ -61,10 +61,13 @@ build_exclude_args() {
   exclude_args=()
   local -a patterns=()
   local pattern
+  [[ "${PG_BACKUP_EXCLUDE_TABLE_DATA:-}" != *$'\n'* ]] || die "invalid PG_BACKUP_EXCLUDE_TABLE_DATA pattern: the value must be one line"
   # read -a splits without expanding globs against the working directory.
   read -r -a patterns <<<"${PG_BACKUP_EXCLUDE_TABLE_DATA:-}"
   for pattern in ${patterns[@]+"${patterns[@]}"}; do
-    [[ "$pattern" =~ ^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_*]*$ ]] || die "invalid PG_BACKUP_EXCLUDE_TABLE_DATA pattern: ${pattern}"
+    # A wildcard may only stand for the chunks of one numbered hypertable; any
+    # wider one would silently drop live tables from the dump.
+    [[ "$pattern" =~ ^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$ || "$pattern" =~ ^_timescaledb_internal\._hyper_[0-9]+_[*]_chunk$ ]] || die "invalid PG_BACKUP_EXCLUDE_TABLE_DATA pattern: ${pattern}"
     exclude_args+=("--exclude-table-data=${pattern}")
   done
 }

@@ -242,7 +242,20 @@ def test_dump_stays_whole_without_an_exclude_list(tmp_path: Path) -> None:
     assert "excluded_table_data=none" in proc.stderr
 
 
-@pytest.mark.parametrize("pattern", ["*", "public.*", "fnguide_values", "a.b;c"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "*",
+        "public.*",
+        "public.k*",
+        "_timescaledb_internal._*",
+        "_timescaledb_internal._hyper_*_chunk",
+        "_timescaledb_internal._hyper_*_*_chunk",
+        "fnguide_values",
+        "a.b;c",
+        "public.fnguide_values\npublic.*",
+    ],
+)
 def test_broad_or_malformed_exclude_pattern_stops_before_dumping(
     tmp_path: Path, pattern: str
 ) -> None:
@@ -252,3 +265,9 @@ def test_broad_or_malformed_exclude_pattern_stops_before_dumping(
     assert proc.returncode == 1
     assert "invalid PG_BACKUP_EXCLUDE_TABLE_DATA pattern" in proc.stderr
     assert not log.exists()
+
+
+def test_service_loads_the_exclude_list_after_the_secrets_file() -> None:
+    unit = (BACKUP.parent / "at-pg-backup.service").read_text().splitlines()
+    files = [line for line in unit if line.startswith("EnvironmentFile=")]
+    assert files[-1] == "EnvironmentFile=-/srv/at/pg-backup-exclude.env"
