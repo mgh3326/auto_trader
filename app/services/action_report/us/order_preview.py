@@ -12,7 +12,7 @@ from app.schemas.us_action_report import (
     KISUSOrderSubmitDisabledError,
     USHolding,
 )
-from app.services.action_report.us.action_classifier import _journal_map, _journal_value
+from app.services.action_report.us._journal_lookup import _journal_map, _journal_value
 from app.services.orders.ladder_fill_safety import (
     LadderRung,
     evaluate_ladder_fill_safety,
