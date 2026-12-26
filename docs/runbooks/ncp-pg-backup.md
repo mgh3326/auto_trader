@@ -27,6 +27,7 @@ this file, a database URL, or any credential in the repository.
 | `PG_BACKUP_RETENTION_DAYS_REMOTE` | no | Each remote's retention; default `30`. |
 | `PG_BACKUP_SSH_KEY` | yes | Dedicated tailnet SSH private-key path, readable only by root. |
 | `PG_BACKUP_IMAGE` | no | Docker fallback client image; default `postgres:17`, and must match the server major. |
+| `PG_BACKUP_EXCLUDE_TABLE_DATA` | no | Space-separated `schema.table` patterns whose **rows** are left out of the dump (`--exclude-table-data`); definitions stay. Empty keeps the dump whole. A pattern that names no table (`public.*`, `*`) stops the run. |
 | `PG_BACKUP_HC_URL` | no | Healthchecks ping URL. Empty skips the `ExecStartPost` ping. |
 
 The job uses host `pg_dump`/`pg_dumpall` when both exist. Otherwise it uses
@@ -115,3 +116,24 @@ the staging database only after the drill evidence is retained.
 ## Client selection
 
 `PG_BACKUP_CLIENT=auto|host|docker` (default `auto`): `docker` pins the containerised `postgres:17` client even when a host `pg_dump` exists — the pi sets `docker` so the client major always matches `PG_BACKUP_IMAGE`.
+
+## Rows left out of the daily dump (hk 11003)
+
+Tables that no longer change are archived once and their rows are left out of
+the daily dump. Decision: `dr-10954-1` (646 A). Archive
+`at-retired-tables-20261226` (desktop and Drive, `README.md` and checksums
+inside); a restore was tested on 2026-12-26.
+
+| Table | Pattern |
+|---|---|
+| `public.fnguide_{reports,snapshots,values}` | the table name, one pattern each |
+| `research.kr_candles_1m_retired_8723` | `_timescaledb_internal._hyper_15_*_chunk` |
+| `research.us_candles_1m_retired_8723` | `_timescaledb_internal._hyper_25_*_chunk` |
+
+A hypertable keeps its rows in chunks, so the pattern names the chunks. Read the
+hypertable number from `_timescaledb_catalog.hypertable` before adding one.
+
+After a full restore these tables exist but are empty. Load them from the
+archive if they are needed. The pi sets the list in
+`/srv/at/pg-backup-exclude.env`. Empty the value there to make the dump whole
+again.

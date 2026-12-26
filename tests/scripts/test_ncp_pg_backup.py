@@ -6,6 +6,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKUP = REPO_ROOT / "deploy" / "shiftgate" / "pi" / "pg-backup.sh"
 
@@ -28,6 +30,7 @@ if [[ "$database" == "${MISSING_DATABASE:-}" ]]; then
   exit 1
 fi
 output=""
+if [[ -n "${PG_DUMP_LOG:-}" ]]; then printf '%s\\n' "$*" >>"$PG_DUMP_LOG"; fi
 while (($#)); do
   if [[ "$1" == --file ]]; then output="$2"; shift 2; continue; fi
   shift
@@ -206,3 +209,46 @@ if [[ -n "$output" ]]; then printf 'dump\\n' >"$output"; else printf -- '-- glob
     lines = [line for line in docker_log.read_text().splitlines() if "pg_dump " in line]
     assert lines, docker_log.read_text()
     assert all(f"-v {backup_dir}:{backup_dir}" in line for line in lines), lines[0]
+
+
+def test_excluded_tables_keep_definitions_and_drop_only_rows(tmp_path: Path) -> None:
+    log = tmp_path / "pg_dump.log"
+    proc = _run(
+        tmp_path,
+        PG_DUMP_LOG=str(log),
+        PG_BACKUP_EXCLUDE_TABLE_DATA=(
+            "public.fnguide_values _timescaledb_internal._hyper_15_*_chunk"
+        ),
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == 2
+    for call in calls:
+        assert "--exclude-table-data=public.fnguide_values " in call
+        assert (
+            "--exclude-table-data=_timescaledb_internal._hyper_15_*_chunk --file"
+            in call
+        )
+        assert "--exclude-table=" not in call
+
+
+def test_dump_stays_whole_without_an_exclude_list(tmp_path: Path) -> None:
+    log = tmp_path / "pg_dump.log"
+    proc = _run(tmp_path, PG_DUMP_LOG=str(log), PG_BACKUP_EXCLUDE_TABLE_DATA="")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "--exclude" not in log.read_text()
+    assert "excluded_table_data=none" in proc.stderr
+
+
+@pytest.mark.parametrize("pattern", ["*", "public.*", "fnguide_values", "a.b;c"])
+def test_broad_or_malformed_exclude_pattern_stops_before_dumping(
+    tmp_path: Path, pattern: str
+) -> None:
+    log = tmp_path / "pg_dump.log"
+    proc = _run(tmp_path, PG_DUMP_LOG=str(log), PG_BACKUP_EXCLUDE_TABLE_DATA=pattern)
+
+    assert proc.returncode == 1
+    assert "invalid PG_BACKUP_EXCLUDE_TABLE_DATA pattern" in proc.stderr
+    assert not log.exists()
