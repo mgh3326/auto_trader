@@ -20,6 +20,7 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from app.core.config import validate_kiwoom_mock_config
 from app.core.db import AsyncSessionLocal
 from app.mcp_server.tooling.orders_kiwoom_shared import (
     derive_broker_success as _derive_broker_success,
@@ -51,18 +52,12 @@ from app.services.kiwoom_mock_place import (
     run_kiwoom_mock_preflight,
 )
 from app.services.kiwoom_mock_place import (
-    fetch_kr_quote_for_preflight as _fetch_kr_quote_for_preflight,
-)
-from app.services.kiwoom_mock_place import mock_config_error as _mock_config_error
-from app.services.kiwoom_mock_place import (
-    new_kiwoom_mock_client as _new_kiwoom_mock_client,
-)
-from app.services.kiwoom_mock_place import (
     not_submitted_response as _not_submitted_response,
 )
 from app.services.kiwoom_mock_place import (
     preflight_to_response as _preflight_to_response,
 )
+from app.services.kr_quote_price import PRICE_KIND_EXPECTED
 from app.services.mock_send_fields import attach_missing_send_fields
 
 if TYPE_CHECKING:
@@ -104,6 +99,21 @@ _ORDER_DETAIL_SCOPES: dict[str, str] = {
 }
 
 _SAFE_ORDER_ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
+
+
+def _mock_config_error() -> dict[str, Any] | None:
+    missing = validate_kiwoom_mock_config()
+    if not missing:
+        return None
+    return {
+        "success": False,
+        "error": (
+            "Kiwoom mock account is disabled or missing required configuration: "
+            + ", ".join(missing)
+        ),
+        "source": "kiwoom",
+        "account_mode": ACCOUNT_MODE_KIWOOM_MOCK,
+    }
 
 
 def _market_error(market: str | None) -> dict[str, Any] | None:
@@ -310,6 +320,33 @@ def _finalize_order_detail_read_response(
 
 # ---------------------------------------------------------------------------
 # Implementation seams (overridable via monkeypatch in tests).
+
+
+async def _fetch_kr_quote_for_preflight(symbol: str) -> tuple[int | None, str]:
+    try:
+        from app.mcp_server.tooling.market_data_quotes import _get_quote_impl
+
+        quote = await _get_quote_impl(symbol, "kr")
+        if quote.get("price_kind") == PRICE_KIND_EXPECTED:
+            # hk 6498: refuse the expected price as the preflight basis.
+            return None, "unavailable"
+        raw_price = quote.get("price")
+        freshness = str(quote.get("price_freshness") or "unavailable")
+        if raw_price is not None:
+            return int(raw_price), freshness
+        return None, freshness
+    except Exception:
+        return None, "unavailable"
+
+
+def _new_kiwoom_mock_client() -> KiwoomMockClient:
+    """Request-scoped KiwoomMockClient factory.
+
+    Single chokepoint for client construction so tests can count/inject.
+    Each place/preview flow builds exactly one client and reuses it across
+    preflight + POST to share one auth client + one cold token.
+    """
+    return KiwoomMockClient.from_app_settings()
 
 
 def _new_place_recorder() -> KiwoomMockPlaceRecorder:
