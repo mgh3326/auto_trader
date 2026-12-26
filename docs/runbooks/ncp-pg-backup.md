@@ -27,7 +27,7 @@ this file, a database URL, or any credential in the repository.
 | `PG_BACKUP_RETENTION_DAYS_REMOTE` | no | Each remote's retention; default `30`. |
 | `PG_BACKUP_SSH_KEY` | yes | Dedicated tailnet SSH private-key path, readable only by root. |
 | `PG_BACKUP_IMAGE` | no | Docker fallback client image; default `postgres:17`, and must match the server major. |
-| `PG_BACKUP_EXCLUDE_TABLE_DATA` | no | Space-separated `schema.table` patterns whose **rows** are left out of the dump (`--exclude-table-data`); definitions stay. Empty keeps the dump whole. A pattern that names no table (`public.*`, `*`) stops the run. |
+| `PG_BACKUP_EXCLUDE_TABLE_DATA` | no | Space-separated `schema.table` patterns whose **rows** are left out of the dump (`--exclude-table-data`); definitions stay. Empty keeps the dump whole. One line. Only an exact table or the chunks of one numbered hypertable (`_timescaledb_internal._hyper_<n>_*_chunk`) is accepted; anything wider stops the run. |
 | `PG_BACKUP_HC_URL` | no | Healthchecks ping URL. Empty skips the `ExecStartPost` ping. |
 
 The job uses host `pg_dump`/`pg_dumpall` when both exist. Otherwise it uses
@@ -109,7 +109,9 @@ psql -d auto_trader_restore_rehearsal \
   -Atc "SELECT n.nspname||'.'||c.relname||'='||count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_tables t ON t.schemaname=n.nspname AND t.tablename=c.relname WHERE n.nspname NOT IN ('pg_catalog','information_schema') GROUP BY 1 ORDER BY 1;"
 ```
 
-Diff the two saved count files; any mismatch is a failed rehearsal. Record the
+Diff the two saved count files. Tables named in `PG_BACKUP_EXCLUDE_TABLE_DATA`
+(see "Rows left out of the daily dump") show 0 rows in the restore; any other
+mismatch is a failed rehearsal. Record the
 dump timestamp, checksum result, restore output, and row-count diff. Destroy
 the staging database only after the drill evidence is retained.
 
@@ -135,5 +137,6 @@ hypertable number from `_timescaledb_catalog.hypertable` before adding one.
 
 After a full restore these tables exist but are empty. Load them from the
 archive if they are needed. The pi sets the list in
-`/srv/at/pg-backup-exclude.env`. Empty the value there to make the dump whole
+`/srv/at/pg-backup-exclude.env`, which `at-pg-backup.service` loads when it
+exists. Empty the value there to make the dump whole
 again.

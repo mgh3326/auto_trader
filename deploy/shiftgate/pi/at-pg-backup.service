@@ -7,6 +7,7 @@ After=network-online.target docker.service
 Type=oneshot
 WorkingDirectory=/root/at-run
 EnvironmentFile=/root/at-secrets/.env.pg-backup
+EnvironmentFile=-/srv/at/pg-backup-exclude.env
 ExecStart=/root/at-run/pg-backup.sh
 ExecStartPost=/bin/sh -c 'test -z "$${PG_BACKUP_HC_URL:-}" || /usr/bin/curl --fail --silent --show-error --max-time 10 "$${PG_BACKUP_HC_URL}"'
 User=root
