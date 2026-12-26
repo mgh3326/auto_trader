@@ -92,7 +92,7 @@ class FundingAdvisoryRepository:
         stmt = (
             select(FundingAdvisory)
             .where(FundingAdvisory.owner_user_id == owner_user_id)
-            .order_by(FundingAdvisory.updated_at.desc())
+            .order_by(FundingAdvisory.updated_at.desc(), FundingAdvisory.id.desc())
             .limit(limit)
         )
         if state is not None:

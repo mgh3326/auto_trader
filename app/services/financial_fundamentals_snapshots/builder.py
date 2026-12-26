@@ -12,6 +12,7 @@ from typing import Any
 import pandas as pd
 
 from app.core.json_safe import sanitize_non_finite
+from app.core.timezone import today_kst
 from app.services.financial_fundamentals_snapshots.freshness import row_data_state
 from app.services.financial_fundamentals_snapshots.numeric_bounds import (
     bound_rows,
@@ -421,7 +422,7 @@ async def default_dart_fetcher(
     if client is None:
         raise RuntimeError("DART functionality not available")
 
-    today = dt.date.today()
+    today = today_kst()
     years = list(range(today.year - 1, today.year - 1 - years_back, -1))
 
     def fetch_sync() -> RawFundamentalsBundle:

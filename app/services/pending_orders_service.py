@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime
 from typing import Any, Literal
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.core.timezone import KST, now_kst
 from app.mcp_server.tooling.orders_history import get_order_history_impl
 from app.mcp_server.tooling.shared import resolve_market_type
@@ -76,7 +77,7 @@ def _infer_market_from_order(order: dict[str, Any]) -> str:
     symbol = str(order.get("symbol") or "").strip().upper()
     if symbol.startswith(("KRW-", "USDT-")):
         return "crypto"
-    if len(symbol) == 6 and symbol.isdigit():
+    if looks_like_kr_equity_code(symbol):
         return "kr"
 
     try:

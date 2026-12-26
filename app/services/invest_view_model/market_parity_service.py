@@ -25,6 +25,7 @@ from app.schemas.invest_market_parity import (
     InvestParityState,
     InvestParityTone,
 )
+from app.services.invest_view_model.market_dashboard_service import _parse_datetime
 
 _INDEX_PARITY_FORMULA = "((proxyPrice * fxRate * divisor) / basePrice - 1) * 100"
 _STABLECOIN_FX_FORMULA = "(usdtKrw / usdKrw - 1) * 100"
@@ -132,20 +133,6 @@ def _decimal_or_none(value: Any) -> Decimal | None:
         return Decimal(str(value))
     except (InvalidOperation, ValueError):
         return None
-
-
-def _parse_datetime(value: Any) -> datetime | None:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed
 
 
 def _first_index_row(payload: Any, symbol: str) -> dict[str, Any] | None:

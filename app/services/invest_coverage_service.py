@@ -11,6 +11,7 @@ import datetime as dt
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.core.timezone import KST
 from app.models.invest_screener_snapshot import InvestScreenerSnapshot
 from app.models.investor_flow_snapshot import InvestorFlowSnapshot
@@ -774,7 +775,10 @@ async def _research_report_surfaces(
     latest_run = (
         await db.execute(
             sa.select(ResearchReportIngestionRun)
-            .order_by(ResearchReportIngestionRun.finished_at.desc().nullslast())
+            .order_by(
+                ResearchReportIngestionRun.finished_at.desc().nullslast(),
+                ResearchReportIngestionRun.id.desc(),
+            )
             .limit(1)
         )
     ).scalar_one_or_none()
@@ -1460,7 +1464,7 @@ async def _resolve_symbol_markets(
             resolved[symbol] = "kr"
         elif symbol in us_symbols:
             resolved[symbol] = "us"
-        elif symbol.isdigit() and len(symbol) == 6:
+        elif looks_like_kr_equity_code(symbol):
             resolved[symbol] = "kr"
         elif symbol.isalpha() and symbol.upper() == symbol:
             resolved[symbol] = "us"

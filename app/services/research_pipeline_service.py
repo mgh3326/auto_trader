@@ -108,7 +108,7 @@ class ResearchPipelineService:
         result = await self.db.execute(
             select(ResearchSession)
             .options(selectinload(ResearchSession.summaries))
-            .order_by(ResearchSession.created_at.desc())
+            .order_by(ResearchSession.created_at.desc(), ResearchSession.id.desc())
             .limit(limit)
         )
         sessions = result.scalars().all()
@@ -277,7 +277,9 @@ class ResearchPipelineService:
                 == (
                     select(ResearchSummary.id)
                     .where(ResearchSummary.session_id == session_id)
-                    .order_by(ResearchSummary.executed_at.desc())
+                    .order_by(
+                        ResearchSummary.executed_at.desc(), ResearchSummary.id.desc()
+                    )
                     .limit(1)
                     .scalar_subquery()
                 )

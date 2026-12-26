@@ -210,7 +210,7 @@ class ResearchRetrospectiveService:
                 ResearchSummary.executed_at >= period_start,
                 ResearchSummary.executed_at < period_end,
             )
-            .order_by(desc(ResearchSummary.executed_at))
+            .order_by(desc(ResearchSummary.executed_at), ResearchSummary.id.desc())
             .limit(limit)
         )
         if market is not None:

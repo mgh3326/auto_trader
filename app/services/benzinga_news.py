@@ -62,6 +62,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 
+from app.services.benzinga_http import parse_provider_time
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -142,23 +144,6 @@ def read_api_key() -> str:
 def redact_token(text: str) -> str:
     """Scrub ``token=...`` query material from error/log text."""
     return _TOKEN_PARAM_RE.sub(f"token={REDACTED}", text)
-
-
-def parse_provider_time(raw: Any) -> datetime | None:
-    """Parse a Benzinga RFC 2822 timestamp (e.g. ``-0400``) to aware UTC.
-
-    Returns ``None`` for missing/unparseable values — the raw string is
-    always preserved by the caller, so nothing is lost.
-    """
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    try:
-        parsed = parsedate_to_datetime(raw.strip())
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _provider_offset(raw: str | None) -> str | None:

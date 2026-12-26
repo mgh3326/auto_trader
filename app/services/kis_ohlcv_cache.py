@@ -13,7 +13,7 @@ import redis.asyncio as redis
 
 from app.core.config import settings
 from app.core.log_sanitize import safe_log_value
-from app.core.timezone import KST, now_kst
+from app.core.timezone import KST, now_kst, now_kst_naive
 from app.services.daily_candles.settlement import (
     KRX_DAILY_CACHE_CUTOFF as KRX_DAILY_CACHE_CUTOFF,
 )
@@ -191,7 +191,7 @@ def _is_cache_fresh(
 
         return latest_date == current_date
 
-    current = pd.Timestamp(now or datetime.now())
+    current = pd.Timestamp(now or now_kst_naive())
     if pd.isna(current):
         return False
 

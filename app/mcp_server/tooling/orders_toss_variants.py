@@ -21,6 +21,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.core.config import settings, validate_toss_api_config
+from app.core.symbol import looks_like_kr_equity_code
 from app.core.timezone import KST, now_kst
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.mcp_server.tick_size import (
@@ -347,8 +348,7 @@ def _infer_market(
                 f"Invalid market: {market!r}. Toss supports 'kr' or 'us'."
             )
         return cast(Literal["kr", "us"], val)
-    clean_sym = str(symbol).strip()
-    if re.match(r"^\d{6}$", clean_sym):
+    if looks_like_kr_equity_code(str(symbol)):
         return "kr"
     return "us"
 

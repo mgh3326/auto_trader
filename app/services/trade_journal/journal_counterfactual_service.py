@@ -71,7 +71,9 @@ async def sync_journal_counterfactuals(
             await db.execute(
                 select(InvestmentWatchEvent)
                 .where(InvestmentWatchEvent.correlation_id == j.correlation_id)
-                .order_by(InvestmentWatchEvent.created_at.asc())
+                .order_by(
+                    InvestmentWatchEvent.created_at.asc(), InvestmentWatchEvent.id.asc()
+                )
                 .limit(1)
             )
         ).scalar_one_or_none()

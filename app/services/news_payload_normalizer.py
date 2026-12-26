@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.core.market import market_key
 from app.core.timezone import now_kst_naive, to_kst_naive
 from app.services.publication_time import offset_of, offset_timezone
 
@@ -148,13 +149,9 @@ def _normalize_related_symbol_market(
     value: Any, fallback: str | None = None
 ) -> str | None:
     market = str(value or fallback or "").strip().lower()
-    if market in ("kospi", "kosdaq", "krx"):
-        market = "kr"
-    elif market in ("nasdaq", "nyse", "amex"):
-        market = "us"
-    elif market == "upbit":
-        market = "crypto"
-    return market if market in _RELATED_SYMBOL_MARKETS else None
+    if market == "amex":
+        return "us"
+    return market_key(market)
 
 
 def _looks_like_url_metadata(value: str) -> bool:

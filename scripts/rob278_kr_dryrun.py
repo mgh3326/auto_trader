@@ -36,6 +36,7 @@ import sys
 import sqlalchemy as sa
 
 from app.core.db import AsyncSessionLocal
+from app.core.timezone import today_kst
 from app.services.action_report.snapshot_backed.generator import (
     SnapshotBackedReportGenerator,
 )
@@ -129,7 +130,7 @@ async def _run(args: argparse.Namespace) -> int:
             created_by_profile=args.profile,
             title=f"ROB-278 KR dry-run {dt.datetime.now(tz=dt.UTC).isoformat()}",
             summary="dry-run; do not publish",
-            kst_date=dt.date.today().isoformat(),
+            kst_date=today_kst().isoformat(),
             user_id=args.user_id,
             auto_emit_from_evidence=not args.no_auto_emit,
         )

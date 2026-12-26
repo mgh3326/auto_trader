@@ -59,6 +59,9 @@ from app.services.invalid_sample_eligibility.contract import (
 from app.services.invalid_sample_eligibility.service import (
     InvalidSampleEligibilityService,
 )
+from app.services.trade_journal._common import (
+    normalize_instrument_symbol as _normalize_symbol,
+)
 from app.services.trading_policy_service import policy_version_stamp
 
 logger = logging.getLogger(__name__)
@@ -512,17 +515,6 @@ def _to_decimal(x: float | None) -> Decimal | None:
     return Decimal(str(x)) if x is not None else None
 
 
-def _normalize_symbol(symbol: str, instrument_type: str) -> str:
-    normalized = symbol.strip().upper()
-    if instrument_type == "crypto":
-        if normalized and "-" not in normalized:
-            return f"KRW-{normalized}"
-        return normalized
-    if instrument_type == "equity_us":
-        return to_db_symbol(normalized).upper()
-    return normalized
-
-
 def _kst_date(value: datetime | None) -> date | None:
     if value is None:
         return None
@@ -929,7 +921,7 @@ async def list_due_forecasts(
             TradeForecast.review_date <= today,
             resolvable_semantics,
         )
-        .order_by(TradeForecast.review_date.asc())
+        .order_by(TradeForecast.review_date.asc(), TradeForecast.id.asc())
         .limit(limit)
     )
     return list((await db.execute(stmt)).scalars().all())
@@ -990,7 +982,7 @@ async def list_due_quarantined_forecasts(
             TradeForecast.review_date <= today,
             invalid_typed_semantics,
         )
-        .order_by(TradeForecast.review_date.asc())
+        .order_by(TradeForecast.review_date.asc(), TradeForecast.id.asc())
         .limit(limit)
     )
     return list((await db.execute(stmt)).scalars().all())
@@ -1048,7 +1040,7 @@ async def list_forecasts(
     stmt = (
         select(TradeForecast)
         .where(*filters)
-        .order_by(TradeForecast.created_at.desc())
+        .order_by(TradeForecast.created_at.desc(), TradeForecast.id.desc())
         .limit(limit)
     )
     rows = (await db.execute(stmt)).scalars().all()
@@ -1080,7 +1072,12 @@ def _forecast_scope_filters(
 async def _run_forecast_listing(
     db: AsyncSession, *, filters: list[Any], order_by: Any, limit: int
 ) -> dict[str, Any]:
-    stmt = select(TradeForecast).where(*filters).order_by(order_by).limit(limit)
+    stmt = (
+        select(TradeForecast)
+        .where(*filters)
+        .order_by(order_by, TradeForecast.id.desc())
+        .limit(limit)
+    )
     rows = (await db.execute(stmt)).scalars().all()
     return _forecast_listing_payload(rows)
 

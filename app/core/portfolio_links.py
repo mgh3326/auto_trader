@@ -1,27 +1,17 @@
 from urllib.parse import quote
 
 from app.core.config import settings
-
-# Shared market aliases for position detail links
-_KR_ALIASES = frozenset(
-    {"kr", "krx", "korea", "kospi", "kosdaq", "kis", "equity_kr", "naver"}
-)
-_US_ALIASES = frozenset({"us", "usa", "nyse", "nasdaq", "yahoo", "equity_us"})
-_CRYPTO_ALIASES = frozenset({"crypto", "upbit", "krw", "usdt", "btc"})
+from app.core.market import market_key
 
 
 def normalize_position_market_type(market_type: str | None) -> str | None:
     """Normalize a market string to 'kr', 'us', or 'crypto' for portfolio links."""
     if not market_type:
         return None
-    m = market_type.strip().lower()
-    if m in _CRYPTO_ALIASES:
+    # "btc" (Upbit BTC-quoted market) is accepted only for position links.
+    if market_type.strip().lower() == "btc":
         return "crypto"
-    if m in _KR_ALIASES:
-        return "kr"
-    if m in _US_ALIASES:
-        return "us"
-    return None
+    return market_key(market_type)
 
 
 def build_position_detail_url(

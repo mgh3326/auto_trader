@@ -205,7 +205,7 @@ async def fetch_news_finnhub(
         if max_attempts is not None
         else int(_news_setting("FINNHUB_NEWS_MAX_ATTEMPTS", DEFAULT_NEWS_MAX_ATTEMPTS))
     )
-    to_date = datetime.date.today()
+    to_date = datetime.datetime.now(datetime.UTC).date()
     from_date = to_date - datetime.timedelta(days=7)
 
     api_key = _finnhub_api_key()  # ValueError if unset/invalid — fails once, closed

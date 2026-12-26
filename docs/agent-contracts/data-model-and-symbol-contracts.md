@@ -130,9 +130,16 @@ DB Tables:
   매핑을 정한다. `tooling/shared.normalize_market`, `tooling/market_normalization`,
   `services/market_data/service._normalize_market` 은 이 표를 쓴다. 출력 어휘(`kr` vs
   `equity_kr`)와 미지 값 처리(예외 vs `None`)는 호출자가 유지한다. 별칭을 모듈별로 다시
-  정의하지 마라(`tests/core/test_market_aliases.py`).
+  정의하지 마라(`tests/core/test_market_aliases.py`). 표에 없는 표기(`btc`, 브로커별 표기 등)를
+  더 받는 호출자는 그 표기만 자기 모듈에 두고 나머지는 `market_key` 에 맡긴다.
+- **국내 종목코드로 시장 추론**: 시장을 모르는 심볼이 국내 종목인지는
+  `app.core.symbol.looks_like_kr_equity_code` 로 판정한다(숫자로 시작하는 6자 영숫자 —
+  `005930`·`00680K`·`0256C0`). `isdigit()`·`\d{6}` 로 판정하면 영문이 든 단축코드가 미국
+  종목으로 분류된다. 시장이 이미 KR 인 값의 형식 검사는 `KR_SHORT_CODE` 다.
 - **오늘 날짜**: KST 기준 "오늘"은 `app.core.timezone.today_kst()` 를 쓴다. 호스트 시간대에
   의존하는 `date.today()` 는 UTC 호스트에서 00–09시 KST 동안 하루 늦다.
+  미국 시장 날짜는 `today_us()`(뉴욕 달력일; 20:00 ET 에 넘어가는 원장 거래일이 아니다)다.
+  Ruff `DTZ002`·`DTZ003`·`DTZ005`·`DTZ011` 이 `app/`·`scripts/` 의 시간대 없는 now/today 를 막는다.
 - **USD/KRW 폴백**: 모든 실시간 소스가 실패했을 때의 마지막 값은
   `exchange_rate_service.USD_KRW_FALLBACK_RATE` 하나다. 시세가 아니며 쓰는 쪽은 경고/에러로
   드러내야 한다.

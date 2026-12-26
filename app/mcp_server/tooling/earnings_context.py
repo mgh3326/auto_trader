@@ -19,6 +19,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.market import market_key
+from app.core.timezone import today_kst, today_us
 from app.mcp_server.tooling.fundamentals._financials import (
     handle_get_earnings_calendar,
 )
@@ -152,17 +154,10 @@ async def _kr_ingestion_freshness(db: AsyncSession) -> tuple[str, str | None]:
 # equity_kr / equity_us / crypto) and the tool-level market params (kr / us).
 # The original {"kr", "us"}-only gate made injection a production no-op because
 # real compact rows always carry the equity_* form.
-_MARKET_ALIASES = {
-    "kr": "kr",
-    "equity_kr": "kr",
-    "us": "us",
-    "equity_us": "us",
-}
-
-
 def normalize_earnings_market(market: str | None) -> str | None:
     """Map a market/market_type value to "kr"/"us", or None for non-equity."""
-    return _MARKET_ALIASES.get((market or "").strip().lower())
+    key = market_key(market)
+    return key if key in ("kr", "us") else None
 
 
 async def build_earnings_context(
@@ -182,7 +177,7 @@ async def build_earnings_context(
     if market_norm is None:
         return None
 
-    today = today or datetime.date.today()
+    today = today or (today_kst() if market_norm == "kr" else today_us())
     to_date = today + datetime.timedelta(days=_WINDOW_DAYS)
 
     tool_result = await handle_get_earnings_calendar(

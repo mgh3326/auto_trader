@@ -11,6 +11,7 @@ import redis.asyncio as redis
 from redis.exceptions import WatchError
 
 from app.core.config import settings
+from app.core.market import market_key
 
 if TYPE_CHECKING:
     from app.services.agent_gateway import AgentGatewayClient
@@ -85,14 +86,10 @@ class ScreenerService:
 
     @staticmethod
     def _normalize_market(market: str) -> ScreenMarket:
-        normalized = (market or "").strip().lower()
-        if normalized in {"kr", "kospi", "kosdaq"}:
-            return "kr"
-        if normalized in {"us", "nasdaq", "nyse"}:
-            return "us"
-        if normalized == "crypto":
-            return "crypto"
-        raise ValueError("market must be one of: kr, us, crypto")
+        key = market_key(market)
+        if key is None:
+            raise ValueError("market must be one of: kr, us, crypto")
+        return key
 
     @staticmethod
     def _normalize_symbol(market: ScreenMarket, symbol: str) -> str:

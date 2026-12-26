@@ -327,7 +327,7 @@ class ExecutionLedgerQueryService:
         stmt = (
             select(ExecutionLedger)
             .where(execution_ledger_in_effect())
-            .order_by(ExecutionLedger.filled_at.desc())
+            .order_by(ExecutionLedger.filled_at.desc(), ExecutionLedger.id.desc())
             .limit(limit * 3)
         )
         stmt = ExecutionLedgerRepository.apply_market_filter(stmt, market)

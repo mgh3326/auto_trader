@@ -221,7 +221,10 @@ class InvestmentSnapshotsRepository:
                 InvestmentSnapshotBundle.market == market,
                 InvestmentSnapshotBundle.policy_version == policy_version,
             )
-            .order_by(InvestmentSnapshotBundle.as_of.desc())
+            .order_by(
+                InvestmentSnapshotBundle.as_of.desc(),
+                InvestmentSnapshotBundle.id.desc(),
+            )
             .limit(1)
         )
         if account_scope is None:

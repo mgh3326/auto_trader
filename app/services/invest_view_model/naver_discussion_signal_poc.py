@@ -7,19 +7,9 @@ from app.schemas.invest_stock_detail import (
     StockDetailDiscussionSignal,
     StockDetailDiscussionSignalMetric,
 )
+from app.services.invest_view_model.naver_stock_detail_poc import _naver_symbol
 
 DOCS_PATH = "docs/invest/naver-discussion-signal-poc.md"
-
-
-def _naver_symbol(market: NewsMarket, symbol: str) -> str:
-    if market == "us":
-        normalized = symbol.upper().replace("-", ".")
-        if "." not in normalized:
-            normalized = f"{normalized}.O"
-        return normalized
-    if market == "kr":
-        return symbol.zfill(6) if symbol.isdigit() else symbol
-    return symbol.upper()
 
 
 async def build_naver_discussion_signal_poc(

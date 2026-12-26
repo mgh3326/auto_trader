@@ -19,7 +19,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.symbol import to_db_symbol
+from app.core.symbol import looks_like_kr_equity_code, to_db_symbol
 from app.mcp_server.caller_identity import caller_agent_id_var
 from app.schemas.loss_cut_approval import (
     LossCutBeginResponse,
@@ -119,7 +119,7 @@ def _market_key(market: str) -> str:
 def _infer_market(symbol: str) -> str:
     if symbol.upper().startswith("KRW-"):
         return "crypto"
-    if len(symbol) == 6 and symbol.isdigit():
+    if looks_like_kr_equity_code(symbol):
         return "kr"
     return "us"
 

@@ -384,7 +384,9 @@ async def list_user_sessions(
         )
         .where(*base_filters)
         .group_by(TradingDecisionSession.id)
-        .order_by(TradingDecisionSession.generated_at.desc())
+        .order_by(
+            TradingDecisionSession.generated_at.desc(), TradingDecisionSession.id.desc()
+        )
         .limit(limit)
         .offset(offset)
     )

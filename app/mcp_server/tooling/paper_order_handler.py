@@ -104,7 +104,7 @@ async def _activate_paper_journal(
                         TradeJournal.account_type == "paper",
                         TradeJournal.account == account_name,
                     )
-                    .order_by(desc(TradeJournal.created_at))
+                    .order_by(desc(TradeJournal.created_at), TradeJournal.id.desc())
                     .limit(1)
                 )
                 result = await db.execute(stmt)

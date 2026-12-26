@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+from app.core.market import market_key
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.mcp_server.scoring import calc_composite_score, generate_reason
 from app.mcp_server.strategies import (
@@ -214,31 +215,12 @@ def _allocate_budget_equal(
 def _normalize_recommend_market(market: str | None) -> str:
     if market is None:
         return "kr"
-    m = market.lower().strip()
-    if not m:
+    if not market.strip():
         return "kr"
-
-    aliases = {
-        "kr": "kr",
-        "kis": "kr",
-        "krx": "kr",
-        "korea": "kr",
-        "kospi": "kr",
-        "kosdaq": "kr",
-        "us": "us",
-        "usa": "us",
-        "nyse": "us",
-        "nasdaq": "us",
-        "yahoo": "us",
-        "crypto": "crypto",
-        "upbit": "crypto",
-        "krw": "crypto",
-    }
-
-    normalized = aliases.get(m)
-    if normalized is None:
+    key = market_key(market)
+    if key is None:
         raise CallerInputError("market must be one of: kr, us, crypto")
-    return normalized
+    return key
 
 
 def _build_recommend_reason(item: dict[str, Any], strategy: str, score: float) -> str:

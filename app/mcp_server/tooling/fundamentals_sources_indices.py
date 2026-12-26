@@ -11,6 +11,10 @@ import httpx
 import pandas as pd
 import yfinance as yf
 
+from app.mcp_server.tooling.fundamentals_sources_common import (
+    _parse_naver_int,
+    _parse_naver_num,
+)
 from app.monitoring import yfinance_tracing_session
 from app.services.external.btc_dominance import fetch_btc_dominance
 
@@ -76,17 +80,6 @@ NAVER_INDEX_BASIC_URL = "https://m.stock.naver.com/api/index/{code}/basic"
 NAVER_INDEX_PRICE_URL = "https://m.stock.naver.com/api/index/{code}/price"
 
 
-def _parse_naver_num(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(str(value).replace(",", ""))
-    except (ValueError, TypeError):
-        return None
-
-
 _DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 
@@ -97,17 +90,6 @@ def _date_part(value: Any) -> str | None:
         if match is not None:
             return match.group(0)
     return None
-
-
-def _parse_naver_int(value: Any) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, int):
-        return value
-    try:
-        return int(float(str(value).replace(",", "")))
-    except (ValueError, TypeError):
-        return None
 
 
 async def _fetch_index_kr_current(naver_code: str, name: str) -> dict[str, Any]:
@@ -318,7 +300,7 @@ async def _fetch_index_us_history(
     interval = period_map.get(period, "1d")
 
     multiplier = {"day": 2, "week": 10, "month": 40}.get(period, 2)
-    end = datetime.date.today() + datetime.timedelta(days=1)
+    end = datetime.datetime.now(datetime.UTC).date() + datetime.timedelta(days=1)
     start = end - datetime.timedelta(days=count * multiplier)
 
     def download() -> pd.DataFrame:

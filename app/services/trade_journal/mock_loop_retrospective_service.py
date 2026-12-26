@@ -6,7 +6,6 @@ each day's watch-event correlation_ids; armed is bucketed by alert created_at
 from __future__ import annotations
 
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import func as safunc
@@ -16,6 +15,7 @@ from app.core.timezone import to_kst_naive
 from app.models.investment_reports import InvestmentWatchAlert, InvestmentWatchEvent
 from app.models.review import TradeJournalCounterfactual, TradeJournalReview
 from app.models.trade_journal import TradeJournal
+from app.services.trade_journal._common import average_or_none as _avg
 
 
 def _iter_days(from_str: str, to_str: str):
@@ -25,20 +25,6 @@ def _iter_days(from_str: str, to_str: str):
     while cur <= d1:
         yield cur.isoformat()
         cur += timedelta(days=1)
-
-
-def _avg(values: list) -> float | None:
-    nums: list[Decimal] = []
-    for v in values:
-        if v is None:
-            continue
-        try:
-            nums.append(Decimal(str(v)))
-        except (InvalidOperation, TypeError, ValueError):
-            continue
-    if not nums:
-        return None
-    return float(sum(nums) / len(nums))
 
 
 async def build_mock_loop_retrospective(

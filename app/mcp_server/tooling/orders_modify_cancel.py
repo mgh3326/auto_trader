@@ -14,6 +14,7 @@ import httpx
 import app.services.brokers.upbit.client as upbit_service
 from app.core.config import settings
 from app.core.symbol import to_db_symbol
+from app.core.timezone import now_kst
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.mcp_server.tick_size import adjust_tick_size_kr
 from app.mcp_server.tooling.order_execution import (
@@ -394,7 +395,7 @@ async def _find_us_order_in_recent_history(
     """
     from datetime import datetime, timedelta
 
-    end_date = datetime.now()
+    end_date = now_kst()
     if order_date is None:
         start_date = end_date - timedelta(days=7)
     else:

@@ -12,6 +12,7 @@ from app.schemas.us_action_report import (
     KISUSOrderSubmitDisabledError,
     USHolding,
 )
+from app.services.action_report.us.action_classifier import _journal_map, _journal_value
 from app.services.orders.ladder_fill_safety import (
     LadderRung,
     evaluate_ladder_fill_safety,
@@ -52,29 +53,6 @@ def _int_or_none(value: Any) -> int | None:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
-
-
-def _journal_value(journal: Mapping[str, Any] | Any | None, *keys: str) -> Any:
-    if journal is None:
-        return None
-    for key in keys:
-        if isinstance(journal, Mapping):
-            value = journal.get(key)
-        else:
-            value = getattr(journal, key, None)
-        if value is not None:
-            return value
-    return None
-
-
-def _journal_map(
-    journals_by_symbol: Mapping[str, Mapping[str, Any] | Any] | None,
-) -> dict[str, Mapping[str, Any] | Any]:
-    return {
-        _normal_symbol(symbol): journal
-        for symbol, journal in (journals_by_symbol or {}).items()
-        if symbol
-    }
 
 
 def _tradeable_holding_by_symbol(

@@ -195,7 +195,7 @@ class TradeJournalCoverageService:
                 TradeJournal.account_type == "live",
                 TradeJournal.status.in_(_OPEN_STATUSES),
             )
-            .order_by(desc(TradeJournal.created_at))
+            .order_by(desc(TradeJournal.created_at), TradeJournal.id.desc())
             .limit(1)
         )
         return (await self.db.execute(stmt)).scalar_one_or_none()
@@ -216,7 +216,7 @@ class TradeJournalCoverageService:
             .join(ResearchSession, ResearchSummary.session_id == ResearchSession.id)
             .join(StockInfo, ResearchSession.stock_info_id == StockInfo.id)
             .where(StockInfo.symbol == symbol)
-            .order_by(desc(ResearchSummary.executed_at))
+            .order_by(desc(ResearchSummary.executed_at), ResearchSummary.id.desc())
             .limit(1)
         )
         row = (await self.db.execute(stmt)).first()

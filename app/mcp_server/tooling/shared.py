@@ -8,7 +8,7 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
-from app.core.market import market_instrument_type
+from app.core.market import market_instrument_type, market_key
 from app.core.price_rounding import (
     round_price_for_market,
     to_float,
@@ -117,16 +117,7 @@ def normalize_symbol_input(symbol: str | int, market: str | None = None) -> str:
     if market is None:
         if s.isdigit() and len(s) <= 6:
             s = s.zfill(6)
-    elif market.lower() in (
-        "kr",
-        "krx",
-        "korea",
-        "kospi",
-        "kosdaq",
-        "kis",
-        "equity_kr",
-        "naver",
-    ):
+    elif market_key(market) == "kr":
         if s.isdigit():
             s = s.zfill(6)
     return s

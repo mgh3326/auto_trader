@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.models.kr_symbol_universe import KRSymbolUniverse
 from app.models.market_quote_snapshot import MarketQuoteSnapshot
 from app.models.market_valuation_snapshot import MarketValuationSnapshot
@@ -683,8 +684,8 @@ async def build_kr_action_readiness(
     paper_sources: frozenset[str] | None = None,
 ) -> KrActionReadinessResponse:
     normalized_symbol = symbol.strip().upper() if symbol and symbol.strip() else None
-    if normalized_symbol is not None and not (
-        normalized_symbol.isdigit() and len(normalized_symbol) == 6
+    if normalized_symbol is not None and not looks_like_kr_equity_code(
+        normalized_symbol
     ):
         now = dt.datetime.now(dt.UTC)
         blocker = "symbol_not_kr_equity: KR 심볼은 6자리 종목코드여야 합니다. 확인 불가"

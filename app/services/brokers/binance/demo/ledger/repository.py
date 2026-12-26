@@ -789,7 +789,9 @@ class BinanceDemoLedgerRepository:
                 BinanceDemoOrderLedger.lifecycle_state.in_(OPEN_LIFECYCLE_STATES),
                 BinanceDemoOrderLedger.planned_at <= older_than,
             )
-            .order_by(BinanceDemoOrderLedger.planned_at.asc())
+            .order_by(
+                BinanceDemoOrderLedger.planned_at.asc(), BinanceDemoOrderLedger.id.asc()
+            )
             .limit(limit)
         )
         result = await self._session.execute(stmt)

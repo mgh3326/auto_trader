@@ -128,7 +128,9 @@ class StockAnalysisService:
             select(StockAnalysisResult)
             .join(StockInfo)
             .where(StockInfo.symbol == symbol)
-            .order_by(desc(StockAnalysisResult.created_at))
+            .order_by(
+                desc(StockAnalysisResult.created_at), StockAnalysisResult.id.desc()
+            )
             .limit(1)
         )
         return result.scalar_one_or_none()

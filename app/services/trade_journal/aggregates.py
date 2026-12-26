@@ -515,7 +515,9 @@ async def resolve_setup_tag(
                     TradeRetrospective.account_mode == account_mode,
                     sql_is_learning_eligible(),
                 )
-                .order_by(TradeRetrospective.created_at.desc())
+                .order_by(
+                    TradeRetrospective.created_at.desc(), TradeRetrospective.id.desc()
+                )
                 .limit(1)
             )
         ).scalar_one_or_none()
@@ -535,7 +537,9 @@ async def resolve_setup_tag(
         await db.execute(
             select(TradeRetrospective.strategy_key)
             .where(*retro_filters)
-            .order_by(TradeRetrospective.created_at.desc())
+            .order_by(
+                TradeRetrospective.created_at.desc(), TradeRetrospective.id.desc()
+            )
             .limit(1)
         )
     ).scalar_one_or_none()
@@ -556,7 +560,10 @@ async def resolve_setup_tag(
             await db.execute(
                 select(InvestmentReportItem.intent)
                 .where(InvestmentReportItem.item_uuid.in_(item_uuids))
-                .order_by(InvestmentReportItem.created_at.desc())
+                .order_by(
+                    InvestmentReportItem.created_at.desc(),
+                    InvestmentReportItem.id.desc(),
+                )
                 .limit(1)
             )
         ).scalar_one_or_none()
@@ -571,7 +578,9 @@ async def resolve_setup_tag(
                 InvestmentReportItem.created_at <= trade.entry_ts,
                 InvestmentReportItem.created_at >= window_start,
             )
-            .order_by(InvestmentReportItem.created_at.desc())
+            .order_by(
+                InvestmentReportItem.created_at.desc(), InvestmentReportItem.id.desc()
+            )
             .limit(1)
         )
     ).scalar_one_or_none()
@@ -612,7 +621,9 @@ async def planned_stop_for(
         stmt = (
             select(InvestmentReportItem.evidence_snapshot)
             .where(InvestmentReportItem.item_uuid.in_(item_uuids))
-            .order_by(InvestmentReportItem.created_at.desc())
+            .order_by(
+                InvestmentReportItem.created_at.desc(), InvestmentReportItem.id.desc()
+            )
             .limit(1)
         )
     else:
@@ -623,7 +634,9 @@ async def planned_stop_for(
                 InvestmentReportItem.created_at <= trade.entry_ts,
                 InvestmentReportItem.created_at >= window_start,
             )
-            .order_by(InvestmentReportItem.created_at.desc())
+            .order_by(
+                InvestmentReportItem.created_at.desc(), InvestmentReportItem.id.desc()
+            )
             .limit(1)
         )
     snapshot = (await db.execute(stmt)).scalar_one_or_none()

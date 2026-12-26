@@ -391,9 +391,9 @@ class InvestmentReportsRepository:
             stmt = stmt.where(InvestmentWatchAlert.symbol == symbol)
         if valid_at is not None and not include_expired_status_rows:
             stmt = stmt.where(InvestmentWatchAlert.valid_until > valid_at)
-        stmt = stmt.order_by(InvestmentWatchAlert.activated_at.desc()).limit(
-            capped_limit
-        )
+        stmt = stmt.order_by(
+            InvestmentWatchAlert.activated_at.desc(), InvestmentWatchAlert.id.desc()
+        ).limit(capped_limit)
         result = await self._session.scalars(stmt)
         return list(result.all())
 
@@ -513,7 +513,9 @@ class InvestmentReportsRepository:
         result = await self._session.scalars(
             sa.select(InvestmentWatchEvent)
             .where(InvestmentWatchEvent.alert_id == alert_id)
-            .order_by(InvestmentWatchEvent.created_at.desc())
+            .order_by(
+                InvestmentWatchEvent.created_at.desc(), InvestmentWatchEvent.id.desc()
+            )
             .limit(limit)
         )
         return list(result.all())
@@ -532,7 +534,9 @@ class InvestmentReportsRepository:
         )
         if since is not None:
             stmt = stmt.where(InvestmentWatchEvent.created_at >= since)
-        stmt = stmt.order_by(InvestmentWatchEvent.created_at.desc()).limit(limit)
+        stmt = stmt.order_by(
+            InvestmentWatchEvent.created_at.desc(), InvestmentWatchEvent.id.desc()
+        ).limit(limit)
         result = await self._session.scalars(stmt)
         return list(result.all())
 
@@ -556,9 +560,9 @@ class InvestmentReportsRepository:
             stmt = stmt.where(InvestmentWatchEvent.delivered_at >= delivered_since)
         if market is not None:
             stmt = stmt.where(InvestmentWatchEvent.market == market)
-        stmt = stmt.order_by(InvestmentWatchEvent.delivered_at.asc()).limit(
-            max(1, min(int(limit), 500))
-        )
+        stmt = stmt.order_by(
+            InvestmentWatchEvent.delivered_at.asc(), InvestmentWatchEvent.id.asc()
+        ).limit(max(1, min(int(limit), 500)))
         result = await self._session.scalars(stmt)
         return list(result.all())
 
@@ -573,7 +577,10 @@ class InvestmentReportsRepository:
         result = await self._session.scalars(
             sa.select(InvestmentReportItemDecision)
             .where(InvestmentReportItemDecision.item_id.in_(item_ids))
-            .order_by(InvestmentReportItemDecision.created_at.desc())
+            .order_by(
+                InvestmentReportItemDecision.created_at.desc(),
+                InvestmentReportItemDecision.id.desc(),
+            )
             .limit(limit)
         )
         return list(result.all())

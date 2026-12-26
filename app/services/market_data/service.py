@@ -11,7 +11,7 @@ import pandas as pd
 from app.core.async_rate_limiter import RateLimitExceededError
 from app.core.log_sanitize import safe_log_value
 from app.core.market import market_instrument_type
-from app.core.timezone import KST, now_kst
+from app.core.timezone import KST, now_kst, today_kst
 from app.services import naver_finance
 from app.services.brokers.kis.client import KISClient
 from app.services.brokers.upbit.client import fetch_multiple_current_prices
@@ -625,7 +625,7 @@ async def get_orderbook(
 async def get_short_interest(symbol: str, days: int = 20) -> dict[str, object]:
     resolved_symbol = _normalize_symbol(symbol, "equity_kr")
     capped_days = min(max(days, 1), 60)
-    end_date = dt.date.today()
+    end_date = today_kst()
     start_date = end_date - dt.timedelta(days=capped_days * 2)
 
     try:

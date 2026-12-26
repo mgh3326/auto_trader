@@ -99,7 +99,9 @@ async def _load_recent_articles(
         )
         if market is not None and market != "all":
             stmt = stmt.where(NewsArticle.market == market)
-        stmt = stmt.order_by(NewsArticle.article_published_at.desc()).limit(max_rows)
+        stmt = stmt.order_by(
+            NewsArticle.article_published_at.desc(), NewsArticle.id.desc()
+        ).limit(max_rows)
         result = await db.execute(stmt)
         return list(result.scalars().all())
 

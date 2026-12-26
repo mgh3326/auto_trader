@@ -6,7 +6,6 @@ KIS 보유 종목과 수동 등록 종목을 통합하여 포트폴리오 제공
 
 import asyncio
 import logging
-import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,22 +16,9 @@ from app.models.manual_holdings import MarketType
 from app.services.brokers.kis.client import KISClient
 from app.services.exchange_rate_service import get_usd_krw_rate
 from app.services.manual_holdings_service import ManualHoldingsService
+from app.services.portfolio_data_collector import _optional_broker_sellable
 
 logger = logging.getLogger(__name__)
-
-
-def _optional_broker_sellable(value: Any) -> float | None:
-    """Represent absent or malformed broker sellability as unavailable."""
-
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return None
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(parsed) or parsed < 0:
-        return None
-    return parsed
 
 
 KIS_FIELD_CONFIG = {

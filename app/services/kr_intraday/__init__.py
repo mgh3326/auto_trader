@@ -32,6 +32,7 @@ from app.services.kr_intraday._utils import (
     _history_rows_to_frame,
     _merge_minute_rows,
     _merge_overlay_into_intraday_frame,
+    _resolve_intraday_end_bounds,
     _to_kst_naive_series,
 )
 
@@ -270,19 +271,3 @@ async def read_kr_hourly_candles_1h(
     out = out.sort_values("datetime").reset_index(drop=True)
     out["datetime"] = _to_kst_naive_series(out["datetime"])
     return out.tail(capped_count).reset_index(drop=True)
-
-
-def _resolve_intraday_end_bounds(
-    *,
-    resolved_now: datetime.datetime,
-    end_date: datetime.datetime | None,
-) -> tuple[datetime.date, datetime.datetime]:
-    if end_date is None:
-        return resolved_now.date(), resolved_now
-
-    end_day = _ensure_kst_aware(end_date).date() if end_date.tzinfo else end_date.date()
-    return end_day, datetime.datetime.combine(
-        end_day,
-        datetime.time(20, 0, 0),
-        tzinfo=_KST,
-    )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
+from app.core.symbol import looks_like_kr_equity_code
 from app.core.timezone import now_kst
 from app.mcp_server.caller_input_errors import CallerInputError
 from app.mcp_server.tooling.market_data_quotes import (
@@ -54,8 +55,7 @@ def _normalize_market(market: str | None, symbol: str) -> Literal["kr", "us"]:
         raise CallerInputError(
             "suggest_order_account supports market='kr' or market='us'"
         )
-    stripped = symbol.strip()
-    return "kr" if stripped.isdigit() and len(stripped) == 6 else "us"
+    return "kr" if looks_like_kr_equity_code(symbol) else "us"
 
 
 async def suggest_order_account_impl(

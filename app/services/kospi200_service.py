@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.core.timezone import now_kst
 from app.models.kospi200 import Kospi200Constituent
 
 logger = logging.getLogger(__name__)
@@ -58,15 +59,13 @@ class Kospi200Service:
                 "removed": 5
             }
         """
-        from datetime import datetime as dt
-
         from sqlalchemy import select, update
 
         added = 0
         updated = 0
         removed = 0
 
-        now = dt.now()
+        now = now_kst()
 
         existing_codes_query = select(Kospi200Constituent.stock_code).where(
             Kospi200Constituent.is_active == True

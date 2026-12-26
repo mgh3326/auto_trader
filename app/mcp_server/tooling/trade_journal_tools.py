@@ -180,7 +180,7 @@ async def save_trade_journal(
                     TradeJournal.status == JournalStatus.active,
                     TradeJournal.account_type == account_type,
                 )
-                .order_by(desc(TradeJournal.created_at))
+                .order_by(desc(TradeJournal.created_at), TradeJournal.id.desc())
                 .limit(1)
             )
             existing_result = await db.execute(existing_stmt)
@@ -313,7 +313,7 @@ async def get_trade_journal(
             stmt = (
                 select(TradeJournal)
                 .where(*filters)
-                .order_by(desc(TradeJournal.created_at))
+                .order_by(desc(TradeJournal.created_at), TradeJournal.id.desc())
                 .limit(limit)
             )
             result = await db.execute(stmt)
@@ -444,7 +444,7 @@ async def update_trade_journal(
                             ]
                         ),
                     )
-                    .order_by(desc(TradeJournal.created_at))
+                    .order_by(desc(TradeJournal.created_at), TradeJournal.id.desc())
                     .limit(1)
                 )
                 result = await db.execute(stmt)

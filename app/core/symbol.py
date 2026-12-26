@@ -13,6 +13,21 @@ import re
 # 이 상수를 import 한다 (hk 6769, hk 6959, hk 7031). 소문자는 거부한다.
 KR_SHORT_CODE = re.compile(r"[0-9A-Z]{6}")
 
+_KR_EQUITY_CODE_SHAPE = re.compile(r"[0-9][0-9A-Z]{5}")
+
+
+def looks_like_kr_equity_code(symbol: object) -> bool:
+    """시장을 모르는 심볼이 KRX 단축코드 모양인지 판정한다.
+
+    ``KR_SHORT_CODE`` 는 시장이 이미 KR 로 정해진 값의 형식 검사이고, 6글자 미국
+    티커(``GOOGLE`` 같은 값)도 통과한다. 이 함수는 시장을 **추론**할 때만 쓴다:
+    KRX 단축코드는 숫자로 시작하고(005930, 00680K, 0256C0) 미국 티커와 Upbit 마켓은
+    그렇지 않다. 앞뒤 공백과 대소문자는 무시한다.
+    """
+    if not isinstance(symbol, str):
+        return False
+    return _KR_EQUITY_CODE_SHAPE.fullmatch(symbol.strip().upper()) is not None
+
 
 def to_kis_symbol(symbol: str) -> str:
     """DB 심볼(.)을 KIS API 형식(/)으로 변환

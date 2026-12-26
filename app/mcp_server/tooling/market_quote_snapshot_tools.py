@@ -103,7 +103,9 @@ async def market_quote_snapshot_latest(market: str, symbol: str) -> dict[str, An
                 MarketQuoteSnapshot.market == market,
                 MarketQuoteSnapshot.symbol == symbol,
             )
-            .order_by(MarketQuoteSnapshot.snapshot_at.desc())
+            .order_by(
+                MarketQuoteSnapshot.snapshot_at.desc(), MarketQuoteSnapshot.id.desc()
+            )
             .limit(1)
         )
         snap = (await db.execute(stmt)).scalar_one_or_none()
@@ -156,7 +158,9 @@ async def market_quote_snapshot_ensure(market: str, symbol: str) -> dict[str, An
                 MarketQuoteSnapshot.market == market,
                 MarketQuoteSnapshot.symbol == symbol,
             )
-            .order_by(MarketQuoteSnapshot.snapshot_at.desc())
+            .order_by(
+                MarketQuoteSnapshot.snapshot_at.desc(), MarketQuoteSnapshot.id.desc()
+            )
             .limit(1)
         )
         snap = (await db.execute(stmt)).scalar_one_or_none()
@@ -219,7 +223,9 @@ async def market_quote_snapshot_ensure(market: str, symbol: str) -> dict[str, An
                 MarketQuoteSnapshot.market == market,
                 MarketQuoteSnapshot.symbol == symbol,
             )
-            .order_by(MarketQuoteSnapshot.snapshot_at.desc())
+            .order_by(
+                MarketQuoteSnapshot.snapshot_at.desc(), MarketQuoteSnapshot.id.desc()
+            )
             .limit(1)
         )
         new_snap = (await db.execute(stmt)).scalar_one_or_none()

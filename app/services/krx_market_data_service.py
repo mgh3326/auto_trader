@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import Any
 
 import httpx
+
+from app.core.timezone import now_kst
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ class KRXMarketDataService:
         async with httpx.AsyncClient(timeout=30.0) as client:
             params = {
                 "mktId": "STK",
-                "trdDd": datetime.now().strftime("%Y%m%d"),
+                "trdDd": now_kst().strftime("%Y%m%d"),
                 "share": "1",
                 "money": "1",
                 "csvxls_isNo": "false",

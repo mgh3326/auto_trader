@@ -275,7 +275,9 @@ async def get_news_analysis(article_id: int) -> NewsAnalysisResult | None:
         result = await db.execute(
             select(NewsAnalysisResult)
             .where(NewsAnalysisResult.article_id == article_id)
-            .order_by(NewsAnalysisResult.created_at.desc())
+            .order_by(
+                NewsAnalysisResult.created_at.desc(), NewsAnalysisResult.id.desc()
+            )
             .limit(1)
         )
         return result.scalars().first()
@@ -660,7 +662,9 @@ async def get_latest_news_preview(
     stmt = (
         select(NewsArticle)
         .where(NewsArticle.feed_source.in_(feed_sources))
-        .order_by(NewsArticle.article_published_at.desc().nulls_last())
+        .order_by(
+            NewsArticle.article_published_at.desc().nulls_last(), NewsArticle.id.desc()
+        )
         .limit(limit)
     )
     result = await db.execute(stmt)
@@ -695,7 +699,10 @@ async def get_news_readiness(
                 NewsIngestionRun.market == market,
                 NewsIngestionRun.status.in_(["success", "partial"]),
             )
-            .order_by(NewsIngestionRun.finished_at.desc().nulls_last())
+            .order_by(
+                NewsIngestionRun.finished_at.desc().nulls_last(),
+                NewsIngestionRun.id.desc(),
+            )
             .limit(1)
         )
         latest_run = run_result.scalars().first()

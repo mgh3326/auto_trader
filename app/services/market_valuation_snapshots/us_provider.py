@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import datetime as dt
 import logging
-import math
 from typing import Any
 
 from app.mcp_server.tooling.screening.common import _get_tvscreener_attr
+from app.services.invest_kr_fundamentals_snapshots.builder import (
+    _date_from_epoch_seconds,
+)
 from app.services.tvscreener_service import TvScreenerService, _import_tvscreener
 
 logger = logging.getLogger(__name__)
@@ -22,21 +23,6 @@ _US_STOCK_FIELD_SPECS = (
     ("low_52w", ("WEEK_LOW_52",)),
     ("high_52w_date", ("PRICE_52_WEEK_HIGH_DATE",)),
 )
-
-
-def _date_from_epoch_seconds(value: Any) -> dt.date | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        seconds = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(seconds) or seconds <= 0:
-        return None
-    try:
-        return dt.datetime.fromtimestamp(seconds, tz=dt.UTC).date()
-    except (OverflowError, OSError, ValueError):
-        return None
 
 
 class TvScreenerUsValuationProvider:

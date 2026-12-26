@@ -10,6 +10,8 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.kr_symbols import KR_SYMBOLS
+from app.core.market import market_key
+from app.core.symbol import looks_like_kr_equity_code
 from app.services.fill_notification_kis_frame import decode_fillwire_kis_frame
 from app.services.kr_symbol_universe_service import get_kr_names_by_symbols
 
@@ -108,36 +110,27 @@ def _normalize_market_type(value: Any) -> str | None:
         return None
 
     normalized = text.lower()
+    # 브로커 프레임 고유 표기만 둔다. 공통 별칭은 app.core.market 이 정한다.
     aliases = {
-        "kr": "kr",
-        "krx": "kr",
-        "korea": "kr",
         "korean": "kr",
         "domestic": "kr",
-        "equity_kr": "kr",
         "국내주식": "kr",
         "300": "kr",
-        "us": "us",
-        "usa": "us",
         "overseas": "us",
-        "equity_us": "us",
         "해외주식": "us",
         "nas": "us",
         "nasd": "us",
-        "nasdaq": "us",
         "nys": "us",
-        "nyse": "us",
         "ams": "us",
         "amex": "us",
         "512": "us",
         "513": "us",
         "529": "us",
-        "crypto": "crypto",
         "cryptocurrency": "crypto",
         "coin": "crypto",
         "암호화폐": "crypto",
     }
-    return aliases.get(normalized)
+    return aliases.get(normalized) or market_key(normalized)
 
 
 def _normalize_currency(value: Any) -> str | None:
@@ -183,7 +176,7 @@ def _resolve_fill_currency(
 
 
 def _looks_like_kr_symbol(symbol: str) -> bool:
-    return symbol.isdigit() and len(symbol) == 6
+    return looks_like_kr_equity_code(symbol)
 
 
 def _looks_like_crypto_symbol(symbol: str) -> bool:

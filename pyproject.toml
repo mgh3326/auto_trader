@@ -152,6 +152,12 @@ select = [
     "B",      # flake8-bugbear
     "C4",     # flake8-comprehensions
     "UP",     # pyupgrade
+    # Host-timezone "now"/"today" (UTC host -> one day behind KST until 09:00).
+    # Use app.core.timezone (now_kst/today_kst/today_us) or an explicit tz.
+    "DTZ002", # datetime.today()
+    "DTZ003", # datetime.utcnow()
+    "DTZ005", # datetime.now() without tz
+    "DTZ011", # date.today()
 ]
 ignore = [
     "E203",   # Whitespace before ':' (black compatible)
@@ -163,6 +169,9 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/conftest.py" = ["E402"]  # Delayed import after env setup
+"tests/**" = ["DTZ002", "DTZ003", "DTZ005", "DTZ011"]
+"backtest/**" = ["DTZ002", "DTZ003", "DTZ005", "DTZ011"]
+"research/**" = ["DTZ002", "DTZ003", "DTZ005", "DTZ011"]  # Frozen research code
 
 [tool.ruff.lint.isort]
 known-first-party = ["app", "research_contracts"]

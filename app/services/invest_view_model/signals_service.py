@@ -55,7 +55,7 @@ async def build_signals(
     stmt = (
         select(StockAnalysisResult, StockInfo)
         .join(StockInfo, StockInfo.id == StockAnalysisResult.stock_info_id)
-        .order_by(desc(StockAnalysisResult.created_at))
+        .order_by(desc(StockAnalysisResult.created_at), StockAnalysisResult.id.desc())
         .limit(limit * 4)  # over-fetch then dedupe
     )
     seen_symbols: set[tuple[str, str]] = set()
