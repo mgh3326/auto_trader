@@ -96,6 +96,29 @@ class SafeKISClient(BaseKISClient):
         return await super()._ensure_token()
 
 
+def _has_domestic_cash_evidence(raw: dict[str, Any]) -> bool:
+    # AccountClient normalizes missing or malformed fields to zero. Check the
+    # original balance and orderable inputs before accepting those zeroes.
+    orderable_fields = (
+        "stck_cash100_max_ord_psbl_amt",
+        "stck_itgr_cash100_ord_psbl_amt",
+        "stck_cash_ord_psbl_amt",
+        "ord_psbl_cash",
+        "dnca_tot_amt",
+    )
+    amounts = [raw[key] for key in orderable_fields if key in raw]
+    if not amounts:
+        return False
+    amounts.append(raw.get("stck_cash_objt_amt"))
+    try:
+        return all(
+            not isinstance(value, bool) and math.isfinite(float(value))
+            for value in amounts
+        )
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _kis_kr_holdings(stocks_kr: list[dict[str, Any]]) -> list[Holding]:
     holdings: list[Holding] = []
     for s in stocks_kr:
@@ -196,6 +219,16 @@ class KISHomeReader:
         self._db = db
         self._client = SafeKISClient()
 
+    async def _read_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
+        inventory = await self._client.account.fetch_my_stocks_with_completion(
+            is_overseas=is_overseas, exchange_code="NASD"
+        )
+        if inventory.get("complete") is not True or not isinstance(
+            inventory.get("rows"), list
+        ):
+            raise ValueError("KIS inventory read is incomplete")
+        return inventory["rows"]
+
     async def fetch(self, *, user_id: int) -> _SourceFetchResult:
         try:
             failed_markets: set[str] = set()
@@ -229,9 +262,7 @@ class KISHomeReader:
                     op="invest.home.kis.phase",
                     name="invest.home.kis.domestic_balance",
                 ) as span:
-                    stocks_kr = await self._client.account.fetch_my_stocks(
-                        is_overseas=False
-                    )
+                    stocks_kr = await self._read_stocks(is_overseas=False)
                     span.set_data("holding_count", len(stocks_kr))
                 holdings.extend(_kis_kr_holdings(stocks_kr))
             except Exception as exc:
@@ -245,13 +276,22 @@ class KISHomeReader:
                     margin = await self._client.account.inquire_integrated_margin()
                     span.set_data("field_count", len(margin))
 
-                # The client normalizes an empty output to a row of zeroes.
-                # A real zero is usable only when a provider row was returned.
-                if not margin.get("raw", margin):
+                raw = margin.get("raw", margin)
+                if not isinstance(raw, dict) or not raw:
                     raise ValueError("KIS integrated margin response is empty")
-                domestic_cash = extract_domestic_cash_summary_from_integrated_margin(
-                    margin
-                )
+                if _has_domestic_cash_evidence(raw):
+                    domestic_cash = (
+                        extract_domestic_cash_summary_from_integrated_margin(margin)
+                    )
+                else:
+                    domestic_cash = {"balance": None, "orderable": None}
+                    warnings.append(
+                        InvestHomeWarning(
+                            source="kis",
+                            message="KIS 원화 예수금과 주문가능 금액을 확인할 수 없습니다.",
+                            holdings_kind="auxiliary",
+                        )
+                    )
                 usd_balance = margin.get("usd_balance")
                 usd_buying_power = margin.get("usd_ord_psbl_amt")
             except Exception as exc:
@@ -271,9 +311,7 @@ class KISHomeReader:
                     op="invest.home.kis.phase",
                     name="invest.home.kis.overseas_balance",
                 ) as span:
-                    stocks_us = await self._client.account.fetch_my_overseas_stocks(
-                        exchange_code="NASD"
-                    )
+                    stocks_us = await self._read_stocks(is_overseas=True)
                     span.set_data("holding_count", len(stocks_us))
                     span.set_tag("exchange_code", "NASD")
             except Exception as exc:

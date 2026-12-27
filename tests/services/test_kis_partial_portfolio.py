@@ -42,6 +42,19 @@ def kis(monkeypatch):
             "ovrs_stck_evlu_amt": "110",
         }
     ]
+    account.complete = {"KR": True, "US": True}
+
+    async def fetch_with_completion(*, is_overseas, exchange_code="NASD"):
+        if is_overseas:
+            rows = await account.fetch_my_overseas_stocks(exchange_code=exchange_code)
+        else:
+            rows = await account.fetch_my_stocks(is_overseas=False)
+        return {
+            "rows": rows,
+            "complete": account.complete["US" if is_overseas else "KR"],
+        }
+
+    account.fetch_my_stocks_with_completion.side_effect = fetch_with_completion
     account.inquire_integrated_margin.return_value = {
         "stck_cash_objt_amt": "100000",
         "stck_cash100_max_ord_psbl_amt": "50000",
@@ -86,9 +99,11 @@ async def test_read_outcomes(kis, failure, markets, cash, power, value, cost):
         kis.inquire_integrated_margin.side_effect = TimeoutError()
     result = await readers.KISHomeReader(None).fetch(user_id=1)
     assert [h.market for h in result.holdings] == markets
-    assert [call[0] for call in kis.mock_calls][:3] == [
+    assert [call[0] for call in kis.mock_calls][:5] == [
+        "fetch_my_stocks_with_completion",
         "fetch_my_stocks",
         "inquire_integrated_margin",
+        "fetch_my_stocks_with_completion",
         "fetch_my_overseas_stocks",
     ]
     assert (
@@ -250,3 +265,84 @@ async def test_healthy_empty_market_after_other_read_failed(kis):
     assert result.freshness_status == "partial"
     assert result.payload_json["holdings"] == []
     assert result.payload_json["cash"]["usd"] == 7
+
+
+@pytest.mark.parametrize("market", ["KR", "US"])
+@pytest.mark.parametrize("empty", [False, True])
+async def test_incomplete_market_discards_rows_and_cash(kis, market, empty):
+    kis.complete[market] = False
+    if empty:
+        call = kis.fetch_my_stocks if market == "KR" else kis.fetch_my_overseas_stocks
+        call.return_value = []
+    result = await readers.KISHomeReader(None).fetch(user_id=1)
+    assert result.failed_markets == {market}
+    assert [h.market for h in result.holdings] == ["US" if market == "KR" else "KR"]
+    (account,) = result.accounts
+    currency = "krw" if market == "KR" else "usd"
+    assert getattr(account.cashBalances, currency) is None
+    assert getattr(account.buyingPower, currency) is None
+    assert result.warning.holdings_kind == "holdings"
+    assert market in result.warning.message
+
+
+async def test_incomplete_kr_and_us_timeout_cannot_publish_kr_report(kis):
+    kis.complete["KR"] = False
+    kis.fetch_my_overseas_stocks.side_effect = TimeoutError()
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock())
+    collector = PortfolioSnapshotCollector(
+        session, kis_reader=readers.KISHomeReader(None)
+    )
+    request = CollectorRequest(
+        market="kr", account_scope="kis_live", policy_snapshot={}, user_id=42
+    )
+    (result,) = await collector.collect(request)
+    assert result.freshness_status == "unavailable"
+    assert result.errors_json["reason_code"] == "kis_fetch_failed"
+    assert result.payload_json["holdings"] == []
+    assert result.payload_json["cash"] is result.payload_json["buying_power"] is None
+
+
+@pytest.mark.parametrize(
+    "domestic,expected",
+    [
+        ({}, (None, None)),
+        ({"stck_cash_objt_amt": "100"}, (None, None)),
+        ({"stck_cash100_max_ord_psbl_amt": "100"}, (None, None)),
+        (
+            {"stck_cash_objt_amt": "100", "stck_cash100_max_ord_psbl_amt": "bad"},
+            (None, None),
+        ),
+        (
+            {"stck_cash_objt_amt": "bad", "stck_cash100_max_ord_psbl_amt": "100"},
+            (None, None),
+        ),
+        (
+            {"stck_cash_objt_amt": "NaN", "stck_cash100_max_ord_psbl_amt": "100"},
+            (None, None),
+        ),
+        (
+            {"stck_cash_objt_amt": "100", "stck_cash100_max_ord_psbl_amt": "inf"},
+            (None, None),
+        ),
+        ({"stck_cash_objt_amt": "0", "stck_cash100_max_ord_psbl_amt": "0"}, (0, 0)),
+        (
+            {"stck_cash_objt_amt": "90", "stck_itgr_cash100_ord_psbl_amt": "80"},
+            (90, 80),
+        ),
+    ],
+)
+async def test_domestic_cash_needs_raw_evidence(kis, domestic, expected):
+    raw = {"usd_balance": "7", "usd_ord_psbl_amt": "5", **domestic}
+    kis.inquire_integrated_margin.return_value = readers.AccountClient(
+        MagicMock()
+    )._parse_margin_response(raw)
+    result = await readers.KISHomeReader(None).fetch(user_id=1)
+    (account,) = result.accounts
+    assert (account.cashBalances.krw, account.buyingPower.krw) == expected
+    assert (account.cashBalances.usd, account.buyingPower.usd) == (7, 5)
+    assert [h.market for h in result.holdings] == ["KR", "US"]
+    kis.inquire_overseas_margin.assert_not_awaited()
+    assert [w.holdings_kind for w in result.all_warnings] == (
+        ["auxiliary"] if expected[0] is None else []
+    )
