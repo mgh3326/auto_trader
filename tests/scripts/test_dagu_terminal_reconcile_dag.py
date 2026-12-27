@@ -98,9 +98,7 @@ def test_upbit_daily_dag_is_a_single_unregistered_copy() -> None:
     assert lines[0] == "rc=0"
     run = lines[1]
     assert run.startswith("docker run --rm --init --network host ")
-    assert re.findall(r"-e (\S+)", run) == [
-        "UPBIT_LIVE_AUTO_RECONCILE_ENABLED=true"
-    ]
+    assert re.findall(r"-e (\S+)", run) == ["UPBIT_LIVE_AUTO_RECONCILE_ENABLED=true"]
     assert run.endswith(
         "/app/.venv/bin/python -m scripts.upbit_live_auto_reconcile --apply || rc=$?"
     )
