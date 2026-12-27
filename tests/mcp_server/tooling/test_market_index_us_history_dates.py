@@ -32,7 +32,11 @@ async def test_us_history_ends_after_new_york_day(
     class FrozenDateTime(datetime.datetime):
         @classmethod
         def now(cls, tz=None):
-            return utc_now.astimezone(tz) if tz is not None else utc_now.replace(tzinfo=None)
+            return (
+                utc_now.astimezone(tz)
+                if tz is not None
+                else utc_now.replace(tzinfo=None)
+            )
 
     monkeypatch.setattr(timezone, "datetime", FrozenDateTime)
     captured = {}
