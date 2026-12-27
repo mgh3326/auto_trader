@@ -1731,7 +1731,7 @@ evidence-first / fail-closed.
 **KIS US 종료 상태 전용 (hk 4179)**: `scripts.kis_us_auto_reconcile --apply-terminal-only`는 기본 false인 `KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED` 하나로 KIS US 원장의 증거 기반 만료·취소만 반영하고 체결 부기는 보류한다. 자동 체결·저널·실현손익은 기존 게이트 뒤에 남으며, 브로커 주문·정정·취소 경로는 바뀌지 않는다 (운영자 결정 `decision/2026-11-12/at-b02-reconcile-and-3792` 항목 2). dry-run에서 닫을 행이 있으면 경고와 exit 3이다.
 terminal-only는 기존 분류·전처리·scan과 같은 `limit` 상한을 쓰고 체결 부기만 보류한다. 사람이 봐야 할 행(`requires_manual_review`·미확인 행·체결 보류)은 CLI에서 경고와 exit 3이고, 실행 실패나 불완전(커널 `success=false`·행 `error`·잘린 scan·sweep/projection 실패·batch 빌드 오류)은 exit 4이며 DAG에서 단계 실패가 된다. 전체 `--apply`에서 `booked` 행은 정상 부기이므로 clean이다.
 
-**Upbit 일일 실계좌 부기 (hk 11186)**: `scripts.upbit_live_auto_reconcile`는 기본 미리보기이며 `--apply`는 기본 false인 `UPBIT_LIVE_AUTO_RECONCILE_ENABLED`가 true일 때만 full 대사와 체결 부기를 수행한다.
+**Upbit 일일 실계좌 부기 (hk 11186)**: `scripts.upbit_live_auto_reconcile`는 기본 미리보기이며 `--apply`는 기본 false인 `UPBIT_LIVE_AUTO_RECONCILE_ENABLED`가 true일 때만 full 대사와 체결 부기를 수행한다. pi의 `at-upbit-ws` 컨테이너에는 `swap-singletons.sh`가 이 스위치만 `-e`로 준다(hk 11257, `decision/2026-12-27/at-upbit-fill-booking-on-event`). 공유 env 파일과 다른 컨테이너는 바뀌지 않는다.
 
 **Upbit 주문 종료 즉시 부기 (hk 11171)**: 같은 스위치가 정확히 `True`이면 `websocket_monitor.py`의 Upbit 모드는 `done`·`cancel` 이벤트의 기존 처리가 끝난 뒤 그 주문 하나를 수신 루프 밖에서 `live_reconcile_orders_impl(order_id=uuid, dry_run=False, rung_sweep=False)`로 부기하며, 스위치가 꺼져 있으면 러너를 만들지 않는다(운영자 결정 `decision/2026-12-27/at-upbit-fill-booking-on-event`). 시도는 5·15·60초 간격으로 최대 3회이고, 주문당 작업은 하나이며 커널 호출은 한 번에 하나씩 실행한다. 끝내 부기하지 못한 주문과 종료 시 20초 안에 끝내지 못한 주문은 경고 로그에 남고 하루 점검(hk 11186)이 처리한다.
 

@@ -379,7 +379,8 @@ def test_swap_runs_exactly_the_at_swap_arguments(host: dict) -> None:
     for name, command in AT_SWAP_SINGLETON_COMMANDS.items():
         expected = (
             f"run -d --init --name {name} --restart unless-stopped --network host "
-            f"--env-file {AT_SWAP_ENV_FILES[0]} --env-file {AT_SWAP_ENV_FILES[1]} {PINNED} {command}"
+            f"--env-file {AT_SWAP_ENV_FILES[0]} --env-file {AT_SWAP_ENV_FILES[1]} "
+            f"-e UPBIT_LIVE_AUTO_RECONCILE_ENABLED=true {PINNED} {command}"
         )
         assert expected in runs
     assert len(runs) == len(AT_SWAP_SINGLETON_COMMANDS) == 1

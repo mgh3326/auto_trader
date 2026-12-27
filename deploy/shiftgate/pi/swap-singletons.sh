@@ -95,13 +95,22 @@ wait_ready() {
   return 1
 }
 
+# Upbit 주문 종료 때 그 주문만 부기하는 스위치는 이 컨테이너에만 준다(공유 env 파일은 바꾸지 않는다).
+# 근거: decision/2026-12-27/at-upbit-fill-booking-on-event. 끄려면 이 값을 false 로 바꾸고 다시 교체한다.
+extra_env() {
+  case "$1" in
+    at-upbit-ws) printf '%s\n' '-e UPBIT_LIVE_AUTO_RECONCILE_ENABLED=true' ;;
+  esac
+}
+
 start_new() {
   local name="$1"
-  local -a cmd
+  local -a cmd extra
   read -r -a cmd <<<"$(run_command "$name")"
+  read -r -a extra <<<"$(extra_env "$name")"
   docker run -d --init --name "$name" --restart unless-stopped --network host \
     --env-file "$ENV_API" --env-file "$ENV_SCHEDULER" \
-    "$IMAGE" "${cmd[@]}" >/dev/null
+    "${extra[@]}" "$IMAGE" "${cmd[@]}" >/dev/null
 }
 
 already_at_image() {
