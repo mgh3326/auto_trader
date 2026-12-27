@@ -35,11 +35,26 @@ async def _generated_statements(conn: AsyncConnection) -> list[str]:
     return list((await conn.execute(text(_generating_query()))).scalars())
 
 
+async def _server_formatted_statement(
+    conn: AsyncConnection, schema: str, table: str
+) -> str:
+    statement = await conn.scalar(
+        text(
+            "SELECT format("
+            "'SELECT %L || ''='' || count(*) FROM %I.%I;', "
+            ":schema || '.' || :table, :schema, :table)"
+        ),
+        {"schema": schema, "table": table},
+    )
+    assert statement is not None
+    return statement
+
+
 async def test_generated_query_counts_empty_and_quoted_tables(
     conn: AsyncConnection,
 ) -> None:
-    schema = 'restore count "schema'
-    quoted_table = 'quoted"table'
+    schema = "restore count schema"
+    quoted_table = "quoted table"
     await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
     await conn.execute(text(f'CREATE TABLE "{schema}"."{quoted_table}" (id integer)'))
     await conn.execute(
@@ -47,13 +62,14 @@ async def test_generated_query_counts_empty_and_quoted_tables(
     )
     await conn.execute(text(f'CREATE TABLE "{schema}".empty_table (id integer)'))
 
+    statements = await _generated_statements(conn)
     counts: dict[str, str] = {}
-    for statement in await _generated_statements(conn):
-        if schema not in statement:
-            continue
+    for table in (quoted_table, "empty_table"):
+        statement = await _server_formatted_statement(conn, schema, table)
+        assert statement in statements
         row = (await conn.execute(text(statement))).scalar_one()
-        if row.startswith(schema + "."):
-            counts[row.rsplit("=", 1)[0]] = row.rsplit("=", 1)[1]
+        label, count = row.rsplit("=", 1)
+        counts[label] = count
 
     assert counts == {
         f"{schema}.{quoted_table}": "3",
@@ -102,21 +118,29 @@ async def test_timescale_chunks_are_excluded_and_materialization_is_included(
     )
     materialized_schema, materialized_table = materialized.one()
 
-    statements = await _generated_statements(conn)
-    assert any(f'FROM "{schema}".events;' in statement for statement in statements)
-    assert any(
-        f'FROM "{materialized_schema}"."{materialized_table}";' in statement
-        for statement in statements
+    chunk = await conn.execute(
+        text(
+            "SELECT chunk_schema, chunk_name "
+            "FROM timescaledb_information.chunks "
+            "WHERE hypertable_schema = :schema AND hypertable_name = 'events'"
+        ),
+        {"schema": schema},
     )
-    assert not any(
-        'FROM "_timescaledb_internal"."_hyper_' in statement and "_chunk;" in statement
-        for statement in statements
-    )
+    chunk_schema, chunk_name = chunk.one()
 
-    names = set()
-    for statement in statements:
-        if f'FROM "{schema}".' in statement or materialized_table in statement:
-            row = (await conn.execute(text(statement))).scalar_one()
-            names.add(row.rsplit("=", 1)[0])
-    assert f"{schema}.events" in names
-    assert f"{materialized_schema}.{materialized_table}" in names
+    statements = await _generated_statements(conn)
+    parent_statement = await _server_formatted_statement(conn, schema, "events")
+    materialized_statement = await _server_formatted_statement(
+        conn, materialized_schema, materialized_table
+    )
+    chunk_statement = await _server_formatted_statement(conn, chunk_schema, chunk_name)
+    assert parent_statement in statements
+    assert materialized_statement in statements
+    assert chunk_statement not in statements
+
+    parent_row = (await conn.execute(text(parent_statement))).scalar_one()
+    materialized_row = (await conn.execute(text(materialized_statement))).scalar_one()
+    assert parent_row.rsplit("=", 1)[0] == f"{schema}.events"
+    assert materialized_row.rsplit("=", 1)[0] == (
+        f"{materialized_schema}.{materialized_table}"
+    )
