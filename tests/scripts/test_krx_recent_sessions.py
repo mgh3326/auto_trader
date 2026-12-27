@@ -30,15 +30,19 @@ def job(monkeypatch, capsys, caplog):
 
     async def fetch(market, day):
         calls.append((day, market))
-        outcome = outcomes.get(day)
+        outcome = outcomes.get((day, market), outcomes.get(day))
         if isinstance(outcome, Exception):
             raise outcome
+        if outcome == "malformed":
+            return {}
         rows = [
             {
                 "BAS_DD": day.strftime("%Y%m%d"),
                 "ISU_CD": "005930" if market == "kospi" else "060310",
             }
         ]
+        if outcome == "partial":
+            rows.append({"BAS_DD": "", "ISU_CD": "000660"})
         return {"OutBlock_1": [] if outcome == "empty" else rows}
 
     client.return_value.fetch_daily = fetch
@@ -74,6 +78,32 @@ async def test_received_dates_still_reconcile_and_newest_always_fetches(job):
     assert [r["action"] for r in results] == ["reconcile", "reconcile", "collect"]
     assert [c.args[1] for c in reconcile.await_args_list] == DAYS
     refresh.assert_awaited_once_with("kr")
+
+
+@pytest.mark.parametrize("corrected", [1, 0])
+async def test_only_committed_corrections_refresh_when_newest_is_empty(job, corrected):
+    run, calls, outcomes, _, session, reconcile, refresh = job
+    session.scalars.return_value = DAYS[:-1]
+    outcomes[DAYS[-1]] = "empty"
+    reconcile.side_effect = [{"corrected": corrected}, {"corrected": 0}]
+    results = await run("--commit", code=4)
+    assert calls == [(DAYS[-1], market) for market in cli.MARKETS]
+    assert results[0]["candle_reconcile"]["corrected"] == corrected
+    assert results[-1]["status"] == "not_published_yet"
+    if corrected:
+        refresh.assert_awaited_once_with("kr")
+    else:
+        refresh.assert_not_awaited()
+
+
+async def test_failed_reconcile_without_collection_skips_refresh(job):
+    run, _, outcomes, _, session, reconcile, refresh = job
+    session.scalars.return_value = DAYS[:-1]
+    outcomes[DAYS[-1]] = "empty"
+    reconcile.side_effect = [RuntimeError(KEY), {"corrected": 0}]
+    results = await run("--commit", code=1)
+    assert results[0]["error_code"] == "reconcile_failed"
+    refresh.assert_not_awaited()
 
 
 async def test_missing_date_is_stored_and_prior_reconcile_is_retried(job):
@@ -112,6 +142,50 @@ async def test_session_failures_and_exit_priority(job, outcomes, code, inserted)
     assert [d for d, m in calls if m == "kospi"] == DAYS[: len(inserted)]
     assert session.commit.await_count == inserted.count(1)
     assert refresh.await_count == int(1 in inserted)
+
+
+@pytest.mark.parametrize("window", [True, False])
+@pytest.mark.parametrize(
+    ("failure", "error_code"),
+    [(KrxTransportError(KEY), "transport"), ("malformed", "malformed")],
+)
+async def test_second_market_failure_keeps_counts_without_writes(
+    job, capsys, window, failure, error_code
+):
+    run, _, outcomes, _, session, reconcile, refresh = job
+    outcomes[DAYS[-1], "kospi"] = "partial"
+    outcomes[DAYS[-1], "kosdaq"] = failure
+    if window:
+        (result,) = await run("--commit", n=1, code=1)
+    else:
+        args = cli.parse_args(["--date", DAYS[-1].isoformat(), "--commit"])
+        assert await cli.run(args) == 1
+        out, err = capsys.readouterr()
+        assert KEY not in out + err
+        result = json.loads(out)
+    assert result["status"] == "failed"
+    assert result["exit_code"] == 1
+    assert result["error_code"] == error_code
+    assert result["inserted"] is None
+    assert result["markets"]["kospi"] == {
+        "status": "ok",
+        "rows": 1,
+        "rejected": {"bas_dd_missing": 1},
+    }
+    assert result["markets"]["kosdaq"]["status"] == "failed"
+    session.execute.assert_not_awaited()
+    session.commit.assert_not_awaited()
+    reconcile.assert_not_awaited()
+    refresh.assert_not_awaited()
+
+
+async def test_first_market_failure_omits_untried_market(job):
+    run, calls, outcomes, *_ = job
+    outcomes[DAYS[-1]] = KrxTransportError(KEY)
+    (result,) = await run(n=1, code=1)
+    assert calls == [(DAYS[-1], "kospi")]
+    assert set(result["markets"]) == {"kospi"}
+    assert result["markets"]["kospi"]["status"] == "failed"
 
 
 async def test_dry_run_skips_holidays_and_weekends_without_reading_db(job):

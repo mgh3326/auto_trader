@@ -164,7 +164,7 @@ async def _run_recent(args: argparse.Namespace, client: KrxOpenApiClient) -> int
             received = await received_sessions(session, dates, args.markets)
 
     exit_code = 0
-    stored = False
+    refresh_needed = False
     for day in dates:
         already_received = None if args.dry_run else day in received
         fetch = day == dates[-1] or not already_received
@@ -191,8 +191,10 @@ async def _run_recent(args: argparse.Namespace, client: KrxOpenApiClient) -> int
             }
         )
         # Even a duplicate-only collection commits market evidence before reconcile.
-        if fetch and result.get("inserted") is not None:
-            stored = True
+        collected = fetch and result.get("inserted") is not None
+        corrected = result.get("candle_reconcile", {}).get("corrected", 0)
+        if collected or corrected > 0:
+            refresh_needed = True
         code = result["exit_code"]
         if code in (2, 3) or (code and not exit_code):
             exit_code = code
@@ -200,7 +202,7 @@ async def _run_recent(args: argparse.Namespace, client: KrxOpenApiClient) -> int
         if code in (2, 3):
             break
 
-    if stored:
+    if args.commit and refresh_needed:
         try:
             await refresh_sector_strength_daily("kr")
         except Exception:
