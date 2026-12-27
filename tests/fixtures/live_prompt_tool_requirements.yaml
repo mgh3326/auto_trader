@@ -82,9 +82,9 @@ lanes:
       - toss_proposal_accounts
       - toss_reconcile_orders
       - trade_retrospective_pending
-    # §8 item 4 (broker order_history read, live/CLAUDE.md:324) maps on KR to
-    # toss_get_order_history plus the 7-D KIS exception (live/CLAUDE.md:329),
-    # both already accounted for above; nothing prose-only to pin.
+    # §8 item 4 (broker order_history read, live/AGENTS.md:368) maps on KR to
+    # toss_get_order_history plus the 7-D KIS exception (live/AGENTS.md:378),
+    # plus the prose-only order_history reference pinned below.
     prose_served:
       get_order_history:
         phrase: order_history
@@ -100,7 +100,7 @@ lanes:
           - prompts/kr-nxt-open.md:78
           - prompts/kr-open-trade.md:116
       get_holdings_news:
-        why: "session-start holdings news sweep (live/CLAUDE.md 7)"
+        why: "session-start holdings news sweep (live/AGENTS.md)"
         refs:
           - live/AGENTS.md:96
           - live/AGENTS.md:198
@@ -335,7 +335,7 @@ lanes:
         refs:
           - prompts/us-open-trade.md:118
       get_holdings_news:
-        why: "session-start holdings news sweep (live/CLAUDE.md 7)"
+        why: "session-start holdings news sweep (live/AGENTS.md)"
         refs:
           - live/AGENTS.md:96
           - live/AGENTS.md:198
@@ -368,7 +368,7 @@ lanes:
           - prompts/us-open-trade.md:111
       toss_get_order_history:
         why: "broker-original survival check of Toss resting (rep text first line;
-          live/CLAUDE.md Toss fill has no auto-detect)"
+          live/AGENTS.md Toss fill has no auto-detect)"
         refs:
           - live/AGENTS.md:207
           - live/AGENTS.md:314
@@ -567,7 +567,7 @@ lanes:
           - live/AGENTS.md:192
           - prompts/crypto-session-trade.md:73
       get_holdings_news:
-        why: "session-start holdings news sweep (live/CLAUDE.md 7)"
+        why: "session-start holdings news sweep (live/AGENTS.md)"
         refs:
           - live/AGENTS.md:96
           - live/AGENTS.md:198
