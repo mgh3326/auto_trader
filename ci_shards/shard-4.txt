@@ -131,6 +131,7 @@ tests/scripts/test_dockerfile_api_ships_kr_futures_sessions.py
 tests/scripts/test_dockerfile_api_ships_nautilus_scalping.py
 tests/scripts/test_execution_mandates_cli.py
 tests/scripts/test_invest_reports_us_schedule_cli.py
+tests/scripts/test_krx_recent_sessions.py
 tests/scripts/test_lane_event_kickoff.py
 tests/scripts/test_nhplug_collect_period.py
 tests/scripts/test_p4_evaluation_watch.py

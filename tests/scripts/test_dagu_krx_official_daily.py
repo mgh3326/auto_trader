@@ -9,7 +9,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[2] / "deploy" / "dagu" / "at-krx-official-daily"
 
 
-def test_dag_runs_the_previous_day_after_each_weekday_and_is_not_registered() -> None:
+def test_dag_checks_five_recent_sessions_and_is_not_registered() -> None:
     path = ROOT / "at-krx-official-daily.yaml"
     doc = yaml.safe_load(path.read_text())
     assert doc["schedule"] == [
@@ -19,8 +19,8 @@ def test_dag_runs_the_previous_day_after_each_weekday_and_is_not_registered() ->
     assert doc["max_active_runs"] == 1
     assert doc["worker_selector"] == {"host": "pi"}
     script = doc["steps"][0]["script"]
-    assert "scripts.collect_krx_official_daily --date" in script
-    assert "date -d yesterday +%F" in script
+    assert "scripts.collect_krx_official_daily --recent-sessions 5 --commit" in script
+    assert doc["steps"][0]["timeout_sec"] == 900
     assert "--commit" in script
     assert '[ "$rc" -eq 4 ]' in script
     assert 'date +%H%M)" -lt 1030' in script

@@ -208,3 +208,84 @@ async def test_reader_returns_the_zero_volume_fact_with_its_date(db_session) -> 
         db_session, symbol="904999", session_date=session_date
     )
     assert absent["state"] == "unknown"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_recent_sessions_commit_rows_and_evidence_independently(
+    db_session, monkeypatch, capsys
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from sqlalchemy import select
+
+    from app.models.krx_official_daily import (
+        KRXOfficialDaily,
+        KRXOfficialDailyMarketCompletion,
+    )
+    from app.services.krx_official_daily import collector
+    from app.services.krx_official_daily.reader import received_sessions
+    from scripts import collect_krx_official_daily as cli
+
+    # Completion keys are market-wide. Avoid evidence from prior persistent runs.
+    used = set(
+        await db_session.scalars(select(KRXOfficialDailyMarketCompletion.session_date))
+    )
+    days = []
+    for offset in range(3000):
+        day = date(2090, 1, 1) + timedelta(days=offset)
+        if day not in used:
+            days.append(day)
+            if len(days) == 3:
+                break
+    assert len(days) == 3
+    received = datetime(2100, 1, 1, tzinfo=UTC)
+    symbols = [uuid4().hex[:6].upper() for _ in cli.MARKETS]
+
+    async def fetch(market, day):
+        row = {
+            "BAS_DD": day.strftime("%Y%m%d"),
+            "ISU_CD": symbols[cli.MARKETS.index(market)],
+        }
+        return {"OutBlock_1": [row, row]}  # A rejected duplicate still proves receipt.
+
+    async def collect(**kwargs):
+        return await collector.collect_official_daily(**kwargs, now=received)
+
+    write = collector.insert_market_completions
+
+    async def fail_middle(session, **kwargs):
+        if kwargs["session_date"] == days[1]:
+            raise RuntimeError("after official rows and before completion")
+        return await write(session, **kwargs)
+
+    monkeypatch.setenv(cli.KEY_ENV, "fake")
+    monkeypatch.setattr(cli, "trading_sessions_in_range", lambda *_: days)
+    monkeypatch.setattr(
+        cli, "KrxOpenApiClient", MagicMock(return_value=MagicMock(fetch_daily=fetch))
+    )
+    monkeypatch.setattr(cli, "collect_official_daily", collect)
+    monkeypatch.setattr(collector, "insert_market_completions", fail_middle)
+    monkeypatch.setattr(cli, "_reconcile_daily_candles", AsyncMock(return_value={}))
+    monkeypatch.setattr(cli, "refresh_sector_strength_daily", AsyncMock())
+
+    assert await cli.run(cli.parse_args(["--recent-sessions", "3", "--commit"])) == 1
+    results = json.loads(capsys.readouterr().out)["sessions"]
+    assert [r["inserted"] for r in results] == [2, None, 2]
+    stored = await db_session.execute(
+        select(KRXOfficialDaily.session_date, KRXOfficialDaily.symbol).where(
+            KRXOfficialDaily.session_date.in_(days),
+            KRXOfficialDaily.symbol.in_(symbols),
+        )
+    )
+    assert set(stored) == {(day, symbol) for day in days[::2] for symbol in symbols}
+    assert await received_sessions(db_session, days, cli.MARKETS) == set(days[::2])
+
+    await write(
+        db_session,
+        session_date=days[1],
+        markets=[("kospi", 1, 1)],
+        first_received_at=received,
+    )
+    assert await received_sessions(db_session, days, ("kospi",)) == set(days)
+    assert await received_sessions(db_session, days, cli.MARKETS) == set(days[::2])
