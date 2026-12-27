@@ -103,17 +103,26 @@ pg_restore --exit-on-error --clean --if-exists \
   -d auto_trader_restore_rehearsal auto_trader-YYYYMMDD-HHMM.dump
 
 # On the pi source and OCI staging respectively; save both outputs with the drill.
-psql -h 127.0.0.1 -p 25432 -U "$PGUSER" -d auto_trader \
-  -Atc "SELECT n.nspname||'.'||c.relname||'='||count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_tables t ON t.schemaname=n.nspname AND t.tablename=c.relname WHERE n.nspname NOT IN ('pg_catalog','information_schema') GROUP BY 1 ORDER BY 1;"
-psql -d auto_trader_restore_rehearsal \
-  -Atc "SELECT n.nspname||'.'||c.relname||'='||count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_tables t ON t.schemaname=n.nspname AND t.tablename=c.relname WHERE n.nspname NOT IN ('pg_catalog','information_schema') GROUP BY 1 ORDER BY 1;"
+# `scripts/sql/pg_restore_row_counts.sql` 파일을 pi와 OCI staging 양쪽에서 사용할 수 있게 하고,
+# 파일이 있는 저장소 checkout 경로에서 아래 명령을 실행한다.
+# 전체 테이블을 읽으므로 원본 쿼리는 한가한 시간에 실행한다.
+# 실행 전 첫 실행문이 `SET default_transaction_read_only = on;`인지 확인하고,
+# 생성 쿼리의 `ORDER BY` 다음에 문장 종료자 없이 `\gexec`가 오는지 확인한다.
+psql -X -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 25432 -U "$PGUSER" -d auto_trader \
+  -f scripts/sql/pg_restore_row_counts.sql > source-row-counts.txt
+psql -X -At -v ON_ERROR_STOP=1 -d auto_trader_restore_rehearsal \
+  -f scripts/sql/pg_restore_row_counts.sql > restore-row-counts.txt
 ```
 
-Diff the two saved count files. Tables named in `PG_BACKUP_EXCLUDE_TABLE_DATA`
-(see "Rows left out of the daily dump") show 0 rows in the restore; any other
-mismatch is a failed rehearsal. Record the
-dump timestamp, checksum result, restore output, and row-count diff. Destroy
-the staging database only after the drill evidence is retained.
+각 파일에는 행 수 줄이 하나 이상 있어야 한다. 한쪽 파일에만 있는 테이블이 있으면
+리허설은 실패다. `PG_BACKUP_EXCLUDE_TABLE_DATA`에 지정한 일반 테이블은 복구본에서 0행이어야
+한다. chunk pattern으로 제외한 hypertable은 부모 테이블 행 수가 복구본에서 0이어야 한다.
+덤프 이후에도 원본에는 쓰기가 계속되므로 원본 행 수가 더 많을 수 있다. 원본에 행이 있는
+비제외 테이블의 복구 행 수가 0이면 실패다. 계속 증가하는 테이블에서 복구 행 수가 원본보다
+많아도 실패다. 그 밖의 차이는 덤프 시각과 함께 기록하고, 덤프 이후 실제로 기록된 행에 대한
+근거로 차이를 모두 대사할 수 있어야 한다. 근거가 없거나 차이를 대사할 수 없으면 실패다.
+덤프 시각, 체크섬 결과, 복구 출력, 행 수 차이와 대사 근거를 보관한다. 리허설 증거를
+보관한 뒤에만 staging 데이터베이스를 제거한다.
 
 ## Client selection
 
