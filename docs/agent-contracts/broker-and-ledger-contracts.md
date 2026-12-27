@@ -1886,6 +1886,10 @@ The Stage 1 account, balance, and quote reads remain on the pinned mock data hos
 
 ### 토스증권 Open API (ROB-529)
 
+**Toss 종료 주문 부기 (hk 11172)**: 기본 꺼짐인 `TOSS_ORDER_DONE_BOOKING_ENABLED`를 켜면 기존 원장 수신 토큰으로 인증한 `POST /trading/api/execution-ledger/toss/orders/done`이 `order_id`와 `FILL`·`CANCELED` 이벤트만 받는다.
+API 프로세스는 최대 100건을 주문별로 중복 없이 받아 5초·15초·60초 간격으로 한 번에 한 주문씩 기존 대사 커널을 호출하며 체결 근거는 Toss REST에서만 얻는다.
+해당 주문의 이상 행 복구와 제안 단계 반영은 수행하고 전체 브로커 순회는 건너뛰며, 미완료 주문과 외부 주문 발견은 기존 폴러가 계속 맡는다.
+
 **종료 상태 전용 (hk 4179)**: `scripts.toss_live_auto_reconcile --apply-terminal-only`는 기본 false인 `TOSS_TERMINAL_AUTO_RECONCILE_ENABLED` 하나로 Toss 원장의 증거 기반 만료·취소·거절만 반영하고 체결 부기는 보류한다. 자동 체결·저널·실현손익은 기존 두 플래그 게이트 뒤에 남으며, 브로커 주문·정정·취소 경로는 바뀌지 않는다 (운영자 결정 `decision/2026-11-12/at-b02-reconcile-and-3792` 항목 2). dry-run에서 닫을 행이 있으면 경고와 exit 3이다.
 terminal-only는 기존 분류·전처리·scan과 같은 `limit` 상한과 취소 요청·교체 행 처리를 쓰고 체결 부기만 보류한다. 사람이 봐야 할 행(`requires_manual_review`·미확인 행·체결 보류)은 CLI에서 경고와 exit 3이고, 실행 실패나 불완전(커널 `success=false`·행 `error`·잘린 scan·sweep/projection 실패·batch 빌드 오류)은 exit 4이며 DAG에서 단계 실패가 된다. 전체 `--apply`에서 `booked` 행은 정상 부기이므로 clean이다.
 **공통 증거 경계 (hk 4541/4606)**: `full`·`terminal_only` 모두에서 브로커 증거는 종결 전이·체결 부기 전 한 지점에서 `classify_toss_evidence_boundary`(`app/mcp_server/tooling/toss_live_evidence.py`, 어휘는 `evidence_boundary.py`)로 `usable`/`contradictory`/`incomplete`로 분류된다. `contradictory` = 기록된 양수 체결(행 `filled_qty` 또는 in-effect `execution_ledger`의 주문-동일성 일치 행, `execution_ledger/recorded_fills.recorded_fill_qty_for_order`) 대 브로커 무체결 종결 증거(verdict `none`/`expired`); `incomplete` = 결측·음수·비유한·정수 필수 시장(Toss KR)의 비정수 수량, 비정상 가격, 또는 무체결 종결 판정에 실린 양수 `filledQuantity`. `contradictory`/`incomplete` 증거는 행과 proposal rung을 절대 닫지 않는다 — 행은 열린 채 `reason_code` `evidence_contradiction`/`evidence_incomplete`와 수동 검토 표시로 남고(비-dry-run은 `last_reconcile_error`에만 사유를 기록해 재scan에서 다시 보인다), 부분 체결 행은 `full`의 기존 fill 경로로만 닫힌다(`terminal_only`에서는 deferred 유지). `usable` 증거의 동작은 모드별 기존 그대로다.

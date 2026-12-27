@@ -937,6 +937,7 @@ class Settings(BaseSettings):
     BINANCE_USDM_LIVE_PILOT_ACCOUNT_FINGERPRINT: str = ""
     EXECUTION_LEDGER_INGEST_TOKEN: str = ""
     EXECUTION_LEDGER_INGEST_TOKEN_HEADER: str = "X-Execution-Ledger-Ingest-Token"
+    TOSS_ORDER_DONE_BOOKING_ENABLED: bool = False
     # Reconnect-trigger dedupe window (process-local, monotonic). A second
     # reconnect call for the same market inside this window is answered
     # ``deduped`` instead of re-entering the reconcile kernel.

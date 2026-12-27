@@ -1123,7 +1123,11 @@ async def toss_reconcile_orders_impl(
     async with _order_session_factory()() as db:
         service = TossLiveOrderLedgerService(db)
         reopen_report = await service.reopen_anomalies_for_reconcile(
-            dry_run=dry_run, market=market, symbol=symbol, order_id=order_id, limit=limit
+            dry_run=dry_run,
+            market=market,
+            symbol=symbol,
+            order_id=order_id,
+            limit=limit,
         )
         reopened_rows = reopen_report.pop("rows")  # ORM rows, not echoed
         open_rows = await service.list_open(
