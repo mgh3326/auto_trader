@@ -395,6 +395,7 @@ tests/services/order_proposals/test_auto_approve_audit_reason_vocabulary.py
 tests/services/order_proposals/test_auto_approve_price_fallback_dispatch.py
 tests/services/order_proposals/test_cash_funding_exemption.py
 tests/services/order_proposals/test_dispatch_security_invariants.py
+tests/services/order_proposals/test_evidence_owner_lookup.py
 tests/services/order_proposals/test_kiwoom_mock_dispatch_db.py
 tests/services/order_proposals/test_kiwoom_mock_submission.py
 tests/services/order_proposals/test_kiwoom_mock_us_submission.py
