@@ -31,6 +31,7 @@ class Episode(BaseModel):
     trigger: Trigger | None = None
     trigger_price: Decimal | None = None
     trigger_minute: int | None = None
+    shortage_minute: int | None = None
     average: Decimal | None = None
     first_exit_qty: Decimal | None = None
     t1_done: bool = False

@@ -64,6 +64,10 @@ class Unresolved(RuntimeError):
 class ExpectedHold(Unresolved):
     """A contract-defined safety hold that does not make a pass fail."""
 
+    def __init__(self, reason: str, *, available: Decimal = ZERO):
+        super().__init__(reason)
+        self.available = available
+
 
 def require_confirm(confirm: bool) -> None:
     if environ.get(GATE) != "true":
@@ -416,7 +420,8 @@ class Orders:
         *,
         confirm: bool,
         inventory: Decimal | None = None,
-    ) -> None:
+    ) -> bool:
+        """Return whether the venue acknowledged the order. Ambiguity raises."""
         require_confirm(confirm)
         if (
             zone.symbol not in SYMBOLS
@@ -445,13 +450,19 @@ class Orders:
         asset = "USDT" if leg.side == "buy" else zone.symbol.removesuffix("USDT")
         required = leg.qty * leg.price if leg.side == "buy" else leg.qty
         balance = await self.client.get_asset_balance(asset=asset)
-        if balance.free < required:
-            raise Unresolved("insufficient_free_balance")
         if leg.side == "sell":
             if inventory is None or required > inventory:
                 raise Unresolved("sell_inventory_unproven")
-            if asset == "BNB" and balance.free + balance.locked > inventory:
+            shared = asset == "BNB" and balance.free + balance.locked > inventory
+            if balance.free < required:
+                raise ExpectedHold(
+                    "insufficient_free_balance",
+                    available=ZERO if shared else balance.free,
+                )
+            if shared:
                 raise ExpectedHold("sell_inventory_unproven")
+        elif balance.free < required:
+            raise Unresolved("insufficient_free_balance")
         await self.recorder.record(
             RecordedIntent(
                 strategy_id=STRATEGY,
@@ -510,7 +521,7 @@ class Orders:
                     status="rejected",
                     meta={"zone_evidence": no_fill.model_dump(mode="json")},
                 )
-                return
+                return False
             await self.recorder.update(cid, status="uncertain")
             raise
         except Exception:
@@ -520,6 +531,7 @@ class Orders:
                 broker_order_id=ack.order_id if ack is not None else None,
             )
             raise
+        return True
 
     async def cancel(self, zone: Zone, leg: Leg, *, confirm: bool) -> None:
         require_confirm(confirm)

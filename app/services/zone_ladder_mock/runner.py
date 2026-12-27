@@ -355,6 +355,24 @@ class Runner:
                 if isinstance(exc, FillUnproven):
                     evidence[leg.name] = exc.order
                 unresolved.append(exc)
+        if not dry_run:
+            # Only an explicit None proves no claim. A failed lookup has no key.
+            retained = []
+            for leg in episode.legs:
+                kind, _, stamp = leg.name.partition("-")
+                if (
+                    leg.side == "sell"
+                    and kind in {"stop", "expiry"}
+                    and stamp.isdecimal()
+                    and int(stamp) < now // MINUTE
+                    and leg.name in evidence
+                    and evidence[leg.name] is None
+                ):
+                    continue
+                retained.append(leg)
+            if len(retained) != len(episode.legs):
+                episode.legs = retained
+                await self.save(episode, dry_run=False)
         if unresolved:
             if now >= zone.expiry:
                 # A known resting order can be cancelled independently. Even a
@@ -428,16 +446,19 @@ class Runner:
                     and t1_fill_ms < bar_end * 1000
                 ):
                     _finish_t1(episode, t1_fill_ms)
+                had_trigger = episode.trigger is not None
                 _trigger(episode, bar, first_fill)
-                if episode.trigger is not None:
-                    # Dispatch at the first action; a working target may yield
-                    # to a later stop or expiry on subsequent passes.
-                    if episode.trigger in {"stop", "expiry"}:
-                        break
-                    if now < zone.expiry and not any(
-                        leg.side == "sell" for leg in episode.legs
-                    ):
-                        break
+                if episode.trigger in {"stop", "expiry"}:
+                    break
+                # A held target has no sell leg. Replay its whole backlog
+                # before retrying, even when the balance has recovered.
+                if (
+                    not had_trigger
+                    and episode.trigger is not None
+                    and now < zone.expiry
+                    and not any(leg.side == "sell" for leg in episode.legs)
+                ):
+                    break
         if (
             episode.trigger == "t1"
             and t1_fill_ms is not None
@@ -504,12 +525,14 @@ class Runner:
         existing = next((leg for leg in episode.legs if leg.name == name), None)
         if existing:
             if evidence[name] is None:
-                await self._send(
-                    zone,
+                await self._send_exit(
+                    episode,
                     existing,
+                    inventory,
+                    rules,
+                    minute,
                     dry_run=dry_run,
                     confirm=confirm,
-                    inventory=remaining,
                 )
             elif evidence[name].terminal and keep == "t2":
                 self.output(f"{zone.key} t2 잔량 {remaining}")
@@ -543,15 +566,80 @@ class Runner:
             self.output(f"{zone.key} t1 처리 보류 ({exc.code})")
             await self.save(episode, dry_run=dry_run)
             return
-        episode.legs.append(leg)
-        await self.save(episode, dry_run=dry_run)
-        await self._send(
-            zone,
+        await self._send_exit(
+            episode,
             leg,
+            inventory,
+            rules,
+            minute,
             dry_run=dry_run,
             confirm=confirm,
-            inventory=inventory,
         )
+
+    async def _send_exit(
+        self,
+        episode: Episode,
+        leg: Leg,
+        inventory: Decimal,
+        rules: SymbolRules,
+        minute: int,
+        *,
+        dry_run: bool,
+        confirm: bool,
+    ) -> None:
+        zone = episode.zone
+        if dry_run:
+            await self._send(zone, leg, dry_run=True, confirm=False)
+            return
+        # Try the full exit first. At the deadline at most one smaller IOC
+        # may follow a pre-record hold, with a fresh balance and ownership check.
+        for retry in (False, True):
+            if leg not in episode.legs:
+                episode.legs.append(leg)
+                await self.save(episode, dry_run=False)
+            try:
+                accepted = await self._send(
+                    zone, leg, dry_run=False, confirm=confirm, inventory=inventory
+                )
+            except ExpectedHold as hold:
+                if leg.tif == "IOC" and episode.shortage_minute is None:
+                    episode.shortage_minute = minute
+                # A prior crash between record and claim leaves an immutable
+                # planned intent. Keep its exact leg until a new minute ID.
+                cid = self.orders.cid(zone, leg)
+                if await self.orders.recorder.get(cid, read_only=True) is not None:
+                    await self.save(episode, dry_run=False)
+                    raise
+                episode.legs.remove(leg)
+                await self.save(episode, dry_run=False)
+                if (
+                    leg.tif != "IOC"
+                    or episode.shortage_minute is None
+                    or minute - episode.shortage_minute < HOUR // MINUTE
+                ):
+                    raise
+                qty = grid(hold.available, rules.step_size)
+                if qty < rules.min_qty or qty * leg.price < rules.min_notional:
+                    episode.dust_price = await self.market.bid(zone.symbol)
+                    episode.status = "exit_unfunded"
+                    episode.dust = inventory
+                    episode.dust_reason = str(hold)
+                    episode.net_r = None
+                    self.output(f"{zone.key} {episode.status} {hold}")
+                    await self.save(episode, dry_run=False)
+                    return
+                if retry:
+                    raise
+                leg = make_leg(rules, leg.name, "sell", qty, leg.price, "IOC")
+            else:
+                if (
+                    accepted
+                    and episode.shortage_minute is not None
+                    and leg.qty == grid(inventory, rules.step_size)
+                ):
+                    episode.shortage_minute = None
+                    await self.save(episode, dry_run=False)
+                return
 
     async def _cancel_open(
         self,
@@ -602,10 +690,11 @@ class Runner:
         dry_run: bool,
         confirm: bool,
         inventory: Decimal | None = None,
-    ) -> None:
+    ) -> bool:
         self.output(f"{zone.key} {leg.name} {leg.qty} @ {leg.price}")
-        if not dry_run:
-            await self.orders.submit(zone, leg, confirm=confirm, inventory=inventory)
+        if dry_run:
+            return False
+        return await self.orders.submit(zone, leg, confirm=confirm, inventory=inventory)
 
     async def _close(
         self,
@@ -615,6 +704,7 @@ class Runner:
         *,
         dry_run: bool,
     ) -> None:
+        episode.shortage_minute = None
         _performance(episode, evidence)
         if episode.t1_done:
             episode.status = {"stop": "t1_be", "t2": "t1_t2", "expiry": "t1_expiry"}[
