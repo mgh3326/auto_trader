@@ -201,6 +201,40 @@ async def test_single_null_order_id_fallback_matches_idempotency_then_correlatio
 
 
 @pytest.mark.asyncio
+async def test_null_order_id_match_wins_over_other_orders_shared_key():
+    session = _SqliteSession()
+    by_key = session.add_rung(order=None, key="key-a")
+    other = session.add_rung(order="order-b", key="key-a")
+
+    result = await _record(
+        session,
+        broker_order_id="order-a",
+        idempotency_key="key-a",
+    )
+
+    assert result is not None and result.id == by_key.id
+    assert _seen(by_key) == ("filled", Decimal("0.4"))
+    assert _seen(other) == ("resting", None)
+
+
+@pytest.mark.asyncio
+async def test_correlation_fallback_tried_when_key_matches_only_other_order():
+    session = _SqliteSession()
+    other = session.add_rung(order="order-b", key="key-a")
+    by_correlation = session.add_rung(order=None, correlation="corr-a")
+
+    result = await _record(
+        session,
+        broker_order_id="order-a",
+        idempotency_key="key-a",
+        correlation_id="corr-a",
+    )
+
+    assert result is not None and result.id == by_correlation.id
+    assert _seen(other) == ("resting", None)
+
+
+@pytest.mark.asyncio
 async def test_key_match_for_another_order_is_refused():
     session = _SqliteSession()
     other = session.add_rung(order="order-b", key="key-a", correlation="corr-a")
