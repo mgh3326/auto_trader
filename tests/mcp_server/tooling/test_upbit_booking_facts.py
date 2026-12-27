@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.mcp_server.tooling import live_order_ledger as live
 from app.mcp_server.tooling import order_journal
@@ -25,6 +27,7 @@ FILLED = datetime(2026, 9, 3, 1, tzinfo=UTC)
 def booking(monkeypatch):
     row = LiveOrderLedger(
         id=7,
+        status="accepted",
         broker="upbit",
         market="crypto",
         symbol="BTC",
@@ -38,6 +41,9 @@ def booking(monkeypatch):
     adapter = SimpleNamespace(fetch_evidence=AsyncMock(return_value=evidence))
     monkeypatch.setattr(live, "get_evidence_adapter", lambda broker: adapter)
     monkeypatch.setattr(live, "_order_session_factory", MagicMock())
+    db = live._order_session_factory()().__aenter__.return_value
+    db.get = AsyncMock(return_value=row)
+    db.commit = AsyncMock()
     fill = ExecutionLedger(
         broker="upbit",
         account_mode="live",
@@ -79,6 +85,8 @@ def booking(monkeypatch):
     monkeypatch.setattr(live, "_create_trade_journal_for_buy", buy)
     return SimpleNamespace(
         row=row,
+        adapter=adapter,
+        db=db,
         persist_outcome=persist_outcome,
         persist_block=persist_block,
         rows=rows,
@@ -126,6 +134,8 @@ async def test_missing_facts_block_every_booking_write(booking, dry_run):
 @pytest.mark.asyncio
 async def test_preview_includes_fill_facts(booking):
     result = await live._reconcile_one_live_row(booking.row, dry_run=True)
+    booking.db.get.assert_not_awaited()
+    booking.db.commit.assert_not_awaited()
     assert result["action"] == "would_book"
     assert result["filled_at"] == FILLED.isoformat()
     assert result["fee"] == "0.0123"
@@ -248,6 +258,7 @@ async def test_other_bookings_preserve_arguments_and_result(
     result = await live._reconcile_one_live_row(booking.row, dry_run=False)
     booking.rows.assert_not_awaited()
     booking.save.assert_awaited_once_with(
+        db=booking.db,
         symbol="BTC",
         instrument_type="equity_us" if broker == "kis" else "crypto",
         side="sell",
@@ -260,6 +271,7 @@ async def test_other_bookings_preserve_arguments_and_result(
         order_id="abc",
     )
     booking.close.assert_awaited_once_with(
+        db=booking.db,
         exit_at=None,
         symbol="BTC",
         sell_quantity=1 - already,
@@ -360,7 +372,12 @@ def test_booking_time_override_only_at_inline_confirm():
 @pytest.fixture
 def persisted(booking, monkeypatch):
     """Use the actual block and outcome writers against a shared in-memory row."""
-    current = LiveOrderLedger(id=booking.row.id, broker="upbit", status="accepted")
+    current = LiveOrderLedger(
+        **{
+            c.name: getattr(booking.row, c.name)
+            for c in LiveOrderLedger.__table__.columns
+        }
+    )
     db = live._order_session_factory()().__aenter__.return_value
     db.get = AsyncMock(return_value=current)
     db.commit = AsyncMock()
@@ -375,26 +392,27 @@ async def test_delayed_missing_facts_cannot_overwrite_sell_review(booking, persi
     booking.close.return_value.update(
         journals_closed=0, unmatched_quantity=Decimal("1")
     )
-    fills = booking.rows.return_value
+    evidence = booking.adapter.fetch_evidence.return_value
 
     async def resume_after_booking(*args, **kwargs):
-        # The first read took an empty snapshot. A second pass books before it returns.
-        booking.rows.side_effect = None
-        booking.rows.return_value = fills
+        # Another pass can book during the broker read, before the first lock.
+        booking.adapter.fetch_evidence.side_effect = None
         booked = await live._reconcile_one_live_row(booking.row, dry_run=False)
         assert booked["action"] == "booked"
-        return []
+        booking.rows.return_value = []
+        return evidence
 
-    booking.rows.side_effect = resume_after_booking
+    booking.adapter.fetch_evidence.side_effect = resume_after_booking
     delayed = await live._reconcile_one_live_row(booking.row, dry_run=False)
-    assert delayed["action"] == "noop_fill_facts_unproven"
+    assert delayed["action"] == "noop_terminal"
+    booking.rows.assert_awaited_once()
     assert current.status == "filled"
     assert current.last_reconcile_detail == {
         "reason_code": "unmatched_sell_quantity",
         "unmatched_quantity": "1",
         "sell_quantity": "1",
     }
-    assert db.get.await_args.kwargs["with_for_update"] is True
+    assert db.get.await_args.kwargs["with_for_update"] == {"skip_locked": True}
     db.commit.assert_awaited_once()
 
 
@@ -402,7 +420,7 @@ async def test_delayed_missing_facts_cannot_overwrite_sell_review(booking, persi
 @pytest.mark.parametrize("side", ["buy", "sell"])
 async def test_clean_retry_clears_only_fill_block(booking, persisted, side):
     current, db = persisted
-    booking.row.side = side
+    current.side = booking.row.side = side
     fills = booking.rows.return_value
     fills[0].side = side
     booking.rows.return_value = []
@@ -435,7 +453,151 @@ async def test_fill_block_requires_open_unbooked_row(
     current.status = status
     current.filled_qty = Decimal(quantity)
     current.last_reconcile_detail = {"reason_code": "audit"}
-    booking.rows.return_value = []
-    await live._reconcile_one_live_row(booking.row, dry_run=False)
+    await live._record_live_boundary_block(
+        ledger_id=current.id, reason_code="fill_facts_missing", detail="late"
+    )
     assert current.last_reconcile_detail == {"reason_code": "audit"}
     db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_close_never_sells_twice(booking):
+    booking.db.get.return_value = LiveOrderLedger(
+        id=7, status="filled", filled_qty=Decimal("1")
+    )
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == "noop_terminal"
+    booking.close.assert_not_awaited()
+    booking.save.assert_not_awaited()
+    booking.update.assert_not_awaited()
+    booking.converge.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scanned,locked,action",
+    [
+        ("0", None, "skipped_row_locked"),
+        ("0", "2", "noop_stale_evidence"),
+        ("2", "2", "noop_stale_evidence"),
+        ("0", "1", "noop_already_booked"),
+    ],
+)
+async def test_locked_progress_decides_writes(booking, scanned, locked, action):
+    booking.row.filled_qty = Decimal(scanned)
+    current = (
+        LiveOrderLedger(id=7, status="partial", filled_qty=Decimal(locked))
+        if locked
+        else None
+    )
+    booking.db.get.return_value = current
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == action
+    booking.db.get.assert_awaited_once_with(
+        LiveOrderLedger, 7, with_for_update={"skip_locked": True}
+    )
+    for helper in (booking.save, booking.close, booking.buy, booking.rows):
+        helper.assert_not_awaited()
+    if scanned == "2":
+        assert result["requires_manual_review"]
+        assert (
+            result["reason_code"]
+            == current.last_reconcile_detail["reason_code"]
+            == "evidence_contradiction"
+        )
+        assert current.status == "partial" and current.filled_qty == 2
+        booking.db.commit.assert_awaited_once()
+    else:
+        assert "requires_manual_review" not in result
+        if current is not None:
+            assert current.last_reconcile_detail is None
+    if action == "noop_already_booked":
+        booking.update.assert_awaited_once_with(
+            db=booking.db,
+            ledger_id=7,
+            status="filled",
+            filled_qty=Decimal(1),
+            avg_fill_price=Decimal(1005),
+        )
+        booking.db.commit.assert_awaited_once()
+        booking.converge.assert_awaited_once()
+    else:
+        booking.update.assert_not_awaited()
+        booking.converge.assert_not_awaited()
+        if scanned == "0":
+            booking.db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_locked_partial_reuses_journal_and_skips_first_fill_facts(booking):
+    booking.db.get.return_value = LiveOrderLedger(
+        id=7,
+        status="partial",
+        broker="upbit",
+        side="buy",
+        filled_qty=Decimal("0.25"),
+        journal_id=91,
+    )
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == "booked"
+    assert result["delta_qty"] == booking.save.await_args.kwargs["quantity"] == 0.75
+    assert result["journal_id"] == booking.update.await_args.kwargs["journal_id"] == 91
+    booking.buy.assert_not_awaited()
+    booking.rows.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cum,delta", [("1.000000004", 0), ("1.000000005", 0.00000001)])
+async def test_locked_delta_at_storage_scale(booking, cum, delta):
+    booking.row.filled_qty = Decimal("1")
+    booking.adapter.fetch_evidence.return_value = FillEvidence(
+        FillVerdict.FILLED, Decimal(cum), Decimal("1005"), None, "filled", ""
+    )
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["delta_qty"] == delta
+    assert result["action"] == ("booked" if delta else "noop_already_booked")
+    assert booking.update.await_args.kwargs["filled_qty"] == Decimal("1") + Decimal(
+        str(delta)
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("socket"),
+        PoolTimeoutError(),
+        OperationalError("stmt", {}, SimpleNamespace(sqlstate="40P01")),
+    ],
+)
+async def test_retryable_booking_failure(booking, error):
+    booking.close.side_effect = error
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == "deferred_transient_retryable"
+    assert result["retryable"]
+    booking.update.assert_not_awaited()
+    booking.db.commit.assert_not_awaited()
+    booking.converge.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_booking_failure_reaches_caller(booking):
+    booking.close.side_effect = RuntimeError("close failed")
+    with pytest.raises(RuntimeError, match="close failed"):
+        await live._reconcile_one_live_row(booking.row, dry_run=False)
+    booking.db.commit.assert_not_awaited()
+    booking.converge.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_fill_facts_and_booking_share_session_then_project(booking):
+    async def project(*args, **kwargs):
+        booking.db.commit.assert_awaited_once()
+
+    booking.converge.side_effect = project
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == "booked"
+    assert booking.rows.await_args.args[0] is booking.db
+    for writer in (booking.save, booking.close, booking.update):
+        assert writer.await_args.kwargs["db"] is booking.db
+    booking.converge.assert_awaited_once()

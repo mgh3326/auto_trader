@@ -12,12 +12,11 @@ from typing import Any, Literal
 import httpx
 import sentry_sdk
 from sqlalchemy import func, select
-from sqlalchemy.exc import DBAPIError
-from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core.config import settings
 from app.core.portfolio_links import build_position_detail_url
 from app.core.timezone import now_kst
+from app.mcp_server.tooling.booking_errors import _is_retryable_database_error
 from app.mcp_server.tooling.evidence_boundary import EvidenceBoundary
 from app.mcp_server.tooling.fx_pnl import capture_reconcile_spot_fx
 from app.mcp_server.tooling.kis_live_ledger import _order_session_factory
@@ -929,26 +928,10 @@ _TRANSIENT_TOSS_CODES = frozenset(
     }
 )
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
-# hk 6288 — database conditions a later pass can get past, besides class 08
-# (connection): serialization failure, deadlock, lock not available, and a
-# cancelled or timed-out statement.
-_RETRYABLE_BOOKING_SQLSTATES = frozenset({"40001", "40P01", "55P03", "57014"})
 
 
 class TossBookingRetryableError(RuntimeError):
     """A row booking rolled back on a database condition that can clear."""
-
-
-def _is_retryable_database_error(exc: Exception) -> bool:
-    # A pool wait timeout, or a socket failure the driver does not wrap.
-    if isinstance(exc, PoolTimeoutError | OSError):
-        return True
-    if not isinstance(exc, DBAPIError):
-        return False
-    if exc.connection_invalidated:
-        return True
-    sqlstate = str(getattr(exc.orig, "sqlstate", None) or "")
-    return sqlstate.startswith("08") or sqlstate in _RETRYABLE_BOOKING_SQLSTATES
 
 
 @contextlib.asynccontextmanager
