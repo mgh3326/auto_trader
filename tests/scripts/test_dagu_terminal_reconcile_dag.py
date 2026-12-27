@@ -109,6 +109,13 @@ def test_upbit_daily_dag_is_a_single_unregistered_copy() -> None:
     )
     assert lines[3] == 'exit "$rc"'
     assert len(lines) == 4
+    assert dag["handler_on"] == {
+        status: {
+            "command": "logger -t at-dagu-batch "
+            f'"dag=at-upbit-live-reconcile status={status}"'
+        }
+        for status in ("success", "failure")
+    }
     for other_gate in (
         "LIVE_AUTO_RECONCILE_ENABLED",
         "LIVE_AUTO_RECONCILE_DRY_RUN",
