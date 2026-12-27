@@ -239,14 +239,30 @@ class SqlAlchemyDigestSources:
     async def _live_fills(
         self, market: Market, window_start: datetime, window_end: datetime
     ) -> list[LedgerFill]:
+        order_session = _in_window(LiveOrderLedger.trade_date, window_start, window_end)
         stmt = (
             select(LiveOrderLedger)
             .where(
                 LiveOrderLedger.market == market,
-                LiveOrderLedger.status.in_(_FILLED_STATUSES),
                 or_(
-                    _in_window(LiveOrderLedger.reconciled_at, window_start, window_end),
-                    _in_window(LiveOrderLedger.trade_date, window_start, window_end),
+                    and_(
+                        LiveOrderLedger.status.in_(_FILLED_STATUSES),
+                        or_(
+                            _in_window(
+                                LiveOrderLedger.reconciled_at,
+                                window_start,
+                                window_end,
+                            ),
+                            order_session,
+                        ),
+                    ),
+                    # A partly filled Upbit order that was then cancelled.
+                    and_(
+                        LiveOrderLedger.broker == "upbit",
+                        LiveOrderLedger.status == "cancelled",
+                        LiveOrderLedger.filled_qty > 0,
+                        order_session,
+                    ),
                 ),
             )
             .order_by(LiveOrderLedger.trade_date.asc())
@@ -256,7 +272,12 @@ class SqlAlchemyDigestSources:
         for row in result.all():
             qty = _as_decimal(row.filled_qty) or _as_decimal(row.quantity)
             price = _as_decimal(row.avg_fill_price) or _as_decimal(row.price)
+            filled_at = row.reconciled_at or row.trade_date
             notional = _as_decimal(row.amount)
+            if row.status == "cancelled":
+                # The order amount covers the unfilled remainder too.
+                notional = None
+                filled_at = row.trade_date
             if notional is None and qty is not None and price is not None:
                 notional = qty * price
             pnl = _as_decimal(row.security_pnl_usd)
@@ -276,7 +297,7 @@ class SqlAlchemyDigestSources:
                     pnl=pnl,
                     pnl_pct=None,
                     pnl_currency=currency,
-                    filled_at=row.reconciled_at or row.trade_date,
+                    filled_at=filled_at,
                     correlation_id=row.correlation_id,
                 )
             )

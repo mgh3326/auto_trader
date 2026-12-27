@@ -47,6 +47,9 @@ class FillEvidence:
     category: EvidenceCategory | None  # populated only for fail-closed verdicts
     reason_code: str
     detail: str
+    # Set only by the Upbit live adapter.
+    order_cancelled: bool = False  # the broker closed the order with a cancel
+    paid_fee: Decimal | None = None  # the order's cumulative fee, finite and > 0
 
 
 _ORDER_NO_KEYS = ("odno", "ord_no")

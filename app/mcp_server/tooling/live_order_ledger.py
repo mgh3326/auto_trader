@@ -384,6 +384,9 @@ async def _converge_proposal_rung(
 ) -> dict[str, Any] | None:
     """Project reconciled broker evidence onto the order_proposal rung (ROB-816).
 
+    A cancel carries no quantity, so a cancel with ``filled_qty`` projects the
+    fill first and then closes the rung, keeping the quantity.
+
     The live ledger row is the booking source of truth; the proposal rung is a
     downstream projection, so any failure here is logged and swallowed — it must
     never turn a successful reconcile into an anomaly, nor block the ledger from
@@ -402,6 +405,15 @@ async def _converge_proposal_rung(
     try:
         async with _order_session_factory()() as db:
             service = OrderProposalsService(db)
+            if terminal_state == "cancelled" and filled_qty:
+                await service.record_fill_evidence(
+                    correlation_id=getattr(row, "correlation_id", None),
+                    broker_order_id=row.order_no,
+                    filled_qty=filled_qty,
+                    terminal_state="partially_filled",
+                    now=datetime.now(UTC),
+                )
+                filled_qty = None
             rung = await service.record_fill_evidence(
                 correlation_id=getattr(row, "correlation_id", None),
                 broker_order_id=row.order_no,
@@ -587,11 +599,16 @@ async def _reconcile_one_live_row(
     delta = broker_cum - already
     avg_price = evidence.avg_price or Decimal("0")
     new_status = "filled" if evidence.verdict == FillVerdict.FILLED else "partial"
+    if new_status == "partial" and evidence.order_cancelled:
+        # Nothing more can fill, so booking the fill also closes the row.
+        new_status = "cancelled"
     base["filled_qty"] = float(broker_cum)
     base["avg_price"] = float(avg_price)
     base["delta_qty"] = float(delta)
 
-    rung_terminal = "filled" if new_status == "filled" else "partially_filled"
+    rung_terminal = {"filled": "filled", "cancelled": "cancelled"}.get(
+        new_status, "partially_filled"
+    )
 
     if scope == "terminal_only":
         base["action"] = "deferred_fill_booking"
@@ -600,7 +617,12 @@ async def _reconcile_one_live_row(
 
     if dry_run:
         if delta <= 0:
-            base["action"] = "noop_already_booked"
+            closes = new_status == "cancelled" and row.status in _OPEN_STATUSES
+            base["action"] = (
+                "would_mark_cancelled"
+                if closes and delta == 0
+                else "noop_already_booked"
+            )
             return base
         return await _apply_live_fill(
             row,
@@ -610,6 +632,7 @@ async def _reconcile_one_live_row(
             new_status,
             inline_confirm=allow_booking_time,
             fx_capture=None,
+            paid_fee=evidence.paid_fee,
             db=None,
         )
 
@@ -651,7 +674,11 @@ async def _reconcile_one_live_row(
             if delta == 0:
                 if locked.status != row.status and locked.status not in _OPEN_STATUSES:
                     return {**base, "action": "noop_terminal"}
-                base["action"] = "noop_already_booked"
+                base["action"] = (
+                    "marked_cancelled"
+                    if new_status == "cancelled" and locked.status in _OPEN_STATUSES
+                    else "noop_already_booked"
+                )
                 await _update_live_ledger_outcome(
                     db=db,
                     ledger_id=row.id,
@@ -668,6 +695,7 @@ async def _reconcile_one_live_row(
                     new_status,
                     inline_confirm=allow_booking_time,
                     fx_capture=fx_capture,
+                    paid_fee=evidence.paid_fee,
                     db=db,
                 )
             await db.commit()
@@ -684,11 +712,17 @@ async def _reconcile_one_live_row(
         }
 
     # A refused later delta books nothing, but the broker's fill still stands.
-    if base["action"] in (
-        "booked",
-        "noop_already_booked",
+    # Its row stays open, so its rung is not cancelled either.
+    refused = base["action"] in (
         "noop_unverified_trade",
         "noop_inconsistent_fill_price",
+    )
+    if refused and rung_terminal == "cancelled":
+        rung_terminal = "partially_filled"
+    if refused or base["action"] in (
+        "booked",
+        "noop_already_booked",
+        "marked_cancelled",
     ):
         converged = await _converge_proposal_rung(
             row, terminal_state=rung_terminal, filled_qty=broker_cum
@@ -707,6 +741,7 @@ async def _apply_live_fill(
     *,
     inline_confirm: bool,
     fx_capture: FxRateCapture | None,
+    paid_fee: Decimal | None,
     db: AsyncSession | None,
 ) -> dict[str, Any]:
     """A preview uses the scan. Only a caller holding the lock may write."""
@@ -714,6 +749,7 @@ async def _apply_live_fill(
     delta = broker_cum - already
     first_upbit_booking = row.broker == "upbit" and already == 0
     facts = None
+    fee: Decimal | None = None
     detail: dict[str, str] = {}
     if first_upbit_booking:
         async with (
@@ -732,12 +768,16 @@ async def _apply_live_fill(
             )
         if facts is not None:
             base["filled_at"] = facts.filled_at.isoformat()
-            base["fee"] = str(facts.fee) if facts.fee is not None else None
-            if facts.fee is None:
+            fee = facts.fee if facts.fee is not None else paid_fee
+            base["fee"] = str(fee) if fee is not None else None
+            if fee is None:
                 base["fee_reason"] = "fee_not_recorded"
                 detail["reason_code"] = "fee_not_recorded"
         elif inline_confirm:
             base["fill_time_basis"] = "booking_time"
+            fee = paid_fee
+            if fee is not None:
+                base["fee"] = str(fee)
         else:
             base.update(
                 action="noop_fill_facts_unproven",
@@ -770,6 +810,8 @@ async def _apply_live_fill(
             booked_avg=row.avg_fill_price,
             cumulative_qty=broker_cum,
             cumulative_avg=avg_price,
+            # Cumulative for the whole order, so it replaces the trade's fee.
+            fee=paid_fee,
         )
         if refusal:
             base.update(refusal)
@@ -790,7 +832,7 @@ async def _apply_live_fill(
             price=float(avg_price),
             quantity=float(delta),
             total_amount=float(avg_price) * float(delta),
-            fee=float(facts.fee or 0) if facts else 0.0,
+            fee=float(fee or 0),
             **({"trade_date": facts.filled_at} if facts else {}),
             currency=(row.currency or ("USD" if row.market == "us" else "KRW")),
             account=row.broker,

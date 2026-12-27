@@ -174,6 +174,9 @@ class UpbitEvidenceAdapter:
         executed = _to_decimal(detail.get("executed_volume")) or Decimal("0")
         remaining = _to_decimal(detail.get("remaining_volume")) or Decimal("0")
         avg = _to_decimal(detail.get("avg_price")) or _to_decimal(detail.get("price"))
+        paid_fee = _to_decimal(detail.get("paid_fee"))
+        if paid_fee is not None and not (paid_fee.is_finite() and paid_fee > 0):
+            paid_fee = None
 
         # 체결분이 있으면 (취소 후 부분체결 포함) 체결을 우선 인정
         if executed > 0 and avg and avg > 0:
@@ -185,6 +188,8 @@ class UpbitEvidenceAdapter:
                 None,
                 verdict.value,
                 f"upbit {row.order_no} {verdict.value} {executed}@{avg}",
+                order_cancelled=state == "cancel",
+                paid_fee=paid_fee,
             )
         if executed > 0:
             return FillEvidence(
