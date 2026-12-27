@@ -1726,6 +1726,8 @@ evidence-first / fail-closed.
 
 **Upbit 일부 체결 후 취소와 수수료(hk 11194)**: 주문 상세가 `state=cancel`이고 체결 수량과 잔량이 모두 0보다 크면 체결을 부기하면서 원장 행을 `cancelled`(부기한 수량·평균 유지)로 닫고(새 체결이 없으면 `marked_cancelled`) rung도 체결 수량을 유지한 채 `cancelled`로 끝내며, 부기가 거부되면 행은 열린 채다. Upbit `trades.fee`는 증명된 체결의 수수료가 우선이고 없으면 주문 상세의 누적 `paid_fee`(유한한 양수)를 쓰며 (추가 체결분은 `paid_fee`로 갱신), 둘 다 없으면 기존 처리 그대로다. 마감 다이제스트는 이렇게 닫힌 Upbit 행의 체결분을 거래일 기준으로 계속 포함한다.
 
+**제안 rung 증거 소유권(hk 11201)**: `record_fill_evidence`에 브로커 주문번호가 있으면 계좌 모드 필터를 유지한 채 그 번호의 소유 rung을 먼저 찾고, 소유 rung이 증거 수용 상태가 아니면 다른 rung을 읽거나 쓰지 않고 종료한다. 소유 rung이 없으면 cancel/replace 대상을 가리키는 수용 가능 rung은 기존처럼 매칭하고, 그마저 없으면 `broker_order_id IS NULL`인 수용 rung 하나만 idempotency key 다음 correlation id로 허용하며 브로커 주문번호가 다른 비-null 일치는 건너뛰고 같은 키의 null 일치가 둘 이상이면 경고 로그를 남기고 거부한다.
+
 **KIS US 종료 상태 전용 (hk 4179)**: `scripts.kis_us_auto_reconcile --apply-terminal-only`는 기본 false인 `KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED` 하나로 KIS US 원장의 증거 기반 만료·취소만 반영하고 체결 부기는 보류한다. 자동 체결·저널·실현손익은 기존 게이트 뒤에 남으며, 브로커 주문·정정·취소 경로는 바뀌지 않는다 (운영자 결정 `decision/2026-11-12/at-b02-reconcile-and-3792` 항목 2). dry-run에서 닫을 행이 있으면 경고와 exit 3이다.
 terminal-only는 기존 분류·전처리·scan과 같은 `limit` 상한을 쓰고 체결 부기만 보류한다. 사람이 봐야 할 행(`requires_manual_review`·미확인 행·체결 보류)은 CLI에서 경고와 exit 3이고, 실행 실패나 불완전(커널 `success=false`·행 `error`·잘린 scan·sweep/projection 실패·batch 빌드 오류)은 exit 4이며 DAG에서 단계 실패가 된다. 전체 `--apply`에서 `booked` 행은 정상 부기이므로 clean이다.
 

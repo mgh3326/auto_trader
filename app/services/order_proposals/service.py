@@ -4582,6 +4582,7 @@ class OrderProposalsService:
             idempotency_key=idempotency_key,
             states=_EVIDENCE_ACCEPTING_RUNG_STATES,
             account_mode=account_mode,
+            broker_order_owner_gate=True,
         )
         if match is None:
             return None

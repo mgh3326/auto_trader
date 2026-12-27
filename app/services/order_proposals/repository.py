@@ -7,6 +7,7 @@ Never commits — the caller owns the transaction.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import datetime
@@ -42,6 +43,8 @@ from app.services.order_proposals.state_machine import (
     EVIDENCE_ACCEPTING_RUNG_STATES,
     PROPOSAL_TERMINAL_STATES,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def order_owner_clause():
@@ -559,6 +562,94 @@ class OrderProposalRepository:
             stmt = stmt.where(OrderProposal.broker_account_id == broker_account_id)
         return list((await self._session.execute(stmt)).scalars().all())
 
+    async def _find_rung_by_owned_order_evidence(
+        self,
+        *,
+        correlation_id: str | None,
+        broker_order_id: str,
+        idempotency_key: str | None,
+        states: frozenset[str] | None,
+        account_mode: str | None,
+    ) -> tuple[uuid.UUID, OrderProposalRung] | None:
+        def evidence_query(
+            column: Any,
+            value: str,
+            *,
+            include_states: bool = True,
+            null_order: bool = False,
+        ):
+            stmt = (
+                select(OrderProposal.proposal_id, OrderProposalRung)
+                .join(
+                    OrderProposalRung,
+                    OrderProposalRung.proposal_pk == OrderProposal.id,
+                )
+                .where(column == value)
+            )
+            if null_order:
+                stmt = stmt.where(OrderProposalRung.broker_order_id.is_(None))
+            if include_states and states is not None:
+                stmt = stmt.where(OrderProposalRung.state.in_(states))
+            if account_mode is not None:
+                stmt = stmt.where(OrderProposal.account_mode == account_mode)
+            return stmt
+
+        owner_stmt = (
+            evidence_query(OrderProposalRung.broker_order_id, broker_order_id)
+            .where(order_owner_clause())
+            .order_by(OrderProposalRung.id)
+            .limit(1)
+        )
+        owner = (await self._session.execute(owner_stmt)).one_or_none()
+        if owner is not None:
+            return owner[0], owner[1]
+
+        any_owner_stmt = (
+            evidence_query(
+                OrderProposalRung.broker_order_id,
+                broker_order_id,
+                include_states=False,
+            )
+            .where(order_owner_clause())
+            .order_by(OrderProposalRung.id)
+            .limit(1)
+        )
+        if (await self._session.execute(any_owner_stmt)).one_or_none() is not None:
+            return None
+
+        pointing_stmt = (
+            evidence_query(OrderProposalRung.broker_order_id, broker_order_id)
+            .order_by(OrderProposalRung.id)
+            .limit(1)
+        )
+        pointing = (await self._session.execute(pointing_stmt)).one_or_none()
+        if pointing is not None:
+            return pointing[0], pointing[1]
+
+        for column, value in (
+            (OrderProposalRung.idempotency_key, idempotency_key),
+            (OrderProposalRung.correlation_id, correlation_id),
+        ):
+            if value is None:
+                continue
+            stmt = (
+                evidence_query(column, value, null_order=True)
+                .order_by(OrderProposalRung.id)
+                .limit(2)
+            )
+            rows = list((await self._session.execute(stmt)).all())
+            if not rows:
+                continue
+            if len(rows) == 1:
+                return rows[0][0], rows[0][1]
+            logger.warning(
+                "order evidence fallback ambiguous: broker_order_id=%s matches=%s",
+                broker_order_id,
+                len(rows),
+            )
+            return None
+        return None
+
     async def find_rung_by_evidence(
         self,
         *,
@@ -568,6 +659,7 @@ class OrderProposalRepository:
         states: frozenset[str] | None = None,
         account_mode: str | None = None,
         order_owners_only: bool = False,
+        broker_order_owner_gate: bool = False,
     ) -> tuple[uuid.UUID, OrderProposalRung] | None:
         """Locate a rung by broker or client-order evidence.
 
@@ -577,6 +669,14 @@ class OrderProposalRepository:
         nothing (a safe no-op) instead of matching a rung the state machine can
         no longer transition — see OrderProposalsService.record_fill_evidence.
         """
+        if broker_order_id is not None and broker_order_owner_gate:
+            return await self._find_rung_by_owned_order_evidence(
+                correlation_id=correlation_id,
+                broker_order_id=broker_order_id,
+                idempotency_key=idempotency_key,
+                states=states,
+                account_mode=account_mode,
+            )
         evidence = (
             (OrderProposalRung.broker_order_id, broker_order_id),
             (OrderProposalRung.idempotency_key, idempotency_key),
