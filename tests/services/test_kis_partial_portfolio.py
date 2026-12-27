@@ -1,5 +1,7 @@
 """KIS read isolation across home, snapshot, buy plan and report."""
 
+import math
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -67,6 +69,23 @@ def kis(monkeypatch):
     )
     monkeypatch.setattr(readers, "get_usd_krw_rate", AsyncMock(return_value=1300))
     return account
+
+
+def _margin_client(rows, *, error=None):
+    """Only the transport is fake. Parse raw provider rows with AccountClient."""
+    parent = MagicMock()
+    parent._hdr_base = {}
+    parent._ensure_token = AsyncMock()
+    parent._request_with_rate_limit = AsyncMock(
+        return_value={"rt_cd": "0", "output": rows}, side_effect=error
+    )
+    client = readers.AccountClient(parent)
+    client._resolve_account_parts = MagicMock(return_value=("12345678", "01"))
+    return client
+
+
+def _usd_row(**amounts):
+    return {"crcy_cd": "USD", "natn_name": "US", **amounts}
 
 
 def _snapshot(result):
@@ -145,14 +164,9 @@ async def test_margin_parse_failure_uses_only_safe_usd(
         "extract_domestic_cash_summary_from_integrated_margin",
         MagicMock(side_effect=ValueError()),
     )
-    kis.inquire_overseas_margin.return_value = [
-        {
-            "crcy_cd": "USD",
-            "natn_name": "US",
-            "frcr_dncl_amt1": balance,
-            "frcr_gnrl_ord_psbl_amt": orderable,
-        }
-    ]
+    kis.inquire_overseas_margin.side_effect = _margin_client(
+        [_usd_row(frcr_dncl_amt1=balance, frcr_gnrl_ord_psbl_amt=orderable)]
+    ).inquire_overseas_margin
     result = await readers.KISHomeReader(None).fetch(user_id=1)
     (account,) = result.accounts
     assert (account.cashBalances.krw, account.buyingPower.krw) == (None, None)
@@ -183,14 +197,9 @@ async def test_buy_plan_cannot_fall_back_to_kr_cash_after_kr_failure(kis):
 async def test_snapshot_with_missing_kr(kis, monkeypatch):
     kis.fetch_my_stocks.side_effect = TimeoutError()
     kis.inquire_integrated_margin.side_effect = TimeoutError()
-    kis.inquire_overseas_margin.return_value = [
-        {
-            "crcy_cd": "USD",
-            "natn_name": "US",
-            "frcr_dncl_amt1": 9,
-            "frcr_gnrl_ord_psbl_amt": 8,
-        }
-    ]
+    kis.inquire_overseas_margin.side_effect = _margin_client(
+        [_usd_row(frcr_dncl_amt1="9", frcr_gnrl_ord_psbl_amt="8")]
+    ).inquire_overseas_margin
     monkeypatch.setattr(
         readers, "get_usd_krw_rate", AsyncMock(side_effect=TimeoutError())
     )
@@ -346,3 +355,116 @@ async def test_domestic_cash_needs_raw_evidence(kis, domestic, expected):
     assert [w.holdings_kind for w in result.all_warnings] == (
         ["auxiliary"] if expected[0] is None else []
     )
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ({}, None),
+        ({"frcr_gnrl_ord_psbl_amt": ""}, None),
+        ({"frcr_gnrl_ord_psbl_amt": "  "}, None),
+        ({"frcr_gnrl_ord_psbl_amt": "abc"}, None),
+        ({"frcr_gnrl_ord_psbl_amt": "NaN"}, None),
+        ({"frcr_gnrl_ord_psbl_amt": "inf"}, None),
+        ({"frcr_gnrl_ord_psbl_amt": "0"}, Decimal(0)),
+        ({"frcr_gnrl_ord_psbl_amt": "0.000000"}, Decimal(0)),
+        ({"frcr_gnrl_ord_psbl_amt": "12.34"}, Decimal("12.34")),
+    ],
+)
+async def test_overseas_margin_general_orderable_presence(raw, expected):
+    client = _margin_client(
+        [_usd_row(frcr_dncl_amt1="9", frcr_ord_psbl_amt1="55", **raw)]
+    )
+    (legacy,) = await client.inquire_overseas_margin()
+    key = "frcr_gnrl_ord_psbl_amt"
+    assert type(legacy[key]) is float
+    assert f"{key}_present" not in legacy
+    value = raw.get(key)
+    if value == "NaN":
+        assert math.isnan(legacy[key])
+    elif value == "inf":
+        assert legacy[key] == math.inf
+    else:
+        assert legacy[key] == float(expected or 0)
+
+    (observed,) = await client.inquire_overseas_margin(include_field_presence=True)
+    assert observed[key] == expected
+    assert observed[key] is None or isinstance(observed[key], Decimal)
+    assert observed[f"{key}_present"] is (expected is not None)
+    assert observed["frcr_dncl_amt1"] == Decimal("9")
+    assert observed["frcr_dncl_amt1_present"] is True
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ({"frcr_dncl_amt1": "9"}, (None, None)),
+        ({}, (None, None)),
+        ({"frcr_dncl_amt1": "9", "frcr_gnrl_ord_psbl_amt": "0"}, (9, 0)),
+        ({"frcr_dncl_amt1": "0", "frcr_gnrl_ord_psbl_amt": "0"}, (0, 0)),
+        ({"frcr_dncl_amt1": "9", "frcr_gnrl_ord_psbl_amt": "8"}, (9, 8)),
+        ({"frcr_dncl_amt1": "0", "frcr_gnrl_ord_psbl_amt": "8"}, (None, None)),
+        ({"frcr_dncl_amt1": "9", "frcr_gnrl_ord_psbl_amt": "abc"}, (None, None)),
+        ({"frcr_dncl_amt1": "NaN", "frcr_gnrl_ord_psbl_amt": "0"}, (None, None)),
+        ({"frcr_dncl_amt1": "9", "frcr_gnrl_ord_psbl_amt": "inf"}, (None, None)),
+    ],
+)
+async def test_margin_timeout_requires_proven_usd_pair(kis, raw, expected):
+    kis.inquire_integrated_margin.side_effect = TimeoutError()
+    kis.inquire_overseas_margin.side_effect = _margin_client(
+        [_usd_row(**raw)]
+    ).inquire_overseas_margin
+    result = await readers.KISHomeReader(None).fetch(user_id=1)
+    (account,) = result.accounts
+    assert (account.cashBalances.usd, account.buyingPower.usd) == expected
+    usd_warnings = [w for w in result.all_warnings if "USD" in w.message]
+    assert [w.holdings_kind for w in usd_warnings] == (
+        ["auxiliary"] if expected[0] is None else []
+    )
+    usd_rows = [
+        row for row in _cash_accounts(_snapshot(result)) if row.currency == "USD"
+    ]
+    assert [row.available_cash for row in usd_rows] == [expected[1]]
+    kis.inquire_overseas_margin.assert_awaited_once_with(include_field_presence=True)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "no_us", "split"])
+async def test_integrated_zero_does_not_survive_unproven_fallback(kis, failure):
+    kis.inquire_integrated_margin.return_value.update(usd_balance=0, usd_ord_psbl_amt=0)
+    rows = [
+        {
+            "crcy_cd": "USD",
+            "natn_name": "CA",
+            "frcr_dncl_amt1": "5",
+            "frcr_gnrl_ord_psbl_amt": "4",
+        }
+    ]
+    if failure == "split":
+        rows = [_usd_row(frcr_dncl_amt1="9"), _usd_row(frcr_gnrl_ord_psbl_amt="8")]
+    client = _margin_client(
+        rows, error=TimeoutError() if failure == "timeout" else None
+    )
+    kis.inquire_overseas_margin.side_effect = client.inquire_overseas_margin
+    result = await readers.KISHomeReader(None).fetch(user_id=1)
+    (account,) = result.accounts
+    assert (account.cashBalances.usd, account.buyingPower.usd) == (None, None)
+    assert (account.cashBalances.krw, account.buyingPower.krw) == (100000, 50000)
+    (warning,) = result.all_warnings
+    assert warning.holdings_kind == "auxiliary" and "USD" in warning.message
+
+
+@pytest.mark.parametrize(
+    "balance,orderable",
+    [(0, 7), (9, 0), (True, 7), (9, False), (float("nan"), 7), (9, float("inf"))],
+)
+async def test_usd_fallback_replaces_both_integrated_values(kis, balance, orderable):
+    kis.inquire_integrated_margin.return_value.update(
+        usd_balance=balance, usd_ord_psbl_amt=orderable
+    )
+    kis.inquire_overseas_margin.side_effect = _margin_client(
+        [_usd_row(frcr_dncl_amt1="11", frcr_gnrl_ord_psbl_amt="0")]
+    ).inquire_overseas_margin
+    result = await readers.KISHomeReader(None).fetch(user_id=1)
+    (account,) = result.accounts
+    assert (account.cashBalances.usd, account.buyingPower.usd) == (11, 0)
+    assert result.all_warnings == []

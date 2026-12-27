@@ -56,15 +56,20 @@ from app.services.upbit_symbol_universe_service import (
 logger = logging.getLogger(__name__)
 
 
-def _is_missing_money(value: object) -> bool:
-    """Treat None/zero-like money values as unavailable for fallback checks."""
-
-    if value is None:
-        return True
+def _usd_cash_pair(balance: Any, orderable: Any) -> tuple[float, float] | None:
+    """Accept only two finite amounts observed together, including explicit zeroes."""
+    if (
+        balance is None
+        or orderable is None
+        or isinstance(balance, bool)
+        or isinstance(orderable, bool)
+    ):
+        return None
     try:
-        return float(value) == 0
-    except (TypeError, ValueError):
-        return False
+        cash, power = float(balance), float(orderable)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return (cash, power) if math.isfinite(cash) and math.isfinite(power) else None
 
 
 def _safe_toss_cash_amount(value: object) -> float | None:
@@ -371,16 +376,20 @@ class KISHomeReader:
             # Fallback for USD cash/orderable even when there are no US holdings.
             # USD cash can exist without a current overseas-stock position, so this
             # must not be gated by ``stocks_us``.
-            if "US" not in failed_markets and (
-                _is_missing_money(usd_balance) or _is_missing_money(usd_buying_power)
-            ):
+            usd_pair = _usd_cash_pair(usd_balance, usd_buying_power)
+            if "US" not in failed_markets and (usd_pair is None or 0 in usd_pair):
+                # Integrated margin normalizes missing fields to zero. Only a
+                # complete pair from the same fallback row can establish zero.
+                usd_pair = None
                 try:
                     with sentry_sdk.start_span(
                         op="invest.home.kis.phase",
                         name="invest.home.kis.overseas_margin_fallback",
                     ) as span:
                         overseas_margin = (
-                            await self._client.account.inquire_overseas_margin()
+                            await self._client.account.inquire_overseas_margin(
+                                include_field_presence=True
+                            )
                         )
                         span.set_data("row_count", len(overseas_margin))
                     us_margin = next(
@@ -393,39 +402,22 @@ class KISHomeReader:
                         None,
                     )
                     if us_margin:
-                        usd_balance = us_margin.get("frcr_dncl_amt1")
                         # ROB-374 (B2): the orderable is the *general* order-possible
                         # amount, the same field ``get_available_capital`` /
                         # ``portfolio_cash`` / ``account.service`` read. The field-1
                         # value (``frcr_ord_psbl_amt1``) can be 0 even when the account
                         # has buying power, producing a false ``buying_power_usd=0``.
-                        usd_buying_power = us_margin.get("frcr_gnrl_ord_psbl_amt")
+                        usd_pair = _usd_cash_pair(
+                            us_margin.get("frcr_dncl_amt1"),
+                            us_margin.get("frcr_gnrl_ord_psbl_amt"),
+                        )
                 except Exception as exc:
                     logger.warning("KIS overseas margin fallback failed: %s", exc)
 
-            unavailable_reason = overseas_usd_cash_unavailable_reason(
-                balance=usd_balance,
-                orderable=usd_buying_power,
-            )
             if "US" in failed_markets:
                 usd_balance = usd_buying_power = None
-            elif unavailable_reason is not None:
-                # Do not select unsafe TTTC2101R cash/orderable fields as cash.
-                # The warning propagates through the portfolio snapshot into
-                # get_operating_briefing.staleness.holdings.errors.
-                usd_balance = None
-                usd_buying_power = None
-                message = (
-                    "USD 예수금/주문가능 금액을 안전하게 확인할 수 없습니다("
-                    f"{unavailable_reason}): KIS cash/orderable 값이 모순되었거나 "
-                    "유효하지 않아 주문가능 현금을 사용할 수 없습니다."
-                )
-                warnings.append(
-                    InvestHomeWarning(
-                        source="kis", message=message, holdings_kind="auxiliary"
-                    )
-                )
-            elif _is_missing_money(usd_balance) or _is_missing_money(usd_buying_power):
+            elif usd_pair is None:
+                usd_balance = usd_buying_power = None
                 warnings.append(
                     InvestHomeWarning(
                         source="kis",
@@ -433,6 +425,28 @@ class KISHomeReader:
                         holdings_kind="auxiliary",
                     )
                 )
+            else:
+                usd_balance, usd_buying_power = usd_pair
+                unavailable_reason = overseas_usd_cash_unavailable_reason(
+                    balance=usd_balance,
+                    orderable=usd_buying_power,
+                )
+                if unavailable_reason is not None:
+                    # Do not select unsafe TTTC2101R cash/orderable fields as cash.
+                    # The warning propagates through the portfolio snapshot into
+                    # get_operating_briefing.staleness.holdings.errors.
+                    usd_balance = None
+                    usd_buying_power = None
+                    message = (
+                        "USD 예수금/주문가능 금액을 안전하게 확인할 수 없습니다("
+                        f"{unavailable_reason}): KIS cash/orderable 값이 모순되었거나 "
+                        "유효하지 않아 주문가능 현금을 사용할 수 없습니다."
+                    )
+                    warnings.append(
+                        InvestHomeWarning(
+                            source="kis", message=message, holdings_kind="auxiliary"
+                        )
+                    )
 
             if "KR" in failed_markets:
                 domestic_cash = {"balance": None, "orderable": None}

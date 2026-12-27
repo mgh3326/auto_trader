@@ -747,10 +747,10 @@ class AccountClient:
 
         Args:
             is_mock: True면 모의투자, False면 실전투자
-            include_field_presence: True면 각 행에 브로커가 외화예수금 필드를
-                실제로 파싱 가능한 값으로 내려줬는지 나타내는
-                ``frcr_dncl_amt1_present`` 키를 추가한다. 결측·빈 문자열·
-                파싱 불가 값은 False다. 이 모드의 금액은 Decimal 또는 None이다.
+            include_field_presence: True면 외화예수금 ``frcr_dncl_amt1``과 일반주문가능금액
+                ``frcr_gnrl_ord_psbl_amt``을 유한 Decimal 또는 None으로 반환한다.
+                각 필드의 ``_present``는 0을 포함해 파싱 가능한 값이 있으면 True다.
+                일반주문가능금액은 다른 주문가능 필드로 대체하지 않는다.
 
         Returns:
             통화별 증거금 정보 리스트
@@ -811,7 +811,7 @@ class AccountClient:
             except (ValueError, TypeError):
                 return default
 
-        def deposit_amount(value: object) -> Decimal | None:
+        def margin_amount(value: object) -> Decimal | None:
             try:
                 amount = Decimal(str(value))
             except InvalidOperation:
@@ -838,11 +838,14 @@ class AccountClient:
                 "ovrs_tot_pfls": safe_float(item.get("ovrs_tot_pfls")),
             }
             if include_field_presence:
-                deposit = deposit_amount(item.get("frcr_dncl_amt1"))
+                deposit = margin_amount(item.get("frcr_dncl_amt1"))
                 if deposit is None:
-                    deposit = deposit_amount(item.get("frcr_dncl_amt_2"))
+                    deposit = margin_amount(item.get("frcr_dncl_amt_2"))
                 result["frcr_dncl_amt1"] = deposit
                 result["frcr_dncl_amt1_present"] = deposit is not None
+                orderable = margin_amount(item.get("frcr_gnrl_ord_psbl_amt"))
+                result["frcr_gnrl_ord_psbl_amt"] = orderable
+                result["frcr_gnrl_ord_psbl_amt_present"] = orderable is not None
             results.append(result)
 
         usd_rows = [

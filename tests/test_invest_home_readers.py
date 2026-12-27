@@ -261,7 +261,10 @@ async def test_kis_reader_overseas_margin_fallback(
         ) -> list[dict[str, Any]]:
             return [{"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "1"}]
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             return [
                 {
                     "natn_name": "미국",
@@ -315,7 +318,10 @@ async def test_kis_reader_overseas_margin_fallback_without_us_holdings(
         ) -> list[dict[str, Any]]:
             return []
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             return [
                 {
                     "natn_name": "US",
@@ -378,7 +384,10 @@ async def test_kis_reader_overseas_margin_uses_general_orderable(
         ) -> list[dict[str, Any]]:
             return [{"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "1"}]
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             # Real KIS rows carry BOTH fields; field-1 can be 0 even when the
             # general orderable is non-zero.
             return [
@@ -437,7 +446,10 @@ async def test_kis_reader_marks_zero_cash_positive_orderable_as_unavailable(
             assert exchange_code == "NASD"
             return []
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             return [
                 {
                     "natn_name": "미국",
