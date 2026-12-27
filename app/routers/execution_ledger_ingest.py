@@ -1,6 +1,6 @@
 """Token-authed execution-ledger ingest surface (fillwire P0, spec §3 P0).
 
-Two endpoints, both authenticated upstream by ``AuthMiddleware`` against
+All endpoints are authenticated upstream by ``AuthMiddleware`` against
 ``settings.EXECUTION_LEDGER_INGEST_TOKEN`` — never by a session cookie:
 
 * ``POST /trading/api/execution-ledger/fills/ingest`` — batch fill upsert
@@ -8,6 +8,7 @@ Two endpoints, both authenticated upstream by ``AuthMiddleware`` against
   reported per item so one bad fill cannot discard the batch's good ones.
 * ``POST /trading/api/execution-ledger/reconcile/trigger`` — reconnect
   backfill, dry-run by default, deduped per market.
+* ``POST /trading/api/execution-ledger/toss/orders/done`` — queue one Toss order.
 
 The ledger commit is the authority. Downstream work (Upbit proposal rung
 projection, fill notification) runs *after* the commit through the same shared
@@ -23,10 +24,11 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_db
 from app.schemas.execution_ledger import ExecutionLedgerUpsert
 from app.schemas.execution_ledger_ingest import (
@@ -37,6 +39,7 @@ from app.schemas.execution_ledger_ingest import (
     ExecutionLedgerFillIngestResponse,
     ExecutionLedgerReconcileTriggerRequest,
     ExecutionLedgerReconcileTriggerResponse,
+    TossOrderDoneRequest,
 )
 from app.services.execution_ledger.fill_ingest import (
     mark_committed_kis_holdings_dirty,
@@ -44,6 +47,7 @@ from app.services.execution_ledger.fill_ingest import (
 )
 from app.services.execution_ledger.normalizers import _redact_sensitive_keys
 from app.services.execution_ledger.repository import ExecutionLedgerRepository
+from app.services.fill_booking import FillBookingRunner
 from app.services.fill_notification import (
     FillOrder,
     normalize_kis_fill,
@@ -63,6 +67,51 @@ fillwire_time_basis_counts: Counter[str] = Counter()
 
 _INGEST_PATH = "/api/execution-ledger/fills/ingest"
 _RECONCILE_TRIGGER_PATH = "/api/execution-ledger/reconcile/trigger"
+
+
+def _toss_row_is_finished(row: dict[str, Any]) -> bool:
+    if "error" in row:
+        return False
+    action = row.get("action") or ""
+    return (
+        action.startswith("marked_")
+        or action in {"noop_terminal", "audit_only_cancel_row"}
+        or (
+            row.get("verdict") == "filled"
+            and action in {"booked", "noop_already_booked"}
+        )
+    )
+
+
+def _create_toss_runner() -> FillBookingRunner:
+    from app.mcp_server.tooling.toss_live_ledger import toss_reconcile_orders_impl
+
+    return FillBookingRunner(
+        kernel=lambda order_id: toss_reconcile_orders_impl(
+            order_id=order_id, dry_run=False, rung_sweep=False
+        ),
+        row_is_finished=_toss_row_is_finished,
+        check_all_rows=True,
+        label="Toss",
+        logger=logger,
+        capacity=100,
+    )
+
+
+@router.post("/api/execution-ledger/toss/orders/done", status_code=202)
+async def book_done_toss_order(
+    body: TossOrderDoneRequest, request: Request
+) -> dict[str, str]:
+    """The event only triggers reconciliation. Toss REST supplies the evidence."""
+    if not settings.TOSS_ORDER_DONE_BOOKING_ENABLED:
+        raise HTTPException(status_code=404)
+    runner = getattr(request.app.state, "toss_fill_booking", None)
+    if runner is None:
+        runner = request.app.state.toss_fill_booking = _create_toss_runner()
+    status = runner.submit(body.order_id)
+    if status == "refused":
+        raise HTTPException(status_code=503, detail="booking_capacity")
+    return {"status": status}
 
 
 def _sanitize_reason(value: object) -> str:

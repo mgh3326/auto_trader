@@ -1,6 +1,6 @@
 """Wire contract for the fillwire P0 execution-ledger HTTP ingest (spec §3 P0).
 
-Two token-authed endpoints share this module:
+Token-authed endpoints share this module:
 
 * ``POST /trading/api/execution-ledger/fills/ingest`` — batch fill upsert.
   Item-level validation failures are reported per item (``rejected``) instead
@@ -11,6 +11,7 @@ Two token-authed endpoints share this module:
   :class:`app.schemas.execution_ledger.ExecutionLedgerUpsert` in the handler.
 * ``POST /trading/api/execution-ledger/reconcile/trigger`` — reconnect
   backfill trigger, dry-run by default.
+* ``POST /trading/api/execution-ledger/toss/orders/done`` — one order hint.
 
 The envelope ``source`` is *transport provenance* (who posted), deliberately
 distinct from the per-row ``ExecutionLedgerUpsert.source`` the DB CHECK
@@ -42,6 +43,13 @@ INGESTED_ROW_SOURCE = "websocket"
 #: Upper bound for any operator-facing free text we echo back. Keeps a broker
 #: or driver error from turning into an unbounded response body.
 MAX_REASON_CHARS = 300
+
+
+class TossOrderDoneRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    order_id: str = Field(min_length=1, max_length=128, pattern=r"^[^\s\p{Cc}]+$")
+    event: Literal["FILL", "CANCELED"]
 
 
 class ExecutionLedgerFillIngestRequest(BaseModel):

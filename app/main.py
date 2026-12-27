@@ -187,6 +187,9 @@ def create_app() -> FastAPI:
         try:
             yield
         finally:
+            runner = getattr(app.state, "toss_fill_booking", None)
+            if runner is not None:
+                await runner.close()
             await cleanup_monitoring()
             if not broker.is_worker_process:
                 # R33: an enqueue timeout can leave a cancellation-resistant

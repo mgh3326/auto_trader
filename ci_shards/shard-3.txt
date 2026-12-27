@@ -119,6 +119,7 @@ tests/routers/test_investment_stage_runs.py
 tests/routers/test_mock_auto_read_model.py
 tests/routers/test_order_estimation_router.py
 tests/routers/test_retro_v1_http.py
+tests/routers/test_toss_order_done_booking.py
 tests/schemas/test_research_campaign_bridge_diagnostic_evidence.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_bounded_send.py
 tests/scripts/b0x/kr/kiwoom/test_kiwoom_ordering_support.py
