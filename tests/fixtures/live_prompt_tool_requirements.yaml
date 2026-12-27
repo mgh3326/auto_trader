@@ -23,9 +23,9 @@
 version: 1
 source:
   operator_repo: auto_trader-operator
-  operator_commit: 65956585f187e9ce54646938f891f12b6937beca
+  operator_commit: 768f20392722bdf395c9d91595cba6689d623dfc
   prefect_repo: robin-prefect-automations
-  prefect_commit: 7cd232c0d60a49c018d6f84d8825957cf6484308
+  prefect_commit: df589322ee5707192a7465119425aeb5e6c7bb0a
   inventory_doc: "hk:doc incident/2026-09-29/live-profile-gap"
 # Scope: only files a REPS rep loads or runs. Other live-dir prompts that
 # name tools (kr-nxt-preopen-trade.md, the *-open-report.md advisories,
@@ -85,169 +85,206 @@ lanes:
     # §8 item 4 (broker order_history read, live/CLAUDE.md:324) maps on KR to
     # toss_get_order_history plus the 7-D KIS exception (live/CLAUDE.md:329),
     # both already accounted for above; nothing prose-only to pin.
-    prose_served: {}
+    prose_served:
+      get_order_history:
+        phrase: order_history
+        refs:
+          - live/AGENTS.md:368
     required:
       analysis_artifact_get:
-        why: "kr-nxt-open 07:55 step 2 loads the prep artifact; prep re-reads for hash check; 09:05 loads source artifact"
+        why: "kr-nxt-open 07:55 step 2 loads the prep artifact; prep re-reads for
+          hash check; 09:05 loads source artifact"
         refs:
-          - live/CLAUDE.md:86
-          - prompts/kr-nxt-prep.md:167
-          - prompts/kr-nxt-open.md:41
-          - prompts/kr-open-trade.md:69
+          - live/AGENTS.md:123
+          - prompts/kr-nxt-prep.md:214
+          - prompts/kr-nxt-open.md:78
+          - prompts/kr-open-trade.md:116
       get_holdings_news:
         why: "session-start holdings news sweep (live/CLAUDE.md 7)"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
-          - live/CLAUDE.md:159
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
+          - live/AGENTS.md:200
       get_news:
         why: "news check before any buy is confirmed"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
       get_trading_policy:
         why: "sell rules/tiers read verbatim before sell decisions"
         refs:
-          - live/CLAUDE.md:183
-          - prompts/kr-nxt-prep.md:83
-          - prompts/kr-open-trade.md:97
+          - live/AGENTS.md:224
+          - prompts/kr-nxt-prep.md:120
+          - prompts/kr-open-trade.md:108
+          - prompts/kr-open-trade.md:145
       screen_stocks:
         why: "discovery step 1, always when orderable >= 200,000"
         refs:
-          - prompts/kr-nxt-prep.md:69
-          - prompts/kr-open-trade.md:72
+          - prompts/kr-nxt-prep.md:106
+          - prompts/kr-open-trade.md:120
       session_bootstrap_pack:
         why: "ancillary-read step right after the 5 bootstrap calls"
         refs:
-          - prompts/kr-open-trade.md:51
-          - prompts/kr-open-trade.md:61
+          - prompts/kr-open-trade.md:88
+          - prompts/kr-open-trade.md:98
+      get_candidate_scoring:
+        why: §9 후보 점수판과 레벨 플랜을 읽는 필수 단계
+        refs:
+          - live/AGENTS.md:403
+          - prompts/kr-nxt-prep.md:134
+          - prompts/kr-nxt-open.md:92
+          - prompts/kr-open-trade.md:104
+          - prompts/kr-open-trade.md:117
     conditional:
       get_fx_rate:
         why: "sweep FX, alternative summary.exchange_rate_usd_krw; 7-A scenario only"
         refs:
-          - live/CLAUDE.md:131
-          - live/CLAUDE.md:134
-          - prompts/kr-open-trade.md:277
+          - live/AGENTS.md:168
+          - live/AGENTS.md:171
+          - prompts/kr-open-trade.md:353
       get_market_issues:
         why: "designated market-context news source"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
       get_market_news:
         why: "designated market-context news source"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
       get_momentum_candidates:
         why: "discovery fallback #3"
         refs:
-          - prompts/kr-nxt-prep.md:69
-          - prompts/kr-open-trade.md:72
+          - live/AGENTS.md:13
+          - prompts/kr-nxt-prep.md:13
+          - prompts/kr-nxt-prep.md:106
+          - prompts/kr-open-trade.md:13
+          - prompts/kr-open-trade.md:120
       get_orderbook:
         why: "NXT quote, alternative analyze_stock_batch nxt_mid"
         refs:
-          - live/CLAUDE.md:162
-          - prompts/kr-nxt-open.md:55
+          - live/AGENTS.md:203
+          - live/AGENTS.md:407
+          - prompts/kr-nxt-open.md:100
       get_toss_ai_signal:
         why: "only if TOSS_CONSUMER_SIGNALS_ENABLED (default off)"
         refs:
-          - live/CLAUDE.md:161
+          - live/AGENTS.md:202
       get_toss_buy_balance:
         why: "only if TOSS_CONSUMER_SIGNALS_ENABLED (default off)"
         refs:
-          - live/CLAUDE.md:161
+          - live/AGENTS.md:202
       order_proposal_void:
         why: "stale local proposal cleanup (broker absence proof)"
         refs:
-          - live/CLAUDE.md:70
+          - live/AGENTS.md:107
+          - live/AGENTS.md:432
       screen_stocks_snapshot:
         why: "discovery fallback #2"
         refs:
-          - prompts/kr-nxt-prep.md:69
-          - prompts/kr-open-trade.md:72
+          - live/AGENTS.md:13
+          - prompts/kr-nxt-prep.md:13
+          - prompts/kr-nxt-prep.md:106
+          - prompts/kr-open-trade.md:13
+          - prompts/kr-open-trade.md:120
       toss_get_orderable_cash:
         why: "sweep step 3, Toss buying-power confirmation"
         refs:
-          - live/CLAUDE.md:280
-          - prompts/kr-open-trade.md:271
+          - live/AGENTS.md:322
+          - prompts/kr-open-trade.md:347
     guarded:
       sweep_expired_watches:
         why: "call only if on surface, else record"
         refs:
-          - live/CLAUDE.md:296
-          - live/CLAUDE.md:311
-          - prompts/kr-open-trade.md:43
-          - prompts/kr-open-trade.md:219
-          - prompts/kr-open-trade.md:230
+          - live/AGENTS.md:12
+          - live/AGENTS.md:340
+          - live/AGENTS.md:355
+          - prompts/kr-open-trade.md:12
+          - prompts/kr-open-trade.md:80
+          - prompts/kr-open-trade.md:267
+          - prompts/kr-open-trade.md:278
+          - prompts/kr-open-trade.md:288
+          - prompts/kr-open-trade.md:292
       toss_preview_order:
         why: "if absent use proposal server preview"
         refs:
-          - live/CLAUDE.md:168
+          - live/AGENTS.md:209
+      watch_downside_register_sweep:
+        why: 레인 allowlist와 실제 도구 표면에 있을 때만 호출하고, 없으면 판정만 기록
+        refs:
+          - prompts/kr-open-trade.md:288
+          - prompts/kr-open-trade.md:295
     not_required:
       decision_table_apply:
         kind: NEG
         why: "prompt: not allowed in live (#678), self-check instead"
         refs:
-          - prompts/kr-nxt-prep.md:246
+          - prompts/kr-nxt-prep.md:293
       decision_table_validate:
         kind: NEG
         why: "prompt: not in live allowlist, self-check replaces it"
         refs:
-          - prompts/kr-nxt-prep.md:164
-          - prompts/kr-nxt-prep.md:170
-          - prompts/kr-nxt-prep.md:178
-          - prompts/kr-nxt-prep.md:246
-          - prompts/kr-open-trade.md:105
+          - prompts/kr-nxt-prep.md:211
+          - prompts/kr-nxt-prep.md:217
+          - prompts/kr-nxt-prep.md:225
+          - prompts/kr-nxt-prep.md:293
+          - prompts/kr-open-trade.md:153
       get_protected_positions:
         kind: NEG
         why: "prompt: not on kr lane, do not call"
         refs:
-          - prompts/kr-open-trade.md:208
+          - prompts/kr-open-trade.md:256
           - strategy-lab/docs/2026-09-27-prereg-h6-core-ai-v1.md:48
       investment_report_create:
         kind: DESC
         why: "mentions its warnings field"
         refs:
-          - live/CLAUDE.md:145
+          - live/AGENTS.md:182
       investment_watch_expire:
         kind: NEG
         why: "prompt: not listed, record deferred_no_action"
         refs:
-          - prompts/kr-open-trade.md:219
+          - live/AGENTS.md:12
+          - prompts/kr-open-trade.md:12
+          - prompts/kr-open-trade.md:267
+          - prompts/kr-open-trade.md:288
       kis_live_get_order_history:
         kind: NEG
         why: "#678 harness-denied"
         refs:
-          - live/CLAUDE.md:273
-          - prompts/kr-nxt-prep.md:242
-          - prompts/kr-open-trade.md:169
+          - live/AGENTS.md:314
+          - prompts/kr-nxt-prep.md:289
+          - prompts/kr-open-trade.md:217
       kis_mock_get_order_history:
         kind: NEG
         why: "mock mirror section, not a live step"
         refs:
-          - live/CLAUDE.md:178
+          - live/AGENTS.md:219
       kis_mock_mirror_execute_report:
         kind: NEG
         why: "forbidden"
         refs:
-          - live/CLAUDE.md:178
+          - live/AGENTS.md:219
       kis_mock_place_order:
         kind: NEG
         why: "forbidden"
         refs:
-          - live/CLAUDE.md:202
+          - live/AGENTS.md:243
       kis_mock_reconciliation_run:
         kind: NEG
         why: "mock mirror section, not a live step"
         refs:
-          - live/CLAUDE.md:178
-          - live/CLAUDE.md:203
+          - live/AGENTS.md:219
+          - live/AGENTS.md:244
       list_active_watches:
         kind: NEG
         why: "prompt: use briefing active_watches, do not call"
         refs:
-          - prompts/kr-open-trade.md:215
-          - prompts/kr-open-trade.md:221
+          - prompts/kr-open-trade.md:263
+          - prompts/kr-open-trade.md:269
+          - prompts/kr-open-trade.md:288
+          - prompts/kr-open-trade.md:292
+          - prompts/kr-open-trade.md:298
   us:
     # ROB-1436: live sessions run on DEFAULT (prefect KR_LIVE_MCP_MODE=shared).
     profile: default
@@ -291,159 +328,191 @@ lanes:
       get_order_history:
         phrase: order_history
         refs:
-          - live/CLAUDE.md:324
+          - live/AGENTS.md:368
     required:
       get_earnings_calendar:
         why: "gap-up scan step 3 catalyst cross-check"
         refs:
-          - prompts/us-open-trade.md:69
+          - prompts/us-open-trade.md:118
       get_holdings_news:
         why: "session-start holdings news sweep (live/CLAUDE.md 7)"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
-          - live/CLAUDE.md:159
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
+          - live/AGENTS.md:200
       get_news:
         why: "news rule; gap-up scan step 3 per-symbol chain"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
-          - prompts/us-open-trade.md:62
-          - prompts/us-open-trade.md:69
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
+          - prompts/us-open-trade.md:110
+          - prompts/us-open-trade.md:116
+          - prompts/us-open-trade.md:118
       get_top_stocks:
         why: "gap-up scan step 1; discovery fallback"
         refs:
-          - prompts/us-open-trade.md:63
-          - prompts/us-open-trade.md:67
+          - prompts/us-open-trade.md:111
+          - prompts/us-open-trade.md:115
       get_trading_policy:
         why: "step 10 user_stances; sell trim_preplace rules"
         refs:
-          - live/CLAUDE.md:183
-          - prompts/us-open-trade.md:50
-          - prompts/us-open-trade.md:78
+          - live/AGENTS.md:224
+          - prompts/us-open-trade.md:88
+          - prompts/us-open-trade.md:104
+          - prompts/us-open-trade.md:129
       screen_stocks_snapshot:
         why: "discovery first choice"
         refs:
-          - prompts/us-open-trade.md:63
+          - live/AGENTS.md:13
+          - prompts/us-open-trade.md:15
+          - prompts/us-open-trade.md:111
       toss_get_order_history:
-        why: "broker-original survival check of Toss resting (rep text first line; live/CLAUDE.md Toss fill has no auto-detect)"
+        why: "broker-original survival check of Toss resting (rep text first line;
+          live/CLAUDE.md Toss fill has no auto-detect)"
         refs:
-          - live/CLAUDE.md:166
-          - live/CLAUDE.md:273
-          - live/CLAUDE.md:296
+          - live/AGENTS.md:207
+          - live/AGENTS.md:314
+          - live/AGENTS.md:340
+      get_candidate_scoring:
+        why: §9 후보 점수판과 레벨 플랜을 읽는 필수 단계
+        refs:
+          - live/AGENTS.md:403
+          - prompts/us-open-trade.md:100
     conditional:
       analysis_artifact_get:
         why: "reuse when briefing flags a fresh artifact"
         refs:
-          - live/CLAUDE.md:86
+          - live/AGENTS.md:123
       get_fx_rate:
         why: "sweep FX, alternative summary.exchange_rate_usd_krw; 7-A scenario only"
         refs:
-          - live/CLAUDE.md:131
-          - live/CLAUDE.md:134
-          - prompts/us-open-trade.md:166
+          - live/AGENTS.md:168
+          - live/AGENTS.md:171
+          - prompts/us-open-trade.md:250
       get_market_issues:
         why: "designated market-context news source"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
       get_market_news:
         why: "designated market-context news source"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
       get_toss_ai_signal:
         why: "only if TOSS_CONSUMER_SIGNALS_ENABLED (default off)"
         refs:
-          - live/CLAUDE.md:161
+          - live/AGENTS.md:202
       get_toss_buy_balance:
         why: "only if TOSS_CONSUMER_SIGNALS_ENABLED (default off)"
         refs:
-          - live/CLAUDE.md:161
+          - live/AGENTS.md:202
       order_proposal_void:
         why: "step 1 re-evaluation may void stale proposals (absence proof)"
         refs:
-          - live/CLAUDE.md:70
+          - live/AGENTS.md:107
+          - live/AGENTS.md:432
       screen_stocks:
         why: "discovery fallback"
         refs:
-          - prompts/us-open-trade.md:63
+          - prompts/us-open-trade.md:111
       toss_get_orderable_cash:
         why: "sweep step 3, Toss buying-power confirmation"
         refs:
-          - live/CLAUDE.md:280
-          - prompts/us-open-trade.md:161
+          - live/AGENTS.md:322
+          - prompts/us-open-trade.md:245
       toss_reconcile_orders:
         why: "Toss fill reconcile after execution"
         refs:
-          - live/CLAUDE.md:69
+          - live/AGENTS.md:106
+      get_momentum_candidates:
+        why: US 발견 단계의 대체 후보 소스
+        refs:
+          - live/AGENTS.md:13
+          - prompts/us-open-trade.md:84
+          - prompts/us-open-trade.md:115
     guarded:
       sweep_expired_watches:
         why: "call only if on surface, else record"
         refs:
-          - live/CLAUDE.md:296
-          - live/CLAUDE.md:311
-          - prompts/us-open-trade.md:34
-          - prompts/us-open-trade.md:99
-          - prompts/us-open-trade.md:120
+          - live/AGENTS.md:12
+          - live/AGENTS.md:340
+          - live/AGENTS.md:355
+          - prompts/us-open-trade.md:14
+          - prompts/us-open-trade.md:71
+          - prompts/us-open-trade.md:156
+          - prompts/us-open-trade.md:177
+          - prompts/us-open-trade.md:186
+          - prompts/us-open-trade.md:190
       toss_preview_order:
         why: "if absent use proposal server preview"
         refs:
-          - live/CLAUDE.md:168
+          - live/AGENTS.md:209
+      watch_downside_register_sweep:
+        why: 레인 allowlist와 실제 도구 표면에 있을 때만 호출하고, 없으면 판정만 기록
+        refs:
+          - prompts/us-open-trade.md:186
     not_required:
       get_orderbook:
         kind: NEG
         why: "prompt: not supported for US"
         refs:
-          - live/CLAUDE.md:162
-          - prompts/us-open-trade.md:61
+          - live/AGENTS.md:203
+          - live/AGENTS.md:407
+          - prompts/us-open-trade.md:109
       get_protected_positions:
         kind: NEG
         why: "prompt: not on us lane, do not call"
         refs:
-          - prompts/us-open-trade.md:105
+          - prompts/us-open-trade.md:162
           - strategy-lab/docs/2026-09-27-prereg-h6-core-ai-v1.md:48
       investment_report_create:
         kind: DESC
         why: "mentions its warnings field"
         refs:
-          - live/CLAUDE.md:145
+          - live/AGENTS.md:182
       investment_watch_expire:
         kind: NEG
         why: "prompt: not listed"
         refs:
-          - prompts/us-open-trade.md:99
+          - live/AGENTS.md:12
+          - prompts/us-open-trade.md:14
+          - prompts/us-open-trade.md:156
+          - prompts/us-open-trade.md:186
       kis_live_get_order_history:
         kind: NEG
         why: "#678 harness-denied"
         refs:
-          - live/CLAUDE.md:273
+          - live/AGENTS.md:314
       kis_mock_get_order_history:
         kind: NEG
         why: "mock mirror section"
         refs:
-          - live/CLAUDE.md:178
+          - live/AGENTS.md:219
       kis_mock_mirror_execute_report:
         kind: NEG
         why: "forbidden"
         refs:
-          - live/CLAUDE.md:178
+          - live/AGENTS.md:219
       kis_mock_place_order:
         kind: NEG
         why: "forbidden"
         refs:
-          - live/CLAUDE.md:202
+          - live/AGENTS.md:243
       kis_mock_reconciliation_run:
         kind: NEG
         why: "mock mirror section"
         refs:
-          - live/CLAUDE.md:178
-          - live/CLAUDE.md:203
+          - live/AGENTS.md:219
+          - live/AGENTS.md:244
       list_active_watches:
         kind: NEG
         why: "prompt: not listed"
         refs:
-          - prompts/us-open-trade.md:99
+          - prompts/us-open-trade.md:156
+          - prompts/us-open-trade.md:186
+          - prompts/us-open-trade.md:190
+          - prompts/us-open-trade.md:196
   crypto:
     # ROB-1436: live sessions run on DEFAULT (prefect KR_LIVE_MCP_MODE=shared).
     profile: default
@@ -485,134 +554,180 @@ lanes:
       get_order_history:
         phrase: order_history
         refs:
-          - live/CLAUDE.md:324
-          - prompts/crypto-session-trade.md:68
+          - live/AGENTS.md:368
     required:
       analyze_stock_batch:
         why: "per-symbol analysis step (decision_history injection)"
         refs:
-          - live/CLAUDE.md:56
-          - live/CLAUDE.md:57
-          - live/CLAUDE.md:58
-          - live/CLAUDE.md:150
-          - live/CLAUDE.md:151
-          - prompts/crypto-session-trade.md:55
+          - live/AGENTS.md:13
+          - live/AGENTS.md:93
+          - live/AGENTS.md:94
+          - live/AGENTS.md:95
+          - live/AGENTS.md:191
+          - live/AGENTS.md:192
+          - prompts/crypto-session-trade.md:73
       get_holdings_news:
         why: "session-start holdings news sweep (live/CLAUDE.md 7)"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
-          - live/CLAUDE.md:159
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
+          - live/AGENTS.md:200
       get_news:
         why: "news check before any buy is confirmed"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
       get_trading_policy:
         why: "crypto decision rules are canonical in policy (ROB-839)"
         refs:
-          - live/CLAUDE.md:183
-          - prompts/crypto-session-trade.md:53
+          - live/AGENTS.md:224
+          - prompts/crypto-session-trade.md:66
+          - prompts/crypto-session-trade.md:71
       order_proposal_void:
         why: "step 1: void stale crypto proposals (absence proof)"
         refs:
-          - live/CLAUDE.md:70
-          - prompts/crypto-session-trade.md:35
+          - live/AGENTS.md:107
+          - live/AGENTS.md:432
+          - prompts/crypto-session-trade.md:43
+      get_candidate_scoring:
+        why: §9 후보 점수판과 레벨 플랜을 읽는 필수 단계
+        refs:
+          - live/AGENTS.md:403
+          - prompts/crypto-session-trade.md:62
     conditional:
       analysis_artifact_get:
         why: "reuse when briefing flags a fresh artifact"
         refs:
-          - live/CLAUDE.md:86
-          - prompts/crypto-session-trade.md:36
+          - live/AGENTS.md:123
+          - prompts/crypto-session-trade.md:44
       get_fx_rate:
         why: "7-A cash-injection scenario only"
         refs:
-          - live/CLAUDE.md:131
-          - live/CLAUDE.md:134
+          - live/AGENTS.md:168
+          - live/AGENTS.md:171
       get_market_issues:
         why: "designated market-context news source"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
       get_market_news:
         why: "designated market-context news source"
         refs:
-          - live/CLAUDE.md:59
-          - live/CLAUDE.md:157
+          - live/AGENTS.md:96
+          - live/AGENTS.md:198
     guarded:
       sweep_expired_watches:
         why: "call only if on surface, else record"
         refs:
-          - live/CLAUDE.md:296
-          - live/CLAUDE.md:311
-          - prompts/crypto-session-trade.md:29
-          - prompts/crypto-session-trade.md:105
+          - live/AGENTS.md:12
+          - live/AGENTS.md:340
+          - live/AGENTS.md:355
+          - prompts/crypto-session-trade.md:31
+          - prompts/crypto-session-trade.md:37
+          - prompts/crypto-session-trade.md:123
+          - prompts/crypto-session-trade.md:132
+          - prompts/crypto-session-trade.md:136
+      investment_watch_expire:
+        why: 실제 표면에 있을 때만 호출하고, 없으면 기록만 남김
+        refs:
+          - live/AGENTS.md:12
+          - prompts/crypto-session-trade.md:31
+          - prompts/crypto-session-trade.md:132
+      investment_watch_void:
+        why: 실제 표면에 있을 때만 호출하고, 없으면 기록만 남김
+        refs:
+          - live/AGENTS.md:12
+          - prompts/crypto-session-trade.md:31
+          - prompts/crypto-session-trade.md:132
+          - prompts/crypto-session-trade.md:137
+          - prompts/crypto-session-trade.md:138
+          - prompts/crypto-session-trade.md:139
+      list_active_watches:
+        why: 실제 표면에 있을 때만 호출하고, 없으면 기록만 남김
+        refs:
+          - prompts/crypto-session-trade.md:132
+          - prompts/crypto-session-trade.md:136
+          - prompts/crypto-session-trade.md:142
+      watch_downside_register_sweep:
+        why: 레인 allowlist와 실제 도구 표면에 있을 때만 호출하고, 없으면 판정만 기록
+        refs:
+          - prompts/crypto-session-trade.md:132
     not_required:
       get_toss_ai_signal:
         kind: NA
         why: "KR Toss signal rule"
         refs:
-          - live/CLAUDE.md:161
+          - live/AGENTS.md:202
       get_toss_buy_balance:
         kind: NA
         why: "KR Toss signal rule"
         refs:
-          - live/CLAUDE.md:161
+          - live/AGENTS.md:202
       investment_report_create:
         kind: DESC
         why: "mentions its warnings field"
         refs:
-          - live/CLAUDE.md:145
+          - live/AGENTS.md:182
       kis_live_get_order_history:
         kind: NEG
         why: "#678 harness-denied"
         refs:
-          - live/CLAUDE.md:273
+          - live/AGENTS.md:314
       kis_mock_get_order_history:
         kind: NEG
         why: "mock mirror section"
         refs:
-          - live/CLAUDE.md:178
+          - live/AGENTS.md:219
       kis_mock_mirror_execute_report:
         kind: NEG
         why: "forbidden"
         refs:
-          - live/CLAUDE.md:178
+          - live/AGENTS.md:219
       kis_mock_place_order:
         kind: NEG
         why: "forbidden"
         refs:
-          - live/CLAUDE.md:202
+          - live/AGENTS.md:243
       kis_mock_reconciliation_run:
         kind: NEG
         why: "mock mirror section"
         refs:
-          - live/CLAUDE.md:178
-          - live/CLAUDE.md:203
+          - live/AGENTS.md:219
+          - live/AGENTS.md:244
       session_context_get_recent:
         kind: NA
         why: "KR 7-D ladder section"
         refs:
-          - live/CLAUDE.md:305
+          - live/AGENTS.md:349
       toss_get_order_history:
         kind: NA
         why: "KR Toss sections"
         refs:
-          - live/CLAUDE.md:166
-          - live/CLAUDE.md:273
-          - live/CLAUDE.md:296
+          - live/AGENTS.md:207
+          - live/AGENTS.md:314
+          - live/AGENTS.md:340
       toss_get_orderable_cash:
         kind: NA
         why: "KR 7-D section"
         refs:
-          - live/CLAUDE.md:280
+          - live/AGENTS.md:322
       toss_preview_order:
         kind: NA
         why: "KR NXT section"
         refs:
-          - live/CLAUDE.md:168
+          - live/AGENTS.md:209
       toss_reconcile_orders:
         kind: NA
         why: "Toss section, crypto is Upbit"
         refs:
-          - live/CLAUDE.md:69
+          - live/AGENTS.md:106
+      get_momentum_candidates:
+        kind: NA
+        why: 공유 문서에서 US 전용 도구로만 언급
+        refs:
+          - live/AGENTS.md:13
+      screen_stocks_snapshot:
+        kind: NA
+        why: 공유 문서에서 KR 스냅샷 도구로만 언급
+        refs:
+          - live/AGENTS.md:13
