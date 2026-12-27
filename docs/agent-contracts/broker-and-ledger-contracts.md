@@ -2714,7 +2714,8 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   제공되는 경우 마크 가격(`current_price`), `currency=USDT`를 반환한다.
 - 변경 신호가 없고 `read_at`이 10분 이내인 키는 저장된 값을 제공한다.
   변경 신호가 있거나 더 오래된 값은 즉시 반환하면서 백그라운드 갱신을 시작한다.
-  저장된 값이 없으면 최대 25초 기다린다. `cache_age_seconds`는 반환에 사용된
+  저장된 값이 없으면 최대 25초 기다린다. 이때 갱신 후 변경 신호를 확인하지 못하면
+  갱신 결과를 `stale=true`로 반환한다. `cache_age_seconds`는 반환에 사용된
   캐시 값 중 가장 오래된 값의 나이이며, 값이 없으면 null이다.
 - 응답은 `market`, UTC `read_at`, `cache_age_seconds`, `accounts`를 제공한다.
   각 계좌는 `account`(계좌 모드), `status`(`ok` 또는 `error`), `error_class`,
@@ -2726,16 +2727,19 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
 - 이 API는 읽기 전용이다. DB, 주문, 제안, 승인, 원장 쓰기를 수행하지 않는다.
   HTTP 응답은 보유 금액 하한 없이 소액·미가격 포지션을 포함하며 전략 신호와
   매도가능 수량 보강을 요청하지 않는다. 요청 시장의 보유 조회 오류는 계좌에 표시하고,
-  시세 오류는 해당 포지션의 계좌에 표시한다. MCP 호출의 기존 보유 조회 동작은 그대로 적용된다.
+  시세 오류는 해당 포지션의 계좌에 표시한다. 시세 조회 중 Upbit 심볼 목록을
+  읽지 못해도 보유 수량을 반환하고 시세 갱신이 필요한 계좌에 `price_unavailable`을
+  표시한다. MCP 호출의 기존 보유 조회 동작은 그대로 적용된다.
 - `POST /trading/api/holdings/refresh`는 `HOLDINGS_REFRESH_ENABLED=true`에서
   활성화된다(기본 false, 비활성 404). 기존 execution-ledger ingest 토큰과
   헤더 설정을 재사용한다(미설정 403, 불일치 401). 본문은
   `{account_mode, market, reason, event_ref?}`다. `fill`과 `order_event`는
   키에 변경 신호를 표시하고 갱신한다. `periodic`은 해당 키를 다시 읽어
   보유 심볼·수량·포지션 방향·평균 단가·통화가 같으면 `verified_at`과 시세 정보를
-  갱신하고, 보유 내역이 다르면 값을 교체한다. 이전 조회 이후 변경 신호 없이
-  보유 내역이 바뀌면 계좌 모드, 시장, 변경 심볼을
-  `holdings_unsignalled_change` 카운트 로그에 남긴다. 이 지표 로그는
+  갱신하고, 보유 내역이 다르면 값을 교체한다. 이전 값과 보유 내역이 다르고
+  조회 시작 시점과 조회 도중에 변경 신호가 없으면 갱신 결과를 저장한 쪽이
+  계좌 모드, 시장, 변경 심볼을 `holdings_unsignalled_change` 카운트 로그에 한 번 남긴다.
+  GET 백그라운드 갱신과 `periodic`이 결과를 공유하면 기다린 쪽은 기록하지 않는다. 이 지표 로그는
   Sentry로 전송하지 않는다. 응답은 `{status, read_at}`이며 상태는
   `unchanged`, `replaced`, `refreshed`, `error`다.
 - execution-ledger HTTP ingest가 KIS 실계좌 웹소켓 체결을 신규 반영하거나

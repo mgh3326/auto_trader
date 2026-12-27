@@ -152,7 +152,7 @@ class TradingHoldingsCache:
                 now = datetime.now(UTC).isoformat()
                 changed = (
                     _changed_symbols(previous.inventory, inventory)
-                    if periodic and previous is not None
+                    if previous is not None
                     else []
                 )
                 if periodic and previous is not None and not changed:
@@ -165,7 +165,7 @@ class TradingHoldingsCache:
                     result = Snapshot(inventory, now, now)
 
                 dirty = await self._publish(key, lock_key, token, state, result)
-                if periodic and changed and not dirty and not state.signal:
+                if changed and not dirty and not state.signal:
                     metric_logger.info(
                         "holdings_unsignalled_change count=1 account_mode=%s market=%s symbols=%s",
                         key.account_mode,

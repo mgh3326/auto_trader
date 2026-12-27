@@ -43,7 +43,10 @@ def _account_scope(account_mode: AccountMode) -> str:
                 settings.kis_account_no,
             )
         case "toss_live":
-            identity = (_snapshot_cache_scope(settings),)
+            try:
+                identity = (_snapshot_cache_scope(settings),)
+            except ValueError:
+                raise HoldingsConfigurationUnavailable from None
         case "upbit":
             identity = (settings.upbit_access_key,)
         case "binance_spot" | "binance_usdm":
@@ -187,9 +190,19 @@ async def read_holdings_source(key: HoldingsKey) -> HoldingsInventory:
     positions = sorted(
         positions, key=lambda row: (row.get("account", ""), row["symbol"])
     )
-    prices, _, price_errors, metadata = await holdings._fetch_price_map_for_positions(
-        positions
-    )
+    try:
+        (
+            prices,
+            _,
+            price_errors,
+            metadata,
+        ) = await holdings._fetch_price_map_for_positions(positions)
+    except holdings.UpbitSymbolUniverseLookupError:
+        prices, metadata = {}, {}
+        price_errors = {
+            (instrument, row["symbol"]): "Upbit symbol universe unavailable"
+            for row in positions
+        }
     for row in positions:
         price_key = (instrument, row["symbol"])
         if not holdings._position_needs_current_price_refresh(row):
