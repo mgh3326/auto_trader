@@ -427,6 +427,7 @@ tests/services/test_enrichment_negative_cache.py
 tests/services/test_finnhub_news.py
 tests/services/test_halt_detection.py
 tests/services/test_hk7406_tradingview_comparison.py
+tests/services/test_holdings_inventory_metadata.py
 tests/services/test_kis_mock_inference_expiry_unit.py
 tests/services/test_kis_mock_retrospective_pending.py
 tests/services/test_kiwoom_execution_ledger.py
