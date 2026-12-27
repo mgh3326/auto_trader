@@ -11,6 +11,7 @@ import httpx
 import pandas as pd
 import yfinance as yf
 
+from app.core.timezone import today_us
 from app.mcp_server.tooling.fundamentals_sources_common import (
     _parse_naver_int,
     _parse_naver_num,
@@ -300,7 +301,7 @@ async def _fetch_index_us_history(
     interval = period_map.get(period, "1d")
 
     multiplier = {"day": 2, "week": 10, "month": 40}.get(period, 2)
-    end = datetime.datetime.now(datetime.UTC).date() + datetime.timedelta(days=1)
+    end = today_us() + datetime.timedelta(days=1)
     start = end - datetime.timedelta(days=count * multiplier)
 
     def download() -> pd.DataFrame:

@@ -264,6 +264,16 @@ async def test_news_crypto_success_maps_payload(monkeypatch):
 async def test_news_request_params_match_sdk(monkeypatch):
     """Query params mirror the SDK: company-news symbol+from+to, crypto
     general news category=crypto&minId=0."""
+    fixed_now = datetime.datetime(2026, 12, 8, 16, 30, tzinfo=datetime.UTC)
+
+    class FrozenDateTime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is not None:
+                return fixed_now.astimezone(tz)
+            return fixed_now.replace(tzinfo=None)
+
+    monkeypatch.setattr(finnhub_news.datetime, "datetime", FrozenDateTime)
     seen: list[httpx.Request] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -279,9 +289,8 @@ async def test_news_request_params_match_sdk(monkeypatch):
     assert request.url.path == "/api/v1/company-news"
     params = request.url.params
     assert params["symbol"] == "AAPL"
-    today = datetime.date.today()
-    assert params["from"] == (today - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
-    assert params["to"] == today.strftime("%Y-%m-%d")
+    assert params["from"] == "2026-12-01"
+    assert params["to"] == "2026-12-08"
 
     seen.clear()
     await finnhub_news.fetch_news_finnhub("KRW-BTC", "crypto", 10)
