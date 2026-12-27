@@ -446,16 +446,19 @@ class Runner:
                     and t1_fill_ms < bar_end * 1000
                 ):
                     _finish_t1(episode, t1_fill_ms)
+                had_trigger = episode.trigger is not None
                 _trigger(episode, bar, first_fill)
-                if episode.trigger is not None:
-                    # Dispatch at the first action; a working target may yield
-                    # to a later stop or expiry on subsequent passes.
-                    if episode.trigger in {"stop", "expiry"}:
-                        break
-                    if now < zone.expiry and not any(
-                        leg.side == "sell" for leg in episode.legs
-                    ):
-                        break
+                if episode.trigger in {"stop", "expiry"}:
+                    break
+                # A held target has no sell leg. Replay its whole backlog
+                # before retrying, even when the balance has recovered.
+                if (
+                    not had_trigger
+                    and episode.trigger is not None
+                    and now < zone.expiry
+                    and not any(leg.side == "sell" for leg in episode.legs)
+                ):
+                    break
         if (
             episode.trigger == "t1"
             and t1_fill_ms is not None
@@ -590,19 +593,24 @@ class Runner:
             return
         # Try the full exit first. At the deadline at most one smaller IOC
         # may follow a pre-record hold, with a fresh balance and ownership check.
-        for partial in (False, True):
+        for retry in (False, True):
             if leg not in episode.legs:
                 episode.legs.append(leg)
                 await self.save(episode, dry_run=False)
             try:
-                await self._send(
+                accepted = await self._send(
                     zone, leg, dry_run=False, confirm=confirm, inventory=inventory
                 )
             except ExpectedHold as hold:
-                # Only the balance checks before record raise ExpectedHold.
-                episode.legs.remove(leg)
                 if leg.tif == "IOC" and episode.shortage_minute is None:
                     episode.shortage_minute = minute
+                # A prior crash between record and claim leaves an immutable
+                # planned intent. Keep its exact leg until a new minute ID.
+                cid = self.orders.cid(zone, leg)
+                if await self.orders.recorder.get(cid, read_only=True) is not None:
+                    await self.save(episode, dry_run=False)
+                    raise
+                episode.legs.remove(leg)
                 await self.save(episode, dry_run=False)
                 if (
                     leg.tif != "IOC"
@@ -620,11 +628,15 @@ class Runner:
                     self.output(f"{zone.key} {episode.status} {hold}")
                     await self.save(episode, dry_run=False)
                     return
-                if partial:
+                if retry:
                     raise
                 leg = make_leg(rules, leg.name, "sell", qty, leg.price, "IOC")
             else:
-                if not partial and episode.shortage_minute is not None:
+                if (
+                    accepted
+                    and episode.shortage_minute is not None
+                    and leg.qty == grid(inventory, rules.step_size)
+                ):
                     episode.shortage_minute = None
                     await self.save(episode, dry_run=False)
                 return
@@ -678,10 +690,11 @@ class Runner:
         dry_run: bool,
         confirm: bool,
         inventory: Decimal | None = None,
-    ) -> None:
+    ) -> bool:
         self.output(f"{zone.key} {leg.name} {leg.qty} @ {leg.price}")
-        if not dry_run:
-            await self.orders.submit(zone, leg, confirm=confirm, inventory=inventory)
+        if dry_run:
+            return False
+        return await self.orders.submit(zone, leg, confirm=confirm, inventory=inventory)
 
     async def _close(
         self,

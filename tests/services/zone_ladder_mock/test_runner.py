@@ -89,11 +89,17 @@ class MemoryRecorder:
         return self.rows.get(cid)
 
     async def record(self, intent):
+        previous = self.rows.get(intent.client_order_id)
+        if previous and (
+            previous.qty != intent.qty or previous.meta["leg"] != intent.meta["leg"]
+        ):
+            raise ValueError("client_order_id intent conflict")
         return self.rows.setdefault(
             intent.client_order_id,
             SimpleNamespace(
                 status="planned",
-                meta={},
+                qty=intent.qty,
+                meta=dict(intent.meta),
                 broker_order_id=None,
             ),
         )
@@ -132,6 +138,7 @@ class FakeExchange:
         self.free_usdt = "10000"
         self.free_bnb = "0"
         self.locked_bnb = "0"
+        self.reject_post = False
         self.fail_post = False
         self.fail_cancel = False
         self.bid = "100"
@@ -205,6 +212,10 @@ class FakeExchange:
             cid = q["newClientOrderId"]
             assert self.recorder.rows[cid].status == "sending"
             assert cid not in self.orders
+            if self.reject_post:
+                return httpx.Response(
+                    400, json={"code": -1013, "msg": "Filter failure: LOT_SIZE"}
+                )
             row = {
                 "orderId": len(self.orders) + 1,
                 "clientOrderId": cid,
@@ -1310,3 +1321,75 @@ async def test_deadline_requires_minimum_lots_and_notional(harness, monkeypatch,
     assert saved.status == "exit_unfunded" and saved.dust == D(".672")
     assert saved.dust_reason == "insufficient_free_balance"
     assert len(exchange.posts) == 3 and saved.legs == episode.legs
+
+
+@pytest.mark.asyncio
+async def test_held_t1_replays_all_closed_bars_before_retry(harness, monkeypatch):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch, trigger=None)
+    exchange.bar(1, 102, 111, 101, 110)
+    exchange.free_btc = "0"
+    assert await runner.run(FORMED + 2 * MINUTE, dry_run=False, confirm=True)
+    held = (await runner.journal.list("fixture"))[0]
+    assert held.trigger == "t1" and held.legs == episode.legs
+    exchange.bar(2, 103, 105, 99, 101)
+    exchange.bar(3, 98, 100, 87, 89)
+    exchange.free_btc = ".672"
+    saved = await tick(runner, held, FORMED + 4 * MINUTE)
+    assert saved.trigger == "stop" and saved.cursor == FORMED + 4 * MINUTE
+    assert len(exchange.posts) == 4
+    assert exchange.posts[-1]["timeInForce"] == "IOC"
+    assert D(exchange.posts[-1]["origQty"]) == D(".672")
+
+
+@pytest.mark.asyncio
+async def test_planned_ioc_defers_resize_until_new_minute(harness, monkeypatch):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch)
+    start = FORMED + MINUTE
+    exchange.free_btc = ".589"
+    assert await runner.run(start, dry_run=False, confirm=True)
+    now = start + HOUR
+    exchange.free_btc = ".672"
+
+    async def crash_before_claim(*args, **kwargs):
+        raise RuntimeError("claim interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(exchange.recorder, "claim", crash_before_claim)
+        with pytest.raises(RuntimeError, match="claim interrupted"):
+            await tick(runner, episode, now)
+    planned = (await runner.journal.list("fixture"))[0].legs[-1]
+    cid = runner.orders.cid(episode.zone, planned)
+    assert exchange.recorder.rows[cid].status == "planned"
+    exchange.free_btc = ".589"
+    assert await runner.run(now, dry_run=False, confirm=True)
+    assert len(exchange.posts) == 3
+    assert (await runner.journal.list("fixture"))[0].legs[-1] == planned
+    assert exchange.recorder.rows[cid].qty == D(".672")
+    await tick(runner, episode, now + MINUTE)
+    assert len(exchange.posts) == 4
+    assert exchange.posts[-1]["clientOrderId"] != cid
+    assert D(exchange.posts[-1]["origQty"]) == D(".589")
+
+
+@pytest.mark.asyncio
+async def test_rejected_full_exit_preserves_original_deadline(harness, monkeypatch):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch)
+    start = FORMED + MINUTE
+    exchange.free_btc = ".589"
+    assert await runner.run(start, dry_run=False, confirm=True)
+    exchange.free_btc = ".672"
+    exchange.reject_post = True
+    rejected = await tick(runner, episode, start + HOUR - MINUTE)
+    cid = runner.orders.cid(episode.zone, rejected.legs[-1])
+    assert exchange.recorder.rows[cid].status == "rejected"
+    assert rejected.shortage_minute == start // MINUTE
+    exchange.reject_post = False
+    exchange.free_btc = ".589"
+    sent = await tick(runner, episode, start + HOUR)
+    assert sent.legs[-2] == rejected.legs[-1]
+    assert sent.legs[-1].qty == D(".589")
+    assert len(exchange.posts) == 4
+    assert D(exchange.posts[-1]["origQty"]) == D(".589")

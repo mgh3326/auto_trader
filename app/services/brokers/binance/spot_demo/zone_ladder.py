@@ -420,7 +420,8 @@ class Orders:
         *,
         confirm: bool,
         inventory: Decimal | None = None,
-    ) -> None:
+    ) -> bool:
+        """Return whether the venue acknowledged the order. Ambiguity raises."""
         require_confirm(confirm)
         if (
             zone.symbol not in SYMBOLS
@@ -520,7 +521,7 @@ class Orders:
                     status="rejected",
                     meta={"zone_evidence": no_fill.model_dump(mode="json")},
                 )
-                return
+                return False
             await self.recorder.update(cid, status="uncertain")
             raise
         except Exception:
@@ -530,6 +531,7 @@ class Orders:
                 broker_order_id=ack.order_id if ack is not None else None,
             )
             raise
+        return True
 
     async def cancel(self, zone: Zone, leg: Leg, *, confirm: bool) -> None:
         require_confirm(confirm)
