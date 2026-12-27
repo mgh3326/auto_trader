@@ -19,6 +19,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _BOOKING_STEPS = (
     "_save_order_fill",
+    "_advance_trade_for_later_delta",
     "_create_trade_journal_for_buy",
     "_link_journal_to_fill",
     "_close_journals_on_sell",
@@ -38,7 +39,17 @@ def _row(filled_qty: str, status: str = "partial") -> SimpleNamespace:
         status=status,
         filled_qty=Decimal(filled_qty),
         journal_id=7,
+        trade_id=31,
+        avg_fill_price=Decimal("190"),
         currency="USD",
+        # A later buy delta opens a new journal lot from the order's own fields.
+        thesis=None,
+        strategy=None,
+        target_price=None,
+        stop_loss=None,
+        min_hold_days=None,
+        notes=None,
+        indicators_snapshot=None,
     )
 
 
@@ -79,6 +90,7 @@ async def _run(
     session.__aexit__ = AsyncMock(side_effect=lambda *args: events.append("exit"))
     steps = {name: AsyncMock() for name in _BOOKING_STEPS}
     steps["upsert_toss_execution_fill"].return_value = ("inserted", 42)
+    steps["_advance_trade_for_later_delta"].return_value = (Decimal("190"), None)
     with ExitStack() as stack:
         for name, mock in steps.items():
             stack.enter_context(patch.object(mod, name, new=mock))
@@ -102,7 +114,10 @@ async def _run(
             project_proposal_rungs=project,
         )
     if out["action"] == "booked":
-        steps["_save_order_fill"].assert_awaited_once()
+        # A later delta advances the order's trade; only a first booking inserts.
+        first = locked.filled_qty == 0
+        trade_step = "_save_order_fill" if first else "_advance_trade_for_later_delta"
+        steps[trade_step].assert_awaited_once()
         steps["upsert_toss_execution_fill"].assert_awaited_once()
     else:
         for step in steps.values():
@@ -361,3 +376,88 @@ async def test_confirmed_fill_projects_when_booking_fails():
     error = RuntimeError("booking unavailable")
 
     assert await _booking_failure(error, project=True) is error
+
+
+@pytest.mark.parametrize(
+    ("trade_id", "advanced", "booked_avg", "action", "reason_code"),
+    [
+        (None, 31, "190", "noop_unverified_trade", "trade_booking_conflict"),
+        (31, None, "190", "noop_unverified_trade", "trade_booking_conflict"),
+        (
+            31,
+            31,
+            "9000",
+            "noop_inconsistent_fill_price",
+            "invalid_incremental_fill_price",
+        ),
+    ],
+    ids=["no-trade-id", "trade-refused", "non-positive-price"],
+)
+async def test_refused_later_delta_writes_only_the_reason(
+    trade_id, advanced, booked_avg, action, reason_code
+):
+    locked = _row("1")
+    locked.trade_id = trade_id
+    locked.avg_fill_price = Decimal(booked_avg)
+    service = MagicMock()
+    service.lock_row_for_booking = AsyncMock(return_value=locked)
+    service.update_reconcile_outcome = AsyncMock()
+    service.record_transient_reconcile_error = AsyncMock()
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=object())
+    session.__aexit__ = AsyncMock(return_value=False)
+    evidence = TossFillEvidence(
+        verdict="filled",
+        local_status="filled",
+        broker_status="FILLED",
+        filled_qty=Decimal("3"),
+        avg_price=Decimal("190"),
+        commission=None,
+        tax=None,
+        fee_total=Decimal("0"),
+        settlement_date=None,
+        raw_order={"orderId": "order"},
+        reason="test",
+    )
+    writers = {
+        name: AsyncMock()
+        for name in (
+            "_save_order_fill",
+            "_create_trade_journal_for_buy",
+            "_link_journal_to_fill",
+            "_close_journals_on_sell",
+            "upsert_toss_execution_fill",
+            "follow_committed_fills",
+            "_notify_toss_fill",
+        )
+    }
+    advance = AsyncMock(return_value=advanced)
+    with ExitStack() as stack:
+        for name, mock in writers.items():
+            stack.enter_context(patch.object(mod, name, new=mock))
+        for item in (
+            patch.object(order_journal, "_advance_order_fill", new=advance),
+            patch.object(mod, "_order_session_factory", return_value=lambda: session),
+            patch.object(mod, "TossLiveOrderLedgerService", return_value=service),
+            patch.object(
+                mod, "capture_reconcile_spot_fx", new=AsyncMock(return_value=None)
+            ),
+        ):
+            stack.enter_context(item)
+        out = await mod._reconcile_one_toss_row(
+            _row("1"),
+            dry_run=False,
+            evidence_source=SimpleNamespace(
+                evidence_for=AsyncMock(return_value=evidence)
+            ),
+            project_proposal_rungs=False,
+        )
+
+    assert out["action"] == action
+    assert out["reason_code"] == reason_code
+    assert out["requires_manual_review"] is True
+    for mock in writers.values():
+        mock.assert_not_awaited()
+    service.update_reconcile_outcome.assert_not_awaited()
+    error = service.record_transient_reconcile_error.await_args.kwargs["error"]
+    assert error["reason_code"] == reason_code

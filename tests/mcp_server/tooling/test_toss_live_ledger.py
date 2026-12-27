@@ -268,6 +268,12 @@ def _toss_evidence(
 def _projection_booking_patches(mod):
     return (
         patch.object(mod, "_save_order_fill", new=AsyncMock(return_value=555)),
+        # The mocked trade id has no row for a later delta to advance.
+        patch.object(
+            mod,
+            "_advance_trade_for_later_delta",
+            new=AsyncMock(return_value=(Decimal("191.25"), None)),
+        ),
         patch.object(
             mod,
             "_create_trade_journal_for_buy",

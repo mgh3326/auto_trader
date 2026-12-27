@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.exc import OperationalError
@@ -77,6 +77,9 @@ def booking(monkeypatch):
     block = AsyncMock()
     converge = AsyncMock(return_value=None)
     buy = AsyncMock(return_value={})
+    # A later delta advances the order's trade row instead of inserting one.
+    advance = AsyncMock(return_value=31)
+    monkeypatch.setattr(order_journal, "_advance_order_fill", advance)
     monkeypatch.setattr(live, "_save_order_fill", save)
     monkeypatch.setattr(live, "_close_journals_on_sell", close)
     monkeypatch.setattr(live, "_update_live_ledger_outcome", update)
@@ -96,6 +99,7 @@ def booking(monkeypatch):
         block=block,
         converge=converge,
         buy=buy,
+        advance=advance,
     )
 
 
@@ -249,6 +253,8 @@ async def test_other_bookings_preserve_arguments_and_result(
 ):
     booking.row.broker = broker
     booking.row.filled_qty = Decimal(str(already))
+    if already:
+        booking.row.trade_id = 31
     if broker == "kis":
         booking.row.market = "us"
         booking.row.currency = "USD"
@@ -257,19 +263,34 @@ async def test_other_bookings_preserve_arguments_and_result(
         )
     result = await live._reconcile_one_live_row(booking.row, dry_run=False)
     booking.rows.assert_not_awaited()
-    booking.save.assert_awaited_once_with(
-        db=booking.db,
-        symbol="BTC",
-        instrument_type="equity_us" if broker == "kis" else "crypto",
-        side="sell",
-        price=1005.0,
-        quantity=1 - already,
-        total_amount=1005 * (1 - already),
-        fee=0.0,
-        currency=booking.row.currency,
-        account=broker,
-        order_id="abc",
-    )
+    if already:
+        booking.save.assert_not_awaited()
+        booking.advance.assert_awaited_once_with(
+            booking.db,
+            trade_id=31,
+            account="upbit",
+            symbol="BTC",
+            side="sell",
+            previous_qty=Decimal("0.5"),
+            cumulative_qty=Decimal("1"),
+            avg_price=Decimal("1005"),
+            fee=None,
+        )
+    else:
+        booking.advance.assert_not_awaited()
+        booking.save.assert_awaited_once_with(
+            db=booking.db,
+            symbol="BTC",
+            instrument_type="equity_us",
+            side="sell",
+            price=1005.0,
+            quantity=1,
+            total_amount=1005,
+            fee=0.0,
+            currency=booking.row.currency,
+            account=broker,
+            order_id="abc",
+        )
     booking.close.assert_awaited_once_with(
         db=booking.db,
         exit_at=None,
@@ -529,20 +550,30 @@ async def test_locked_progress_decides_writes(booking, scanned, locked, action):
 
 
 @pytest.mark.asyncio
-async def test_locked_partial_reuses_journal_and_skips_first_fill_facts(booking):
+async def test_locked_partial_adds_a_lot_and_skips_first_fill_facts(booking):
     booking.db.get.return_value = LiveOrderLedger(
         id=7,
         status="partial",
         broker="upbit",
+        market="crypto",
+        symbol="BTC",
         side="buy",
         filled_qty=Decimal("0.25"),
+        trade_id=31,
         journal_id=91,
     )
-    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    booking.buy.return_value = {"journal_id": 92}
+    link = AsyncMock()
+    with patch.object(live, "_link_journal_to_fill", link):
+        result = await live._reconcile_one_live_row(booking.row, dry_run=False)
     assert result["action"] == "booked"
-    assert result["delta_qty"] == booking.save.await_args.kwargs["quantity"] == 0.75
+    assert result["delta_qty"] == 0.75
+    assert booking.buy.await_args.kwargs["preview"]["quantity"] == 0.75
+    assert link.await_args.kwargs["journal_id"] == 92
+    assert link.await_args.kwargs["trade_id"] == 31
+    # The ledger keeps the order's first lot.
     assert result["journal_id"] == booking.update.await_args.kwargs["journal_id"] == 91
-    booking.buy.assert_not_awaited()
+    booking.save.assert_not_awaited()
     booking.rows.assert_not_awaited()
 
 
@@ -550,6 +581,7 @@ async def test_locked_partial_reuses_journal_and_skips_first_fill_facts(booking)
 @pytest.mark.parametrize("cum,delta", [("1.000000004", 0), ("1.000000005", 0.00000001)])
 async def test_locked_delta_at_storage_scale(booking, cum, delta):
     booking.row.filled_qty = Decimal("1")
+    booking.row.trade_id = 31
     booking.adapter.fetch_evidence.return_value = FillEvidence(
         FillVerdict.FILLED, Decimal(cum), Decimal("1005"), None, "filled", ""
     )
@@ -642,3 +674,93 @@ async def test_us_fx_precedes_booking_lock(booking, monkeypatch):
     assert result["action"] == "booked"
     fx.assert_awaited_once()
     booking.db.get.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("booked_avg", "cumulative_avg", "price"),
+    [
+        ("100", "110", Decimal("115")),
+        (None, "110", Decimal("110")),
+        ("100", "100", Decimal("100")),
+        ("300", "100", None),
+        ("330", "110", None),
+        (None, "0", None),
+    ],
+    ids=["new-price", "no-booked-average", "same", "negative", "zero", "no-price"],
+)
+def test_price_of_the_new_shares(booked_avg, cumulative_avg, price):
+    assert (
+        order_journal._incremental_fill_price(
+            booked_qty=Decimal("1"),
+            booked_avg=None if booked_avg is None else Decimal(booked_avg),
+            cumulative_qty=Decimal("3"),
+            cumulative_avg=Decimal(cumulative_avg),
+        )
+        == price
+    )
+
+
+@pytest.mark.parametrize(
+    ("trade_id", "advanced", "booked_avg", "action", "reason_code"),
+    [
+        (None, 31, None, "noop_unverified_trade", "trade_booking_conflict"),
+        (31, None, None, "noop_unverified_trade", "trade_booking_conflict"),
+        (
+            31,
+            31,
+            "9000",
+            "noop_inconsistent_fill_price",
+            "invalid_incremental_fill_price",
+        ),
+    ],
+    ids=["no-trade-id", "trade-refused", "non-positive-price"],
+)
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.asyncio
+async def test_refused_later_delta_writes_only_the_reason(
+    booking, side, trade_id, advanced, booked_avg, action, reason_code
+):
+    booking.row.side = side
+    booking.row.filled_qty = Decimal("0.5")
+    booking.row.trade_id = trade_id
+    booking.row.avg_fill_price = None if booked_avg is None else Decimal(booked_avg)
+    booking.advance.return_value = advanced
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+
+    assert result["action"] == action
+    assert result["reason_code"] == reason_code
+    assert result["requires_manual_review"] is True
+    for writer in (
+        booking.save,
+        booking.close,
+        booking.buy,
+        booking.update,
+        booking.converge,
+    ):
+        writer.assert_not_awaited()
+    if action == "noop_inconsistent_fill_price" or trade_id is None:
+        booking.advance.assert_not_awaited()
+    assert booking.block.await_args.kwargs["reason_code"] == reason_code
+    assert booking.block.await_args.kwargs["db"] is booking.db
+    booking.db.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("stored", "result", "expected"),
+    [
+        ("10", {"total_pnl_krw": 5.5}, Decimal("15.5")),
+        (None, {"total_pnl_krw": 5.5}, None),
+        ("10", {"total_pnl_krw": None}, None),
+        ("10", {"total_pnl_krw": 5.5, "fx_unavailable_journal_ids": [1]}, None),
+        ("10", {"total_pnl_krw": 5.5, "unmatched_quantity": Decimal("1")}, None),
+        ("10", None, None),
+    ],
+    ids=["sum", "no-stored", "no-delta", "lot-without-fx", "unmatched", "no-close"],
+)
+def test_later_sell_pnl_is_never_a_partial_sum(stored, result, expected):
+    row = LiveOrderLedger(total_pnl_krw=None if stored is None else Decimal(stored))
+
+    order_journal._add_delta_sell_pnl(row, result)
+
+    assert row.total_pnl_krw == expected

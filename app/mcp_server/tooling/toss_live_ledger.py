@@ -21,6 +21,8 @@ from app.mcp_server.tooling.evidence_boundary import EvidenceBoundary
 from app.mcp_server.tooling.fx_pnl import capture_reconcile_spot_fx
 from app.mcp_server.tooling.kis_live_ledger import _order_session_factory
 from app.mcp_server.tooling.order_journal import (
+    _add_delta_sell_pnl,
+    _advance_trade_for_later_delta,
     _close_journals_on_sell,
     _create_trade_journal_for_buy,
     _link_journal_to_fill,
@@ -753,30 +755,58 @@ async def _book_toss_fill(
                 base["expired_at"] = evidence.expired_at.isoformat()
             return base
 
-        trade_id = await _save_order_fill(
-            symbol=row.symbol,
-            instrument_type=("equity_kr" if row.market == "kr" else "equity_us"),
-            side=row.side,
-            price=float(avg_price),
-            quantity=float(delta),
-            total_amount=float(avg_price) * float(delta),
-            fee=float(evidence.fee_total),
-            currency=row.currency or ("KRW" if row.market == "kr" else "USD"),
-            account="toss",
-            order_id=row.broker_order_id,
-            db=db,
-        )
+        later_delta = already > 0
+        fill_price = avg_price
+        if later_delta:
+            fill_price, refusal = await _advance_trade_for_later_delta(
+                db,
+                trade_id=locked.trade_id,
+                account="toss",
+                symbol=row.symbol,
+                side=row.side,
+                booked_qty=already,
+                booked_avg=locked.avg_fill_price,
+                cumulative_qty=already + delta,
+                cumulative_avg=avg_price,
+                fee=evidence.fee_total,
+            )
+            if refusal:
+                base.update(refusal)
+                await svc.record_transient_reconcile_error(
+                    ledger_id=row.id,
+                    error={
+                        "reason_code": refusal["reason_code"],
+                        "detail": refusal["reason"],
+                    },
+                )
+                return base
+            trade_id = locked.trade_id
+        else:
+            trade_id = await _save_order_fill(
+                symbol=row.symbol,
+                instrument_type=("equity_kr" if row.market == "kr" else "equity_us"),
+                side=row.side,
+                price=float(avg_price),
+                quantity=float(delta),
+                total_amount=float(avg_price) * float(delta),
+                fee=float(evidence.fee_total),
+                currency=row.currency or ("KRW" if row.market == "kr" else "USD"),
+                account="toss",
+                order_id=row.broker_order_id,
+                db=db,
+            )
 
         journal_id = locked.journal_id
         fx_summary = None
-        if row.side == "buy" and locked.journal_id is None:
+        if row.side == "buy" and (later_delta or locked.journal_id is None):
+            lot_qty = delta if later_delta else broker_cum
             jr = await _create_trade_journal_for_buy(
                 symbol=row.symbol,
                 market_type=("equity_kr" if row.market == "kr" else "equity_us"),
                 preview={
-                    "price": float(avg_price),
-                    "quantity": float(broker_cum),
-                    "estimated_value": float(avg_price) * float(broker_cum),
+                    "price": float(fill_price),
+                    "quantity": float(lot_qty),
+                    "estimated_value": float(fill_price) * float(lot_qty),
                 },
                 thesis=(row.thesis or "").strip() or "toss reconciled fill",
                 strategy=(row.strategy or "").strip() or "toss reconciled fill",
@@ -795,14 +825,18 @@ async def _book_toss_fill(
                 fx_pnl_accuracy=fx_capture.fx_pnl_accuracy if fx_capture else None,
                 db=db,
             )
-            journal_id = jr.get("journal_id")
-            if trade_id and journal_id:
+            lot_id = jr.get("journal_id")
+            # The ledger keeps the order's first lot.
+            journal_id = locked.journal_id or lot_id
+            if trade_id and lot_id:
                 await _link_journal_to_fill(
                     symbol=row.symbol,
                     trade_id=trade_id,
                     account_type="live",
                     account="toss",
                     db=db,
+                    # A later lot names itself, so no other draft is linked.
+                    **({"journal_id": lot_id} if later_delta else {}),
                 )
         elif row.side == "sell":
             fill_at, fill_basis = _parse_toss_fill_time(dict(evidence.raw_order or {}))
@@ -810,7 +844,7 @@ async def _book_toss_fill(
                 exit_at=fill_at if fill_basis == "broker_fill_time" else None,
                 symbol=row.symbol,
                 sell_quantity=float(delta),
-                sell_price=float(avg_price),
+                sell_price=float(fill_price),
                 exit_reason=(row.exit_reason or row.reason),
                 account_type="live",
                 account="toss",
@@ -821,6 +855,8 @@ async def _book_toss_fill(
                 fx_pnl_accuracy=fx_capture.fx_pnl_accuracy if fx_capture else None,
                 db=db,
             )
+            if later_delta:
+                _add_delta_sell_pnl(locked, fx_summary)
 
         execution_status, execution_ledger_id = await upsert_toss_execution_fill(
             db,
@@ -831,6 +867,8 @@ async def _book_toss_fill(
             avg_price=avg_price,
         )
         if fx_summary:
+            # A later delta already added its PnL to the locked row above.
+            pnl_columns = {} if later_delta else fx_summary
             await svc.update_reconcile_outcome(
                 ledger_id=row.id,
                 status=evidence.local_status,
@@ -848,17 +886,17 @@ async def _book_toss_fill(
                 sell_fx_rate=Decimal(str(fx_summary["sell_fx_rate"]))
                 if fx_summary.get("sell_fx_rate") is not None
                 else None,
-                fx_pnl_krw=Decimal(str(fx_summary["fx_pnl_krw"]))
-                if fx_summary.get("fx_pnl_krw") is not None
+                fx_pnl_krw=Decimal(str(pnl_columns["fx_pnl_krw"]))
+                if pnl_columns.get("fx_pnl_krw") is not None
                 else None,
-                security_pnl_usd=Decimal(str(fx_summary["security_pnl_usd"]))
-                if fx_summary.get("security_pnl_usd") is not None
+                security_pnl_usd=Decimal(str(pnl_columns["security_pnl_usd"]))
+                if pnl_columns.get("security_pnl_usd") is not None
                 else None,
-                security_pnl_krw=Decimal(str(fx_summary["security_pnl_krw"]))
-                if fx_summary.get("security_pnl_krw") is not None
+                security_pnl_krw=Decimal(str(pnl_columns["security_pnl_krw"]))
+                if pnl_columns.get("security_pnl_krw") is not None
                 else None,
-                total_pnl_krw=Decimal(str(fx_summary["total_pnl_krw"]))
-                if fx_summary.get("total_pnl_krw") is not None
+                total_pnl_krw=Decimal(str(pnl_columns["total_pnl_krw"]))
+                if pnl_columns.get("total_pnl_krw") is not None
                 else None,
                 fx_rate_source=fx_summary.get("fx_rate_source"),
                 fx_pnl_accuracy=fx_summary.get("fx_pnl_accuracy"),
