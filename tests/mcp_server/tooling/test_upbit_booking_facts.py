@@ -839,3 +839,300 @@ async def test_lot_without_entry_price_leaves_sell_pnl_incomplete():
     assert result["closed_ids"] == [1, 2]
     assert result["fx_unavailable_journal_ids"] == [2]
     assert order_journal._sell_pnl_is_partial(result)
+
+
+def _fill(qty="1", *, cancelled=False, paid_fee=None, verdict=FillVerdict.PARTIAL):
+    return FillEvidence(
+        verdict,
+        Decimal(qty),
+        Decimal("1005"),
+        None,
+        verdict.value,
+        "",
+        order_cancelled=cancelled,
+        paid_fee=None if paid_fee is None else Decimal(paid_fee),
+    )
+
+
+@pytest.mark.parametrize(
+    "evidence,status,rung",
+    [
+        (_fill(), "partial", "partially_filled"),
+        (_fill(cancelled=True), "cancelled", "cancelled"),
+        (_fill(cancelled=True, verdict=FillVerdict.FILLED), "filled", "filled"),
+    ],
+    ids=["waiting", "cancelled-remainder", "cancel-without-remainder"],
+)
+@pytest.mark.asyncio
+async def test_cancel_state_decides_the_booked_status(booking, evidence, status, rung):
+    booking.adapter.fetch_evidence.return_value = evidence
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == "booked"
+    assert booking.update.await_args.kwargs["status"] == status
+    assert booking.update.await_args.kwargs["filled_qty"] == Decimal("1")
+    booking.converge.assert_awaited_once_with(
+        booking.row, terminal_state=rung, filled_qty=Decimal("1")
+    )
+
+
+@pytest.mark.parametrize(
+    "dry_run,action", [(True, "would_mark_cancelled"), (False, "marked_cancelled")]
+)
+@pytest.mark.asyncio
+async def test_cancel_with_nothing_new_only_closes_the_row(booking, dry_run, action):
+    booking.row.status = "partial"
+    booking.row.filled_qty = Decimal("1")
+    # Booked at another price than this snapshot reports.
+    booking.row.avg_fill_price = Decimal("101")
+    booking.adapter.fetch_evidence.return_value = _fill(cancelled=True, paid_fee="9")
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=dry_run)
+
+    assert result["action"] == action
+    for writer in (booking.save, booking.close, booking.buy, booking.advance):
+        writer.assert_not_awaited()
+    if dry_run:
+        booking.db.get.assert_not_awaited()
+        booking.update.assert_not_awaited()
+        booking.converge.assert_not_awaited()
+    else:
+        # No quantity or average: the booked ones stay.
+        booking.update.assert_awaited_once_with(
+            db=booking.db, ledger_id=7, status="cancelled"
+        )
+        booking.db.commit.assert_awaited_once()
+        booking.converge.assert_awaited_once_with(
+            booking.row, terminal_state="cancelled", filled_qty=Decimal("1")
+        )
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "noop_fill_facts_unproven",
+        "noop_unverified_trade",
+        "noop_inconsistent_fill_price",
+        "noop_stale_evidence",
+        "skipped_row_locked",
+    ],
+)
+@pytest.mark.asyncio
+async def test_refused_cancel_leaves_the_row_open(booking, action):
+    booking.adapter.fetch_evidence.return_value = _fill(cancelled=True)
+    if action == "noop_fill_facts_unproven":
+        booking.rows.return_value = []
+    else:
+        booking.row.status = "partial"
+        booking.row.filled_qty = Decimal("0.5")
+        booking.row.trade_id = 31
+    if action == "noop_unverified_trade":
+        booking.row.trade_id = None
+    elif action == "noop_inconsistent_fill_price":
+        booking.row.avg_fill_price = Decimal("9000")
+    elif action == "noop_stale_evidence":
+        booking.row.filled_qty = Decimal("2")
+    elif action == "skipped_row_locked":
+        booking.db.get.return_value = None
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+
+    assert result["action"] == action
+    # Only the outcome writer changes the row's status.
+    booking.update.assert_not_awaited()
+    if action in ("noop_unverified_trade", "noop_inconsistent_fill_price"):
+        booking.converge.assert_awaited_once_with(
+            booking.row, terminal_state="partially_filled", filled_qty=Decimal("1")
+        )
+    else:
+        booking.converge.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "facts_fee,paid_fee,stored,reason",
+    [
+        ("0.0123", "9", "0.0123", None),
+        ("0.0123", None, "0.0123", None),
+        (None, "9", "9", None),
+        (None, None, None, "fee_not_recorded"),
+    ],
+    ids=["facts-win", "facts-only", "paid-fee", "neither"],
+)
+@pytest.mark.asyncio
+async def test_first_booking_fee(booking, facts_fee, paid_fee, stored, reason):
+    booking.rows.return_value[0].fee_amount = (
+        None if facts_fee is None else Decimal(facts_fee)
+    )
+    booking.adapter.fetch_evidence.return_value = _fill(
+        verdict=FillVerdict.FILLED, paid_fee=paid_fee
+    )
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+
+    assert result["fee"] == stored
+    assert result.get("fee_reason") == reason
+    assert booking.save.await_args.kwargs["fee"] == float(stored or 0)
+    assert booking.update.await_args.kwargs["last_reconcile_detail"] == (
+        {} if reason is None else {"reason_code": reason}
+    )
+
+
+@pytest.mark.parametrize("paid_fee", ["9", None])
+@pytest.mark.asyncio
+async def test_inline_confirm_fee(booking, paid_fee):
+    booking.rows.return_value = []
+    booking.adapter.fetch_evidence.return_value = _fill(
+        verdict=FillVerdict.FILLED, paid_fee=paid_fee
+    )
+
+    result = await live._reconcile_one_live_row(
+        booking.row, dry_run=False, allow_booking_time=True
+    )
+
+    assert result["action"] == "booked"
+    assert result.get("fee") == paid_fee
+    assert booking.save.await_args.kwargs["fee"] == float(paid_fee or 0)
+
+
+@pytest.mark.parametrize("paid_fee", ["9", None])
+@pytest.mark.asyncio
+async def test_later_delta_fee_is_the_cumulative_paid_fee(booking, paid_fee):
+    booking.row.status = "partial"
+    booking.row.filled_qty = Decimal("0.5")
+    booking.row.trade_id = 31
+    booking.adapter.fetch_evidence.return_value = _fill(
+        verdict=FillVerdict.FILLED, paid_fee=paid_fee
+    )
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+
+    assert result["action"] == "booked"
+    assert booking.advance.await_args.kwargs["fee"] == (
+        None if paid_fee is None else Decimal(paid_fee)
+    )
+
+
+@pytest.mark.parametrize(
+    "stored,paid_fee,kept",
+    [
+        ({"reason_code": "fee_not_recorded"}, "9", None),
+        (
+            {
+                "reason_code": "unmatched_sell_quantity",
+                "unmatched_quantity": "0.1",
+                "fee_reason": "fee_not_recorded",
+            },
+            "9",
+            {"reason_code": "unmatched_sell_quantity", "unmatched_quantity": "0.1"},
+        ),
+        (
+            {"reason_code": "fee_not_recorded"},
+            None,
+            {"reason_code": "fee_not_recorded"},
+        ),
+    ],
+    ids=["fee-only", "beside-unmatched", "still-missing"],
+)
+@pytest.mark.asyncio
+async def test_later_delta_clears_only_the_missing_fee_marker(
+    booking, stored, paid_fee, kept
+):
+    booking.row.status = "partial"
+    booking.row.filled_qty = Decimal("0.5")
+    booking.row.trade_id = 31
+    booking.row.last_reconcile_detail = stored
+    booking.adapter.fetch_evidence.return_value = _fill(
+        cancelled=True, paid_fee=paid_fee
+    )
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+
+    assert result["action"] == "booked"
+    assert booking.row.last_reconcile_detail == kept
+
+
+def _projection(monkeypatch, owner):
+    factory = MagicMock()
+    monkeypatch.setattr(live, "_order_session_factory", factory)
+    db = factory.return_value.return_value.__aenter__.return_value
+    db.commit = AsyncMock()
+    service = MagicMock()
+    service.record_fill_evidence = AsyncMock(
+        return_value=SimpleNamespace(state="other")
+    )
+    service.find_order_rung = AsyncMock(return_value=owner)
+    service.record_fill_evidence_for_rung = AsyncMock(
+        return_value=SimpleNamespace(state="cancelled")
+    )
+    monkeypatch.setattr(
+        "app.services.order_proposals.OrderProposalsService",
+        MagicMock(return_value=service),
+    )
+    row = LiveOrderLedger(
+        id=7,
+        order_no="abc",
+        symbol="KRW-BTC",
+        market="crypto",
+        correlation_id="corr",
+        idempotency_key="idem",
+    )
+    return service, db, row
+
+
+@pytest.mark.parametrize(
+    "owner", [(5, "BTC", "crypto"), None], ids=["own-rung", "no-rung"]
+)
+@pytest.mark.asyncio
+async def test_cancel_with_a_fill_writes_the_orders_exact_rung_once(monkeypatch, owner):
+    service, db, row = _projection(monkeypatch, owner)
+
+    result = await live._converge_proposal_rung(
+        row, terminal_state="cancelled", filled_qty=Decimal("1")
+    )
+
+    service.record_fill_evidence.assert_not_awaited()
+    order = {
+        "broker_order_id": "abc",
+        "idempotency_key": "idem",
+        "account_mode": "upbit",
+    }
+    service.find_order_rung.assert_awaited_once_with(**order)
+    db.commit.assert_awaited_once()
+    if owner is None:
+        assert result is None
+        service.record_fill_evidence_for_rung.assert_not_awaited()
+    else:
+        assert result == {"converged": True, "proposal_rung_state": "cancelled"}
+        service.record_fill_evidence_for_rung.assert_awaited_once()
+        written = service.record_fill_evidence_for_rung.await_args.kwargs
+        assert written.pop("now").tzinfo is not None
+        # The shared correlation id takes no part; the rung's symbol does.
+        assert written == {
+            "rung_id": 5,
+            "correlation_id": None,
+            "symbol": "BTC",
+            "market": "crypto",
+            "filled_qty": Decimal("1"),
+            "terminal_state": "cancelled",
+            **order,
+        }
+
+
+@pytest.mark.parametrize(
+    "terminal_state,filled", [("cancelled", None), ("filled", "1")]
+)
+@pytest.mark.asyncio
+async def test_other_projections_are_unchanged(monkeypatch, terminal_state, filled):
+    service, _, row = _projection(monkeypatch, None)
+    quantity = None if filled is None else Decimal(filled)
+
+    await live._converge_proposal_rung(
+        row, terminal_state=terminal_state, filled_qty=quantity
+    )
+
+    service.record_fill_evidence.assert_awaited_once()
+    written = service.record_fill_evidence.await_args.kwargs
+    assert (written["terminal_state"], written["filled_qty"]) == (
+        terminal_state,
+        quantity,
+    )
+    service.record_fill_evidence_for_rung.assert_not_awaited()

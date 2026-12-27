@@ -93,7 +93,10 @@ from app.services.order_proposals.payload import (
     ProposalRungSpec,
     compute_proposal_payload_hash,
 )
-from app.services.order_proposals.repository import OrderProposalRepository
+from app.services.order_proposals.repository import (
+    OrderProposalRepository,
+    order_owner_clause,
+)
 from app.services.order_proposals.rung_reason import classify_rung_void_reason
 from app.services.order_proposals.target_order import (
     TargetOrderSnapshot,
@@ -4616,6 +4619,34 @@ class OrderProposalsService:
             group, locked, new_state=terminal_state, **audit
         )
 
+    async def find_order_rung(
+        self,
+        *,
+        broker_order_id: str,
+        idempotency_key: str | None,
+        account_mode: str,
+    ) -> tuple[int, str, str] | None:
+        """Return ``(rung id, symbol, market)`` of the rung owning an order.
+
+        Terminal rungs take part. Only the broker order id and the client order
+        id own a rung: a content-hash correlation id is shared with replacement
+        orders, so it is not used.
+        """
+        match = await self._repo.find_rung_by_evidence(
+            correlation_id=None,
+            broker_order_id=broker_order_id,
+            idempotency_key=idempotency_key,
+            account_mode=account_mode,
+            order_owners_only=True,
+        )
+        if match is None:
+            return None
+        proposal_id, rung = match
+        group = await self._repo.get_group_by_proposal_id(proposal_id)
+        if group is None:
+            return None
+        return rung.id, group.symbol, group.market
+
     async def find_unambiguous_evidence_rung_id(
         self,
         *,
@@ -4625,12 +4656,14 @@ class OrderProposalsService:
         account_mode: str,
         symbol: str,
         market: str,
+        order_owners_only: bool = False,
     ) -> int | None:
         """Resolve one rung only when all nonempty evidence-key sets intersect.
 
         Terminal rungs intentionally participate in this comparison: their
         presence must block an otherwise matching resting rung rather than be
-        hidden by an evidence-accepting state filter.
+        hidden by an evidence-accepting state filter. ``order_owners_only``
+        leaves out cancel/replace rungs that carry their target's order id.
         """
         if (
             correlation_id is None
@@ -4653,29 +4686,28 @@ class OrderProposalsService:
             if idempotency_key is not None
             else literal(False)
         )
-        rows = list(
-            (
-                await self._session.execute(
-                    select(
-                        OrderProposalRung.id,
-                        OrderProposalRung.state,
-                        broker_match.label("broker_match"),
-                        correlation_match.label("correlation_match"),
-                        idempotency_match.label("idempotency_match"),
-                    )
-                    .join(
-                        OrderProposal,
-                        OrderProposalRung.proposal_pk == OrderProposal.id,
-                    )
-                    .where(
-                        or_(broker_match, correlation_match, idempotency_match),
-                        OrderProposal.account_mode == account_mode,
-                        OrderProposal.symbol == symbol,
-                        OrderProposal.market == market,
-                    )
-                )
-            ).all()
+        stmt = (
+            select(
+                OrderProposalRung.id,
+                OrderProposalRung.state,
+                broker_match.label("broker_match"),
+                correlation_match.label("correlation_match"),
+                idempotency_match.label("idempotency_match"),
+            )
+            .join(
+                OrderProposal,
+                OrderProposalRung.proposal_pk == OrderProposal.id,
+            )
+            .where(
+                or_(broker_match, correlation_match, idempotency_match),
+                OrderProposal.account_mode == account_mode,
+                OrderProposal.symbol == symbol,
+                OrderProposal.market == market,
+            )
         )
+        if order_owners_only:
+            stmt = stmt.where(order_owner_clause())
+        rows = list((await self._session.execute(stmt)).all())
         broker_ids = {row.id for row in rows if row.broker_match}
         correlation_ids = {row.id for row in rows if row.correlation_match}
         idempotency_ids = {row.id for row in rows if row.idempotency_match}
@@ -4727,6 +4759,11 @@ class OrderProposalsService:
         group, locked = await self._get_locked_rung(
             target.proposal_id, target.rung_index
         )
+        cancel_with_fill = (
+            account_mode == "upbit"
+            and terminal_state == "cancelled"
+            and filled_qty is not None
+        )
         verified_id = await self.find_unambiguous_evidence_rung_id(
             correlation_id=correlation_id,
             broker_order_id=broker_order_id,
@@ -4734,16 +4771,41 @@ class OrderProposalsService:
             account_mode=account_mode,
             symbol=symbol,
             market=market,
+            order_owners_only=cancel_with_fill,
         )
         if verified_id != rung_id:
             return None
+        if cancel_with_fill:
+            # The sweep loads rungs before it locks them.
+            await self._session.refresh(locked)
+            # A cancel may only close the rung of the order it cancelled.
+            own_order = (
+                locked.broker_order_id == broker_order_id
+                if locked.broker_order_id
+                else idempotency_key is not None
+                and locked.idempotency_key == idempotency_key
+            )
+            if not own_order:
+                return None
         if sm.is_terminal(locked.state):
+            if cancel_with_fill and locked.state == "cancelled":
+                # A veto or cancel confirmation can close the rung before its
+                # fill is projected, and no sweep revisits a terminal rung.
+                if locked.filled_qty is None or (
+                    Decimal(str(locked.filled_qty)) < filled_qty
+                ):
+                    return await self._repo.update_rung(
+                        locked, filled_qty=filled_qty, updated_at=now
+                    )
+                return locked
             if (
                 locked.state == terminal_state
                 and locked.broker_order_id == broker_order_id
             ):
                 return locked
             raise OrderProposalError("proposal_terminal_evidence_conflict")
+        if cancel_with_fill and locked.filled_qty is not None:
+            filled_qty = max(filled_qty, Decimal(str(locked.filled_qty)))
         audit: dict[str, Any] = {"updated_at": now}
         if filled_qty is not None:
             audit["filled_qty"] = filled_qty

@@ -120,3 +120,42 @@ async def test_kis_digest_counts_only_the_booked_portion_of_terminal_orders(stat
     terminal = sql.split("status IN ('cancelled', 'expired')", 1)[1]
     assert "trade_date >=" in terminal
     assert "reconciled_at >=" not in terminal
+
+
+@pytest.mark.asyncio
+async def test_live_digest_keeps_a_partly_filled_cancelled_upbit_order():
+    from unittest.mock import AsyncMock, Mock
+
+    from app.models.review import LiveOrderLedger
+    from app.services.market_close_digest.queries import SqlAlchemyDigestSources
+
+    placed_at = datetime(2026, 8, 19, 5, 0, tzinfo=UTC)
+    row = LiveOrderLedger(
+        broker="upbit",
+        symbol="KRW-BTC",
+        side="sell",
+        status="cancelled",
+        currency="KRW",
+        filled_qty=Decimal("4"),
+        avg_fill_price=Decimal("10"),
+        quantity=Decimal("10"),
+        amount=Decimal("100"),
+        trade_date=placed_at,
+        reconciled_at=placed_at + timedelta(days=1),
+    )
+    session = AsyncMock()
+    session.scalars.return_value = Mock()
+    session.scalars.return_value.all.return_value = [row]
+    fills = await SqlAlchemyDigestSources(session)._live_fills(
+        "crypto", placed_at, placed_at.replace(hour=6)
+    )
+
+    stmt = session.scalars.await_args.args[0]
+    sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+    arm = sql.split("status = 'cancelled'", 1)[1]
+    assert "filled_qty > 0" in arm
+    assert "trade_date >=" in arm
+    assert "reconciled_at >=" not in arm
+    assert "broker = 'upbit'" in sql
+    assert (fills[0].qty, fills[0].notional) == (Decimal("4"), Decimal("40"))
+    assert fills[0].filled_at == placed_at

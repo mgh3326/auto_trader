@@ -44,6 +44,19 @@ from app.services.order_proposals.state_machine import (
 )
 
 
+def order_owner_clause():
+    """Leave out rungs that only point at another order.
+
+    A cancel/replace proposal records its target's broker order id on its own
+    rung, so that id does not make the rung the order's owner.
+    """
+    return or_(
+        OrderProposal.target_broker_order_id.is_(None),
+        OrderProposalRung.broker_order_id.is_(None),
+        OrderProposalRung.broker_order_id != OrderProposal.target_broker_order_id,
+    )
+
+
 class OrderProposalRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -554,6 +567,7 @@ class OrderProposalRepository:
         idempotency_key: str | None = None,
         states: frozenset[str] | None = None,
         account_mode: str | None = None,
+        order_owners_only: bool = False,
     ) -> tuple[uuid.UUID, OrderProposalRung] | None:
         """Locate a rung by broker or client-order evidence.
 
@@ -583,6 +597,8 @@ class OrderProposalRepository:
                 stmt = stmt.where(OrderProposalRung.state.in_(states))
             if account_mode is not None:
                 stmt = stmt.where(OrderProposal.account_mode == account_mode)
+            if order_owners_only:
+                stmt = stmt.where(order_owner_clause())
             stmt = stmt.order_by(OrderProposalRung.id).limit(1)
             row = (await self._session.execute(stmt)).one_or_none()
             if row is not None:

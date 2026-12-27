@@ -23,6 +23,9 @@ from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
 )
 from app.services.execution_ledger.recorded_fills import OrderFillFacts
 from app.services.order_proposals import OrderProposalsService
+from app.services.order_proposals.resting_sweep_service import (
+    RestingRungSweepService,
+)
 from app.services.order_proposals.service import RungInput
 from tests._run_owned_database import validate_run_owned_database_url
 
@@ -90,10 +93,23 @@ async def order(monkeypatch):
         return row
 
     async def reconcile(
-        scan, quantity="1", verdict=FillVerdict.FILLED, avg="100", dry_run=False
+        scan,
+        quantity="1",
+        verdict=FillVerdict.FILLED,
+        avg="100",
+        dry_run=False,
+        cancelled=False,
+        paid_fee=None,
     ):
         adapter.fetch_evidence.return_value = FillEvidence(
-            verdict, Decimal(quantity), Decimal(avg), None, verdict.value, ""
+            verdict,
+            Decimal(quantity),
+            Decimal(avg),
+            None,
+            verdict.value,
+            "",
+            order_cancelled=cancelled,
+            paid_fee=None if paid_fee is None else Decimal(paid_fee),
         )
         result = await live._reconcile_one_live_row(scan, dry_run=dry_run)
         return result["action"]
@@ -463,7 +479,7 @@ async def test_refused_later_delta_changes_only_the_reason(
     assert row.last_reconcile_detail["reason_code"] == reason_code
 
 
-async def resting_rung(scan):
+async def resting_rung(scan, correlation_id=None):
     """Commit a proposal whose resting rung is this order."""
     now = datetime.now(UTC)
     us = scan.market == "us"
@@ -486,7 +502,7 @@ async def resting_rung(scan):
             proposal_id,
             0,
             broker_order_id=scan.order_no,
-            correlation_id=f"corr-{scan.order_no}",
+            correlation_id=correlation_id or f"corr-{scan.order_no}",
             idempotency_key=f"idem-{scan.order_no}",
             approval_hash_digest=f"digest-{scan.order_no}",
             now=now,
@@ -567,3 +583,176 @@ async def test_failure_after_the_trade_advanced_rolls_it_back(order, side, step)
     assert await reconcile(partial, "3", avg="110") == "booked"
     _, [trade], _ = await state(scan)
     assert trade.quantity == 3
+
+
+# hk 11194 — a partly filled order the broker then cancelled.
+_CANCELLED = {"verdict": FillVerdict.PARTIAL, "cancelled": True}
+
+
+async def booked_values(scan):
+    """The trade, journal and PnL values a status change must not move."""
+    row, trades, lots = await state(scan)
+    return (
+        (row.filled_qty, row.avg_fill_price, row.trade_id, row.journal_id),
+        pnl(row),
+        [(t.id, t.quantity, t.price, t.total_amount, t.fee) for t in trades],
+        sorted(
+            (lot.id, lot.status, lot.quantity, lot.exit_price, lot.pnl_pct)
+            for lot in lots
+        ),
+    )
+
+
+async def is_listed_open(scan):
+    rows = await live._list_open_live_ledger_rows(
+        market=None, broker=None, symbol=scan.symbol, order_no=None, limit=10
+    )
+    return [row.id for row in rows] == [scan.id]
+
+
+async def test_cancelled_partial_sell_is_booked_once_and_closed(order):
+    seed, reconcile = order
+    scan = await seed()
+
+    assert await reconcile(scan, "0.4", **_CANCELLED) == "booked"
+
+    row, [trade], lots = await state(scan)
+    assert row.status == row.lifecycle_state == "cancelled"
+    assert (row.filled_qty, row.avg_fill_price) == (Decimal("0.4"), 100)
+    assert (row.trade_id, trade.quantity, trade.price) == (
+        trade.id,
+        Decimal("0.4"),
+        100,
+    )
+    [closed] = [lot for lot in lots if lot.status == JournalStatus.closed]
+    assert (closed.quantity, closed.exit_price) == (Decimal("0.4"), 100)
+    assert closed.pnl_pct is not None
+    assert not await is_listed_open(scan)
+
+    # A pass that scanned the row while it was open changes nothing.
+    booked = await snapshot(scan)
+    assert await reconcile(scan, "0.4", **_CANCELLED) == "noop_terminal"
+    assert await snapshot(scan) == booked
+
+
+async def test_cancel_after_a_partial_booking_only_closes_the_row(order):
+    seed, reconcile = order
+    scan = await seed()
+    assert await reconcile(scan, "0.4", FillVerdict.PARTIAL) == "booked"
+    partial, _, _ = await state(scan)
+    assert partial.status == "partial" and await is_listed_open(scan)
+    before, values = await snapshot(scan), await booked_values(scan)
+
+    action = await reconcile(partial, "0.4", dry_run=True, avg="105", **_CANCELLED)
+    assert action == "would_mark_cancelled"
+    assert await snapshot(scan) == before
+
+    action = await reconcile(partial, "0.4", avg="105", **_CANCELLED)
+    assert action == "marked_cancelled"
+
+    row, _, _ = await state(scan)
+    assert row.status == row.lifecycle_state == "cancelled"
+    assert await booked_values(scan) == values
+    assert not await is_listed_open(scan)
+
+
+async def test_later_delta_stores_the_cumulative_paid_fee(order):
+    seed, reconcile = order
+    scan = await seed("upbit", "buy")
+    partial = await book_first_share(reconcile, scan)
+
+    assert await reconcile(partial, "3", avg="110", paid_fee="12") == "booked"
+
+    _, [trade], _ = await state(scan)
+    assert (trade.quantity, trade.fee) == (3, 12)
+
+
+@pytest.mark.parametrize(
+    ("booked_first", "cumulative", "action", "filled"),
+    [
+        (False, "1", "booked", 1),
+        (True, "1", "marked_cancelled", 1),
+        (True, "2", "booked", 2),
+    ],
+    ids=["from-resting", "nothing-new", "with-a-new-fill"],
+)
+async def test_cancel_ends_the_rung_with_its_filled_quantity(
+    order, monkeypatch, booked_first, cumulative, action, filled
+):
+    seed, reconcile = order
+    monkeypatch.setattr(live, "_converge_proposal_rung", _CONVERGE_PROPOSAL_RUNG)
+    scan = await seed("upbit", "buy")
+    rung = await resting_rung(scan)
+    row = scan
+    if booked_first:
+        row = await book_first_share(reconcile, scan)
+        assert await rung() == ("partially_filled", 1)
+    else:
+        assert await rung() == ("resting", None)
+
+    assert await reconcile(row, cumulative, avg="110", **_CANCELLED) == action
+
+    assert await rung() == ("cancelled", filled)
+
+
+@pytest.mark.parametrize("booked_first", [False, True], ids=["resting", "partial"])
+async def test_sweep_repairs_a_lost_cancel_projection(order, booked_first):
+    seed, reconcile = order
+    scan = await seed("upbit", "buy")
+    rung = await resting_rung(scan)
+    row = scan
+    if booked_first:
+        row = await book_first_share(reconcile, scan)
+        async with AsyncSessionLocal() as db:
+            await OrderProposalsService(db).record_fill_evidence(
+                correlation_id=None,
+                broker_order_id=scan.order_no,
+                filled_qty=Decimal(1),
+                terminal_state="partially_filled",
+                now=datetime.now(UTC),
+            )
+            await db.commit()
+
+    # The ``order`` fixture stubs the projection, as a failed one would leave it.
+    assert await reconcile(row, "2", avg="110", **_CANCELLED) == "booked"
+    assert await rung() == (
+        ("partially_filled", 1) if booked_first else ("resting", None)
+    )
+
+    async with AsyncSessionLocal() as db:
+        await RestingRungSweepService(db).apply(
+            now=datetime.now(UTC), dry_run=False, confirm=True
+        )
+        await db.commit()
+
+    assert await rung() == ("cancelled", 2)
+
+
+async def test_replayed_cancel_leaves_a_replacement_order_resting(order, monkeypatch):
+    seed, reconcile = order
+    monkeypatch.setattr(live, "_converge_proposal_rung", _CONVERGE_PROPOSAL_RUNG)
+    scan = await seed("upbit", "buy")
+    shared = f"corr-{scan.order_no}"
+    async with AsyncSessionLocal() as db:
+        row = await db.get(LiveOrderLedger, scan.id)
+        row.correlation_id = shared
+        await db.commit()
+    scan, _, _ = await state(scan)
+    first = await resting_rung(scan)
+    async with AsyncSessionLocal() as db:
+        await OrderProposalsService(db).record_fill_evidence(
+            correlation_id=None,
+            broker_order_id=scan.order_no,
+            terminal_state="cancelled",
+            now=datetime.now(UTC),
+        )
+        await db.commit()
+    replacement = SimpleNamespace(
+        market=scan.market, symbol=scan.symbol, order_no=uuid.uuid4().hex
+    )
+    second = await resting_rung(replacement, correlation_id=shared)
+
+    assert await reconcile(scan, "1", **_CANCELLED) == "booked"
+
+    assert (await first())[0] == "cancelled"
+    assert await second() == ("resting", None)

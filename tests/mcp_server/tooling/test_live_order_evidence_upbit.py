@@ -101,3 +101,73 @@ async def test_upbit_adapter_unknown_state_is_fail_closed_none():
         e = await ev.UpbitEvidenceAdapter().fetch_evidence(_Row())
     assert e.verdict == FillVerdict.NONE
     assert e.reason_code == "unexpected_order_state"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state,executed,remaining,verdict,cancelled",
+    [
+        ("wait", "0.4", "0.6", "partial", False),
+        ("cancel", "0.4", "0.6", "partial", True),
+        ("done", "0.4", "0.6", "partial", False),
+        ("done", "1", "0", "filled", False),
+        ("done", "1", None, "filled", False),
+        ("cancel", "1", "0", "filled", True),
+        ("cancel", "1", None, "filled", True),
+        ("cancel", "0", "1", "cancelled", False),
+    ],
+)
+async def test_upbit_adapter_reads_the_cancel_state(
+    state, executed, remaining, verdict, cancelled
+):
+    from app.mcp_server.tooling import live_order_evidence as ev
+
+    class _Row:
+        order_no = "U-1"
+
+    detail = _detail(
+        state=state,
+        executed_volume=executed,
+        remaining_volume=remaining,
+        avg_price="100",
+    )
+    if remaining is None:
+        del detail["remaining_volume"]
+    with patch.object(ev, "fetch_order_detail", new=AsyncMock(return_value=detail)):
+        e = await ev.UpbitEvidenceAdapter().fetch_evidence(_Row())
+    assert (e.verdict.value, e.order_cancelled) == (verdict, cancelled)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "paid_fee,expected",
+    [
+        ("12.50000001", Decimal("12.50000001")),
+        ("0", None),
+        (None, None),
+        ("", None),
+        ("-1", None),
+        ("abc", None),
+        ("NaN", None),
+        ("Infinity", None),
+    ],
+)
+async def test_upbit_adapter_paid_fee(paid_fee, expected):
+    from app.mcp_server.tooling import live_order_evidence as ev
+
+    class _Row:
+        order_no = "U-1"
+
+    detail = _detail(
+        state="cancel",
+        executed_volume="0.4",
+        remaining_volume="0.6",
+        avg_price="100",
+    )
+    if paid_fee is not None:
+        detail["paid_fee"] = paid_fee
+    with patch.object(ev, "fetch_order_detail", new=AsyncMock(return_value=detail)):
+        e = await ev.UpbitEvidenceAdapter().fetch_evidence(_Row())
+    assert e.paid_fee == expected

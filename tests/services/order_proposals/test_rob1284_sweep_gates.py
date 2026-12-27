@@ -18,13 +18,22 @@ whose plans contain rows the sweep *would* write if a gate were removed.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
+import uuid
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from app.mcp_server.tooling.live_order_ledger import _cancel_own_rung
 from app.mcp_server.tooling.proposal_rung_convergence import candidate_scan_coverage
+from app.models.order_proposals import OrderProposal, OrderProposalRung
 from app.services.order_proposals.resting_sweep import (
     LedgerEvidence,
     RungCandidate,
@@ -34,6 +43,7 @@ from app.services.order_proposals.resting_sweep_service import (
     RestingRungSweepService,
     SweepNotConfirmed,
 )
+from app.services.order_proposals.service import OrderProposalsService
 
 pytestmark = pytest.mark.unit
 
@@ -434,3 +444,283 @@ def test_complete_scan_reports_no_starvation_fields():
     assert cov["truncated"] is False
     assert "unreached_created_after" not in cov
     assert "note" not in cov
+
+
+# hk 11194 — a partly filled Upbit order that was then cancelled.
+
+
+def _upbit_candidate(**over) -> RungCandidate:
+    return _candidate(
+        account_mode="upbit",
+        market="crypto",
+        symbol="KRW-BTC",
+        broker_order_id="uuid-a",
+        idempotency_key="idem-a",
+        **over,
+    )
+
+
+def _ledger_row(*, status="cancelled", filled="2", order="uuid-a") -> LedgerEvidence:
+    return LedgerEvidence(
+        ledger_table="review.live_order_ledger",
+        ledger_id=1,
+        status=status,
+        match_key="correlation_id",
+        broker_order_id=order,
+        idempotency_key=f"idem-{order[-1]}",
+        filled_qty=None if filled is None else Decimal(filled),
+    )
+
+
+async def _sweep(monkeypatch, candidate, *rows):
+    """Run the real apply and ownership check over the given ledger rows."""
+    write = AsyncMock(return_value=SimpleNamespace(state="cancelled"))
+    monkeypatch.setattr(
+        OrderProposalsService,
+        "find_unambiguous_evidence_rung_id",
+        AsyncMock(return_value=candidate.rung_id),
+    )
+    monkeypatch.setattr(OrderProposalsService, "record_fill_evidence_for_rung", write)
+
+    class _Sweep(RestingRungSweepService):
+        async def collect_candidates(self):  # type: ignore[override]
+            return [candidate]
+
+        async def fetch_evidence(self, candidate):  # type: ignore[override]
+            return rows
+
+    result = await _Sweep(_RecordingSession()).apply(  # type: ignore[arg-type]
+        now=NOW, dry_run=False, confirm=True
+    )
+    return result, write
+
+
+@pytest.mark.parametrize("state", ["resting", "partially_filled"])
+@pytest.mark.asyncio
+async def test_sweep_carries_the_cancelled_upbit_fill(monkeypatch, state):
+    result, write = await _sweep(
+        monkeypatch, _upbit_candidate(state=state), _ledger_row()
+    )
+
+    assert result["applied"] == 1
+    assert write.await_args.kwargs["terminal_state"] == "cancelled"
+    assert write.await_args.kwargs["filled_qty"] == Decimal("2")
+
+
+@pytest.mark.parametrize(
+    "candidate,row",
+    [
+        (_upbit_candidate(), _ledger_row(filled="0")),
+        (_upbit_candidate(), _ledger_row(filled=None)),
+        (_candidate(), _ledger_row(order="0023769000")),
+    ],
+    ids=["upbit-zero-fill", "upbit-unknown-fill", "kis"],
+)
+@pytest.mark.asyncio
+async def test_sweep_passes_no_quantity_for_other_cancels(monkeypatch, candidate, row):
+    _, write = await _sweep(monkeypatch, candidate, row)
+
+    assert write.await_args.kwargs["terminal_state"] == "cancelled"
+    assert write.await_args.kwargs["filled_qty"] is None
+
+
+@pytest.mark.asyncio
+async def test_sweep_leaves_a_rung_for_another_orders_cancelled_fill(monkeypatch):
+    own = _ledger_row(status="accepted", filled=None)
+    other = _ledger_row(order="uuid-b")
+
+    result, write = await _sweep(monkeypatch, _upbit_candidate(), own, other)
+
+    write.assert_not_awaited()
+    assert result["rows"][0]["ownership_conflict"] == "cancelled_fill_of_another_order"
+
+
+@pytest.mark.parametrize(
+    "rung_order,rung_key,prior,expected",
+    [
+        ("uuid-a", "idem-a", None, Decimal("2")),
+        ("uuid-a", "idem-a", Decimal("1"), Decimal("2")),
+        ("uuid-a", "idem-a", Decimal("3"), Decimal("3")),
+        (None, "idem-a", None, Decimal("2")),
+        ("uuid-b", "idem-a", None, None),
+        (None, "idem-b", None, None),
+    ],
+    ids=["resting", "partial", "larger-prior", "by-key", "other-order", "other-key"],
+)
+@pytest.mark.asyncio
+async def test_upbit_cancel_with_fill_writes_only_its_own_rung(
+    rung_order, rung_key, prior, expected
+):
+    rung = SimpleNamespace(
+        state="resting",
+        broker_order_id=rung_order,
+        idempotency_key=rung_key,
+        filled_qty=prior,
+    )
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock())
+    session.refresh = AsyncMock()
+    service = OrderProposalsService(session)
+    service._get_locked_rung = AsyncMock(return_value=(object(), rung))  # type: ignore[method-assign]
+    service.find_unambiguous_evidence_rung_id = AsyncMock(return_value=1)  # type: ignore[method-assign]
+    service._freeze_toss_auto_submission_on_fill = AsyncMock()  # type: ignore[method-assign]
+    service._transition_locked_rung = AsyncMock()  # type: ignore[method-assign]
+
+    await service.record_fill_evidence_for_rung(
+        rung_id=1,
+        correlation_id="corr",
+        broker_order_id="uuid-a",
+        idempotency_key="idem-a",
+        filled_qty=Decimal("2"),
+        terminal_state="cancelled",
+        now=NOW,
+        account_mode="upbit",
+        symbol="KRW-BTC",
+        market="crypto",
+    )
+
+    if expected is None:
+        service._transition_locked_rung.assert_not_awaited()
+    else:
+        written = service._transition_locked_rung.await_args.kwargs
+        assert (written["new_state"], written["filled_qty"]) == ("cancelled", expected)
+
+
+class _SqliteSession:
+    """Runs the service's real statements on in-memory SQLite (no server)."""
+
+    def __init__(self) -> None:
+        engine = create_engine("sqlite://", poolclass=StaticPool)
+
+        @event.listens_for(engine, "connect")
+        def _prepare(connection, _record) -> None:
+            connection.execute("ATTACH DATABASE ':memory:' AS review")
+            connection.create_function("now", 0, lambda: "2026-08-18 01:00:00")
+
+        with engine.begin() as connection:
+            for model in (OrderProposal, OrderProposalRung):
+                table = model.__table__
+                columns = ", ".join(
+                    "id INTEGER PRIMARY KEY" if column.name == "id" else column.name
+                    for column in table.columns
+                )
+                connection.exec_driver_sql(
+                    f"CREATE TABLE {table.schema}.{table.name} ({columns})"
+                )
+        self.sync = Session(engine, expire_on_commit=False)
+
+    async def execute(self, statement):
+        return self.sync.execute(statement)
+
+    async def flush(self) -> None:
+        self.sync.flush()
+
+    async def refresh(self, instance) -> None:
+        self.sync.refresh(instance)
+
+    def add_rung(
+        self,
+        *,
+        action="place",
+        state="resting",
+        order="uuid-a",
+        target=None,
+        key=None,
+        filled=None,
+    ) -> OrderProposalRung:
+        group = OrderProposal(
+            proposal_id=uuid.uuid4(),
+            symbol="BTC",
+            market="crypto",
+            account_mode="upbit",
+            side="sell",
+            order_type="limit",
+            action=action,
+            target_broker_order_id=target,
+            lifecycle_state="resting",
+        )
+        self.sync.add(group)
+        self.sync.flush()
+        rung = OrderProposalRung(
+            proposal_pk=group.id,
+            rung_index=0,
+            side="sell",
+            state=state,
+            broker_order_id=order,
+            idempotency_key=key,
+            filled_qty=None if filled is None else Decimal(filled),
+        )
+        self.sync.add(rung)
+        self.sync.flush()
+        return rung
+
+
+def _seen(rung: OrderProposalRung) -> tuple[str, Decimal | None]:
+    return rung.state, rung.filled_qty
+
+
+async def _project_cancel(session: _SqliteSession) -> Any:
+    row = SimpleNamespace(order_no="uuid-a", idempotency_key="idem-a")
+    return await _cancel_own_rung(
+        OrderProposalsService(session),  # type: ignore[arg-type]
+        row,
+        Decimal("0.4"),
+    )
+
+
+@pytest.mark.parametrize("action", ["cancel", "replace"])
+@pytest.mark.parametrize("state", ["resting", "partially_filled"])
+@pytest.mark.asyncio
+async def test_cancel_reaches_the_placement_rung_beside_an_action_rung(action, state):
+    """A cancel/replace rung carries its target's order id, not its own order."""
+    session = _SqliteSession()
+    # The action rung comes first, so row order cannot pick the right one.
+    reference = session.add_rung(action=action, state="cancelled", target="uuid-a")
+    placement = session.add_rung(state=state, key="idem-a")
+
+    result = await _project_cancel(session)
+
+    assert result.id == placement.id
+    assert _seen(placement) == ("cancelled", Decimal("0.4"))
+    assert _seen(reference) == ("cancelled", None)
+
+
+@pytest.mark.asyncio
+async def test_cancel_of_a_direct_order_leaves_the_action_rung_alone():
+    session = _SqliteSession()
+    reference = session.add_rung(action="cancel", state="cancelled", target="uuid-a")
+
+    assert await _project_cancel(session) is None
+    assert _seen(reference) == ("cancelled", None)
+
+
+@pytest.mark.asyncio
+async def test_sweep_owns_the_placement_rung_beside_an_action_rung():
+    session = _SqliteSession()
+    session.add_rung(action="cancel", state="cancelled", target="uuid-a")
+    placement = session.add_rung(key="idem-a")
+    # A real candidate takes its symbol from the rung's own proposal.
+    candidate = dataclasses.replace(
+        _upbit_candidate(rung_id=placement.id), symbol="BTC"
+    )
+
+    owned, conflict = await RestingRungSweepService(session).verify_ownership(  # type: ignore[arg-type]
+        candidate, (_ledger_row(),)
+    )
+
+    assert (len(owned), conflict) == (1, None)
+
+
+@pytest.mark.parametrize(
+    ("prior", "kept"), [(None, "0.4"), ("0.1", "0.4"), ("0.6", "0.6")]
+)
+@pytest.mark.asyncio
+async def test_cancel_fills_in_a_rung_already_closed_without_the_quantity(prior, kept):
+    """A veto closes the rung before the fill is projected."""
+    session = _SqliteSession()
+    placement = session.add_rung(state="cancelled", filled=prior)
+
+    result = await _project_cancel(session)
+
+    assert result.id == placement.id
+    assert _seen(placement) == ("cancelled", Decimal(kept))
