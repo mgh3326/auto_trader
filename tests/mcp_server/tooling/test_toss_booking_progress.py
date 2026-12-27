@@ -461,3 +461,82 @@ async def test_refused_later_delta_writes_only_the_reason(
     service.update_reconcile_outcome.assert_not_awaited()
     error = service.record_transient_reconcile_error.await_args.kwargs["error"]
     assert error["reason_code"] == reason_code
+
+
+@pytest.mark.parametrize(
+    ("close", "complete"),
+    [
+        ({}, True),
+        ({"fx_unavailable_journal_ids": [1]}, False),
+        ({"unmatched_quantity": Decimal("1")}, False),
+    ],
+    ids=["whole-order", "lot-without-fx", "unmatched"],
+)
+async def test_first_sell_booking_stores_no_partial_pnl(close, complete):
+    pnl = {
+        "security_pnl_usd": 80.0,
+        "security_pnl_krw": 95000.0,
+        "fx_pnl_krw": 41000.0,
+        "total_pnl_krw": 136000.0,
+    }
+    locked = _row("0")
+    locked.side = "sell"
+    locked.exit_reason = "trim"
+    service = MagicMock()
+    service.lock_row_for_booking = AsyncMock(return_value=locked)
+    service.update_reconcile_outcome = AsyncMock()
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=object())
+    session.__aexit__ = AsyncMock(return_value=False)
+    evidence = TossFillEvidence(
+        verdict="filled",
+        local_status="filled",
+        broker_status="FILLED",
+        filled_qty=Decimal("3"),
+        avg_price=Decimal("190"),
+        commission=None,
+        tax=None,
+        fee_total=Decimal("0"),
+        settlement_date=None,
+        raw_order={"orderId": "order"},
+        reason="test",
+    )
+    row = _row("0")
+    row.side = "sell"
+    row.exit_reason = "trim"
+    with ExitStack() as stack:
+        for item in (
+            patch.object(mod, "_save_order_fill", new=AsyncMock(return_value=31)),
+            patch.object(
+                mod,
+                "_close_journals_on_sell",
+                new=AsyncMock(return_value={**pnl, "sell_fx_rate": 1200.0, **close}),
+            ),
+            patch.object(
+                mod,
+                "upsert_toss_execution_fill",
+                new=AsyncMock(return_value=("unchanged", 42)),
+            ),
+            patch.object(mod, "_notify_toss_fill", new=AsyncMock(return_value=False)),
+            patch.object(mod, "_order_session_factory", return_value=lambda: session),
+            patch.object(mod, "TossLiveOrderLedgerService", return_value=service),
+            patch.object(
+                mod, "capture_reconcile_spot_fx", new=AsyncMock(return_value=None)
+            ),
+        ):
+            stack.enter_context(item)
+        out = await mod._reconcile_one_toss_row(
+            row,
+            dry_run=False,
+            evidence_source=SimpleNamespace(
+                evidence_for=AsyncMock(return_value=evidence)
+            ),
+            project_proposal_rungs=False,
+        )
+
+    assert out["action"] == "booked"
+    written = service.update_reconcile_outcome.await_args.kwargs
+    assert written["sell_fx_rate"] == Decimal("1200")
+    for column, value in pnl.items():
+        assert written[column] == (Decimal(str(value)) if complete else None)
+        assert out[column] == value

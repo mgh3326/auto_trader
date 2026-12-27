@@ -302,18 +302,27 @@ _SELL_PNL_COLUMNS = (
 )
 
 
+def _sell_pnl_is_partial(close_result: dict[str, Any]) -> bool:
+    """Whether the close's PnL sums cover only part of the sell.
+
+    A lot the close could not price, or shares no lot covered, leave the sums a
+    subtotal, which the ledger never stores as the order's PnL.
+    """
+    return (
+        bool(close_result.get("fx_unavailable_journal_ids"))
+        or (close_result.get("unmatched_quantity") or 0) > 0
+    )
+
+
 def _add_delta_sell_pnl(ledger_row: Any, close_result: dict[str, Any] | None) -> None:
     """Add a later sell delta's PnL to the ledger row, column by column.
 
     A column becomes NULL when the stored value or this delta's value is
-    unknown, so a partial sum is never stored as the total.  A close that left
-    shares unmatched, or a lot without FX, has no value for the delta.
+    unknown, so a partial sum is never stored as the total.  A partial close
+    (``_sell_pnl_is_partial``) has no value for the delta.
     """
     result = close_result or {}
-    partial = (
-        bool(result.get("fx_unavailable_journal_ids"))
-        or (result.get("unmatched_quantity") or 0) > 0
-    )
+    partial = _sell_pnl_is_partial(result)
     for column in _SELL_PNL_COLUMNS:
         stored = getattr(ledger_row, column)
         value = None if partial else result.get(column)
@@ -754,6 +763,12 @@ async def _close_journals_on_sell(
                 weighted_qty_sum += closed_qty
 
             if not fx_attempted:
+                # A US lot without an entry price is consumed but not priced.
+                if (
+                    closed_qty
+                    and closed_row.instrument_type == InstrumentType.equity_us
+                ):
+                    fx_unavailable_journal_ids.append(closed_row.id)
                 continue
             if fx_values is None:
                 fx_unavailable_journal_ids.append(closed_row.id)

@@ -13,6 +13,8 @@ from app.mcp_server.tooling import live_order_ledger as live
 from app.mcp_server.tooling import order_journal
 from app.models.execution_ledger import ExecutionLedger
 from app.models.review import LiveOrderLedger
+from app.models.trade_journal import JournalStatus, TradeJournal
+from app.models.trading import InstrumentType
 from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
     FillEvidence,
     FillVerdict,
@@ -736,9 +738,12 @@ async def test_refused_later_delta_writes_only_the_reason(
         booking.close,
         booking.buy,
         booking.update,
-        booking.converge,
     ):
         writer.assert_not_awaited()
+    # hk 11180 — the refusal still moves the rung to the broker's state.
+    booking.converge.assert_awaited_once_with(
+        booking.row, terminal_state="filled", filled_qty=Decimal("1")
+    )
     if action == "noop_inconsistent_fill_price" or trade_id is None:
         booking.advance.assert_not_awaited()
     assert booking.block.await_args.kwargs["reason_code"] == reason_code
@@ -764,3 +769,73 @@ def test_later_sell_pnl_is_never_a_partial_sum(stored, result, expected):
     order_journal._add_delta_sell_pnl(row, result)
 
     assert row.total_pnl_krw == expected
+
+
+_SELL_PNL = {
+    "security_pnl_usd": 80.0,
+    "security_pnl_krw": 95000.0,
+    "fx_pnl_krw": 41000.0,
+    "total_pnl_krw": 136000.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("close", "complete"),
+    [
+        ({}, True),
+        ({"fx_unavailable_journal_ids": [1]}, False),
+        ({"unmatched_quantity": Decimal("1")}, False),
+    ],
+    ids=["whole-order", "lot-without-fx", "unmatched"],
+)
+@pytest.mark.asyncio
+async def test_first_sell_booking_stores_no_partial_pnl(booking, close, complete):
+    booking.row.market = "us"
+    booking.row.broker = "kis"
+    booking.close.return_value.update(_SELL_PNL, sell_fx_rate=1200.0, **close)
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+
+    assert result["action"] == "booked"
+    written = booking.update.await_args.kwargs
+    assert written["sell_fx_rate"] == Decimal("1200")
+    for column, value in _SELL_PNL.items():
+        assert written[column] == (Decimal(str(value)) if complete else None)
+        # The outcome still reports what the close computed.
+        assert result[column] == value
+
+
+@pytest.mark.asyncio
+async def test_lot_without_entry_price_leaves_sell_pnl_incomplete():
+    lots = [
+        TradeJournal(
+            id=number,
+            symbol="AAPL",
+            instrument_type=InstrumentType.equity_us,
+            side="buy",
+            thesis="hk 11180",
+            status=JournalStatus.active,
+            entry_price=entry_price,
+            quantity=Decimal("1"),
+            buy_fx_rate=Decimal("1000"),
+        )
+        for number, entry_price in ((1, Decimal("90")), (2, None))
+    ]
+    db = MagicMock()
+    db.execute = AsyncMock()
+    db.execute.return_value.scalars = MagicMock(
+        return_value=SimpleNamespace(all=lambda: lots)
+    )
+    db.flush = AsyncMock()
+
+    result = await order_journal._close_journals_on_sell(
+        symbol="AAPL",
+        sell_quantity=2.0,
+        sell_price=100.0,
+        sell_fx_rate=1100.0,
+        db=db,
+    )
+
+    assert result["closed_ids"] == [1, 2]
+    assert result["fx_unavailable_journal_ids"] == [2]
+    assert order_journal._sell_pnl_is_partial(result)

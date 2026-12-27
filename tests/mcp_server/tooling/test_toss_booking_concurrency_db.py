@@ -94,7 +94,8 @@ async def order(toss_ledger_cleanup_lock):
         if side == "sell":
             # Default two lots of 2: selling 3 closes one and splits the other.
             async with AsyncSessionLocal() as db:
-                for quantity, price in lots:
+                for quantity, price, *rate in lots:
+                    rate = rate[0] if rate else buy_fx
                     db.add(
                         TradeJournal(
                             symbol=symbol,
@@ -107,7 +108,7 @@ async def order(toss_ledger_cleanup_lock):
                             entry_price=Decimal(price),
                             quantity=Decimal(quantity),
                             amount=Decimal(quantity) * Decimal(price),
-                            buy_fx_rate=None if buy_fx is None else Decimal(buy_fx),
+                            buy_fx_rate=None if rate is None else Decimal(rate),
                             account_type="live",
                             account="toss",
                         )
@@ -570,34 +571,85 @@ async def test_later_sell_delta_closes_its_own_shares_at_its_own_price(order):
 _PNL_COLUMNS = ("security_pnl_usd", "security_pnl_krw", "fx_pnl_krw", "total_pnl_krw")
 
 
-@pytest.mark.parametrize(
-    ("rates", "expected"),
-    [
-        # 1 @ 100 of the 90 lot, then 2 @ 115 of the 80 lot, bought at 1000.
-        (("1100", "1200"), (80, 95000, 41000, 136000)),
-        ((None, "1200"), (None, None, None, None)),
-        (("1100", None), (None, None, None, None)),
-    ],
-    ids=["both", "first-without-fx", "second-without-fx"],
-)
-async def test_us_sell_pnl_columns_sum_both_parts(order, rates, expected):
-    captures = [
+_NO_PNL = (None, None, None, None)
+# 1 @ 100 of the 90 lot, bought at 1000 and sold at 1100.
+_FIRST_PART_PNL = (10, 11000, 9000, 20000)
+
+
+def _pnl(ledger: TossLiveOrderLedger) -> tuple:
+    return tuple(getattr(ledger, column) for column in _PNL_COLUMNS)
+
+
+def _fx_captures(rates: tuple) -> list[FxRateCapture]:
+    return [
         FxRateCapture(None, "unavailable", "unavailable")
         if rate is None
         else FxRateCapture(Decimal(rate), "reconcile_spot", "approximate")
         for rate in rates
     ]
+
+
+@pytest.mark.parametrize(
+    ("rates", "first", "expected"),
+    [
+        # 1 @ 100 of the 90 lot, then 2 @ 115 of the 80 lot, bought at 1000.
+        (("1100", "1200"), _FIRST_PART_PNL, (80, 95000, 41000, 136000)),
+        ((None, "1200"), _NO_PNL, _NO_PNL),
+        (("1100", None), _FIRST_PART_PNL, _NO_PNL),
+    ],
+    ids=["both", "first-without-fx", "second-without-fx"],
+)
+async def test_us_sell_pnl_columns_sum_both_parts(order, rates, first, expected):
+    captures = _fx_captures(rates)
     target = await order("sell", market="us", lots=((1, 90), (5, 80)), buy_fx="1000")
 
     with patch.object(
         mod, "capture_reconcile_spot_fx", new=AsyncMock(side_effect=captures)
     ):
         partial = await _book_first_share(target, "100")
+        assert _pnl(partial) == first
         out = await _pass(partial, avg="110")
 
     assert out["action"] == "booked"
+    assert _pnl((await _booked(target)).ledger) == expected
+
+
+@pytest.mark.parametrize(
+    ("lots", "closed"),
+    [
+        # The first 2 shares use one lot with buy FX and one without.
+        (((1, 90, "1000"), (1, 90, None), (5, 80, "1000")), [(1, 100), (1, 100)]),
+        # The first 2 shares find a lot for only one of them.
+        (((1, 90, "1000"),), [(1, 100)]),
+    ],
+    ids=["lot-without-fx", "unmatched"],
+)
+async def test_us_partial_first_sell_stores_no_pnl(order, lots, closed):
+    target = await order("sell", market="us", lots=lots)
+
+    with patch.object(
+        mod,
+        "capture_reconcile_spot_fx",
+        new=AsyncMock(side_effect=_fx_captures(("1100", "1200"))),
+    ):
+        first = await _pass(await _scan(target.order_id), cum="2", avg="100")
+        assert first["action"] == "booked"
+        state = await _booked(target)
+        assert _pnl(state.ledger) == _NO_PNL
+        assert state.ledger.sell_fx_rate == 1100
+        assert closed == sorted(
+            (j.quantity, j.exit_price)
+            for j in state.journals
+            if j.status == JournalStatus.closed
+        )
+
+        # The second part, priced or not, cannot complete the order's PnL.
+        out = await _pass(await _scan(target.order_id), avg="110")
+
+    assert out["action"] == "booked"
     ledger = (await _booked(target)).ledger
-    assert tuple(getattr(ledger, column) for column in _PNL_COLUMNS) == expected
+    assert ledger.filled_qty == 3
+    assert _pnl(ledger) == _NO_PNL
 
 
 @pytest.mark.parametrize("side", ["buy", "sell"])
