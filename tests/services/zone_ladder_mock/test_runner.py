@@ -1282,3 +1282,31 @@ def test_exit_unfunded_counted_outside_averages(capsys):
     output = capsys.readouterr().out
     assert "'exit_unfunded': 1" in output and "'stopped': 1" in output
     assert " | 2.0000 | 1.0000 | " in output
+
+
+@pytest.mark.asyncio
+async def test_uncertain_exit_post_keeps_leg_and_blocks_new_ioc(harness, monkeypatch):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch)
+    exchange.fail_post = True
+    assert not await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    sent = (await runner.journal.list("fixture"))[0]
+    assert sent.legs[-1].name == f"stop-{FORMED // MINUTE + 1}"
+    exchange.fail_post, exchange.found = False, False
+    assert not await runner.run(FORMED + 2 * MINUTE, dry_run=False, confirm=True)
+    assert (await runner.journal.list("fixture"))[0].legs == sent.legs
+    assert len(exchange.posts) == 4
+    assert runner.orders.cid(episode.zone, sent.legs[-1]) in exchange.orders
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("free", [".00099", ".0569"])
+async def test_deadline_requires_minimum_lots_and_notional(harness, monkeypatch, free):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch)
+    exchange.free_btc = free
+    assert await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    saved = await tick(runner, episode, FORMED + MINUTE + HOUR)
+    assert saved.status == "exit_unfunded" and saved.dust == D(".672")
+    assert saved.dust_reason == "insufficient_free_balance"
+    assert len(exchange.posts) == 3 and saved.legs == episode.legs
