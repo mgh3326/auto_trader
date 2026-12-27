@@ -378,6 +378,11 @@ lanes:
         refs:
           - live/AGENTS.md:403
           - prompts/us-open-trade.md:100
+      get_momentum_candidates:
+        why: 22:35 고정 시작 순서의 필수 출처별 상태 조회 및 gap scan 조회
+        refs:
+          - prompts/us-open-trade.md:84
+          - prompts/us-open-trade.md:115
     conditional:
       analysis_artifact_get:
         why: "reuse when briefing flags a fresh artifact"
@@ -425,12 +430,6 @@ lanes:
         why: "Toss fill reconcile after execution"
         refs:
           - live/AGENTS.md:106
-      get_momentum_candidates:
-        why: US 발견 단계의 대체 후보 소스
-        refs:
-          - live/AGENTS.md:13
-          - prompts/us-open-trade.md:84
-          - prompts/us-open-trade.md:115
     guarded:
       sweep_expired_watches:
         why: "call only if on surface, else record"
@@ -627,21 +626,6 @@ lanes:
           - prompts/crypto-session-trade.md:123
           - prompts/crypto-session-trade.md:132
           - prompts/crypto-session-trade.md:136
-      investment_watch_expire:
-        why: 실제 표면에 있을 때만 호출하고, 없으면 기록만 남김
-        refs:
-          - live/AGENTS.md:12
-          - prompts/crypto-session-trade.md:31
-          - prompts/crypto-session-trade.md:132
-      investment_watch_void:
-        why: 실제 표면에 있을 때만 호출하고, 없으면 기록만 남김
-        refs:
-          - live/AGENTS.md:12
-          - prompts/crypto-session-trade.md:31
-          - prompts/crypto-session-trade.md:132
-          - prompts/crypto-session-trade.md:137
-          - prompts/crypto-session-trade.md:138
-          - prompts/crypto-session-trade.md:139
       list_active_watches:
         why: 실제 표면에 있을 때만 호출하고, 없으면 기록만 남김
         refs:
@@ -653,6 +637,18 @@ lanes:
         refs:
           - prompts/crypto-session-trade.md:132
     not_required:
+      investment_watch_expire:
+        kind: NEG
+        why: §0는 노출 여부와 관계없이 live watch expire 호출을 금지
+        refs:
+          - live/AGENTS.md:12
+          - prompts/crypto-session-trade.md:31
+      investment_watch_void:
+        kind: NEG
+        why: §0는 노출 여부와 관계없이 live watch void 호출을 금지
+        refs:
+          - live/AGENTS.md:12
+          - prompts/crypto-session-trade.md:31
       get_toss_ai_signal:
         kind: NA
         why: "KR Toss signal rule"
