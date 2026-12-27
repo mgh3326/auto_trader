@@ -229,6 +229,7 @@ class RestingRungSweepService:
                     account_mode=candidate.account_mode,
                     symbol=candidate.symbol,
                     market=candidate.market,
+                    order_owners_only=_is_upbit_cancelled_fill(candidate, row),
                 )
             except OrderProposalError as exc:
                 # e.g. proposal_evidence_conflict / _ambiguous / broker_id_duplicate

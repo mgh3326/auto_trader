@@ -18,15 +18,22 @@ whose plans contain rows the sweep *would* write if a gate were removed.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
+import uuid
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from app.mcp_server.tooling.live_order_ledger import _cancel_own_rung
 from app.mcp_server.tooling.proposal_rung_convergence import candidate_scan_coverage
+from app.models.order_proposals import OrderProposal, OrderProposalRung
 from app.services.order_proposals.resting_sweep import (
     LedgerEvidence,
     RungCandidate,
@@ -577,3 +584,143 @@ async def test_upbit_cancel_with_fill_writes_only_its_own_rung(
     else:
         written = service._transition_locked_rung.await_args.kwargs
         assert (written["new_state"], written["filled_qty"]) == ("cancelled", expected)
+
+
+class _SqliteSession:
+    """Runs the service's real statements on in-memory SQLite (no server)."""
+
+    def __init__(self) -> None:
+        engine = create_engine("sqlite://", poolclass=StaticPool)
+
+        @event.listens_for(engine, "connect")
+        def _prepare(connection, _record) -> None:
+            connection.execute("ATTACH DATABASE ':memory:' AS review")
+            connection.create_function("now", 0, lambda: "2026-08-18 01:00:00")
+
+        with engine.begin() as connection:
+            for model in (OrderProposal, OrderProposalRung):
+                table = model.__table__
+                columns = ", ".join(
+                    "id INTEGER PRIMARY KEY" if column.name == "id" else column.name
+                    for column in table.columns
+                )
+                connection.exec_driver_sql(
+                    f"CREATE TABLE {table.schema}.{table.name} ({columns})"
+                )
+        self.sync = Session(engine, expire_on_commit=False)
+
+    async def execute(self, statement):
+        return self.sync.execute(statement)
+
+    async def flush(self) -> None:
+        self.sync.flush()
+
+    async def refresh(self, instance) -> None:
+        self.sync.refresh(instance)
+
+    def add_rung(
+        self,
+        *,
+        action="place",
+        state="resting",
+        order="uuid-a",
+        target=None,
+        key=None,
+        filled=None,
+    ) -> OrderProposalRung:
+        group = OrderProposal(
+            proposal_id=uuid.uuid4(),
+            symbol="BTC",
+            market="crypto",
+            account_mode="upbit",
+            side="sell",
+            order_type="limit",
+            action=action,
+            target_broker_order_id=target,
+            lifecycle_state="resting",
+        )
+        self.sync.add(group)
+        self.sync.flush()
+        rung = OrderProposalRung(
+            proposal_pk=group.id,
+            rung_index=0,
+            side="sell",
+            state=state,
+            broker_order_id=order,
+            idempotency_key=key,
+            filled_qty=None if filled is None else Decimal(filled),
+        )
+        self.sync.add(rung)
+        self.sync.flush()
+        return rung
+
+
+def _seen(rung: OrderProposalRung) -> tuple[str, Decimal | None]:
+    return rung.state, rung.filled_qty
+
+
+async def _project_cancel(session: _SqliteSession) -> Any:
+    row = SimpleNamespace(order_no="uuid-a", idempotency_key="idem-a")
+    return await _cancel_own_rung(
+        OrderProposalsService(session),  # type: ignore[arg-type]
+        row,
+        Decimal("0.4"),
+    )
+
+
+@pytest.mark.parametrize("action", ["cancel", "replace"])
+@pytest.mark.parametrize("state", ["resting", "partially_filled"])
+@pytest.mark.asyncio
+async def test_cancel_reaches_the_placement_rung_beside_an_action_rung(action, state):
+    """A cancel/replace rung carries its target's order id, not its own order."""
+    session = _SqliteSession()
+    # The action rung comes first, so row order cannot pick the right one.
+    reference = session.add_rung(action=action, state="cancelled", target="uuid-a")
+    placement = session.add_rung(state=state, key="idem-a")
+
+    result = await _project_cancel(session)
+
+    assert result.id == placement.id
+    assert _seen(placement) == ("cancelled", Decimal("0.4"))
+    assert _seen(reference) == ("cancelled", None)
+
+
+@pytest.mark.asyncio
+async def test_cancel_of_a_direct_order_leaves_the_action_rung_alone():
+    session = _SqliteSession()
+    reference = session.add_rung(action="cancel", state="cancelled", target="uuid-a")
+
+    assert await _project_cancel(session) is None
+    assert _seen(reference) == ("cancelled", None)
+
+
+@pytest.mark.asyncio
+async def test_sweep_owns_the_placement_rung_beside_an_action_rung():
+    session = _SqliteSession()
+    session.add_rung(action="cancel", state="cancelled", target="uuid-a")
+    placement = session.add_rung(key="idem-a")
+    # A real candidate takes its symbol from the rung's own proposal.
+    candidate = dataclasses.replace(
+        _upbit_candidate(rung_id=placement.id), symbol="BTC"
+    )
+
+    owned, conflict = await RestingRungSweepService(session).verify_ownership(  # type: ignore[arg-type]
+        candidate, (_ledger_row(),)
+    )
+
+    assert (len(owned), conflict) == (1, None)
+
+
+@pytest.mark.parametrize(
+    ("prior", "kept"), [(None, "0.4"), ("0.1", "0.4"), ("0.6", "0.6")]
+)
+@pytest.mark.asyncio
+async def test_cancel_fills_in_a_rung_already_closed_without_the_quantity(prior, kept):
+    """A veto closes the rung before the fill is projected."""
+    session = _SqliteSession()
+    placement = session.add_rung(state="cancelled", filled=prior)
+
+    result = await _project_cancel(session)
+
+    assert result.id == placement.id
+    assert _seen(placement) == ("cancelled", Decimal(kept))
