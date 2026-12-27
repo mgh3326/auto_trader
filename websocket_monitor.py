@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from app.core.config import settings
 from app.core.db import AsyncSessionLocal
@@ -55,6 +55,9 @@ from app.services.fill_notification import (
 from app.services.kis_websocket import KISAppKeyInUseError, KISExecutionWebSocket
 from app.services.order_proposals import OrderProposalsService
 from app.services.upbit_websocket import UpbitMyOrderWebSocket
+
+if TYPE_CHECKING:
+    from app.services.upbit_fill_booking import UpbitFillBookingRunner
 
 logger = logging.getLogger(__name__)
 VALID_MONITOR_MODES = {"upbit", "kis", "both"}
@@ -153,6 +156,17 @@ class UnifiedWebSocketMonitor:
         self._ledger_sink = build_ledger_fill_sink(settings)
         self._ledger_sink_owns_downstream = self._ledger_sink.mode == SINK_MODE_HTTP
 
+        # hk 11171 — book a finished Upbit order right away. Imported only when
+        # switched on, so a switched-off monitor never loads the reconcile kernel.
+        self._fill_booking: UpbitFillBookingRunner | None = None
+        if (
+            mode in {"upbit", "both"}
+            and settings.UPBIT_LIVE_AUTO_RECONCILE_ENABLED is True
+        ):
+            from app.services import upbit_fill_booking
+
+            self._fill_booking = upbit_fill_booking.UpbitFillBookingRunner()
+
     def _setup_signal_handlers(self):
         """SIGINT/SIGTERM 시그널 핸들러 설정"""
         signal.signal(signal.SIGINT, self._handle_signal)
@@ -211,6 +225,19 @@ class UnifiedWebSocketMonitor:
             logger.warning("Failed to write heartbeat file: %s", e)
 
     async def _on_upbit_order(self, order_data: dict[str, Any]) -> None:
+        """Handle one Upbit event, then hand a finished order to fill booking."""
+        try:
+            await self._handle_upbit_order(order_data)
+        finally:
+            self._submit_fill_booking(order_data)
+
+    def _submit_fill_booking(self, order_data: dict[str, Any]) -> None:
+        if self._fill_booking is None:
+            return
+        if str(order_data.get("state") or "") in {"done", "cancel"}:
+            self._fill_booking.submit(str(order_data.get("uuid") or "").strip())
+
+    async def _handle_upbit_order(self, order_data: dict[str, Any]) -> None:
         """
         Upbit 주문/체결 이벤트 처리
 
@@ -901,6 +928,14 @@ class UnifiedWebSocketMonitor:
             logger.error(
                 "Failed to flush the ledger sink on stop: %s", e, exc_info=True
             )
+
+        if self._fill_booking is not None:
+            try:
+                await self._fill_booking.close()
+            except Exception as e:
+                logger.error(
+                    "Failed to close Upbit fill booking on stop: %s", e, exc_info=True
+                )
 
         # Write heartbeat to indicate stopped
         self._write_heartbeat(is_running=False)

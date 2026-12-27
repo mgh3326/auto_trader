@@ -1052,6 +1052,7 @@ async def live_reconcile_orders_impl(
     dry_run: bool = True,
     limit: int = 100,
     scope: Literal["full", "terminal_only"] = "full",
+    rung_sweep: bool = True,
 ) -> dict[str, Any]:
     if scope == "terminal_only":
         if market != "us" or broker != "kis":
@@ -1066,7 +1067,10 @@ async def live_reconcile_orders_impl(
     # terminal without its projection landing stayed `resting` forever. The
     # rung-driven sweep is untruncated and evidence-first, and makes no broker
     # call — see proposal_rung_convergence.
-    rung_sweep = await run_resting_rung_sweep(dry_run=dry_run)
+    # ``rung_sweep=False`` books one order without scanning every broker's rungs.
+    sweep_report = (
+        await run_resting_rung_sweep(dry_run=dry_run) if rung_sweep else {"ran": False}
+    )
     try:
         open_total = await _count_open_live_ledger_rows(
             market=market, broker=broker, symbol=symbol, order_no=order_id
@@ -1109,7 +1113,7 @@ async def live_reconcile_orders_impl(
         "dry_run": dry_run,
         "counts": counts,
         "reconciled": reconciled,
-        "proposal_rung_sweep": rung_sweep,
+        "proposal_rung_sweep": sweep_report,
         "candidate_scan": candidate_scan_coverage(
             scanned=len(rows),
             open_total=open_total,
