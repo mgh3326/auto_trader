@@ -140,6 +140,7 @@ def _patch_ohlcv(monkeypatch: pytest.MonkeyPatch, fetcher: Any) -> None:
 # these instants so they do not depend on when the suite runs.
 BOUNDARY_PLACED_AT = dt.datetime(2026, 11, 24, 8, 57, tzinfo=KST)
 BOUNDARY_RECONCILE_AT = dt.datetime(2026, 11, 24, 9, 2, tzinfo=KST)
+PAPER_TEST_NOW = dt.datetime(2026, 11, 24, 12, 0, tzinfo=KST)
 
 
 def _pin_now(monkeypatch: pytest.MonkeyPatch, at: dt.datetime) -> None:
@@ -153,8 +154,17 @@ def _pin_now(monkeypatch: pytest.MonkeyPatch, at: dt.datetime) -> None:
     monkeypatch.setitem(globals(), "now_kst", _now)
 
 
+@pytest.fixture(autouse=True)
+def paper_test_clock(monkeypatch: pytest.MonkeyPatch) -> dt.datetime:
+    """Give every test in this file a stable KST clock away from day cuts."""
+    _pin_now(monkeypatch, PAPER_TEST_NOW)
+    return PAPER_TEST_NOW
+
+
 @pytest.fixture
-def boundary_clock(monkeypatch: pytest.MonkeyPatch) -> dt.datetime:
+def boundary_clock(
+    monkeypatch: pytest.MonkeyPatch, paper_test_clock: dt.datetime
+) -> dt.datetime:
     """Placement clock: 08:57 KST, the instant the boundary tests place at."""
     _pin_now(monkeypatch, BOUNDARY_PLACED_AT)
     return BOUNDARY_PLACED_AT
@@ -797,7 +807,7 @@ async def test_cancel_missing_order_returns_error(
 
 @pytest.mark.asyncio
 async def test_reconcile_sell_fills_when_high_touches(
-    db_session: Any, monkeypatch: pytest.MonkeyPatch
+    db_session: Any, monkeypatch: pytest.MonkeyPatch, boundary_clock: dt.datetime
 ) -> None:
     """Buy limit then reconcile a sell limit at a higher price — both fill."""
     pts = PaperTradingService(db_session)
@@ -822,9 +832,7 @@ async def test_reconcile_sell_fills_when_high_touches(
         return _scan_page([bar], period, end)
 
     _patch_ohlcv(monkeypatch, _bars_cross)
-    await svc.reconcile_pending_orders(
-        account_id=acct.id, now=now_kst() + dt.timedelta(minutes=5)
-    )
+    await svc.reconcile_pending_orders(account_id=acct.id, now=BOUNDARY_RECONCILE_AT)
     positions = await pts.get_positions(acct.id)
     btc_pos = next(p for p in positions if p["symbol"] == "KRW-BTC")
     sell = await svc.place_limit_order(
