@@ -408,12 +408,15 @@ async def _converge_proposal_rung(
             if terminal_state == "cancelled" and filled_qty:
                 rung = await _cancel_own_rung(service, row, filled_qty)
             else:
+                scope = getattr(row, "account_scope", None)
+                account_mode = "upbit" if scope == "upbit_live" else scope
                 rung = await service.record_fill_evidence(
                     correlation_id=getattr(row, "correlation_id", None),
                     broker_order_id=row.order_no,
                     filled_qty=filled_qty,
                     terminal_state=terminal_state,
                     now=datetime.now(UTC),
+                    account_mode=account_mode,
                 )
             await db.commit()
     except Exception as exc:  # noqa: BLE001 - projection is best-effort

@@ -595,6 +595,16 @@ class OrderProposalRepository:
             return stmt
 
         owner_stmt = (
+            evidence_query(OrderProposalRung.broker_order_id, broker_order_id)
+            .where(order_owner_clause())
+            .order_by(OrderProposalRung.id)
+            .limit(1)
+        )
+        owner = (await self._session.execute(owner_stmt)).one_or_none()
+        if owner is not None:
+            return owner[0], owner[1]
+
+        any_owner_stmt = (
             evidence_query(
                 OrderProposalRung.broker_order_id,
                 broker_order_id,
@@ -604,11 +614,7 @@ class OrderProposalRepository:
             .order_by(OrderProposalRung.id)
             .limit(1)
         )
-        owner = (await self._session.execute(owner_stmt)).one_or_none()
-        if owner is not None:
-            rung = owner[1]
-            if states is None or rung.state in states:
-                return owner[0], rung
+        if (await self._session.execute(any_owner_stmt)).one_or_none() is not None:
             return None
 
         pointing_stmt = (

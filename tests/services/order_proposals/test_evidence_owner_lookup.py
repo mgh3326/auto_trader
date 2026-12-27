@@ -158,6 +158,27 @@ async def test_accepting_owner_is_returned():
 
 
 @pytest.mark.asyncio
+async def test_accepting_owner_wins_over_terminal_owner_with_same_order_id():
+    session = _SqliteSession()
+    old = session.add_rung(order="order-a", state="filled", filled=Decimal("1"))
+    new = session.add_rung(
+        order="order-a", state="resting", key="key-a", correlation="corr-a"
+    )
+
+    result = await _record(
+        session,
+        broker_order_id="order-a",
+        idempotency_key="key-a",
+        correlation_id="corr-a",
+        terminal_state="partially_filled",
+    )
+
+    assert result is not None and result.id == new.id
+    assert _seen(old) == ("filled", Decimal("1"))
+    assert _seen(new) == ("partially_filled", Decimal("0.4"))
+
+
+@pytest.mark.asyncio
 async def test_pointing_rung_still_matches_when_no_owner_exists():
     session = _SqliteSession()
     pointing = session.add_rung(
