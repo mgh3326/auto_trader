@@ -384,8 +384,8 @@ async def _converge_proposal_rung(
 ) -> dict[str, Any] | None:
     """Project reconciled broker evidence onto the order_proposal rung (ROB-816).
 
-    A cancel carries no quantity, so a cancel with ``filled_qty`` projects the
-    fill first and then closes the rung, keeping the quantity.
+    A cancel with ``filled_qty`` closes the order's own rung in one write that
+    keeps the quantity.
 
     The live ledger row is the booking source of truth; the proposal rung is a
     downstream projection, so any failure here is logged and swallowed — it must
@@ -406,21 +406,15 @@ async def _converge_proposal_rung(
         async with _order_session_factory()() as db:
             service = OrderProposalsService(db)
             if terminal_state == "cancelled" and filled_qty:
-                await service.record_fill_evidence(
+                rung = await _cancel_own_rung(service, row, filled_qty)
+            else:
+                rung = await service.record_fill_evidence(
                     correlation_id=getattr(row, "correlation_id", None),
                     broker_order_id=row.order_no,
                     filled_qty=filled_qty,
-                    terminal_state="partially_filled",
+                    terminal_state=terminal_state,
                     now=datetime.now(UTC),
                 )
-                filled_qty = None
-            rung = await service.record_fill_evidence(
-                correlation_id=getattr(row, "correlation_id", None),
-                broker_order_id=row.order_no,
-                filled_qty=filled_qty,
-                terminal_state=terminal_state,
-                now=datetime.now(UTC),
-            )
             await db.commit()
     except Exception as exc:  # noqa: BLE001 - projection is best-effort
         logger.error(
@@ -435,6 +429,32 @@ async def _converge_proposal_rung(
     if rung is None:
         return None
     return {"converged": True, "proposal_rung_state": rung.state}
+
+
+async def _cancel_own_rung(
+    service: Any, row: LiveOrderLedger, filled_qty: Decimal
+) -> Any:
+    """Close this Upbit order's own rung as cancelled with its quantity."""
+    order: dict[str, Any] = {
+        "broker_order_id": row.order_no,
+        "idempotency_key": row.idempotency_key,
+        "account_mode": "upbit",
+    }
+    owner = await service.find_order_rung(**order)
+    if owner is None:
+        return None
+    # The rung's own symbol: a proposal may hold the bare "BTC" form.
+    rung_id, symbol, market = owner
+    return await service.record_fill_evidence_for_rung(
+        rung_id=rung_id,
+        correlation_id=None,
+        symbol=symbol,
+        market=market,
+        filled_qty=filled_qty,
+        terminal_state="cancelled",
+        now=datetime.now(UTC),
+        **order,
+    )
 
 
 async def _recorded_positive_fill_qty(row: LiveOrderLedger) -> Decimal:
@@ -679,12 +699,15 @@ async def _reconcile_one_live_row(
                     if new_status == "cancelled" and locked.status in _OPEN_STATUSES
                     else "noop_already_booked"
                 )
+                # A cancel with nothing new keeps the booked quantity and
+                # average: the latest snapshot may only carry the limit price.
+                booked_values = (
+                    {}
+                    if new_status == "cancelled"
+                    else {"filled_qty": broker_cum, "avg_fill_price": avg_price}
+                )
                 await _update_live_ledger_outcome(
-                    db=db,
-                    ledger_id=row.id,
-                    status=new_status,
-                    filled_qty=broker_cum,
-                    avg_fill_price=avg_price,
+                    db=db, ledger_id=row.id, status=new_status, **booked_values
                 )
             else:
                 await _apply_live_fill(
@@ -730,6 +753,16 @@ async def _reconcile_one_live_row(
         if converged is not None:
             base["proposal_rung"] = converged
     return base
+
+
+def _without_fee_marker(detail: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Drop the missing-fee marker and keep any other review evidence."""
+    if not detail:
+        return detail
+    cleaned = {key: value for key, value in detail.items() if key != "fee_reason"}
+    if cleaned.get("reason_code") == "fee_not_recorded":
+        del cleaned["reason_code"]
+    return cleaned or None
 
 
 async def _apply_live_fill(
@@ -823,6 +856,9 @@ async def _apply_live_fill(
             )
             return base
         trade_id = row.trade_id
+        if paid_fee is not None:
+            # The trade now carries the order's fee.
+            row.last_reconcile_detail = _without_fee_marker(row.last_reconcile_detail)
     else:
         trade_id = await _save_order_fill(
             db=db,

@@ -882,6 +882,8 @@ async def test_cancel_state_decides_the_booked_status(booking, evidence, status,
 async def test_cancel_with_nothing_new_only_closes_the_row(booking, dry_run, action):
     booking.row.status = "partial"
     booking.row.filled_qty = Decimal("1")
+    # Booked at another price than this snapshot reports.
+    booking.row.avg_fill_price = Decimal("101")
     booking.adapter.fetch_evidence.return_value = _fill(cancelled=True, paid_fee="9")
 
     result = await live._reconcile_one_live_row(booking.row, dry_run=dry_run)
@@ -894,12 +896,9 @@ async def test_cancel_with_nothing_new_only_closes_the_row(booking, dry_run, act
         booking.update.assert_not_awaited()
         booking.converge.assert_not_awaited()
     else:
+        # No quantity or average: the booked ones stay.
         booking.update.assert_awaited_once_with(
-            db=booking.db,
-            ledger_id=7,
-            status="cancelled",
-            filled_qty=Decimal("1"),
-            avg_fill_price=Decimal("1005"),
+            db=booking.db, ledger_id=7, status="cancelled"
         )
         booking.db.commit.assert_awaited_once()
         booking.converge.assert_awaited_once_with(
@@ -1013,43 +1012,127 @@ async def test_later_delta_fee_is_the_cumulative_paid_fee(booking, paid_fee):
 
 
 @pytest.mark.parametrize(
-    "terminal_state,filled,calls",
+    "stored,paid_fee,kept",
     [
+        ({"reason_code": "fee_not_recorded"}, "9", None),
         (
-            "cancelled",
-            "1",
-            [("partially_filled", Decimal("1")), ("cancelled", None)],
+            {
+                "reason_code": "unmatched_sell_quantity",
+                "unmatched_quantity": "0.1",
+                "fee_reason": "fee_not_recorded",
+            },
+            "9",
+            {"reason_code": "unmatched_sell_quantity", "unmatched_quantity": "0.1"},
         ),
-        ("cancelled", None, [("cancelled", None)]),
-        ("filled", "1", [("filled", Decimal("1"))]),
+        (
+            {"reason_code": "fee_not_recorded"},
+            None,
+            {"reason_code": "fee_not_recorded"},
+        ),
     ],
+    ids=["fee-only", "beside-unmatched", "still-missing"],
 )
 @pytest.mark.asyncio
-async def test_rung_projection_keeps_the_filled_quantity_on_cancel(
-    monkeypatch, terminal_state, filled, calls
+async def test_later_delta_clears_only_the_missing_fee_marker(
+    booking, stored, paid_fee, kept
 ):
+    booking.row.status = "partial"
+    booking.row.filled_qty = Decimal("0.5")
+    booking.row.trade_id = 31
+    booking.row.last_reconcile_detail = stored
+    booking.adapter.fetch_evidence.return_value = _fill(
+        cancelled=True, paid_fee=paid_fee
+    )
+
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+
+    assert result["action"] == "booked"
+    assert booking.row.last_reconcile_detail == kept
+
+
+def _projection(monkeypatch, owner):
     factory = MagicMock()
     monkeypatch.setattr(live, "_order_session_factory", factory)
     db = factory.return_value.return_value.__aenter__.return_value
     db.commit = AsyncMock()
     service = MagicMock()
     service.record_fill_evidence = AsyncMock(
-        return_value=SimpleNamespace(state=terminal_state)
+        return_value=SimpleNamespace(state="other")
+    )
+    service.find_order_rung = AsyncMock(return_value=owner)
+    service.record_fill_evidence_for_rung = AsyncMock(
+        return_value=SimpleNamespace(state="cancelled")
     )
     monkeypatch.setattr(
         "app.services.order_proposals.OrderProposalsService",
         MagicMock(return_value=service),
     )
+    row = LiveOrderLedger(
+        id=7,
+        order_no="abc",
+        symbol="KRW-BTC",
+        market="crypto",
+        correlation_id="corr",
+        idempotency_key="idem",
+    )
+    return service, db, row
+
+
+@pytest.mark.parametrize(
+    "owner", [(5, "BTC", "crypto"), None], ids=["own-rung", "no-rung"]
+)
+@pytest.mark.asyncio
+async def test_cancel_with_a_fill_writes_the_orders_exact_rung_once(monkeypatch, owner):
+    service, db, row = _projection(monkeypatch, owner)
 
     result = await live._converge_proposal_rung(
-        LiveOrderLedger(id=7, order_no="abc"),
-        terminal_state=terminal_state,
-        filled_qty=None if filled is None else Decimal(filled),
+        row, terminal_state="cancelled", filled_qty=Decimal("1")
     )
 
-    assert result == {"converged": True, "proposal_rung_state": terminal_state}
-    assert [
-        (c.kwargs["terminal_state"], c.kwargs["filled_qty"])
-        for c in service.record_fill_evidence.await_args_list
-    ] == calls
+    service.record_fill_evidence.assert_not_awaited()
+    order = {
+        "broker_order_id": "abc",
+        "idempotency_key": "idem",
+        "account_mode": "upbit",
+    }
+    service.find_order_rung.assert_awaited_once_with(**order)
     db.commit.assert_awaited_once()
+    if owner is None:
+        assert result is None
+        service.record_fill_evidence_for_rung.assert_not_awaited()
+    else:
+        assert result == {"converged": True, "proposal_rung_state": "cancelled"}
+        service.record_fill_evidence_for_rung.assert_awaited_once()
+        written = service.record_fill_evidence_for_rung.await_args.kwargs
+        assert written.pop("now").tzinfo is not None
+        # The shared correlation id takes no part; the rung's symbol does.
+        assert written == {
+            "rung_id": 5,
+            "correlation_id": None,
+            "symbol": "BTC",
+            "market": "crypto",
+            "filled_qty": Decimal("1"),
+            "terminal_state": "cancelled",
+            **order,
+        }
+
+
+@pytest.mark.parametrize(
+    "terminal_state,filled", [("cancelled", None), ("filled", "1")]
+)
+@pytest.mark.asyncio
+async def test_other_projections_are_unchanged(monkeypatch, terminal_state, filled):
+    service, _, row = _projection(monkeypatch, None)
+    quantity = None if filled is None else Decimal(filled)
+
+    await live._converge_proposal_rung(
+        row, terminal_state=terminal_state, filled_qty=quantity
+    )
+
+    service.record_fill_evidence.assert_awaited_once()
+    written = service.record_fill_evidence.await_args.kwargs
+    assert (written["terminal_state"], written["filled_qty"]) == (
+        terminal_state,
+        quantity,
+    )
+    service.record_fill_evidence_for_rung.assert_not_awaited()

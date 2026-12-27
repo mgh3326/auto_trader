@@ -4616,6 +4616,33 @@ class OrderProposalsService:
             group, locked, new_state=terminal_state, **audit
         )
 
+    async def find_order_rung(
+        self,
+        *,
+        broker_order_id: str,
+        idempotency_key: str | None,
+        account_mode: str,
+    ) -> tuple[int, str, str] | None:
+        """Return ``(rung id, symbol, market)`` of the rung owning an order.
+
+        Terminal rungs take part. Only the broker order id and the client order
+        id own a rung: a content-hash correlation id is shared with replacement
+        orders, so it is not used.
+        """
+        match = await self._repo.find_rung_by_evidence(
+            correlation_id=None,
+            broker_order_id=broker_order_id,
+            idempotency_key=idempotency_key,
+            account_mode=account_mode,
+        )
+        if match is None:
+            return None
+        proposal_id, rung = match
+        group = await self._repo.get_group_by_proposal_id(proposal_id)
+        if group is None:
+            return None
+        return rung.id, group.symbol, group.market
+
     async def find_unambiguous_evidence_rung_id(
         self,
         *,
@@ -4737,6 +4764,23 @@ class OrderProposalsService:
         )
         if verified_id != rung_id:
             return None
+        cancel_with_fill = (
+            account_mode == "upbit"
+            and terminal_state == "cancelled"
+            and filled_qty is not None
+        )
+        if cancel_with_fill:
+            # The sweep loads rungs before it locks them.
+            await self._session.refresh(locked)
+            # A cancel may only close the rung of the order it cancelled.
+            own_order = (
+                locked.broker_order_id == broker_order_id
+                if locked.broker_order_id
+                else idempotency_key is not None
+                and locked.idempotency_key == idempotency_key
+            )
+            if not own_order:
+                return None
         if sm.is_terminal(locked.state):
             if (
                 locked.state == terminal_state
@@ -4744,6 +4788,8 @@ class OrderProposalsService:
             ):
                 return locked
             raise OrderProposalError("proposal_terminal_evidence_conflict")
+        if cancel_with_fill and locked.filled_qty is not None:
+            filled_qty = max(filled_qty, Decimal(str(locked.filled_qty)))
         audit: dict[str, Any] = {"updated_at": now}
         if filled_qty is not None:
             audit["filled_qty"] = filled_qty

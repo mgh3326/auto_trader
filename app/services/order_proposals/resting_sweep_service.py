@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -67,6 +68,37 @@ _LEDGER_SOURCES: tuple[tuple[Any, str, Any, Any], ...] = (
         LiveOrderLedger.idempotency_key,
     ),
 )
+
+
+def _is_upbit_cancelled_fill(candidate: RungCandidate, row: LedgerEvidence) -> bool:
+    """A partly filled Upbit order that was then cancelled."""
+    return (
+        candidate.account_mode == "upbit"
+        and row.ledger_table == "review.live_order_ledger"
+        and row.status == "cancelled"
+        and row.filled_qty is not None
+        and row.filled_qty > 0
+    )
+
+
+def _is_own_order(candidate: RungCandidate, row: LedgerEvidence) -> bool:
+    if candidate.broker_order_id:
+        return row.broker_order_id == candidate.broker_order_id
+    return (
+        candidate.idempotency_key is not None
+        and row.idempotency_key == candidate.idempotency_key
+    )
+
+
+def _sweep_filled_qty(decision: SweepDecision) -> Decimal | None:
+    if decision.target_state == "expired":
+        return None
+    rows = decision.evidence
+    if decision.target_state == "cancelled":
+        # Upbit's cancelled row holds the order's final cumulative fill, and a
+        # terminal rung is never swept again. Other cancels carry none.
+        rows = tuple(e for e in rows if _is_upbit_cancelled_fill(decision.candidate, e))
+    return next((e.filled_qty for e in rows if e.filled_qty is not None), None)
 
 
 class RestingRungSweepService:
@@ -203,6 +235,11 @@ class RestingRungSweepService:
                 conflict = conflict or (str(exc) or exc.__class__.__name__)
                 continue
             if rung_id == candidate.rung_id:
+                if _is_upbit_cancelled_fill(candidate, row) and not _is_own_order(
+                    candidate, row
+                ):
+                    conflict = conflict or "cancelled_fill_of_another_order"
+                    continue
                 owned.append(row)
             elif rung_id is not None:
                 conflict = conflict or "evidence_owned_by_other_rung"
@@ -317,18 +354,7 @@ class RestingRungSweepService:
                     correlation_id=candidate.correlation_id,
                     broker_order_id=candidate.broker_order_id,
                     idempotency_key=candidate.idempotency_key,
-                    # cancelled/expired carry no fill quantity, preserving a
-                    # partial booked before the terminal evidence arrived.
-                    filled_qty=None
-                    if decision.target_state in {"cancelled", "expired"}
-                    else next(
-                        (
-                            e.filled_qty
-                            for e in decision.evidence
-                            if e.filled_qty is not None
-                        ),
-                        None,
-                    ),
+                    filled_qty=_sweep_filled_qty(decision),
                     terminal_state=decision.target_state,  # type: ignore[arg-type]
                     now=now,
                     account_mode=candidate.account_mode,
