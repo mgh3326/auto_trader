@@ -312,12 +312,16 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   `size_required`·`non_positive_size`·`non_positive_price`·`reduce_basis_required`·
   `invalid_trigger`·`invalid_source`·`invalid_source_ref`·`invalid_group_key`·
   `currency_market_mismatch`·`invalid_created_by`·`invalid_actor`·`invalid_note`·
-  `draft_not_found`·`draft_not_open`. 수량은 `NUMERIC(38,18)`, 가격·최대 주문금액은
+  `draft_not_found`·`draft_not_open`·`operator_owned`·`invalid_expected_version`·
+  `draft_version_changed`·`market_not_supported`·`account_not_supported`. 수량은 `NUMERIC(38,18)`, 가격·최대 주문금액은
   `NUMERIC(38,12)`에 반올림 없이 저장할 수 있어야 한다.
 - **MCP**: `order_draft_save`·`order_draft_withdraw`·`order_draft_list`·
   `order_draft_skip`은 **DEFAULT 프로필에만**, 기본 off `ORDER_DRAFTS_ENABLED`(정확히
   `"true"`) 뒤에 등록된다. 출력은 저장된 행과 정확한 decimal 문자열이며 실패는 닫힌 거부
   코드다. MCP 저장에서 `source=operator`는 `invalid_source`로 거부한다.
+  `save_draft`는 키 잠금 아래 `op:` 키와 최신 출처가 `operator`인 키(닫힌 버전 포함)에
+  다른 출처의 저장을 `operator_owned`로 거부한다. 생성기는 해당 거부를 기록하고 계속한다.
+  MCP 철회·건너뛰기는 운영자 초안에도 허용하며 이벤트에 호출자를 기록한다.
   레인 allowlist는 이 도구들을 광고하지 않는다(dots는 DEFAULT 표면을 직접 쓴다).
 - **읽기 API**: `GET /trading/api/order-drafts?open=true&market=&account_mode=&group_key=`
   와 `GET /trading/api/order-drafts/{draft_key}`. 🔴 게이트는 DB 접근 전 `AuthMiddleware`
@@ -339,7 +343,12 @@ nonce 소비·미게시·알림 카드 제외). `INVEST_APPROVALS_ENABLED`/
   `created_by=board:<operator email>`은 서버에서 채운다.
   성공 응답은 HTTP 200 `{success, draft, replayed}`이며, `draft`는 저장된 버전이다.
   같은 키의 최신 열린 버전과 정규화 필드가 같으면 쓰기 없이 `replayed=true`를
-  반환한다. 그 외에는 기존 버전 규칙으로 새 버전을 저장한다.
+  반환한다. 잠금 대기 후 만료 시 재전송·저장 모두 `valid_until_past`로 거부한다.
+  선택 입력 `expected_version`은 저장·비교에서 제외하고, 음수나 정수 이외의 값은
+  SQL 전에 `invalid_expected_version`으로 거부한다. 재전송 판정 후 새 키는 0(기본값)일
+  때만 생성하고 그 외에는 `draft_not_found`를 반환한다. 기존 키는 최신 버전과 다르면
+  `draft_version_changed`, 일치해도 닫혔으면 `draft_not_open`으로 거부한다. 일치하는 열린
+  버전만 갱신할 수 있으며 기존 타 출처의 `op:` 키도 이 규칙으로 인수할 수 있다.
   잘못된 입력은 HTTP 422이고, 미정의 JSON 키는 `extra_forbidden`,
   지원하지 않는 시장·계좌는 `market_not_supported`·`account_not_supported`다.
   상태 충돌(`draft_not_open` 등)은 HTTP 409다.

@@ -322,7 +322,8 @@ async def test_operator_post_and_source_check(conn, monkeypatch) -> None:
         assert repeat.status_code == 200
         assert repeat.json() == {**first.json(), "replayed": True}
         changed = await client.post(
-            "/trading/api/order-drafts", json={**ticket, "limit_price": "70100"}
+            "/trading/api/order-drafts",
+            json={**ticket, "limit_price": "70100", "expected_version": 1},
         )
         assert changed.status_code == 200
         assert changed.json()["draft"]["version"] == 2
