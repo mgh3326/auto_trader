@@ -32,6 +32,7 @@ from app.mcp_server.tooling.order_journal import (
     _create_trade_journal_for_buy,
     _link_journal_to_fill,
     _save_order_fill,
+    _sell_pnl_is_partial,
 )
 from app.mcp_server.tooling.proposal_rung_convergence import (
     candidate_scan_coverage,
@@ -682,7 +683,13 @@ async def _reconcile_one_live_row(
             "error": type(exc).__name__,
         }
 
-    if base["action"] in ("booked", "noop_already_booked"):
+    # A refused later delta books nothing, but the broker's fill still stands.
+    if base["action"] in (
+        "booked",
+        "noop_already_booked",
+        "noop_unverified_trade",
+        "noop_inconsistent_fill_price",
+    ):
         converged = await _converge_proposal_rung(
             row, terminal_state=rung_terminal, filled_qty=broker_cum
         )
@@ -890,8 +897,11 @@ async def _apply_live_fill(
             _add_delta_sell_pnl(row, fx_summary)
 
     if fx_summary:
-        # A later delta already added its PnL to the locked row above.
-        pnl_columns = {} if later_delta else fx_summary
+        # A later delta already added its PnL to the locked row above.  A
+        # partial close leaves the first booking's columns NULL.
+        pnl_columns = (
+            {} if later_delta or _sell_pnl_is_partial(fx_summary) else fx_summary
+        )
         await _update_live_ledger_outcome(
             db=db,
             ledger_id=row.id,

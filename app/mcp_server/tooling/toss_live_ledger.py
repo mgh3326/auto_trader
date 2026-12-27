@@ -27,6 +27,7 @@ from app.mcp_server.tooling.order_journal import (
     _create_trade_journal_for_buy,
     _link_journal_to_fill,
     _save_order_fill,
+    _sell_pnl_is_partial,
 )
 from app.mcp_server.tooling.proposal_rung_convergence import (
     candidate_scan_coverage,
@@ -867,8 +868,11 @@ async def _book_toss_fill(
             avg_price=avg_price,
         )
         if fx_summary:
-            # A later delta already added its PnL to the locked row above.
-            pnl_columns = {} if later_delta else fx_summary
+            # A later delta already added its PnL to the locked row above.  A
+            # partial close leaves the first booking's columns NULL.
+            pnl_columns = (
+                {} if later_delta or _sell_pnl_is_partial(fx_summary) else fx_summary
+            )
             await svc.update_reconcile_outcome(
                 ledger_id=row.id,
                 status=evidence.local_status,

@@ -22,10 +22,15 @@ from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
     FillVerdict,
 )
 from app.services.execution_ledger.recorded_fills import OrderFillFacts
+from app.services.order_proposals import OrderProposalsService
+from app.services.order_proposals.service import RungInput
 from tests._run_owned_database import validate_run_owned_database_url
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 validate_run_owned_database_url(engine.url)
+
+# The ``order`` fixture stubs the rung projection; one test puts it back.
+_CONVERGE_PROPOSAL_RUNG = live._converge_proposal_rung
 
 
 @pytest_asyncio.fixture
@@ -62,7 +67,8 @@ async def order(monkeypatch):
             db.add(row)
             if side == "sell":
                 # Enough lots for a duplicate close to leave visible damage.
-                for quantity, price in lots:
+                for quantity, price, *rate in lots:
+                    rate = rate[0] if rate else buy_fx
                     db.add(
                         TradeJournal(
                             symbol=symbol,
@@ -74,7 +80,7 @@ async def order(monkeypatch):
                             entry_price=Decimal(price),
                             quantity=Decimal(quantity),
                             amount=Decimal(quantity) * Decimal(price),
-                            buy_fx_rate=None if buy_fx is None else Decimal(buy_fx),
+                            buy_fx_rate=None if rate is None else Decimal(rate),
                             thesis="hk 11167",
                             account=broker,
                             account_type="live",
@@ -83,11 +89,13 @@ async def order(monkeypatch):
             await db.commit()
         return row
 
-    async def reconcile(scan, quantity="1", verdict=FillVerdict.FILLED, avg="100"):
+    async def reconcile(
+        scan, quantity="1", verdict=FillVerdict.FILLED, avg="100", dry_run=False
+    ):
         adapter.fetch_evidence.return_value = FillEvidence(
             verdict, Decimal(quantity), Decimal(avg), None, verdict.value, ""
         )
-        result = await live._reconcile_one_live_row(scan, dry_run=False)
+        result = await live._reconcile_one_live_row(scan, dry_run=dry_run)
         return result["action"]
 
     try:
@@ -334,34 +342,86 @@ async def test_later_sell_delta_closes_its_own_shares_at_its_own_price(order, br
 _PNL_COLUMNS = ("security_pnl_usd", "security_pnl_krw", "fx_pnl_krw", "total_pnl_krw")
 
 
-@pytest.mark.parametrize(
-    ("rates", "expected"),
-    [
-        # 1 @ 100 of the 90 lot, then 2 @ 115 of the 80 lot, bought at 1000.
-        (("1100", "1200"), (80, 95000, 41000, 136000)),
-        ((None, "1200"), (None, None, None, None)),
-        (("1100", None), (None, None, None, None)),
-    ],
-    ids=["both", "first-without-fx", "second-without-fx"],
-)
-async def test_us_sell_pnl_columns_sum_both_parts(order, monkeypatch, rates, expected):
-    seed, reconcile = order
-    captures = [
+_NO_PNL = (None, None, None, None)
+# 1 @ 100 of the 90 lot, bought at 1000 and sold at 1100.
+_FIRST_PART_PNL = (10, 11000, 9000, 20000)
+
+
+def pnl(row):
+    return tuple(getattr(row, column) for column in _PNL_COLUMNS)
+
+
+def fx_captures(rates):
+    return [
         FxRateCapture(None, "unavailable", "unavailable")
         if rate is None
         else FxRateCapture(Decimal(rate), "reconcile_spot", "approximate")
         for rate in rates
     ]
+
+
+@pytest.mark.parametrize(
+    ("rates", "first", "expected"),
+    [
+        # 1 @ 100 of the 90 lot, then 2 @ 115 of the 80 lot, bought at 1000.
+        (("1100", "1200"), _FIRST_PART_PNL, (80, 95000, 41000, 136000)),
+        ((None, "1200"), _NO_PNL, _NO_PNL),
+        (("1100", None), _FIRST_PART_PNL, _NO_PNL),
+    ],
+    ids=["both", "first-without-fx", "second-without-fx"],
+)
+async def test_us_sell_pnl_columns_sum_both_parts(
+    order, monkeypatch, rates, first, expected
+):
+    seed, reconcile = order
     monkeypatch.setattr(
-        live, "capture_reconcile_spot_fx", AsyncMock(side_effect=captures)
+        live, "capture_reconcile_spot_fx", AsyncMock(side_effect=fx_captures(rates))
     )
     scan = await seed("kis", "sell", lots=((1, 90), (5, 80)), buy_fx="1000")
     partial = await book_first_share(reconcile, scan)
+    assert pnl(partial) == first
 
     assert await reconcile(partial, "3", avg="110") == "booked"
 
     row, _, _ = await state(scan)
-    assert tuple(getattr(row, column) for column in _PNL_COLUMNS) == expected
+    assert pnl(row) == expected
+
+
+@pytest.mark.parametrize(
+    ("lots", "closed"),
+    [
+        # The first 2 shares use one lot with buy FX and one without.
+        (((1, 90, "1000"), (1, 90, None), (5, 80, "1000")), [(1, 100), (1, 100)]),
+        # The first 2 shares find a lot for only one of them.
+        (((1, 90, "1000"),), [(1, 100)]),
+    ],
+    ids=["lot-without-fx", "unmatched"],
+)
+async def test_us_partial_first_sell_stores_no_pnl(order, monkeypatch, lots, closed):
+    seed, reconcile = order
+    monkeypatch.setattr(
+        live,
+        "capture_reconcile_spot_fx",
+        AsyncMock(side_effect=fx_captures(("1100", "1200"))),
+    )
+    scan = await seed("kis", "sell", lots=lots)
+
+    assert await reconcile(scan, "2", FillVerdict.PARTIAL) == "booked"
+
+    partial, _, journals = await state(scan)
+    assert pnl(partial) == _NO_PNL
+    assert partial.sell_fx_rate == 1100
+    assert closed == sorted(
+        (lot.quantity, lot.exit_price)
+        for lot in journals
+        if lot.status == JournalStatus.closed
+    )
+
+    # The second part, priced or not, cannot complete the order's PnL.
+    assert await reconcile(partial, "3", avg="110") == "booked"
+    row, _, _ = await state(scan)
+    assert row.filled_qty == 3
+    assert pnl(row) == _NO_PNL
 
 
 @pytest.mark.parametrize("side", ["buy", "sell"])
@@ -401,6 +461,81 @@ async def test_refused_later_delta_changes_only_the_reason(
     assert await snapshot(scan) == before
     row, _, _ = await state(scan)
     assert row.last_reconcile_detail["reason_code"] == reason_code
+
+
+async def resting_rung(scan):
+    """Commit a proposal whose resting rung is this order."""
+    now = datetime.now(UTC)
+    us = scan.market == "us"
+    async with AsyncSessionLocal() as db:
+        service = OrderProposalsService(db)
+        group = await service.create_proposal(
+            symbol=scan.symbol,
+            market="equity_us" if us else "crypto",
+            account_mode="kis_live" if us else "upbit",
+            side="buy",
+            order_type="limit",
+            proposer="hk 11180",
+            rungs=[RungInput(0, "buy", Decimal(3), Decimal(110), None)],
+            now=now,
+        )
+        proposal_id = group.proposal_id
+        for new_state in ("revalidating", "approved", "submitting"):
+            await service.transition_rung(proposal_id, 0, new_state=new_state)
+        await service.record_resting(
+            proposal_id,
+            0,
+            broker_order_id=scan.order_no,
+            correlation_id=f"corr-{scan.order_no}",
+            idempotency_key=f"idem-{scan.order_no}",
+            approval_hash_digest=f"digest-{scan.order_no}",
+            now=now,
+        )
+        await db.commit()
+
+    async def read():
+        async with AsyncSessionLocal() as db:
+            _, [rung] = await OrderProposalsService(db).get_proposal(proposal_id)
+            return rung.state, rung.filled_qty
+
+    return read
+
+
+@pytest.mark.parametrize("broker", ["upbit", "kis"])
+@pytest.mark.parametrize(
+    ("damage", "action"),
+    [
+        ("no_trade_id", "noop_unverified_trade"),
+        ("bad_price", "noop_inconsistent_fill_price"),
+    ],
+)
+async def test_refused_later_delta_still_moves_the_rung(
+    order, monkeypatch, broker, damage, action
+):
+    seed, reconcile = order
+    monkeypatch.setattr(live, "_converge_proposal_rung", _CONVERGE_PROPOSAL_RUNG)
+    scan = await seed(broker, "buy")
+    rung = await resting_rung(scan)
+    await book_first_share(reconcile, scan)
+    assert await rung() == ("partially_filled", 1)
+    async with AsyncSessionLocal() as db:
+        row = await db.get(LiveOrderLedger, scan.id)
+        if damage == "no_trade_id":
+            row.trade_id = None
+        else:
+            # 3 @ 110 less 1 @ 1000 leaves the new shares a negative price.
+            row.avg_fill_price = Decimal(1000)
+        await db.commit()
+    partial, _, _ = await state(scan)
+    before = await snapshot(scan)
+
+    await reconcile(partial, "3", avg="110", dry_run=True)
+    assert await rung() == ("partially_filled", 1)
+
+    assert await reconcile(partial, "3", avg="110") == action
+
+    assert await rung() == ("filled", 3)
+    assert await snapshot(scan) == before
 
 
 @pytest.mark.parametrize(
