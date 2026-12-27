@@ -65,6 +65,8 @@ def booking(monkeypatch):
             "unmatched_quantity": Decimal(0),
         }
     )
+    persist_outcome = live._update_live_ledger_outcome
+    persist_block = live._record_live_boundary_block
     update = AsyncMock()
     block = AsyncMock()
     converge = AsyncMock(return_value=None)
@@ -77,6 +79,8 @@ def booking(monkeypatch):
     monkeypatch.setattr(live, "_create_trade_journal_for_buy", buy)
     return SimpleNamespace(
         row=row,
+        persist_outcome=persist_outcome,
+        persist_block=persist_block,
         rows=rows,
         save=save,
         close=close,
@@ -351,3 +355,87 @@ def test_booking_time_override_only_at_inline_confirm():
                     ):
                         callers.append((path.name, fn.name))
     assert callers == [("live_order_ledger.py", "_record_live_order")]
+
+
+@pytest.fixture
+def persisted(booking, monkeypatch):
+    """Use the actual block and outcome writers against a shared in-memory row."""
+    current = LiveOrderLedger(id=booking.row.id, broker="upbit", status="accepted")
+    db = live._order_session_factory()().__aenter__.return_value
+    db.get = AsyncMock(return_value=current)
+    db.commit = AsyncMock()
+    monkeypatch.setattr(live, "_update_live_ledger_outcome", booking.persist_outcome)
+    monkeypatch.setattr(live, "_record_live_boundary_block", booking.persist_block)
+    return current, db
+
+
+@pytest.mark.asyncio
+async def test_delayed_missing_facts_cannot_overwrite_sell_review(booking, persisted):
+    current, db = persisted
+    booking.close.return_value.update(
+        journals_closed=0, unmatched_quantity=Decimal("1")
+    )
+    fills = booking.rows.return_value
+
+    async def resume_after_booking(*args, **kwargs):
+        # The first read took an empty snapshot. A second pass books before it returns.
+        booking.rows.side_effect = None
+        booking.rows.return_value = fills
+        booked = await live._reconcile_one_live_row(booking.row, dry_run=False)
+        assert booked["action"] == "booked"
+        return []
+
+    booking.rows.side_effect = resume_after_booking
+    delayed = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert delayed["action"] == "noop_fill_facts_unproven"
+    assert current.status == "filled"
+    assert current.last_reconcile_detail == {
+        "reason_code": "unmatched_sell_quantity",
+        "unmatched_quantity": "1",
+        "sell_quantity": "1",
+    }
+    assert db.get.await_args.kwargs["with_for_update"] is True
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["buy", "sell"])
+async def test_clean_retry_clears_only_fill_block(booking, persisted, side):
+    current, db = persisted
+    booking.row.side = side
+    fills = booking.rows.return_value
+    fills[0].side = side
+    booking.rows.return_value = []
+    await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert current.last_reconcile_detail["reason_code"] == "fill_facts_missing"
+    current.last_reconcile_detail["audit"] = "keep"
+    booking.rows.return_value = fills
+    await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert current.status == "filled"
+    assert current.last_reconcile_detail == {"audit": "keep"}
+    assert db.commit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_legacy_close_without_quantity_has_no_sell_pnl(booking):
+    booking.close.return_value.update(
+        journals_closed=1, unmatched_quantity=Decimal("1"), total_pnl_pct=0.0
+    )
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["realized_pnl_pct"] is None
+    assert result["journal_pnl_pct"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,quantity", [("partial", "0.1"), ("cancelled", "0")])
+async def test_fill_block_requires_open_unbooked_row(
+    booking, persisted, status, quantity
+):
+    current, db = persisted
+    current.status = status
+    current.filled_qty = Decimal(quantity)
+    current.last_reconcile_detail = {"reason_code": "audit"}
+    booking.rows.return_value = []
+    await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert current.last_reconcile_detail == {"reason_code": "audit"}
+    db.commit.assert_not_awaited()
