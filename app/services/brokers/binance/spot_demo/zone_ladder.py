@@ -64,6 +64,10 @@ class Unresolved(RuntimeError):
 class ExpectedHold(Unresolved):
     """A contract-defined safety hold that does not make a pass fail."""
 
+    def __init__(self, reason: str, *, available: Decimal = ZERO):
+        super().__init__(reason)
+        self.available = available
+
 
 def require_confirm(confirm: bool) -> None:
     if environ.get(GATE) != "true":
@@ -445,13 +449,19 @@ class Orders:
         asset = "USDT" if leg.side == "buy" else zone.symbol.removesuffix("USDT")
         required = leg.qty * leg.price if leg.side == "buy" else leg.qty
         balance = await self.client.get_asset_balance(asset=asset)
-        if balance.free < required:
-            raise Unresolved("insufficient_free_balance")
         if leg.side == "sell":
             if inventory is None or required > inventory:
                 raise Unresolved("sell_inventory_unproven")
-            if asset == "BNB" and balance.free + balance.locked > inventory:
+            shared = asset == "BNB" and balance.free + balance.locked > inventory
+            if balance.free < required:
+                raise ExpectedHold(
+                    "insufficient_free_balance",
+                    available=ZERO if shared else balance.free,
+                )
+            if shared:
                 raise ExpectedHold("sell_inventory_unproven")
+        elif balance.free < required:
+            raise Unresolved("insufficient_free_balance")
         await self.recorder.record(
             RecordedIntent(
                 strategy_id=STRATEGY,

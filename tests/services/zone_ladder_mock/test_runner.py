@@ -128,6 +128,7 @@ class FakeExchange:
         self.posts = []
         self.cancels = []
         self.feed = {}
+        self.free_btc = "20"
         self.free_usdt = "10000"
         self.free_bnb = "0"
         self.locked_bnb = "0"
@@ -183,7 +184,7 @@ class FakeExchange:
                 json={
                     "balances": [
                         {"asset": "USDT", "free": self.free_usdt, "locked": "0"},
-                        {"asset": "BTC", "free": "20", "locked": "0"},
+                        {"asset": "BTC", "free": self.free_btc, "locked": "0"},
                         {
                             "asset": "BNB",
                             "free": self.free_bnb,
@@ -1090,3 +1091,194 @@ async def test_late_t1_evidence_replays_already_read_execution_minute(harness):
     recovered = await tick(runner, episode, FORMED + 5 * MINUTE)
     assert recovered.trigger == "stop"
     assert D(exchange.posts[-1]["price"]) == 100
+
+
+async def pending_exit(harness, monkeypatch, *, symbol="BTCUSDT", trigger="stop"):
+    runner, exchange = harness
+    zone = ZONE.model_copy(update={"symbol": symbol})
+    episode = await entry(runner, zone)
+    for i in range(3):
+        index = len(exchange.posts) - 3 + i
+        exchange.fill(index, ".224", exchange.posts[index]["price"], FORMED)
+    episode.trigger = trigger
+    episode.trigger_price = zone.stop
+    episode.cursor = FORMED + MINUTE
+    if trigger == "expiry":
+        episode.contact_done = episode.research_done = True
+    await runner.journal.save("fixture", episode)
+
+    real_bars = runner.market.bars
+
+    async def bars(symbol, step, start, end):
+        if step == HOUR:
+            return []
+        return await real_bars(symbol, step, start, end)
+
+    monkeypatch.setattr(runner.market, "bars", bars)
+    return episode
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unclear", [None, "sending", "uncertain"])
+async def test_prune_only_unsent_old_exits(harness, monkeypatch, unclear):
+    from app.services.zone_ladder_mock.journal import Leg
+
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch)
+    exchange.free_btc = ".58904768"
+    for minute in range(FORMED // MINUTE - 7000, FORMED // MINUTE):
+        episode.legs.append(
+            Leg(
+                name=f"stop-{minute}",
+                side="sell",
+                qty=D(".672"),
+                price=D(88),
+                tif="IOC",
+            )
+        )
+    if unclear:
+        cid = runner.orders.cid(episode.zone, episode.legs[-1])
+        exchange.recorder.rows[cid] = SimpleNamespace(
+            status=unclear, meta={}, broker_order_id=None
+        )
+    await runner.journal.save("fixture", episode)
+    before = episode.model_dump(mode="json")
+    before.pop("shortage_minute", None)
+    runner.journal.rows[episode.zone.key] = before
+    await runner.run(FORMED + MINUTE, dry_run=True, confirm=False)
+    assert runner.journal.rows[episode.zone.key] == before
+    ok = await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    saved = (await runner.journal.list("fixture"))[0]
+    assert len(saved.legs) == (4 if unclear else 3)
+    assert saved.legs == episode.legs[:3] + (episode.legs[-1:] if unclear else [])
+    assert ok == (unclear is None)
+    assert len(exchange.posts) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["stop", "expiry"])
+async def test_short_exit_waits_an_hour_then_sells_only_free_lots(
+    harness, monkeypatch, trigger
+):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch, trigger=trigger)
+    exchange.free_btc = ".58904768"
+    start = episode.zone.expiry if trigger == "expiry" else FORMED + MINUTE
+    for offset in range(60):
+        assert await runner.run(start + offset * MINUTE, dry_run=False, confirm=True)
+        saved = (await runner.journal.list("fixture"))[0]
+        assert saved.active and saved.legs == episode.legs
+        assert saved.shortage_minute == start // MINUTE
+        assert len(exchange.posts) == len(exchange.recorder.rows) == 3
+    assert await runner.run(start + HOUR, dry_run=False, confirm=True)
+    assert len(exchange.posts) == 4
+    assert exchange.posts[-1]["timeInForce"] == "IOC"
+    assert D(exchange.posts[-1]["origQty"]) == D(".589")
+    exchange.fill(3, ".589", "88", start + HOUR)
+    exchange.free_btc = ".00004768"
+    assert await runner.run(start + HOUR + MINUTE, dry_run=False, confirm=True)
+    saved = (await runner.journal.list("fixture"))[0]
+    assert saved.status == "exit_unfunded"
+    assert saved.dust == D(".083") and saved.dust_price == D(exchange.bid)
+    assert saved.dust_reason == "insufficient_free_balance" and saved.net_r is None
+    assert len(exchange.posts) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("free", "reason"),
+    [(".672", "sell_inventory_unproven"), (".58904768", "insufficient_free_balance")],
+)
+async def test_bnb_shared_inventory_expires_without_sell(
+    harness, monkeypatch, free, reason
+):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch, symbol="BNBUSDT")
+    exchange.free_bnb = free
+    exchange.locked_bnb = ".229"
+    exchange.bid = "91"
+    assert await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    saved = await tick(runner, episode, FORMED + MINUTE + HOUR)
+    assert not saved.active and saved.status == "exit_unfunded"
+    assert saved.dust == D(".672") and saved.dust_price == 91
+    assert saved.dust_reason == reason and saved.net_r is None
+    assert saved.legs == episode.legs and len(exchange.posts) == 3
+
+
+@pytest.mark.asyncio
+async def test_balance_recovers_before_deadline(harness, monkeypatch):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch)
+    exchange.free_btc = "0"
+    assert await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    exchange.free_btc = ".672"
+    now = FORMED + 31 * MINUTE
+    sent = await tick(runner, episode, now)
+    assert D(exchange.posts[3]["origQty"]) == D(".672")
+    assert sent.shortage_minute is None
+    exchange.fill(3, ".672", "88", now)
+    saved = await tick(runner, episode, now + MINUTE)
+    assert saved.status == "stopped" and saved.net_r is not None
+    assert saved.shortage_minute is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["t1", "t2"])
+async def test_target_hold_has_no_deadline_and_yields_to_stop(
+    harness, monkeypatch, target
+):
+    runner, exchange = harness
+    episode = await pending_exit(harness, monkeypatch, trigger=target)
+    episode.trigger_minute = FORMED + MINUTE
+    episode.trigger_price = ZONE.t1
+    episode.t1_done = target == "t2"
+    episode.average = D(100)
+    await runner.journal.save("fixture", episode)
+    exchange.free_btc = "0"
+    assert await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    held = (await runner.journal.list("fixture"))[0]
+    assert held.shortage_minute is None and held.legs == episode.legs
+    exchange.bar(1, 101, 102, 87, 90)
+    exchange.free_btc = ".672"
+    saved = await tick(runner, episode, FORMED + 2 * MINUTE)
+    assert saved.trigger == "stop"
+    assert exchange.posts[3]["timeInForce"] == "IOC"
+    assert D(exchange.posts[3]["origQty"]) == D(".672")
+
+
+@pytest.mark.asyncio
+async def test_short_symbol_does_not_block_another_exit(harness, monkeypatch, capsys):
+    runner, exchange = harness
+    held = await pending_exit(harness, monkeypatch)
+    other = await pending_exit(harness, monkeypatch, symbol="BNBUSDT")
+    exchange.free_btc = ".2"
+    exchange.free_bnb = ".672"
+    assert await runner.run(FORMED + MINUTE, dry_run=False, confirm=True)
+    assert (
+        f"{held.zone.key} 처리 보류 (ExpectedHold: insufficient_free_balance)"
+        in capsys.readouterr().out
+    )
+    assert exchange.posts[-1]["symbol"] == other.zone.symbol
+    assert exchange.posts[-1]["side"] == "SELL"
+
+
+def test_exit_unfunded_counted_outside_averages(capsys):
+    from scripts.zone_ladder_mock import report
+
+    report(
+        [
+            Episode(
+                zone=ZONE, cursor=FORMED, status="exit_unfunded", research_r=D("90")
+            ),
+            Episode(
+                zone=ZONE,
+                cursor=FORMED,
+                status="stopped",
+                net_r=D("2"),
+                research_r=D("1"),
+            ),
+        ]
+    )
+    output = capsys.readouterr().out
+    assert "'exit_unfunded': 1" in output and "'stopped': 1" in output
+    assert " | 2.0000 | 1.0000 | " in output
