@@ -1,5 +1,5 @@
 # KRX Open API 일별 매매 수집의 Dagu 복사본이며 저장소가 등록하지 않는다.
-# 평일 세션은 다음 날 아침(화–토 08:30·10:30 KST)에 전날 날짜로 수집한다. 월–금 세션 전부를 덮는다.
+# 화–토 08:30·10:30 KST에 오늘 전 최근 5거래일 중 누락된 날과 마지막 거래일을 수집한다.
 description: "KRX Open API official daily trading (manual collection implementation)"
 schedule:
   - "CRON_TZ=Asia/Seoul 30 8 * * 2-6"
@@ -12,12 +12,12 @@ steps:
   - name: collect
     script: |
       rc=0
-      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_krx_official_daily --date "$(TZ=Asia/Seoul date -d yesterday +%F)" --commit || rc=$?
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.collect_krx_official_daily --recent-sessions 5 --commit || rc=$?
       if [ "$rc" -eq 4 ] && [ "$(TZ=Asia/Seoul date +%H%M)" -lt 1030 ]; then
         exit 0
       fi
       exit "$rc"
-    timeout_sec: 300
+    timeout_sec: 900
 handler_on:
   success:
     command: 'logger -t at-dagu-krx-official-daily "dag=at-krx-official-daily status=success"'

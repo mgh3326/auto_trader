@@ -1,18 +1,19 @@
-"""Read-only zero-volume fact with its date (hk 6586).
-
-This is evidence about one session. It is not a confirmed trading halt:
-``halted_suspect`` and the screeners do not read it.
-"""
+"""Read-only KRX daily observations and market receipts."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.krx_official_daily import KRXOfficialDaily
+from app.models.krx_official_daily import (
+    KRXOfficialDaily,
+    KRXOfficialDailyMarketCompletion,
+)
 
 _SHORT_CODE = re.compile(r"[0-9A-Z]{6}")
 
@@ -47,3 +48,21 @@ async def read_zero_volume_fact(
         return {**base, "state": "unknown", "reason": reason}
     state = "full_day_zero_volume" if row.full_day_zero_volume else "traded"
     return {**base, "state": state, "reason": None}
+
+
+async def received_sessions(
+    session: AsyncSession, dates: Sequence[date], markets: Sequence[str]
+) -> set[date]:
+    """Receipt needs positive rows per market, even with partial rejections."""
+    completion = KRXOfficialDailyMarketCompletion
+    result = await session.scalars(
+        select(completion.session_date)
+        .where(
+            completion.session_date.in_(dates),
+            completion.market.in_(markets),
+            completion.row_count > 0,
+        )
+        .group_by(completion.session_date)
+        .having(func.count(completion.market.distinct()) == len(markets))
+    )
+    return set(result)
