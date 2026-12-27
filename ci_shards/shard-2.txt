@@ -537,6 +537,7 @@ tests/services/test_trade_journal_aggregates_tag.py
 tests/services/test_trade_retrospective_mirror_correlation.py
 tests/services/test_trader_open_orders_cache.py
 tests/services/test_tradingview_helpers.py
+tests/services/test_upbit_fill_booking.py
 tests/services/test_us_regular_session_raw_capture.py
 tests/services/test_us_symbol_universe_pool_reuse.py
 tests/services/test_watch_proximity.py

@@ -1733,6 +1733,8 @@ terminal-only는 기존 분류·전처리·scan과 같은 `limit` 상한을 쓰�
 
 **Upbit 일일 실계좌 부기 (hk 11186)**: `scripts.upbit_live_auto_reconcile`는 기본 미리보기이며 `--apply`는 기본 false인 `UPBIT_LIVE_AUTO_RECONCILE_ENABLED`가 true일 때만 full 대사와 체결 부기를 수행한다.
 
+**Upbit 주문 종료 즉시 부기 (hk 11171)**: 같은 스위치가 정확히 `True`이면 `websocket_monitor.py`의 Upbit 모드는 `done`·`cancel` 이벤트의 기존 처리가 끝난 뒤 그 주문 하나를 수신 루프 밖에서 `live_reconcile_orders_impl(order_id=uuid, dry_run=False, rung_sweep=False)`로 부기하며, 스위치가 꺼져 있으면 러너를 만들지 않는다(운영자 결정 `decision/2026-12-27/at-upbit-fill-booking-on-event`). 시도는 5·15·60초 간격으로 최대 3회이고, 주문당 작업은 하나이며 커널 호출은 한 번에 하나씩 실행한다. 끝내 부기하지 못한 주문과 종료 시 20초 안에 끝내지 못한 주문은 경고 로그에 남고 하루 점검(hk 11186)이 처리한다.
+
 **공통 증거 경계 (hk 4541/4606)**: `full`·`terminal_only` 모두에서 브로커 증거는 종결 전이·체결 부기 전 한 지점에서 `classify_live_evidence_boundary`(`app/mcp_server/tooling/live_order_evidence.py`, 어휘는 `evidence_boundary.py`)로 `usable`/`contradictory`/`incomplete`로 분류된다. `contradictory` = 기록된 양수 체결(행 `filled_qty` 또는 in-effect `execution_ledger`의 주문-동일성 일치 행, `execution_ledger/recorded_fills.recorded_fill_qty_for_order`) 대 브로커 무체결 종결 증거(`expired`/`cancelled`); `incomplete` = 결측·음수·비유한·정수 필수 브로커(KIS)의 비정수 수량, 비정상 가격, 또는 무체결 종결 판정에 실린 양수 수량. `contradictory`/`incomplete` 증거는 행과 proposal rung을 절대 닫지 않는다 — 행은 열린 채 `reason_code` `evidence_contradiction`/`evidence_incomplete`와 수동 검토 표시로 남고(비-dry-run은 `last_reconcile_detail`에 사유를 기록하되 status/lifecycle은 그대로라 재scan에서 다시 보인다), 부분 체결 행은 `full`의 기존 fill 경로로만 닫힌다(`terminal_only`에서는 deferred 유지). `usable` 증거의 동작은 모드별 기존 그대로다.
 ...
 시장가 crypto 주문의 경우 전송 즉시 inline으로 Reconcile을 자동 수행하여 체결 장부를 확정합니다.
