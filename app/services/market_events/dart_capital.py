@@ -197,6 +197,21 @@ def _parse_xml(body: bytes) -> etree._Element:
     )
 
 
+def _is_html_document(document: bytes) -> bool:
+    """Identify HTML after a BOM and complete leading comments/whitespace."""
+    offset = 3 if document.startswith(b"\xef\xbb\xbf") else 0
+    while offset < len(document):
+        while offset < len(document) and document[offset : offset + 1].isspace():
+            offset += 1
+        if not document.startswith(b"<!--", offset):
+            break
+        end = document.find(b"-->", offset + 4)
+        if end < 0:
+            break
+        offset = end + 3
+    return document[offset:].lower().startswith((b"<html", b"<!doctype html"))
+
+
 async def _request(
     endpoint: str,
     *,
@@ -416,7 +431,7 @@ def _dividend_record_date(
             if archive.getinfo(name).file_size > _MAX_BODY:
                 raise DartDetailError("OpenDART filing XML exceeds size limit")
             document = archive.read(name)
-            if document.lstrip().lower().startswith((b"<html", b"<!doctype html")):
+            if _is_html_document(document):
                 # lxml can replace invalid UTF-8 while recovering HTML. Validate
                 # first because DART's HTML metadata can claim another charset.
                 document.decode("utf-8")
