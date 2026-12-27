@@ -391,10 +391,10 @@ class PortfolioSnapshotCollector:
                 if h.market == holding_market_filter
             ]
             kis_holdings_dicts = [_reader_holding_to_dict(h) for h in market_holdings]
-            if kis_result.warning is not None:
-                fetch_warnings.append(
-                    f"{kis_result.warning.source}: {kis_result.warning.message}"
-                )
+            fetch_warnings.extend(
+                f"{warning.source}: {warning.message}"
+                for warning in kis_result.all_warnings
+            )
             account = next(iter(kis_result.accounts or []), None)
             if account is not None:
                 # Surface both currencies as-is; consumers pick the one that
@@ -420,9 +420,15 @@ class PortfolioSnapshotCollector:
                 "sellable_count": sellable_count,
                 "pending_sell_count": pending_sell_count,
             }
-            kis_fetch_status = _classify_fetch_status(
-                kis_holdings_dicts, account, fetch_warnings
-            )
+            if holding_market_filter in kis_result.failed_markets:
+                kis_fetch_status = "failed"
+            elif kis_result.failed_markets and account is not None:
+                # An empty but successfully read market is still usable.
+                kis_fetch_status = "partial"
+            else:
+                kis_fetch_status = _classify_fetch_status(
+                    kis_holdings_dicts, account, fetch_warnings
+                )
 
         if kis_fetch_status == "failed":
             primary_source = "none"

@@ -27,6 +27,7 @@ from app.mcp_server.tooling.market_data_indicators import (
 from app.mcp_server.tooling.market_data_quotes import (
     _fetch_quote_equity_kr,
     _fetch_quote_equity_us,
+    _kr_price_as_of_from_frame,
     fetch_us_live_last_price,
 )
 from app.mcp_server.tooling.portfolio_cash import (
@@ -517,6 +518,7 @@ async def _collect_upbit_positions(
                     continue
                 korean_name = currency
 
+            average_cost = _to_optional_float(coin.get("avg_buy_price"))
             positions.append(
                 {
                     "account": "upbit",
@@ -526,8 +528,10 @@ async def _collect_upbit_positions(
                     "instrument_type": "crypto",
                     "market": "crypto",
                     "currency": quote_currency,
-                    "inventory_average_cost": _to_optional_float(
-                        coin.get("avg_buy_price")
+                    "inventory_average_cost": (
+                        average_cost
+                        if average_cost is not None and average_cost > 0
+                        else None
                     ),
                     "symbol": symbol,
                     "name": korean_name,
@@ -570,6 +574,7 @@ async def _collect_manual_positions(
         for holding in holdings:
             instrument_type = _manual_market_to_instrument_type(holding.market_type)
             symbol = _normalize_position_symbol(holding.ticker, instrument_type)
+            quote = symbol.partition("-")[0]
             quantity = _to_float(holding.quantity)
             if quantity <= 0:
                 continue
@@ -589,7 +594,7 @@ async def _collect_manual_positions(
                     "currency": {
                         "equity_kr": "KRW",
                         "equity_us": "USD",
-                        "crypto": "KRW",
+                        "crypto": quote if quote in {"KRW", "BTC", "USDT"} else "KRW",
                     }.get(instrument_type),
                     "symbol": symbol,
                     "name": holding.display_name or symbol,
@@ -761,7 +766,8 @@ def _apply_price_refresh(
         return
 
     position.update(metadata)
-    position["profit_rate_price_source"] = metadata.get("price_source")
+    if position.get("instrument_type") != "equity_kr":
+        position["profit_rate_price_source"] = metadata.get("price_source")
 
 
 def _mark_price_refresh_failed(position: dict[str, Any], error: str) -> None:
@@ -947,13 +953,19 @@ async def _fetch_price_map_for_positions(
                 ):
                     cached_price = _to_optional_float(cached["close"].iloc[-1])
                     if cached_price is not None and cached_price > 0:
+                        as_of = _kr_price_as_of_from_frame(cached)
                         return (
                             instrument_type,
                             symbol,
                             cached_price,
                             None,
                             "db",
-                            None,
+                            {
+                                "price_source": "db",
+                                "price_asof": as_of.isoformat()
+                                if as_of is not None
+                                else None,
+                            },
                         )
             except Exception:
                 logger.debug(
@@ -970,7 +982,10 @@ async def _fetch_price_map_for_positions(
                     float(price) if price is not None else None,
                     None,
                     "kis",
-                    None,
+                    {
+                        "price_source": quote.get("source") or "kis",
+                        "price_asof": quote.get("price_as_of"),
+                    },
                 )
             except Exception as exc:
                 error_msg = str(exc)

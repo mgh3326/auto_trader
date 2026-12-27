@@ -222,7 +222,12 @@ async def test_kr_price_enrichment_db_hit_matches_legacy_result_and_skips_kis(
         {("equity_kr", "005930"): 62_000.0},
         [],
         {},
-        {},
+        {
+            ("equity_kr", "005930"): {
+                "price_source": "db",
+                "price_asof": "2026-07-10T00:00:00+09:00",
+            }
+        },
     )
     db_read.assert_awaited_once_with("005930", 2, require_latest_closed=True)
     kis_quote.assert_not_awaited()
@@ -246,7 +251,12 @@ async def test_kr_price_enrichment_db_miss_falls_back_to_legacy_kis_result(
         [_kr_refresh_position()]
     )
 
-    assert actual == ({("equity_kr", "005930"): 62_000.0}, [], {}, {})
+    assert actual == (
+        {("equity_kr", "005930"): 62_000.0},
+        [],
+        {},
+        {("equity_kr", "005930"): {"price_source": "kis", "price_asof": None}},
+    )
     kis_quote.assert_awaited_once_with("005930")
 
 

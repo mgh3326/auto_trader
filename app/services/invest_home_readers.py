@@ -56,15 +56,20 @@ from app.services.upbit_symbol_universe_service import (
 logger = logging.getLogger(__name__)
 
 
-def _is_missing_money(value: object) -> bool:
-    """Treat None/zero-like money values as unavailable for fallback checks."""
-
-    if value is None:
-        return True
+def _usd_cash_pair(balance: Any, orderable: Any) -> tuple[float, float] | None:
+    """Accept only two finite amounts observed together, including explicit zeroes."""
+    if (
+        balance is None
+        or orderable is None
+        or isinstance(balance, bool)
+        or isinstance(orderable, bool)
+    ):
+        return None
     try:
-        return float(value) == 0
-    except (TypeError, ValueError):
-        return False
+        cash, power = float(balance), float(orderable)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return (cash, power) if math.isfinite(cash) and math.isfinite(power) else None
 
 
 def _safe_toss_cash_amount(value: object) -> float | None:
@@ -96,6 +101,122 @@ class SafeKISClient(BaseKISClient):
         return await super()._ensure_token()
 
 
+def _has_domestic_cash_evidence(raw: dict[str, Any]) -> bool:
+    # AccountClient normalizes missing or malformed fields to zero. Check the
+    # original balance and orderable inputs before accepting those zeroes.
+    orderable_fields = (
+        "stck_cash100_max_ord_psbl_amt",
+        "stck_itgr_cash100_ord_psbl_amt",
+        "stck_cash_ord_psbl_amt",
+        "ord_psbl_cash",
+        "dnca_tot_amt",
+    )
+    amounts = [raw[key] for key in orderable_fields if key in raw]
+    if not amounts:
+        return False
+    amounts.append(raw.get("stck_cash_objt_amt"))
+    try:
+        return all(
+            not isinstance(value, bool) and math.isfinite(float(value))
+            for value in amounts
+        )
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _kis_kr_holdings(stocks_kr: list[dict[str, Any]]) -> list[Holding]:
+    holdings: list[Holding] = []
+    for s in stocks_kr:
+        qty = float(s.get("hldg_qty", 0))
+        raw_avg_price = s.get("pchs_avg_pric")
+        avg_price = float(raw_avg_price) if raw_avg_price not in (None, "") else None
+        raw_sellable = s.get("ord_psbl_qty")
+        sellable_observed = raw_sellable is not None and str(raw_sellable).strip() != ""
+        sellable_qty = float(raw_sellable) if sellable_observed else qty
+        holdings.append(
+            Holding(
+                holdingId=f"kis:kr:{s.get('pdno')}",
+                accountId="kis_account",
+                source="kis",
+                accountKind="live",
+                symbol=str(s.get("pdno")),
+                market="KR",
+                assetType="equity",
+                assetCategory="kr_stock",
+                displayName=str(s.get("prdt_name")),
+                quantity=qty,
+                averageCost=avg_price,
+                costBasis=float(s.get("pchs_amt", 0)) or (qty * (avg_price or 0.0)),
+                currency="KRW",
+                valueNative=float(s.get("evlu_amt", 0)),
+                valueKrw=float(s.get("evlu_amt", 0)),
+                pnlKrw=float(s.get("evlu_pfls_amt", 0)),
+                pnlRate=float(s.get("evlu_pfls_rt", 0)) / 100.0,
+                sourceOfTruth=True,
+                isTradeable=True,
+                manualOnly=False,
+                sellableQuantity=sellable_qty,
+                sellableObserved=sellable_observed,
+                brokerSellableQuantity=(sellable_qty if sellable_observed else None),
+                pendingSellQuantity=max(qty - sellable_qty, 0.0),
+                referenceQuantity=0.0,
+            )
+        )
+    return holdings
+
+
+def _kis_us_holdings(
+    stocks_us: list[dict[str, Any]], usd_krw_rate: float | None
+) -> list[Holding]:
+    holdings: list[Holding] = []
+    for s in stocks_us:
+        qty = float(s.get("ovrs_cblc_qty", 0))
+        raw_avg_price = s.get("pchs_avg_pric")
+        avg_price = float(raw_avg_price) if raw_avg_price not in (None, "") else None
+        raw_sellable = s.get("ord_psbl_qty")
+        if raw_sellable is None or str(raw_sellable).strip() == "":
+            raw_sellable = s.get("ovrs_ord_psbl_qty")
+        sellable_observed = raw_sellable is not None and str(raw_sellable).strip() != ""
+        sellable_qty = float(raw_sellable) if sellable_observed else qty
+        value_native = float(s.get("ovrs_stck_evlu_amt", 0))
+        pnl_native = float(s.get("frcr_evlu_pfls_amt", 0))
+        value_krw = value_native * usd_krw_rate if usd_krw_rate is not None else None
+        pnl_krw = pnl_native * usd_krw_rate if usd_krw_rate is not None else None
+        holdings.append(
+            Holding(
+                holdingId=f"kis:us:{s.get('ovrs_pdno')}",
+                accountId="kis_account",
+                source="kis",
+                accountKind="live",
+                symbol=str(s.get("ovrs_pdno")),
+                market="US",
+                assetType="equity",
+                assetCategory="us_stock",
+                displayName=str(s.get("ovrs_item_name")),
+                quantity=qty,
+                averageCost=avg_price,
+                costBasis=float(s.get("frcr_pchs_amt1", 0))
+                or (qty * (avg_price or 0.0)),
+                currency="USD",
+                valueNative=value_native,
+                valueKrw=value_krw,
+                pnlKrw=pnl_krw,
+                pnlNative=pnl_native,
+                pnlRate=float(s.get("evlu_pfls_rt", 0)) / 100.0,
+                sourceOfTruth=True,
+                isTradeable=True,
+                manualOnly=False,
+                sellableQuantity=sellable_qty,
+                sellableObserved=sellable_observed,
+                brokerSellableQuantity=(sellable_qty if sellable_observed else None),
+                pendingSellQuantity=max(qty - sellable_qty, 0.0),
+                referenceQuantity=0.0,
+            )
+        )
+
+    return holdings
+
+
 class KISHomeReader:
     """KIS 실계좌 read-only reader."""
 
@@ -103,37 +224,107 @@ class KISHomeReader:
         self._db = db
         self._client = SafeKISClient()
 
+    async def _read_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
+        inventory = await self._client.account.fetch_my_stocks_with_completion(
+            is_overseas=is_overseas, exchange_code="NASD"
+        )
+        if inventory.get("complete") is not True or not isinstance(
+            inventory.get("rows"), list
+        ):
+            raise ValueError("KIS inventory read is incomplete")
+        return inventory["rows"]
+
     async def fetch(self, *, user_id: int) -> _SourceFetchResult:
         try:
-            with sentry_sdk.start_span(
-                op="invest.home.kis.phase",
-                name="invest.home.kis.domestic_balance",
-            ) as span:
-                stocks_kr = await self._client.account.fetch_my_stocks(
-                    is_overseas=False
+            failed_markets: set[str] = set()
+            warnings: list[InvestHomeWarning] = []
+
+            def stock_failure(market: str, exc: Exception) -> None:
+                logger.warning("KIS %s holdings failed: %s", market, exc, exc_info=True)
+                failed_markets.add(market)
+                warnings.insert(
+                    0,
+                    InvestHomeWarning(
+                        source="kis",
+                        message=f"KIS {market} 보유 조회에 실패했습니다.",
+                        holdings_kind="holdings",
+                    ),
                 )
-                span.set_data("holding_count", len(stocks_kr))
 
-            with sentry_sdk.start_span(
-                op="invest.home.kis.phase",
-                name="invest.home.kis.integrated_margin",
-            ) as span:
-                margin = await self._client.account.inquire_integrated_margin()
-                span.set_data("field_count", len(margin))
-
-            domestic_cash = extract_domestic_cash_summary_from_integrated_margin(margin)
-
-            with sentry_sdk.start_span(
-                op="invest.home.kis.phase",
-                name="invest.home.kis.overseas_balance",
-            ) as span:
-                stocks_us = await self._client.account.fetch_my_overseas_stocks(
-                    exchange_code="NASD"
+            def build_result(accounts: list[Account]) -> _SourceFetchResult:
+                return _SourceFetchResult(
+                    accounts=accounts,
+                    holdings=holdings,
+                    warning=warnings[0] if warnings else None,
+                    extra_warnings=warnings[1:],
+                    failed_markets=frozenset(failed_markets),
                 )
-                span.set_data("holding_count", len(stocks_us))
-                span.set_tag("exchange_code", "NASD")
 
-            fx_warning: InvestHomeWarning | None = None
+            holdings: list[Holding] = []
+            stocks_us: list[dict[str, Any]] = []
+            try:
+                with sentry_sdk.start_span(
+                    op="invest.home.kis.phase",
+                    name="invest.home.kis.domestic_balance",
+                ) as span:
+                    stocks_kr = await self._read_stocks(is_overseas=False)
+                    span.set_data("holding_count", len(stocks_kr))
+                holdings.extend(_kis_kr_holdings(stocks_kr))
+            except Exception as exc:
+                stock_failure("KR", exc)
+
+            try:
+                with sentry_sdk.start_span(
+                    op="invest.home.kis.phase",
+                    name="invest.home.kis.integrated_margin",
+                ) as span:
+                    margin = await self._client.account.inquire_integrated_margin()
+                    span.set_data("field_count", len(margin))
+
+                raw = margin.get("raw", margin)
+                if not isinstance(raw, dict) or not raw:
+                    raise ValueError("KIS integrated margin response is empty")
+                if _has_domestic_cash_evidence(raw):
+                    domestic_cash = (
+                        extract_domestic_cash_summary_from_integrated_margin(margin)
+                    )
+                else:
+                    domestic_cash = {"balance": None, "orderable": None}
+                    warnings.append(
+                        InvestHomeWarning(
+                            source="kis",
+                            message="KIS 원화 예수금과 주문가능 금액을 확인할 수 없습니다.",
+                            holdings_kind="auxiliary",
+                        )
+                    )
+                usd_balance = margin.get("usd_balance")
+                usd_buying_power = margin.get("usd_ord_psbl_amt")
+            except Exception as exc:
+                logger.warning("KIS margin failed: %s", exc, exc_info=True)
+                domestic_cash = {"balance": None, "orderable": None}
+                usd_balance = usd_buying_power = None
+                warnings.append(
+                    InvestHomeWarning(
+                        source="kis",
+                        message="KIS 통합증거금 조회에 실패했습니다.",
+                        holdings_kind="auxiliary",
+                    )
+                )
+
+            try:
+                with sentry_sdk.start_span(
+                    op="invest.home.kis.phase",
+                    name="invest.home.kis.overseas_balance",
+                ) as span:
+                    stocks_us = await self._read_stocks(is_overseas=True)
+                    span.set_data("holding_count", len(stocks_us))
+                    span.set_tag("exchange_code", "NASD")
+            except Exception as exc:
+                stock_failure("US", exc)
+
+            if len(failed_markets) == 2:
+                return build_result([])
+
             usd_krw_rate: float | None = None
             try:
                 with sentry_sdk.start_span(
@@ -144,112 +335,21 @@ class KISHomeReader:
                     span.set_tag("success", True)
             except Exception as exc:
                 logger.warning("USD/KRW FX fetch failed: %s", exc, exc_info=True)
-                fx_warning = InvestHomeWarning(
-                    source="kis",
-                    message="USD 보유 평가금액 환산을 위한 환율 조회에 실패했습니다.",
-                    holdings_kind="auxiliary",
+                warnings.append(
+                    InvestHomeWarning(
+                        source="kis",
+                        message="USD 보유 평가금액 환산을 위한 환율 조회에 실패했습니다.",
+                        holdings_kind="auxiliary",
+                    )
                 )
 
-            holdings = []
-            # Map KR
-            for s in stocks_kr:
-                qty = float(s.get("hldg_qty", 0))
-                raw_avg_price = s.get("pchs_avg_pric")
-                avg_price = (
-                    float(raw_avg_price) if raw_avg_price not in (None, "") else None
-                )
-                raw_sellable = s.get("ord_psbl_qty")
-                sellable_observed = (
-                    raw_sellable is not None and str(raw_sellable).strip() != ""
-                )
-                sellable_qty = float(raw_sellable) if sellable_observed else qty
-                holdings.append(
-                    Holding(
-                        holdingId=f"kis:kr:{s.get('pdno')}",
-                        accountId="kis_account",
-                        source="kis",
-                        accountKind="live",
-                        symbol=str(s.get("pdno")),
-                        market="KR",
-                        assetType="equity",
-                        assetCategory="kr_stock",
-                        displayName=str(s.get("prdt_name")),
-                        quantity=qty,
-                        averageCost=avg_price,
-                        costBasis=float(s.get("pchs_amt", 0))
-                        or (qty * (avg_price or 0.0)),
-                        currency="KRW",
-                        valueNative=float(s.get("evlu_amt", 0)),
-                        valueKrw=float(s.get("evlu_amt", 0)),
-                        pnlKrw=float(s.get("evlu_pfls_amt", 0)),
-                        pnlRate=float(s.get("evlu_pfls_rt", 0)) / 100.0,
-                        sourceOfTruth=True,
-                        isTradeable=True,
-                        manualOnly=False,
-                        sellableQuantity=sellable_qty,
-                        sellableObserved=sellable_observed,
-                        brokerSellableQuantity=(
-                            sellable_qty if sellable_observed else None
-                        ),
-                        pendingSellQuantity=max(qty - sellable_qty, 0.0),
-                        referenceQuantity=0.0,
-                    )
-                )
-            # Map US
-            for s in stocks_us:
-                qty = float(s.get("ovrs_cblc_qty", 0))
-                raw_avg_price = s.get("pchs_avg_pric")
-                avg_price = (
-                    float(raw_avg_price) if raw_avg_price not in (None, "") else None
-                )
-                raw_sellable = s.get("ord_psbl_qty")
-                if raw_sellable is None or str(raw_sellable).strip() == "":
-                    raw_sellable = s.get("ovrs_ord_psbl_qty")
-                sellable_observed = (
-                    raw_sellable is not None and str(raw_sellable).strip() != ""
-                )
-                sellable_qty = float(raw_sellable) if sellable_observed else qty
-                value_native = float(s.get("ovrs_stck_evlu_amt", 0))
-                pnl_native = float(s.get("frcr_evlu_pfls_amt", 0))
-                value_krw = (
-                    value_native * usd_krw_rate if usd_krw_rate is not None else None
-                )
-                pnl_krw = (
-                    pnl_native * usd_krw_rate if usd_krw_rate is not None else None
-                )
-                holdings.append(
-                    Holding(
-                        holdingId=f"kis:us:{s.get('ovrs_pdno')}",
-                        accountId="kis_account",
-                        source="kis",
-                        accountKind="live",
-                        symbol=str(s.get("ovrs_pdno")),
-                        market="US",
-                        assetType="equity",
-                        assetCategory="us_stock",
-                        displayName=str(s.get("ovrs_item_name")),
-                        quantity=qty,
-                        averageCost=avg_price,
-                        costBasis=float(s.get("frcr_pchs_amt1", 0))
-                        or (qty * (avg_price or 0.0)),
-                        currency="USD",
-                        valueNative=value_native,
-                        valueKrw=value_krw,
-                        pnlKrw=pnl_krw,
-                        pnlNative=pnl_native,
-                        pnlRate=float(s.get("evlu_pfls_rt", 0)) / 100.0,
-                        sourceOfTruth=True,
-                        isTradeable=True,
-                        manualOnly=False,
-                        sellableQuantity=sellable_qty,
-                        sellableObserved=sellable_observed,
-                        brokerSellableQuantity=(
-                            sellable_qty if sellable_observed else None
-                        ),
-                        pendingSellQuantity=max(qty - sellable_qty, 0.0),
-                        referenceQuantity=0.0,
-                    )
-                )
+            if "US" not in failed_markets:
+                try:
+                    holdings.extend(_kis_us_holdings(stocks_us, usd_krw_rate))
+                except Exception as exc:
+                    stock_failure("US", exc)
+                    if "KR" in failed_markets:
+                        return build_result([])
 
             investment_value_krw = sum(
                 h.valueKrw for h in holdings if h.valueKrw is not None
@@ -273,20 +373,23 @@ class KISHomeReader:
                 else None
             )
 
-            usd_balance = margin.get("usd_balance")
-            usd_buying_power = margin.get("usd_ord_psbl_amt")
-
             # Fallback for USD cash/orderable even when there are no US holdings.
             # USD cash can exist without a current overseas-stock position, so this
             # must not be gated by ``stocks_us``.
-            if _is_missing_money(usd_balance) or _is_missing_money(usd_buying_power):
+            usd_pair = _usd_cash_pair(usd_balance, usd_buying_power)
+            if "US" not in failed_markets and (usd_pair is None or 0 in usd_pair):
+                # Integrated margin normalizes missing fields to zero. Only a
+                # complete pair from the same fallback row can establish zero.
+                usd_pair = None
                 try:
                     with sentry_sdk.start_span(
                         op="invest.home.kis.phase",
                         name="invest.home.kis.overseas_margin_fallback",
                     ) as span:
                         overseas_margin = (
-                            await self._client.account.inquire_overseas_margin()
+                            await self._client.account.inquire_overseas_margin(
+                                include_field_presence=True
+                            )
                         )
                         span.set_data("row_count", len(overseas_margin))
                     us_margin = next(
@@ -299,48 +402,54 @@ class KISHomeReader:
                         None,
                     )
                     if us_margin:
-                        usd_balance = us_margin.get("frcr_dncl_amt1")
                         # ROB-374 (B2): the orderable is the *general* order-possible
                         # amount, the same field ``get_available_capital`` /
                         # ``portfolio_cash`` / ``account.service`` read. The field-1
                         # value (``frcr_ord_psbl_amt1``) can be 0 even when the account
                         # has buying power, producing a false ``buying_power_usd=0``.
-                        usd_buying_power = us_margin.get("frcr_gnrl_ord_psbl_amt")
+                        usd_pair = _usd_cash_pair(
+                            us_margin.get("frcr_dncl_amt1"),
+                            us_margin.get("frcr_gnrl_ord_psbl_amt"),
+                        )
                 except Exception as exc:
                     logger.warning("KIS overseas margin fallback failed: %s", exc)
 
-            unavailable_reason = overseas_usd_cash_unavailable_reason(
-                balance=usd_balance,
-                orderable=usd_buying_power,
-            )
-            if unavailable_reason is not None:
-                # Do not select unsafe TTTC2101R cash/orderable fields as cash.
-                # The warning propagates through the portfolio snapshot into
-                # get_operating_briefing.staleness.holdings.errors.
-                usd_balance = None
-                usd_buying_power = None
-                message = (
-                    "USD 예수금/주문가능 금액을 안전하게 확인할 수 없습니다("
-                    f"{unavailable_reason}): KIS cash/orderable 값이 모순되었거나 "
-                    "유효하지 않아 주문가능 현금을 사용할 수 없습니다."
-                )
-                if fx_warning is None:
-                    fx_warning = InvestHomeWarning(
-                        source="kis", message=message, holdings_kind="auxiliary"
-                    )
-                else:
-                    fx_warning.message += f" {message}"
-            elif _is_missing_money(usd_balance) or _is_missing_money(usd_buying_power):
-                if fx_warning is None:
-                    fx_warning = InvestHomeWarning(
+            if "US" in failed_markets:
+                usd_balance = usd_buying_power = None
+            elif usd_pair is None:
+                usd_balance = usd_buying_power = None
+                warnings.append(
+                    InvestHomeWarning(
                         source="kis",
                         message="USD 예수금/주문가능 금액을 확인할 수 없습니다.",
                         holdings_kind="auxiliary",
                     )
-                else:
-                    fx_warning.message += (
-                        " USD 예수금/주문가능 금액을 확인할 수 없습니다."
+                )
+            else:
+                usd_balance, usd_buying_power = usd_pair
+                unavailable_reason = overseas_usd_cash_unavailable_reason(
+                    balance=usd_balance,
+                    orderable=usd_buying_power,
+                )
+                if unavailable_reason is not None:
+                    # Do not select unsafe TTTC2101R cash/orderable fields as cash.
+                    # The warning propagates through the portfolio snapshot into
+                    # get_operating_briefing.staleness.holdings.errors.
+                    usd_balance = None
+                    usd_buying_power = None
+                    message = (
+                        "USD 예수금/주문가능 금액을 안전하게 확인할 수 없습니다("
+                        f"{unavailable_reason}): KIS cash/orderable 값이 모순되었거나 "
+                        "유효하지 않아 주문가능 현금을 사용할 수 없습니다."
                     )
+                    warnings.append(
+                        InvestHomeWarning(
+                            source="kis", message=message, holdings_kind="auxiliary"
+                        )
+                    )
+
+            if "KR" in failed_markets:
+                domestic_cash = {"balance": None, "orderable": None}
 
             account = Account(
                 accountId="kis_account",
@@ -361,9 +470,7 @@ class KISHomeReader:
                     usd=usd_buying_power if usd_buying_power is not None else None,
                 ),
             )
-            return _SourceFetchResult(
-                accounts=[account], holdings=holdings, warning=fx_warning
-            )
+            return build_result([account])
 
         except Exception as exc:
             logger.warning("KIS fetch failed: %s", exc, exc_info=True)

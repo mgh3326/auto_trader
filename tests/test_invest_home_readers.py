@@ -13,7 +13,19 @@ from app.models.manual_holdings import MarketType
 from app.services import invest_home_readers as readers
 
 
+async def _complete_stock_read(
+    self: Any, *, is_overseas: bool, exchange_code: str = "NASD"
+) -> dict[str, Any]:
+    if is_overseas:
+        rows = await self.fetch_my_overseas_stocks(exchange_code=exchange_code)
+    else:
+        rows = await self.fetch_my_stocks(is_overseas=False)
+    return {"rows": rows, "complete": True}
+
+
 class _FakeKISAccount:
+    fetch_my_stocks_with_completion = _complete_stock_read
+
     async def fetch_my_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
         assert is_overseas is False
         return [
@@ -120,6 +132,8 @@ async def test_kis_us_native_pnl_survives_fx_unavailable_or_zero_value(
     native_value: float,
 ) -> None:
     class _KISAccount:
+        fetch_my_stocks_with_completion = _complete_stock_read
+
         async def fetch_my_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
             return []
 
@@ -228,6 +242,8 @@ async def test_kis_reader_overseas_margin_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FakeKISAccountFallback:
+        fetch_my_stocks_with_completion = _complete_stock_read
+
         async def fetch_my_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
             return []
 
@@ -245,7 +261,10 @@ async def test_kis_reader_overseas_margin_fallback(
         ) -> list[dict[str, Any]]:
             return [{"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "1"}]
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             return [
                 {
                     "natn_name": "미국",
@@ -281,6 +300,8 @@ async def test_kis_reader_overseas_margin_fallback_without_us_holdings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FakeKISAccountUsdOnly:
+        fetch_my_stocks_with_completion = _complete_stock_read
+
         async def fetch_my_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
             return []
 
@@ -297,7 +318,10 @@ async def test_kis_reader_overseas_margin_fallback_without_us_holdings(
         ) -> list[dict[str, Any]]:
             return []
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             return [
                 {
                     "natn_name": "US",
@@ -341,6 +365,8 @@ async def test_kis_reader_overseas_margin_uses_general_orderable(
     """
 
     class _FakeKISAccountGeneralOrderable:
+        fetch_my_stocks_with_completion = _complete_stock_read
+
         async def fetch_my_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
             return []
 
@@ -358,7 +384,10 @@ async def test_kis_reader_overseas_margin_uses_general_orderable(
         ) -> list[dict[str, Any]]:
             return [{"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "1"}]
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             # Real KIS rows carry BOTH fields; field-1 can be 0 even when the
             # general orderable is non-zero.
             return [
@@ -398,6 +427,8 @@ async def test_kis_reader_marks_zero_cash_positive_orderable_as_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _KISAccount:
+        fetch_my_stocks_with_completion = _complete_stock_read
+
         async def fetch_my_stocks(self, *, is_overseas: bool) -> list[dict[str, Any]]:
             return []
 
@@ -415,7 +446,10 @@ async def test_kis_reader_marks_zero_cash_positive_orderable_as_unavailable(
             assert exchange_code == "NASD"
             return []
 
-        async def inquire_overseas_margin(self) -> list[dict[str, Any]]:
+        async def inquire_overseas_margin(
+            self, *, include_field_presence: bool
+        ) -> list[dict[str, Any]]:
+            assert include_field_presence is True
             return [
                 {
                     "natn_name": "미국",

@@ -477,6 +477,7 @@ class _SourceFetchResult:
     # instead of collapsing them onto whichever source happens to be first.
     # ``warning`` stays the primary/compat slot; the rest live here.
     extra_warnings: list[InvestHomeWarning] = field(default_factory=list)
+    failed_markets: frozenset[str] = frozenset()
 
     @property
     def all_warnings(self) -> list[InvestHomeWarning]:

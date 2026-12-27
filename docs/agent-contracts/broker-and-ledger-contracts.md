@@ -1917,6 +1917,7 @@ KIS 보유 관측(hk 4882): reader는 `fetch_my_stocks_with_completion` 하나�
 가능하게 내려줬는지 구분한다. 여러 국가에서 USD 행을 반환하면 미국 USD 행이
 정확히 하나일 때만 채택하며, 유효한 `frcr_dncl_amt1` 또는 `frcr_dncl_amt_2`를
 Decimal로 읽는다. 증명된 0만 현금 0이고 결측·파싱 불가는 `cash_unknown`으로 남는다.
+같은 `include_field_presence=True` 모드에서 일반주문가능금액 `frcr_gnrl_ord_psbl_amt`도 유한한 Decimal 또는 None으로 읽고, 명시된 0을 포함해 파싱에 성공한 경우에만 `frcr_gnrl_ord_psbl_amt_present`를 true로 둔다.
 Upbit `KRW` 계정 행은 원화 현금이다. crypto 일봉 수집 대상은 활성 KRW 유니버스와
 현재 잔고(잠긴 수량 포함)가 있고 거래소 목록에서 확인된 Upbit KRW 마켓의 합집합이다.
 잔고나 마켓 목록 조회가 실패하면 활성 유니버스만 동기화한다. 결손 마크는 스냅샷의
@@ -2694,6 +2695,7 @@ fillwire 라인·IOC는 hk 8929에서 다룬다. 이 코어를 API 또는 실주
   요구한다(기본 false, 비활성 또는 GET 외 메서드 404). 기존
   `RETRO_API_READ_TOKEN`을 재사용하며, 설정이 없으면 403, `X-Retro-Read-Token`이
   없거나 일치하지 않으면 401이다. 세션 쿠키로 토큰을 대체할 수 없다.
+- `KISHomeReader`는 통합증거금의 USD 값이 0이거나 결측이면 해외증거금을 조회한다. 같은 미국 USD 행에서 예수금과 일반주문가능금액이 모두 확인되고 기존 안전 검사를 통과한 경우에만 두 값을 사용한다. 확인한 0은 경고 없이 유지하고, 조회 실패·행 누락·금액 미확인 시에는 두 값을 모두 `null`로 두고 USD 보조 경고 한 건을 남긴다.
 - HTTP 보유 캐시 v2는 Redis의 `holdings:v2:<account_mode>:<market>:<scope>` 해시에
   포지션, `read_at`, `verified_at`, 변경 신호(`dirty`)를 저장한다. 지원 키는
   `kis_live:kr`, `kis_live:us`, `toss_live:kr`, `toss_live:us`,
