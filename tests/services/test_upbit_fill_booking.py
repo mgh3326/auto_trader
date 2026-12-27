@@ -332,7 +332,7 @@ async def test_one_order_wait_does_not_delay_another_attempt() -> None:
     await _spin()
 
     assert [call["order_id"] for call in kernel.calls] == [ORDER, "order-b"]
-    await runner.close()
+    await asyncio.wait_for(runner.close(), timeout=1)
 
 
 # ----------------------------------------------------------------- shutdown
