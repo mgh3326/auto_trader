@@ -215,7 +215,7 @@ async def _run_recent(args: argparse.Namespace, client: KrxOpenApiClient) -> int
 
 async def run(args: argparse.Namespace) -> int:
     key = os.environ.get(KEY_ENV, "")
-    if args.recent_sessions is not None:
+    if getattr(args, "recent_sessions", None) is not None:
         if not key.strip():
             print(
                 json.dumps({"error_code": "missing_key", "exit_code": MISSING_KEY_EXIT})
