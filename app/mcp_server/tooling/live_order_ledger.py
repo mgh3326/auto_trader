@@ -7,16 +7,19 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.timezone import now_kst
+from app.mcp_server.tooling.booking_errors import _is_retryable_database_error
 from app.mcp_server.tooling.evidence_boundary import EvidenceBoundary
-from app.mcp_server.tooling.fx_pnl import capture_reconcile_spot_fx
+from app.mcp_server.tooling.fx_pnl import FxRateCapture, capture_reconcile_spot_fx
 from app.mcp_server.tooling.kis_live_ledger import _order_session_factory, _to_float
 from app.mcp_server.tooling.live_order_evidence import (
     classify_live_evidence_boundary,
@@ -45,6 +48,9 @@ from app.services.live_correlation import live_correlation_id
 from app.services.live_place_provenance import publish_place_time_forecast
 
 _LIVE_MARKET_TO_INSTRUMENT = {"us": "equity_us", "crypto": "crypto"}
+
+_FILLED_QTY_STEP = Decimal("0.00000001")  # review.live_order_ledger Numeric(20, 8)
+_OPEN_STATUSES = ("accepted", "pending", "partial")
 
 logger = logging.getLogger(__name__)
 
@@ -305,9 +311,12 @@ async def _update_live_ledger_outcome(
     fx_rate_source: str | None = None,
     fx_pnl_accuracy: str | None = None,
     last_reconcile_detail: dict[str, str] | None = None,
+    db: AsyncSession | None = None,
 ) -> None:
-    async with _order_session_factory()() as db:
-        row = await db.get(LiveOrderLedger, ledger_id, with_for_update=True)
+    async with (
+        nullcontext(db) if db is not None else _order_session_factory()()
+    ) as session:
+        row = await session.get(LiveOrderLedger, ledger_id, with_for_update=db is None)
         if row is None:
             return
         # Do not resurrect an operator-inferred terminal row from a stale
@@ -360,7 +369,8 @@ async def _update_live_ledger_outcome(
             row.fx_pnl_accuracy = fx_pnl_accuracy
 
         row.reconciled_at = datetime.now(UTC)
-        await db.commit()
+        if db is None:
+            await session.commit()
 
 
 async def _converge_proposal_rung(
@@ -439,7 +449,11 @@ async def _recorded_positive_fill_qty(row: LiveOrderLedger) -> Decimal:
 
 
 async def _record_live_boundary_block(
-    *, ledger_id: int, reason_code: str | None, detail: str
+    *,
+    ledger_id: int,
+    reason_code: str | None,
+    detail: str,
+    db: AsyncSession | None = None,
 ) -> None:
     """Persist an evidence-boundary block on the row without closing it.
 
@@ -449,21 +463,24 @@ async def _record_live_boundary_block(
     scan re-selects the row and it stays inside the unreconciled-age
     metrics (``reconciled_at IS NULL``).
     """
-    async with _order_session_factory()() as db:
+    async with (
+        nullcontext(db) if db is not None else _order_session_factory()()
+    ) as session:
         fill_block = bool(reason_code and reason_code.startswith("fill_facts_"))
-        row = await db.get(LiveOrderLedger, ledger_id, with_for_update=fill_block)
+        row = await session.get(
+            LiveOrderLedger, ledger_id, with_for_update=db is None and fill_block
+        )
         if row is None:
             return
         # A slower evidence read must not replace a concurrent booking's audit.
-        if fill_block and (
-            row.status not in ("accepted", "pending", "partial") or row.filled_qty
-        ):
+        if fill_block and (row.status not in _OPEN_STATUSES or row.filled_qty):
             return
         row.last_reconcile_detail = {
             "reason_code": reason_code,
             "detail": detail,
         }
-        await db.commit()
+        if db is None:
+            await session.commit()
 
 
 async def _reconcile_one_live_row(
@@ -578,29 +595,123 @@ async def _reconcile_one_live_row(
         base["requires_session_reconcile"] = True
         return base
 
-    if delta <= 0:
-        base["action"] = "noop_already_booked"
-        if not dry_run:
-            await _update_live_ledger_outcome(
-                ledger_id=row.id,
-                status=new_status,
-                filled_qty=broker_cum,
-                avg_fill_price=avg_price,
-            )
-            converged = await _converge_proposal_rung(
-                row, terminal_state=rung_terminal, filled_qty=broker_cum
-            )
-            if converged is not None:
-                base["proposal_rung"] = converged
-        return base
+    if dry_run:
+        if delta <= 0:
+            base["action"] = "noop_already_booked"
+            return base
+        return await _apply_live_fill(
+            row,
+            base,
+            broker_cum,
+            avg_price,
+            new_status,
+            inline_confirm=allow_booking_time,
+            fx_capture=None,
+            db=None,
+        )
 
+    # Broker and FX reads must finish before the ledger lock. Booked progress
+    # only increases, so a positive locked delta was positive at scan time.
+    fx_capture = (
+        await capture_reconcile_spot_fx() if row.market == "us" and delta > 0 else None
+    )
+    try:
+        async with _order_session_factory()() as db:
+            locked = await db.get(
+                LiveOrderLedger, row.id, with_for_update={"skip_locked": True}
+            )
+            if locked is None:
+                return {**base, "action": "skipped_row_locked"}
+
+            rounded = broker_cum.quantize(_FILLED_QTY_STEP, rounding=ROUND_HALF_UP)
+            # Preserve the original audit precision when exact.
+            if rounded != broker_cum:
+                broker_cum = rounded
+            booked = locked.filled_qty or Decimal(0)
+            delta = broker_cum - booked
+            base.update(filled_qty=float(broker_cum), delta_qty=float(delta))
+            if delta < 0:
+                base["action"] = "noop_stale_evidence"
+                if booked == already:
+                    reason = f"broker filled {broker_cum} is below booked {booked}"
+                    base.update(
+                        requires_manual_review=True,
+                        reason_code="evidence_contradiction",
+                        reason=reason,
+                    )
+                    locked.last_reconcile_detail = {
+                        "reason_code": "evidence_contradiction",
+                        "detail": reason,
+                    }
+                    await db.commit()
+                return base
+            if delta == 0:
+                if locked.status != row.status and locked.status not in _OPEN_STATUSES:
+                    return {**base, "action": "noop_terminal"}
+                base["action"] = "noop_already_booked"
+                await _update_live_ledger_outcome(
+                    db=db,
+                    ledger_id=row.id,
+                    status=new_status,
+                    filled_qty=broker_cum,
+                    avg_fill_price=avg_price,
+                )
+            else:
+                await _apply_live_fill(
+                    locked,
+                    base,
+                    broker_cum,
+                    avg_price,
+                    new_status,
+                    inline_confirm=allow_booking_time,
+                    fx_capture=fx_capture,
+                    db=db,
+                )
+            await db.commit()
+    except Exception as exc:
+        if not _is_retryable_database_error(exc):
+            raise
+        return {
+            "ledger_id": row.id,
+            "order_id": row.order_no,
+            "verdict": "deferred",
+            "action": "deferred_transient_retryable",
+            "retryable": True,
+            "error": type(exc).__name__,
+        }
+
+    if base["action"] in ("booked", "noop_already_booked"):
+        converged = await _converge_proposal_rung(
+            row, terminal_state=rung_terminal, filled_qty=broker_cum
+        )
+        if converged is not None:
+            base["proposal_rung"] = converged
+    return base
+
+
+async def _apply_live_fill(
+    row: LiveOrderLedger,
+    base: dict[str, Any],
+    broker_cum: Decimal,
+    avg_price: Decimal,
+    new_status: str,
+    *,
+    inline_confirm: bool,
+    fx_capture: FxRateCapture | None,
+    db: AsyncSession | None,
+) -> dict[str, Any]:
+    """A preview uses the scan. Only a caller holding the lock may write."""
+    already = row.filled_qty or Decimal(0)
+    delta = broker_cum - already
     first_upbit_booking = row.broker == "upbit" and already == 0
     facts = None
     detail: dict[str, str] = {}
     if first_upbit_booking:
-        async with _order_session_factory()() as db:
+        async with (
+            nullcontext(db) if db is not None else _order_session_factory()()
+        ) as session:
             facts, reason = await load_order_fill_facts(
-                db,
+                session,
                 broker=row.broker,
                 instrument_type=_LIVE_MARKET_TO_INSTRUMENT.get(row.market, row.market),
                 symbol=row.symbol,
@@ -616,7 +727,7 @@ async def _reconcile_one_live_row(
             if facts.fee is None:
                 base["fee_reason"] = "fee_not_recorded"
                 detail["reason_code"] = "fee_not_recorded"
-        elif allow_booking_time:
+        elif inline_confirm:
             base["fill_time_basis"] = "booking_time"
         else:
             base.update(
@@ -624,24 +735,21 @@ async def _reconcile_one_live_row(
                 requires_manual_review=True,
                 reason_code=reason,
             )
-            if not dry_run:
+            if db is not None:
                 await _record_live_boundary_block(
+                    db=db,
                     ledger_id=row.id,
                     reason_code=reason,
                     detail="First Upbit booking requires proven execution ledger fills",
                 )
             return base
 
-    if dry_run:
+    if db is None:
         base["action"] = "would_book"
         return base
 
-    # ROB-568 — US FX spot capture
-    fx_capture = None
-    if row.market == "us":
-        fx_capture = await capture_reconcile_spot_fx()
-
     trade_id = await _save_order_fill(
+        db=db,
         symbol=row.symbol,
         instrument_type=("equity_us" if row.market == "us" else "crypto"),
         side=row.side,
@@ -658,6 +766,7 @@ async def _reconcile_one_live_row(
     fx_summary = None
     if row.side == "buy" and row.journal_id is None:
         jr = await _create_trade_journal_for_buy(
+            db=db,
             symbol=row.symbol,
             market_type=("equity_us" if row.market == "us" else "crypto"),
             preview={
@@ -684,8 +793,10 @@ async def _reconcile_one_live_row(
         journal_id = jr.get("journal_id")
         if trade_id and journal_id:
             await _link_journal_to_fill(
+                db=db,
                 symbol=row.symbol,
                 trade_id=trade_id,
+                journal_id=journal_id,
                 account_type="live",
                 account=row.broker,
             )
@@ -704,6 +815,7 @@ async def _reconcile_one_live_row(
                 approval_verified_at=row.trade_date or datetime.now(UTC),
             )
         fx_summary = await _close_journals_on_sell(
+            db=db,
             exit_at=facts.filled_at if facts else None,
             **({"journal_created_before": facts.filled_at} if facts else {}),
             symbol=row.symbol,
@@ -747,6 +859,7 @@ async def _reconcile_one_live_row(
 
     if fx_summary:
         await _update_live_ledger_outcome(
+            db=db,
             ledger_id=row.id,
             status=new_status,
             filled_qty=broker_cum,
@@ -780,6 +893,7 @@ async def _reconcile_one_live_row(
             base["unmatched_quantity"] = detail["unmatched_quantity"]
     else:
         await _update_live_ledger_outcome(
+            db=db,
             ledger_id=row.id,
             status=new_status,
             filled_qty=broker_cum,
@@ -801,11 +915,6 @@ async def _reconcile_one_live_row(
     base["action"] = "booked"
     base["trade_id"] = trade_id
     base["journal_id"] = journal_id
-    converged = await _converge_proposal_rung(
-        row, terminal_state=rung_terminal, filled_qty=broker_cum
-    )
-    if converged is not None:
-        base["proposal_rung"] = converged
     return base
 
 

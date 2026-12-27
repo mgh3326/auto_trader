@@ -60,6 +60,7 @@ tests/mcp_server/tooling/test_buy_gate_ab_shadow.py
 tests/mcp_server/tooling/test_decision_table_apply.py
 tests/mcp_server/tooling/test_get_holdings_batch_reads.py
 tests/mcp_server/tooling/test_get_holdings_n1_residuals.py
+tests/mcp_server/tooling/test_live_booking_concurrency_db.py
 tests/mcp_server/tooling/test_live_order_ledger.py
 tests/mcp_server/tooling/test_order_proposal_create_post_commit.py
 tests/mcp_server/tooling/test_orders_history_expiry_reason.py

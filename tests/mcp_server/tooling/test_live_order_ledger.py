@@ -815,6 +815,23 @@ async def test_kis_us_buy_reconcile_captures_buy_fx_rate():
     assert after.fx_rate_source == "reconcile_spot"
 
 
+def _journal_query_result(journals):
+    """Stub only the FIFO query on the caller's locked booking session."""
+    from unittest.mock import MagicMock, patch
+
+    from app.mcp_server.tooling import live_order_ledger as ll
+
+    close = ll._close_journals_on_sell
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = journals
+
+    async def close_with_lots(*, db, **kwargs):
+        with patch.object(db, "execute", return_value=result):
+            return await close(db=db, **kwargs)
+
+    return patch.object(ll, "_close_journals_on_sell", close_with_lots)
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_reconcile_us_sell_with_no_prior_journal_leaves_pnl_null():
@@ -836,7 +853,7 @@ async def test_reconcile_us_sell_with_no_prior_journal_leaves_pnl_null():
     ``TradeJournal`` row with no session-factory mock.
     """
     from decimal import Decimal
-    from unittest.mock import AsyncMock, MagicMock, patch
+    from unittest.mock import AsyncMock, patch
 
     from app.mcp_server.tooling import live_order_ledger as ll
     from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
@@ -882,27 +899,11 @@ async def test_reconcile_us_sell_with_no_prior_journal_leaves_pnl_null():
         broker = "kis"
         fetch_evidence = AsyncMock(return_value=filled)
 
-    # Real _close_journals_on_sell queries this session factory; return an
-    # empty active-journal set to mirror the prod data gap exactly.
-    mock_session = AsyncMock()
-    mock_scalars = MagicMock()
-    mock_scalars.all.return_value = []
-    mock_result = MagicMock()
-    mock_result.scalars.return_value = mock_scalars
-    mock_session.execute.return_value = mock_result
-    session_cm = AsyncMock()
-    session_cm.__aenter__.return_value = mock_session
-    session_cm.__aexit__.return_value = None
-    journal_factory = MagicMock(return_value=session_cm)
-
     with (
         patch.object(ll, "get_evidence_adapter", return_value=_Adapter()),
         patch.object(ll, "capture_reconcile_spot_fx", new=AsyncMock(return_value=None)),
         patch.object(ll, "_save_order_fill", new=AsyncMock(return_value=274)),
-        patch(
-            "app.mcp_server.tooling.order_journal._order_session_factory",
-            return_value=journal_factory,
-        ),
+        _journal_query_result([]),
     ):
         out = await ll._reconcile_one_live_row(row, dry_run=False)
 
@@ -936,7 +937,7 @@ async def test_reconcile_us_sell_with_matching_active_journal_computes_pnl():
     (``test_reconcile_us_sell_real_db_*``).
     """
     from decimal import Decimal
-    from unittest.mock import AsyncMock, MagicMock, patch
+    from unittest.mock import AsyncMock, patch
 
     from app.mcp_server.tooling import live_order_ledger as ll
     from app.mcp_server.tooling.fx_pnl import FxRateCapture
@@ -999,17 +1000,6 @@ async def test_reconcile_us_sell_with_matching_active_journal_computes_pnl():
         broker = "kis"
         fetch_evidence = AsyncMock(return_value=filled)
 
-    mock_session = AsyncMock()
-    mock_scalars = MagicMock()
-    mock_scalars.all.return_value = [active_journal]
-    mock_result = MagicMock()
-    mock_result.scalars.return_value = mock_scalars
-    mock_session.execute.return_value = mock_result
-    session_cm = AsyncMock()
-    session_cm.__aenter__.return_value = mock_session
-    session_cm.__aexit__.return_value = None
-    journal_factory = MagicMock(return_value=session_cm)
-
     with (
         patch.object(ll, "get_evidence_adapter", return_value=_Adapter()),
         patch.object(
@@ -1024,10 +1014,7 @@ async def test_reconcile_us_sell_with_matching_active_journal_computes_pnl():
             ),
         ),
         patch.object(ll, "_save_order_fill", new=AsyncMock(return_value=275)),
-        patch(
-            "app.mcp_server.tooling.order_journal._order_session_factory",
-            return_value=journal_factory,
-        ),
+        _journal_query_result([active_journal]),
     ):
         out = await ll._reconcile_one_live_row(row, dry_run=False)
 
