@@ -331,6 +331,71 @@ def test_dividend_record_date_reads_html_fixture_with_existing_label_rules():
     )
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"\xef\xbb\xbf",
+        b"<!-- leading comment -->",
+        b"<!-- first -->\n\n<!-- second -->  ",
+        b"\xef\xbb\xbf<!-- leading comment -->",
+    ],
+    ids=["bom", "comment", "comments-and-whitespace", "bom-and-comment"],
+)
+def test_dividend_record_date_reads_html_after_leading_markup_prefix(prefix):
+    fixture = (
+        Path(__file__).parents[2] / "fixtures" / "dart_capital" / "20261211900567.html"
+    ).read_bytes()
+
+    assert dart_capital._dividend_record_date(
+        _filing_archive(prefix + fixture), "20261211900567", allow_generic=True
+    ) == date(2026, 12, 31)
+
+
+@pytest.mark.parametrize("prefix", [b"\xef\xbb\xbf", b"<!-- leading comment -->"])
+def test_html_without_table_after_leading_prefix_raises_no_table(prefix):
+    receipt = "20261211900567"
+    document = prefix + b"<html><head></head><body>no table</body></html>"
+
+    with pytest.raises(dart_capital.DartDetailError) as error:
+        dart_capital._dividend_record_date(
+            _filing_archive(document, receipt), receipt, allow_generic=True
+        )
+
+    assert str(error.value) == "OpenDART filing HTML has no table"
+
+
+def test_dividend_record_date_keeps_xml_path_for_comments_and_unfinished_comment():
+    receipt = "20261211900567"
+    xml = (
+        "<ROOT><TABLE><TR><TD>배당기준일</TD><TD>2026-12-31</TD></TR></TABLE></ROOT>"
+    ).encode()
+
+    assert dart_capital._dividend_record_date(
+        _filing_archive(b"<!-- XML filing -->" + xml, receipt),
+        receipt,
+        allow_generic=True,
+    ) == date(2026, 12, 31)
+
+    with pytest.raises(dart_capital.DartDetailError, match="document is malformed"):
+        dart_capital._dividend_record_date(
+            _filing_archive(b"<!-- unfinished" + xml, receipt),
+            receipt,
+            allow_generic=True,
+        )
+
+
+def test_html_text_inside_comment_does_not_choose_html_path():
+    receipt = "20261211900567"
+    document = (
+        "<!-- <html is only comment text -->"
+        "<ROOT><TABLE><TR><TD>배당기준일</TD><TD>2026-12-31</TD></TR></TABLE></ROOT>"
+    ).encode()
+
+    assert dart_capital._dividend_record_date(
+        _filing_archive(document, receipt), receipt, allow_generic=True
+    ) == date(2026, 12, 31)
+
+
 @pytest.mark.asyncio
 async def test_html_dividend_document_enriches_real_shareholder_closing_title(
     monkeypatch,
