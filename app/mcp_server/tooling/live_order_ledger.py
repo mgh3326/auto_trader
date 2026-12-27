@@ -37,7 +37,10 @@ from app.models.review import LiveOrderLedger
 from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
     FillVerdict,
 )
-from app.services.execution_ledger.recorded_fills import recorded_fill_qty_for_order
+from app.services.execution_ledger.recorded_fills import (
+    load_order_fill_facts,
+    recorded_fill_qty_for_order,
+)
 from app.services.live_correlation import live_correlation_id
 from app.services.live_place_provenance import publish_place_time_forecast
 
@@ -301,6 +304,7 @@ async def _update_live_ledger_outcome(
     total_pnl_krw: Decimal | None = None,
     fx_rate_source: str | None = None,
     fx_pnl_accuracy: str | None = None,
+    last_reconcile_detail: dict[str, str] | None = None,
 ) -> None:
     async with _order_session_factory()() as db:
         row = await db.get(LiveOrderLedger, ledger_id, with_for_update=True)
@@ -318,6 +322,17 @@ async def _update_live_ledger_outcome(
         row.status = status
         # lifecycle_state mirrors status for live
         row.lifecycle_state = status
+        if last_reconcile_detail:
+            row.last_reconcile_detail = last_reconcile_detail
+        elif last_reconcile_detail == {}:
+            # A clean first Upbit booking resolves only its previous evidence block.
+            previous = row.last_reconcile_detail or {}
+            if str(previous.get("reason_code")).startswith("fill_facts_"):
+                row.last_reconcile_detail = {
+                    key: value
+                    for key, value in previous.items()
+                    if key not in {"reason_code", "detail"}
+                } or None
         if filled_qty is not None:
             row.filled_qty = filled_qty
         if avg_fill_price is not None:
@@ -435,8 +450,14 @@ async def _record_live_boundary_block(
     metrics (``reconciled_at IS NULL``).
     """
     async with _order_session_factory()() as db:
-        row = await db.get(LiveOrderLedger, ledger_id)
+        fill_block = bool(reason_code and reason_code.startswith("fill_facts_"))
+        row = await db.get(LiveOrderLedger, ledger_id, with_for_update=fill_block)
         if row is None:
+            return
+        # A slower evidence read must not replace a concurrent booking's audit.
+        if fill_block and (
+            row.status not in ("accepted", "pending", "partial") or row.filled_qty
+        ):
             return
         row.last_reconcile_detail = {
             "reason_code": reason_code,
@@ -449,6 +470,7 @@ async def _reconcile_one_live_row(
     row: LiveOrderLedger,
     *,
     dry_run: bool,
+    allow_booking_time: bool = False,
     scope: Literal["full", "terminal_only"] = "full",
 ) -> dict[str, Any]:
     base: dict[str, Any] = {
@@ -572,6 +594,44 @@ async def _reconcile_one_live_row(
                 base["proposal_rung"] = converged
         return base
 
+    first_upbit_booking = row.broker == "upbit" and already == 0
+    facts = None
+    detail: dict[str, str] = {}
+    if first_upbit_booking:
+        async with _order_session_factory()() as db:
+            facts, reason = await load_order_fill_facts(
+                db,
+                broker=row.broker,
+                instrument_type=_LIVE_MARKET_TO_INSTRUMENT.get(row.market, row.market),
+                symbol=row.symbol,
+                side=row.side,
+                currency=row.currency,
+                broker_order_id=row.order_no,
+                order_time=row.trade_date,
+                broker_quantity=broker_cum,
+            )
+        if facts is not None:
+            base["filled_at"] = facts.filled_at.isoformat()
+            base["fee"] = str(facts.fee) if facts.fee is not None else None
+            if facts.fee is None:
+                base["fee_reason"] = "fee_not_recorded"
+                detail["reason_code"] = "fee_not_recorded"
+        elif allow_booking_time:
+            base["fill_time_basis"] = "booking_time"
+        else:
+            base.update(
+                action="noop_fill_facts_unproven",
+                requires_manual_review=True,
+                reason_code=reason,
+            )
+            if not dry_run:
+                await _record_live_boundary_block(
+                    ledger_id=row.id,
+                    reason_code=reason,
+                    detail="First Upbit booking requires proven execution ledger fills",
+                )
+            return base
+
     if dry_run:
         base["action"] = "would_book"
         return base
@@ -588,7 +648,8 @@ async def _reconcile_one_live_row(
         price=float(avg_price),
         quantity=float(delta),
         total_amount=float(avg_price) * float(delta),
-        fee=0.0,
+        fee=float(facts.fee or 0) if facts else 0.0,
+        **({"trade_date": facts.filled_at} if facts else {}),
         currency=(row.currency or ("USD" if row.market == "us" else "KRW")),
         account=row.broker,
         order_id=row.order_no,
@@ -643,8 +704,8 @@ async def _reconcile_one_live_row(
                 approval_verified_at=row.trade_date or datetime.now(UTC),
             )
         fx_summary = await _close_journals_on_sell(
-            # Cumulative evidence does not identify a trustworthy fill time for this delta.
-            exit_at=None,
+            exit_at=facts.filled_at if facts else None,
+            **({"journal_created_before": facts.filled_at} if facts else {}),
             symbol=row.symbol,
             sell_quantity=float(delta),
             sell_price=float(avg_price),
@@ -663,11 +724,26 @@ async def _reconcile_one_live_row(
         # journal-entry basis (per-lot entry_price), NOT the account-average.
         base["journals_closed"] = fx_summary["journals_closed"]
         base["closed_journal_ids"] = fx_summary["closed_ids"]
-        base["realized_pnl_pct"] = fx_summary["total_pnl_pct"]
+        pnl_pct = fx_summary["total_pnl_pct"]
+        if first_upbit_booking:
+            unmatched = fx_summary.get("unmatched_quantity", Decimal(0))
+            if unmatched > 0:
+                detail = {
+                    "reason_code": "unmatched_sell_quantity",
+                    "unmatched_quantity": str(unmatched),
+                    "sell_quantity": str(delta),
+                }
+                if "fee_reason" in base:
+                    detail["fee_reason"] = base["fee_reason"]
+                base["requires_manual_review"] = True
+                base["reason_code"] = detail["reason_code"]
+                if not fx_summary["journals_closed"] or unmatched >= delta:
+                    pnl_pct = None
+        base["realized_pnl_pct"] = pnl_pct
         base["realized_pnl_basis"] = fx_summary.get(
             "realized_pnl_basis", "journal_entry"
         )
-        base["journal_pnl_pct"] = fx_summary["total_pnl_pct"]
+        base["journal_pnl_pct"] = pnl_pct
 
     if fx_summary:
         await _update_live_ledger_outcome(
@@ -677,6 +753,7 @@ async def _reconcile_one_live_row(
             avg_fill_price=avg_price,
             trade_id=trade_id,
             journal_id=journal_id,
+            **({"last_reconcile_detail": detail} if first_upbit_booking else {}),
             buy_fx_rate=Decimal(str(fx_summary["buy_fx_rate"]))
             if fx_summary.get("buy_fx_rate") is not None
             else None,
@@ -699,6 +776,8 @@ async def _reconcile_one_live_row(
             fx_pnl_accuracy=fx_summary.get("fx_pnl_accuracy"),
         )
         base.update(fx_summary)
+        if "unmatched_quantity" in detail:
+            base["unmatched_quantity"] = detail["unmatched_quantity"]
     else:
         await _update_live_ledger_outcome(
             ledger_id=row.id,
@@ -707,6 +786,7 @@ async def _reconcile_one_live_row(
             avg_fill_price=avg_price,
             trade_id=trade_id,
             journal_id=journal_id,
+            **({"last_reconcile_detail": detail} if first_upbit_booking else {}),
             buy_fx_rate=Decimal(str(fx_capture.rate))
             if fx_capture and fx_capture.rate
             else None,
@@ -917,7 +997,9 @@ async def _record_live_order(
     if inline_confirm and status == "accepted":
         row = await _load_live_ledger_row(ledger_id)
         if row is not None:
-            inline_outcome = await _reconcile_one_live_row(row, dry_run=False)
+            inline_outcome = await _reconcile_one_live_row(
+                row, dry_run=False, allow_booking_time=True
+            )
             fill_recorded = inline_outcome.get("action") == "booked"
     return {
         "success": True,

@@ -1,0 +1,441 @@
+import ast
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.mcp_server.tooling import live_order_ledger as live
+from app.mcp_server.tooling import order_journal
+from app.models.execution_ledger import ExecutionLedger
+from app.models.review import LiveOrderLedger
+from app.services.brokers.kis.mock_scalping_exec.fill_evidence import (
+    FillEvidence,
+    FillVerdict,
+)
+from app.services.execution_ledger import recorded_fills
+
+pytestmark = pytest.mark.unit
+FILLED = datetime(2026, 9, 3, 1, tzinfo=UTC)
+
+
+@pytest.fixture
+def booking(monkeypatch):
+    row = LiveOrderLedger(
+        id=7,
+        broker="upbit",
+        market="crypto",
+        symbol="BTC",
+        order_no="abc",
+        side="sell",
+        currency="KRW",
+    )
+    evidence = FillEvidence(
+        FillVerdict.FILLED, Decimal("1"), Decimal("1005"), None, "filled", ""
+    )
+    adapter = SimpleNamespace(fetch_evidence=AsyncMock(return_value=evidence))
+    monkeypatch.setattr(live, "get_evidence_adapter", lambda broker: adapter)
+    monkeypatch.setattr(live, "_order_session_factory", MagicMock())
+    fill = ExecutionLedger(
+        broker="upbit",
+        account_mode="live",
+        instrument_type="crypto",
+        symbol="BTC",
+        broker_order_id="abc",
+        side="sell",
+        currency="KRW",
+        source="reconciler",
+        filled_at=FILLED,
+        fill_seq=1,
+        filled_qty=Decimal("1"),
+        fee_amount=Decimal("0.0123"),
+        fee_currency="KRW",
+        fee_basis="broker_reported",
+    )
+    rows = AsyncMock(return_value=[fill])
+    monkeypatch.setattr(recorded_fills, "recorded_fill_rows_for_order", rows)
+    save = AsyncMock(return_value=31)
+    close = AsyncMock(
+        return_value={
+            "journals_closed": 1,
+            "closed_ids": [2],
+            "total_pnl_pct": 1.2,
+            "unmatched_quantity": Decimal(0),
+        }
+    )
+    persist_outcome = live._update_live_ledger_outcome
+    persist_block = live._record_live_boundary_block
+    update = AsyncMock()
+    block = AsyncMock()
+    converge = AsyncMock(return_value=None)
+    buy = AsyncMock(return_value={})
+    monkeypatch.setattr(live, "_save_order_fill", save)
+    monkeypatch.setattr(live, "_close_journals_on_sell", close)
+    monkeypatch.setattr(live, "_update_live_ledger_outcome", update)
+    monkeypatch.setattr(live, "_record_live_boundary_block", block)
+    monkeypatch.setattr(live, "_converge_proposal_rung", converge)
+    monkeypatch.setattr(live, "_create_trade_journal_for_buy", buy)
+    return SimpleNamespace(
+        row=row,
+        persist_outcome=persist_outcome,
+        persist_block=persist_block,
+        rows=rows,
+        save=save,
+        close=close,
+        update=update,
+        block=block,
+        converge=converge,
+        buy=buy,
+    )
+
+
+@pytest.mark.asyncio
+async def test_sell_uses_proven_fill_time_and_fee(booking):
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert booking.save.await_args.kwargs["fee"] == 0.0123
+    assert booking.save.await_args.kwargs["trade_date"] == FILLED
+    assert booking.close.await_args.kwargs["exit_at"] == FILLED
+    assert booking.close.await_args.kwargs["journal_created_before"] == FILLED
+    assert result["filled_at"] == FILLED.isoformat()
+    assert result["fee"] == "0.0123"
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.asyncio
+async def test_missing_facts_block_every_booking_write(booking, dry_run):
+    booking.rows.return_value = []
+    result = await live._reconcile_one_live_row(booking.row, dry_run=dry_run)
+    assert result["action"] == "noop_fill_facts_unproven"
+    assert result["reason_code"] == "fill_facts_missing"
+    assert result["requires_manual_review"]
+    for writer in (
+        booking.save,
+        booking.close,
+        booking.buy,
+        booking.update,
+        booking.converge,
+    ):
+        writer.assert_not_awaited()
+    assert booking.block.await_count == int(not dry_run)
+    if not dry_run:
+        assert booking.block.await_args.kwargs["reason_code"] == "fill_facts_missing"
+
+
+@pytest.mark.asyncio
+async def test_preview_includes_fill_facts(booking):
+    result = await live._reconcile_one_live_row(booking.row, dry_run=True)
+    assert result["action"] == "would_book"
+    assert result["filled_at"] == FILLED.isoformat()
+    assert result["fee"] == "0.0123"
+    booking.save.assert_not_awaited()
+
+
+@pytest.mark.parametrize("closed", [0, 1])
+@pytest.mark.asyncio
+async def test_unmatched_sell_is_booked_with_review_detail(booking, closed):
+    booking.rows.return_value[0].fee_amount = None
+    booking.close.return_value.update(
+        journals_closed=closed,
+        closed_ids=[2] if closed else [],
+        unmatched_quantity=Decimal("0.12345678") if closed else Decimal("1"),
+    )
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == "booked"
+    assert result["requires_manual_review"]
+    assert result["reason_code"] == "unmatched_sell_quantity"
+    assert result["fee"] is None and result["fee_reason"] == "fee_not_recorded"
+    assert result["unmatched_quantity"] == ("0.12345678" if closed else "1")
+    assert (
+        result["realized_pnl_pct"]
+        == result["journal_pnl_pct"]
+        == (1.2 if closed else None)
+    )
+    booking.save.assert_awaited_once()
+    assert booking.update.await_args.kwargs["status"] == "filled"
+    assert booking.update.await_args.kwargs["last_reconcile_detail"] == {
+        "reason_code": "unmatched_sell_quantity",
+        "unmatched_quantity": result["unmatched_quantity"],
+        "sell_quantity": "1",
+        "fee_reason": "fee_not_recorded",
+    }
+
+
+@pytest.mark.asyncio
+async def test_missing_fee_only(booking):
+    booking.rows.return_value[0].fee_amount = None
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["fee"] is None
+    assert booking.save.await_args.kwargs["fee"] == 0
+    assert booking.update.await_args.kwargs["last_reconcile_detail"] == {
+        "reason_code": "fee_not_recorded"
+    }
+
+
+@pytest.mark.asyncio
+async def test_batch_propagates_loader_error_as_anomaly(booking, monkeypatch):
+    booking.rows.side_effect = RuntimeError("ledger unavailable")
+    for name, value in [
+        ("run_resting_rung_sweep", {}),
+        ("_count_open_live_ledger_rows", 1),
+        ("_count_beyond_reach_live_ledger_rows", 0),
+        ("_list_open_live_ledger_rows", [booking.row]),
+    ]:
+        monkeypatch.setattr(live, name, AsyncMock(return_value=value))
+    response = await live.live_reconcile_orders_impl(dry_run=False)
+    outcome = response["reconciled"][0]
+    assert outcome["verdict"] == "anomaly"
+    assert outcome["error"] == "ledger unavailable"
+    booking.block.assert_not_awaited()
+    booking.save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_inline_confirm_allows_booking_time(booking, monkeypatch):
+    booking.rows.return_value = []
+    monkeypatch.setattr(live, "_save_live_order_ledger", AsyncMock(return_value=7))
+    monkeypatch.setattr(
+        live, "_load_live_ledger_row", AsyncMock(return_value=booking.row)
+    )
+    monkeypatch.setattr(live, "publish_place_time_forecast", AsyncMock())
+    result = await live._record_live_order(
+        broker="upbit",
+        account_scope="upbit_live",
+        market="crypto",
+        normalized_symbol="BTC",
+        exchange=None,
+        market_symbol="KRW-BTC",
+        side="sell",
+        order_kind="market",
+        currency="KRW",
+        order_no="abc",
+        order_time=None,
+        rt_cd="0",
+        response_message=None,
+        dry_run_result={"quantity": 1},
+        execution_result={},
+        reason=None,
+        exit_reason=None,
+        thesis=None,
+        strategy=None,
+        target_price=None,
+        stop_loss=None,
+        min_hold_days=None,
+        notes=None,
+        indicators_snapshot=None,
+        inline_confirm=True,
+    )
+    assert result["fill_recorded"]
+    assert result["inline_reconcile"]["fill_time_basis"] == "booking_time"
+    assert "trade_date" not in booking.save.await_args.kwargs
+    assert booking.close.await_args.kwargs["exit_at"] is None
+
+
+@pytest.mark.parametrize("broker,already", [("kis", 0), ("upbit", 0.5)])
+@pytest.mark.asyncio
+async def test_other_bookings_preserve_arguments_and_result(
+    booking, monkeypatch, broker, already
+):
+    booking.row.broker = broker
+    booking.row.filled_qty = Decimal(str(already))
+    if broker == "kis":
+        booking.row.market = "us"
+        booking.row.currency = "USD"
+        monkeypatch.setattr(
+            live, "capture_reconcile_spot_fx", AsyncMock(return_value=None)
+        )
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    booking.rows.assert_not_awaited()
+    booking.save.assert_awaited_once_with(
+        symbol="BTC",
+        instrument_type="equity_us" if broker == "kis" else "crypto",
+        side="sell",
+        price=1005.0,
+        quantity=1 - already,
+        total_amount=1005 * (1 - already),
+        fee=0.0,
+        currency=booking.row.currency,
+        account=broker,
+        order_id="abc",
+    )
+    booking.close.assert_awaited_once_with(
+        exit_at=None,
+        symbol="BTC",
+        sell_quantity=1 - already,
+        sell_price=1005.0,
+        exit_reason=None,
+        account_type="live",
+        account=broker,
+        defensive_trim_ctx=None,
+        sell_fx_rate=None,
+        fx_rate_source=None,
+        fx_pnl_accuracy=None,
+    )
+    assert set(result) == {
+        "ledger_id",
+        "order_id",
+        "broker",
+        "market",
+        "symbol",
+        "verdict",
+        "filled_qty",
+        "avg_price",
+        "delta_qty",
+        "journals_closed",
+        "closed_journal_ids",
+        "realized_pnl_pct",
+        "realized_pnl_basis",
+        "journal_pnl_pct",
+        "action",
+        "trade_id",
+        "journal_id",
+        *booking.close.return_value,
+    }
+
+
+@pytest.mark.parametrize("provided", [True, False])
+@pytest.mark.asyncio
+async def test_trade_date_insert(monkeypatch, provided):
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(inserted_primary_key=(1,))
+    monkeypatch.setattr(order_journal, "now_kst", lambda: FILLED)
+    when = datetime(2026, 8, 3, tzinfo=UTC)
+    await order_journal._save_order_fill(
+        "BTC",
+        "crypto",
+        "sell",
+        1,
+        1,
+        1,
+        0,
+        "KRW",
+        "upbit",
+        "abc",
+        db=db,
+        **({"trade_date": when} if provided else {}),
+    )
+    assert db.execute.await_args.args[0].compile().params["trade_date"] == (
+        when if provided else FILLED
+    )
+
+
+@pytest.mark.asyncio
+async def test_naive_trade_date_rejected_before_insert():
+    db = AsyncMock()
+    with pytest.raises(ValueError, match="timezone-aware"):
+        await order_journal._save_order_fill(
+            "BTC",
+            "crypto",
+            "sell",
+            1,
+            1,
+            1,
+            0,
+            "KRW",
+            "upbit",
+            "abc",
+            db=db,
+            trade_date=datetime(2026, 8, 3),
+        )
+    db.execute.assert_not_awaited()
+
+
+def test_booking_time_override_only_at_inline_confirm():
+    callers = []
+    for path in Path("app").rglob("*.py"):
+        source = path.read_text()
+        if "allow_booking_time" not in source:
+            continue
+        for fn in ast.walk(ast.parse(source)):
+            if isinstance(fn, ast.AsyncFunctionDef):
+                for call in ast.walk(fn):
+                    if isinstance(call, ast.Call) and any(
+                        arg.arg == "allow_booking_time" for arg in call.keywords
+                    ):
+                        callers.append((path.name, fn.name))
+    assert callers == [("live_order_ledger.py", "_record_live_order")]
+
+
+@pytest.fixture
+def persisted(booking, monkeypatch):
+    """Use the actual block and outcome writers against a shared in-memory row."""
+    current = LiveOrderLedger(id=booking.row.id, broker="upbit", status="accepted")
+    db = live._order_session_factory()().__aenter__.return_value
+    db.get = AsyncMock(return_value=current)
+    db.commit = AsyncMock()
+    monkeypatch.setattr(live, "_update_live_ledger_outcome", booking.persist_outcome)
+    monkeypatch.setattr(live, "_record_live_boundary_block", booking.persist_block)
+    return current, db
+
+
+@pytest.mark.asyncio
+async def test_delayed_missing_facts_cannot_overwrite_sell_review(booking, persisted):
+    current, db = persisted
+    booking.close.return_value.update(
+        journals_closed=0, unmatched_quantity=Decimal("1")
+    )
+    fills = booking.rows.return_value
+
+    async def resume_after_booking(*args, **kwargs):
+        # The first read took an empty snapshot. A second pass books before it returns.
+        booking.rows.side_effect = None
+        booking.rows.return_value = fills
+        booked = await live._reconcile_one_live_row(booking.row, dry_run=False)
+        assert booked["action"] == "booked"
+        return []
+
+    booking.rows.side_effect = resume_after_booking
+    delayed = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert delayed["action"] == "noop_fill_facts_unproven"
+    assert current.status == "filled"
+    assert current.last_reconcile_detail == {
+        "reason_code": "unmatched_sell_quantity",
+        "unmatched_quantity": "1",
+        "sell_quantity": "1",
+    }
+    assert db.get.await_args.kwargs["with_for_update"] is True
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["buy", "sell"])
+async def test_clean_retry_clears_only_fill_block(booking, persisted, side):
+    current, db = persisted
+    booking.row.side = side
+    fills = booking.rows.return_value
+    fills[0].side = side
+    booking.rows.return_value = []
+    await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert current.last_reconcile_detail["reason_code"] == "fill_facts_missing"
+    current.last_reconcile_detail["audit"] = "keep"
+    booking.rows.return_value = fills
+    await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert current.status == "filled"
+    assert current.last_reconcile_detail == {"audit": "keep"}
+    assert db.commit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_legacy_close_without_quantity_has_no_sell_pnl(booking):
+    booking.close.return_value.update(
+        journals_closed=1, unmatched_quantity=Decimal("1"), total_pnl_pct=0.0
+    )
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["realized_pnl_pct"] is None
+    assert result["journal_pnl_pct"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,quantity", [("partial", "0.1"), ("cancelled", "0")])
+async def test_fill_block_requires_open_unbooked_row(
+    booking, persisted, status, quantity
+):
+    current, db = persisted
+    current.status = status
+    current.filled_qty = Decimal(quantity)
+    current.last_reconcile_detail = {"reason_code": "audit"}
+    booking.rows.return_value = []
+    await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert current.last_reconcile_detail == {"reason_code": "audit"}
+    db.commit.assert_not_awaited()

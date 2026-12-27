@@ -22,7 +22,8 @@ id belongs to a different order and must not count.
 
 from __future__ import annotations
 
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -32,9 +33,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.execution_ledger import ExecutionLedger, execution_ledger_in_effect
 from app.services.execution_ledger.supersede import (
     _symbol_key,
+    is_authoritative,
     normalize_order_id,
     order_identity,
     order_trading_day,
+    supersede_provisional,
 )
 
 
@@ -148,3 +151,71 @@ async def recorded_fill_qty_for_order(
         order_time=order_time,
     )
     return sum((row.filled_qty for row in rows), Decimal("0"))
+
+
+@dataclass(frozen=True)
+class OrderFillFacts:
+    quantity: Decimal
+    filled_at: datetime
+    fee: Decimal | None
+
+
+def order_fill_facts(
+    rows: list[ExecutionLedger], currency: str | None, broker_quantity: Decimal
+) -> tuple[OrderFillFacts | None, str | None]:
+    """Prove the cumulative fill time independently of fee availability."""
+    if not rows:
+        return None, "fill_facts_missing"
+    kept, _ = supersede_provisional(rows)
+    quantity = sum((row.filled_qty for row in kept), Decimal(0))
+    unit = Decimal("0.00000001")
+    if quantity.quantize(unit) != broker_quantity.quantize(unit):
+        return None, "fill_facts_quantity_mismatch"
+    if any(
+        row.filled_at_basis in {"broker_order_time", "observed_at"}
+        or (is_authoritative(row) and row.fill_seq == 0)
+        for row in kept
+    ):
+        return None, "fill_facts_time_unproven"
+
+    filled_at = max(
+        row.filled_at if row.filled_at.tzinfo else row.filled_at.replace(tzinfo=UTC)
+        for row in kept
+    )
+    fee = Decimal(0)
+    for row in kept:
+        if (
+            row.fee_amount is None
+            or not row.fee_currency
+            or row.fee_currency.upper() != (currency or "").upper()
+            or row.fee_basis == "not_provided"
+            or (row.fee_basis is None and row.fee_amount <= 0)
+        ):
+            return OrderFillFacts(quantity, filled_at, None), None
+        fee += row.fee_amount
+    return OrderFillFacts(quantity, filled_at, fee), None
+
+
+async def load_order_fill_facts(
+    db: AsyncSession,
+    *,
+    broker: str,
+    instrument_type: str,
+    symbol: str | None,
+    side: str | None,
+    currency: str | None,
+    broker_order_id: str | None,
+    order_time: datetime | None,
+    broker_quantity: Decimal,
+) -> tuple[OrderFillFacts | None, str | None]:
+    rows = await recorded_fill_rows_for_order(
+        db,
+        broker=broker,
+        instrument_type=instrument_type,
+        symbol=symbol,
+        side=side,
+        currency=currency,
+        broker_order_id=broker_order_id,
+        order_time=order_time,
+    )
+    return order_fill_facts(rows, currency, broker_quantity)
