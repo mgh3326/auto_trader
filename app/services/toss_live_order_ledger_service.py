@@ -551,6 +551,7 @@ class TossLiveOrderLedgerService:
         dry_run: bool = True,
         market: str | None = None,
         symbol: str | None = None,
+        order_id: str | None = None,
         limit: int = 200,
     ) -> dict[str, Any]:
         """ROB-669 R2 — reopen recoverable anomaly rows for another reconcile.
@@ -575,6 +576,8 @@ class TossLiveOrderLedgerService:
             stmt = stmt.where(TossLiveOrderLedger.market == market)
         if symbol:
             stmt = stmt.where(TossLiveOrderLedger.symbol == symbol)
+        if order_id:
+            stmt = stmt.where(TossLiveOrderLedger.broker_order_id == order_id)
         stmt = stmt.order_by(
             TossLiveOrderLedger.created_at.asc(), TossLiveOrderLedger.id.asc()
         ).limit(limit)

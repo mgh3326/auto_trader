@@ -1078,6 +1078,7 @@ async def toss_reconcile_orders_impl(
     dry_run: bool = True,
     limit: int = 100,
     project_proposal_rungs: bool = True,
+    rung_sweep: bool = True,
     scope: Literal["full", "terminal_only"] = "full",
     deadline_monotonic: float | None = None,
 ) -> dict[str, Any]:
@@ -1110,9 +1111,9 @@ async def toss_reconcile_orders_impl(
     # Auto-veto already holds proposal locks across its rungs. A sweep in a
     # separate session could wait on those same locks after an earlier rung
     # committed its terminal Toss ledger evidence.
-    rung_sweep = (
+    sweep_report = (
         await run_resting_rung_sweep(dry_run=dry_run)
-        if project_proposal_rungs
+        if project_proposal_rungs and rung_sweep
         else {"ran": False}
     )
 
@@ -1122,7 +1123,7 @@ async def toss_reconcile_orders_impl(
     async with _order_session_factory()() as db:
         service = TossLiveOrderLedgerService(db)
         reopen_report = await service.reopen_anomalies_for_reconcile(
-            dry_run=dry_run, market=market, symbol=symbol, limit=limit
+            dry_run=dry_run, market=market, symbol=symbol, order_id=order_id, limit=limit
         )
         reopened_rows = reopen_report.pop("rows")  # ORM rows, not echoed
         open_rows = await service.list_open(
@@ -1253,7 +1254,7 @@ async def toss_reconcile_orders_impl(
         "reconciled": reconciled,
         "reopened": reopen_report,  # {dry_run, reopened, candidates}
         "proposal_projection_repair": projection_repair,
-        "proposal_rung_sweep": rung_sweep,
+        "proposal_rung_sweep": sweep_report,
         "candidate_scan": candidate_scan_coverage(
             scanned=len(rows),
             open_total=open_total,
