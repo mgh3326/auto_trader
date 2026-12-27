@@ -328,3 +328,145 @@ async def test_lifespan_closes_before_cleanup(monkeypatch, submitted):
     assert [call[0] for call in calls.mock_calls] == (
         ["close", "cleanup"] if submitted else ["cleanup"]
     )
+
+
+@pytest.fixture
+def sellable_cache(monkeypatch):
+    from app.services import toss_sellable_cache
+
+    cache = AsyncMock()
+    getter = Mock(return_value=cache)
+    monkeypatch.setattr(toss_sellable_cache, "get_shared_sellable_cache", getter)
+    return getter
+
+
+async def test_each_booking_invalidates_distinct_symbols(monkeypatch, sellable_cache):
+    from unittest.mock import call
+
+    partial = {
+        "order_id": "A",
+        "action": "booked",
+        "verdict": "partial",
+        "symbol": "BBB",
+    }
+    final = {**partial, "verdict": "filled"}
+    calls = Mock()
+    calls.attach_mock(sellable_cache.return_value.invalidate_many, "invalidate")
+    kernel = AsyncMock(
+        side_effect=[
+            {"success": True, "reconciled": [partial]},
+            {
+                "success": True,
+                "reconciled": [
+                    final,
+                    final,
+                    {**final, "symbol": "AAA"},
+                    {**final, "symbol": "CCC", "action": "noop_already_booked"},
+                ],
+            },
+        ]
+    )
+    calls.attach_mock(kernel, "reconcile")
+    runner = _runner(monkeypatch, kernel)
+    runner.submit("A")
+    await asyncio.gather(*runner._tasks.values())
+    attempt = call.reconcile(order_id="A", dry_run=False, rung_sweep=False)
+    assert calls.mock_calls == [
+        attempt,
+        call.invalidate(["BBB"]),
+        attempt,
+        call.invalidate(["AAA", "BBB"]),
+    ]
+
+
+async def test_cache_error_preserves_booking(monkeypatch, sellable_cache, caplog):
+    caplog.set_level(logging.INFO)
+    sellable_cache.return_value.invalidate_many.side_effect = RuntimeError("cache down")
+    kernel = AsyncMock(
+        return_value={
+            "success": True,
+            "reconciled": [
+                {
+                    "order_id": "A",
+                    "action": "booked",
+                    "verdict": "filled",
+                    "symbol": "AAA",
+                }
+            ],
+        }
+    )
+    runner = _runner(monkeypatch, kernel)
+    runner.submit("A")
+    await asyncio.gather(*runner._tasks.values())
+    assert kernel.await_count == 1
+    assert "sellable-cache invalidation failed" in caplog.text
+    assert "cache down" in caplog.text
+    assert "Toss fill booking finished: order_id=A action=booked" in caplog.text
+    assert "needs a check" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("action", "review", "warning"),
+    [
+        ("booked", True, True),
+        ("booked", False, False),
+        ("requires_manual_review", True, True),
+        ("requires_manual_review", False, True),
+        ("noop_evidence_boundary", True, False),
+        ("noop_fill_facts_unproven", True, False),
+        ("noop_pending", True, False),
+    ],
+)
+async def test_missing_row_verdict(
+    monkeypatch, sellable_cache, caplog, action, review, warning
+):
+    caplog.set_level(logging.INFO)
+    row = {
+        "order_id": "A",
+        "action": action,
+        "symbol": "AAA",
+        "verdict": "partial",
+        "requires_manual_review": review,
+    }
+    kernel = AsyncMock(
+        side_effect=[
+            {"success": True, "reconciled": [row]},
+            {"success": True, "reconciled": []},
+        ]
+    )
+    runner = _runner(monkeypatch, kernel)
+    runner.submit("A")
+    await asyncio.gather(*runner._tasks.values())
+    assert kernel.await_count == 2
+    if action != "booked":
+        sellable_cache.assert_not_called()
+    (log,) = [r for r in caplog.records if "Toss fill booking" in r.message]
+    if warning:
+        assert log.levelno == logging.WARNING
+        assert f"action={action}" in log.message
+    else:
+        assert log.levelno == logging.INFO
+        assert "action=row_closed" in log.message
+
+
+async def test_upbit_booking_ignores_toss_cache(sellable_cache):
+    from app.services.upbit_fill_booking import UpbitFillBookingRunner
+
+    kernel = AsyncMock(
+        return_value={
+            "success": True,
+            "reconciled": [
+                {
+                    "order_id": "A",
+                    "action": "booked",
+                    "verdict": "filled",
+                    "symbol": "KRW-BTC",
+                }
+            ],
+        }
+    )
+    runner = UpbitFillBookingRunner(kernel=kernel, sleep=AsyncMock())
+    runner.submit("A")
+    await asyncio.gather(*runner._tasks.values())
+    assert kernel.await_count == 1
+    sellable_cache.assert_not_called()

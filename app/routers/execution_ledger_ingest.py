@@ -85,11 +85,20 @@ def _toss_row_is_finished(row: dict[str, Any]) -> bool:
 
 def _create_toss_runner() -> FillBookingRunner:
     from app.mcp_server.tooling.toss_live_ledger import toss_reconcile_orders_impl
+    from app.services.toss_sellable_cache import (
+        get_shared_sellable_cache,
+        invalidate_booked_symbols,
+    )
+
+    async def reconcile(order_id: str) -> dict[str, Any]:
+        result = await toss_reconcile_orders_impl(
+            order_id=order_id, dry_run=False, rung_sweep=False
+        )
+        await invalidate_booked_symbols(result, get_shared_sellable_cache)
+        return result
 
     return FillBookingRunner(
-        kernel=lambda order_id: toss_reconcile_orders_impl(
-            order_id=order_id, dry_run=False, rung_sweep=False
-        ),
+        kernel=reconcile,
         row_is_finished=_toss_row_is_finished,
         check_all_rows=True,
         label="Toss",

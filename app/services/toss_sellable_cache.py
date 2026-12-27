@@ -15,7 +15,7 @@ invalidate the affected symbol. Redis failures are fail-open for reads.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -207,6 +207,28 @@ def get_shared_sellable_cache() -> TossSellableCache:
             enabled=bool(getattr(settings, "toss_sellable_cache_enabled", True)),
         )
     return _shared_sellable_cache
+
+
+async def invalidate_booked_symbols(
+    reconcile: Mapping[str, Any], get_cache: Callable[[], TossSellableCache]
+) -> None:
+    """Invalidate once per symbol for each reconcile pass, including partial fills."""
+    booked_symbols = sorted(
+        {
+            str(outcome["symbol"])
+            for outcome in reconcile.get("reconciled", [])
+            if outcome.get("action") == "booked" and outcome.get("symbol")
+        }
+    )
+    if booked_symbols:
+        try:
+            await get_cache().invalidate_many(booked_symbols)
+        except Exception as exc:  # noqa: BLE001 — reconcile remains primary
+            logger.warning(
+                "Toss fill sellable-cache invalidation failed symbols=%s: %s",
+                booked_symbols,
+                exc,
+            )
 
 
 def reset_shared_sellable_cache() -> None:
