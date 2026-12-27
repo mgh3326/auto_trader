@@ -50,6 +50,7 @@ async def collect_official_daily(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     parsed: dict[str, ParsedDaily] = {}
+    summaries: dict[str, dict[str, Any]] = {}
     for market in markets:
         try:
             payload = await client.fetch_daily(market, session_date)
@@ -57,17 +58,19 @@ async def collect_official_daily(
                 payload, market=market, session_date=session_date
             )
         except KrxOpenApiError as error:
+            summaries[market] = {"status": "failed"}
             return {
                 "session_date": session_date.isoformat(),
                 "status": "failed",
                 "error_code": error.code,
                 "exit_code": exit_code_for(error),
-                "markets": {},
+                "markets": summaries,
                 "inserted": None,
             }
 
-    all_rejected = [m for m in markets if _is_all_rejected(parsed[m])]
-    if all_rejected:
+        summaries[market] = _market_summary(parsed[market])
+
+    if any(summary["status"] == "failed" for summary in summaries.values()):
         # Rows arrived but none passed a check (hk 6925): the exchange payload changed
         # shape or meaning. Failing loudly keeps the daily DAG red instead of green-empty.
         # A market with no rows and no rejections is still `not_published_yet`,
@@ -77,34 +80,17 @@ async def collect_official_daily(
             "status": "failed",
             "error_code": "all_rows_rejected",
             "exit_code": 1,
-            "markets": {
-                market: {
-                    "status": _all_rejected_market_status(
-                        parsed[market], market, all_rejected
-                    ),
-                    "rows": len(parsed[market].rows),
-                    "rejected": dict(parsed[market].rejected),
-                }
-                for market in markets
-            },
+            "markets": summaries,
             "inserted": None,
         }
 
-    unpublished = [m for m in markets if _is_unpublished(parsed[m])]
-    if unpublished:
+    if any(summary["status"] == "not_published_yet" for summary in summaries.values()):
         return {
             "session_date": session_date.isoformat(),
             "status": "not_published_yet",
             "error_code": "not_published_yet",
             "exit_code": NOT_PUBLISHED_EXIT,
-            "markets": {
-                market: {
-                    "status": "not_published_yet" if market in unpublished else "ok",
-                    "rows": len(parsed[market].rows),
-                    "rejected": dict(parsed[market].rejected),
-                }
-                for market in markets
-            },
+            "markets": summaries,
             "inserted": None,
         }
 
@@ -136,14 +122,7 @@ async def collect_official_daily(
         "status": "ok",
         "error_code": None,
         "exit_code": 0,
-        "markets": {
-            market: {
-                "status": "ok",
-                "rows": len(parsed[market].rows),
-                "rejected": dict(parsed[market].rejected),
-            }
-            for market in markets
-        },
+        "markets": summaries,
         "inserted": inserted,
         "first_received_at": received_at.isoformat(),
         **({"rows": [_json_row(row) for row in rows]} if session is None else {}),
@@ -160,15 +139,18 @@ def _is_all_rejected(parsed: ParsedDaily) -> bool:
     return not parsed.rows and bool(parsed.rejected)
 
 
-def _all_rejected_market_status(
-    parsed: ParsedDaily, market: str, all_rejected: Sequence[str]
-) -> str:
-    """Per-market label inside an ``all_rows_rejected`` run (hk 7059)."""
-    if market in all_rejected:
-        return "failed"
-    if _is_unpublished(parsed):
-        return "not_published_yet"
-    return "ok"
+def _market_summary(parsed: ParsedDaily) -> dict[str, Any]:
+    if _is_all_rejected(parsed):
+        status = "failed"
+    elif _is_unpublished(parsed):
+        status = "not_published_yet"
+    else:
+        status = "ok"
+    return {
+        "status": status,
+        "rows": len(parsed.rows),
+        "rejected": dict(parsed.rejected),
+    }
 
 
 def _json_row(row: dict[str, Any]) -> dict[str, Any]:
