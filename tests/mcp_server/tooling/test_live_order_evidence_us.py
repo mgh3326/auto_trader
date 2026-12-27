@@ -230,6 +230,7 @@ async def test_us_adapter_anchors_history_window_on_row_order_date() -> None:
     from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace
 
+    from app.core.timezone import now_kst
     from app.mcp_server.tooling import live_order_evidence as ev
 
     captured: list[dict] = []
@@ -271,7 +272,7 @@ async def test_us_adapter_anchors_history_window_on_row_order_date() -> None:
     assert captured[0]["start_date"] == (order_dt.date() - timedelta(days=1)).strftime(
         "%Y%m%d"
     )
-    assert captured[0]["end_date"] == datetime.now().strftime("%Y%m%d")
+    assert captured[0]["end_date"] == now_kst().strftime("%Y%m%d")
 
     # A row older than the documented depth clamps the window start at
     # today-89d — it is probed but cannot match, staying fail-closed.
@@ -285,7 +286,7 @@ async def test_us_adapter_anchors_history_window_on_row_order_date() -> None:
     ):
         await ev.UsOverseasEvidenceAdapter().fetch_evidence(_Row(ancient_dt))
 
-    assert captured[0]["start_date"] == (datetime.now() - timedelta(days=89)).strftime(
+    assert captured[0]["start_date"] == (now_kst() - timedelta(days=89)).strftime(
         "%Y%m%d"
     )
 
@@ -307,7 +308,7 @@ async def test_us_adapter_anchors_history_window_on_row_order_date() -> None:
     ):
         await ev.UsOverseasEvidenceAdapter().fetch_evidence(_RowNoDate())
 
-    assert captured[0]["start_date"] == (datetime.now() - timedelta(days=7)).strftime(
+    assert captured[0]["start_date"] == (now_kst() - timedelta(days=7)).strftime(
         "%Y%m%d"
     )
 

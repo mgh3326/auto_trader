@@ -1775,6 +1775,7 @@ async def test_anchored_window_resolves_aged_kis_us_cohort(db_session):
 
     from sqlalchemy import select
 
+    from app.core.timezone import now_kst
     from app.mcp_server.tooling import live_order_evidence as ev
     from app.mcp_server.tooling import live_order_ledger as ll
     from app.models.review import LiveOrderLedger
@@ -1931,8 +1932,8 @@ async def test_anchored_window_resolves_aged_kis_us_cohort(db_session):
         "%Y%m%d"
     )
     assert captured[0]["start_date"] == oldest_start
-    assert captured[0]["end_date"] == datetime.now().strftime("%Y%m%d")
-    depth_start = (datetime.now() - timedelta(days=89)).strftime("%Y%m%d")
+    assert captured[0]["end_date"] == now_kst().strftime("%Y%m%d")
+    depth_start = (now_kst() - timedelta(days=89)).strftime("%Y%m%d")
     assert {c["start_date"] for c in captured[-2:]} == {depth_start}
 
     # Ledger statuses persisted; a second pass is a no-op for the resolved
