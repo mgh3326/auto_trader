@@ -30,7 +30,7 @@ def job(monkeypatch, capsys, caplog):
 
     async def fetch(market, day):
         calls.append((day, market))
-        outcome = outcomes.get(day)
+        outcome = outcomes.get((day, market), outcomes.get(day))
         if isinstance(outcome, Exception):
             raise outcome
         rows = [
@@ -74,6 +74,32 @@ async def test_received_dates_still_reconcile_and_newest_always_fetches(job):
     assert [r["action"] for r in results] == ["reconcile", "reconcile", "collect"]
     assert [c.args[1] for c in reconcile.await_args_list] == DAYS
     refresh.assert_awaited_once_with("kr")
+
+
+@pytest.mark.parametrize("corrected", [1, 0])
+async def test_only_committed_corrections_refresh_when_newest_is_empty(job, corrected):
+    run, calls, outcomes, _, session, reconcile, refresh = job
+    session.scalars.return_value = DAYS[:-1]
+    outcomes[DAYS[-1]] = "empty"
+    reconcile.side_effect = [{"corrected": corrected}, {"corrected": 0}]
+    results = await run("--commit", code=4)
+    assert calls == [(DAYS[-1], market) for market in cli.MARKETS]
+    assert results[0]["candle_reconcile"]["corrected"] == corrected
+    assert results[-1]["status"] == "not_published_yet"
+    if corrected:
+        refresh.assert_awaited_once_with("kr")
+    else:
+        refresh.assert_not_awaited()
+
+
+async def test_failed_reconcile_without_collection_skips_refresh(job):
+    run, _, outcomes, _, session, reconcile, refresh = job
+    session.scalars.return_value = DAYS[:-1]
+    outcomes[DAYS[-1]] = "empty"
+    reconcile.side_effect = [RuntimeError(KEY), {"corrected": 0}]
+    results = await run("--commit", code=1)
+    assert results[0]["error_code"] == "reconcile_failed"
+    refresh.assert_not_awaited()
 
 
 async def test_missing_date_is_stored_and_prior_reconcile_is_retried(job):
