@@ -20,6 +20,7 @@ from __future__ import annotations
 import sys
 import types
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,15 @@ from tests.services.nhplug_mock.test_nh_mock_operations import (  # noqa: F401
 pytestmark = pytest.mark.integration
 
 OPERATIONS_SOURCE = Path(operations.__file__)
+STATUS_TEST_DAY = date(2026, 11, 24)
+
+
+@pytest.fixture(autouse=True)
+def status_test_day(monkeypatch: pytest.MonkeyPatch) -> date:
+    """Keep placement and reconciliation in one KST ledger day."""
+    monkeypatch.setattr(operations, "_seoul_today", lambda: STATUS_TEST_DAY)
+    return STATUS_TEST_DAY
+
 
 # Mutant sources: each restores the #849 expression the rule replaced.
 RECONCILE_RULE = (
@@ -78,6 +88,7 @@ def _compile_mutant(name: str, old: str, new: str) -> types.ModuleType:
         compile(source.replace(old, new), str(OPERATIONS_SOURCE), "exec"),
         module.__dict__,
     )
+    module._seoul_today = lambda: STATUS_TEST_DAY
     return module
 
 
