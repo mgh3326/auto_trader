@@ -682,6 +682,114 @@ async def test_upbit_keeps_delisted_balance(client, sources, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("initialize", [True, False])
+async def test_slow_redis_falls_back_to_source(
+    client, cache, sources, monkeypatch, initialize
+):
+    monkeypatch.setattr(trading_holdings, "CACHE_READ_SECONDS", 0.05)
+    monkeypatch.setattr(trading_holdings, "WAIT_SECONDS", 0.5)
+
+    async def hang(*args):
+        await asyncio.Event().wait()
+
+    if initialize:
+        monkeypatch.setattr(trading_holdings, "get_trading_holdings_cache", hang)
+    else:
+        monkeypatch.setattr(cache.redis, "hgetall", hang)
+    sources.kis.fetch_my_stocks.return_value = [_stock()]
+    async with asyncio.timeout(1):
+        response = await client.get(PATH, headers=TOKEN)
+    account = _account(response)
+    assert account["status"] == "ok"
+    assert not account["stale"]
+    assert account["positions"][0]["symbol"] == "005930"
+    sources.kis.fetch_my_stocks.assert_awaited_once()
+
+
+@pytest.mark.parametrize("hang", [False, True])
+async def test_failed_signal_check_keeps_published_snapshot_stale(
+    client, cache, sources, monkeypatch, hang
+):
+    monkeypatch.setattr(trading_holdings, "CACHE_READ_SECONDS", 0.05)
+    original = cache.get
+
+    async def broker():
+        await cache.mark_dirty(KIS)
+
+        async def fail_signal_check(key):
+            if key == KIS:
+                if hang:
+                    await asyncio.Event().wait()
+                raise ConnectionError("fixture outage")
+            return await original(key)
+
+        monkeypatch.setattr(cache, "get", fail_signal_check)
+        return [_stock("2")]
+
+    sources.kis.fetch_my_stocks.side_effect = broker
+    async with asyncio.timeout(1):
+        response = await client.get(PATH, headers=TOKEN)
+    account = _account(response)
+    assert account["status"] == "ok"
+    assert account["stale"]
+    state = await original(KIS)
+    assert state.signal
+    assert account["positions"] == state.snapshot.inventory.positions
+    assert account["positions"][0]["quantity"] == "2.0"
+    sources.kis.fetch_my_stocks.assert_awaited_once()
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
+async def test_invalid_toss_namespace_is_account_local(
+    client, sources, monkeypatch, caplog, market
+):
+    invalid = "malformed-fixture-fingerprint"
+    monkeypatch.setattr(settings, "toss_api_client_id", None)
+    monkeypatch.setattr(settings, "toss_token_namespace_fp", invalid)
+    response = await client.get(PATH, headers=TOKEN, params={"market": market})
+    assert _account(response)["status"] == _account(response, MANUAL)["status"] == "ok"
+    toss = _account(response, TOSS)
+    assert toss["status"] == "error"
+    assert toss["error_class"] == "configuration_unavailable"
+    assert toss["positions"] == []
+    refresh = await client.post(
+        f"{PATH}/refresh",
+        headers=REFRESH_TOKEN,
+        json={"account_mode": "toss_live", "market": market, "reason": "periodic"},
+    )
+    assert refresh.status_code == 200
+    assert refresh.json() == {
+        "status": "error",
+        "read_at": None,
+        "error_class": "configuration_unavailable",
+    }
+    assert invalid not in response.text
+    assert invalid not in refresh.text
+    assert invalid not in caplog.text
+    sources.toss.assert_not_awaited()
+
+
+async def test_upbit_universe_failure_retains_manual_quantity(
+    client, sources, monkeypatch
+):
+    from app.services.upbit_symbol_universe_service import UpbitSymbolUniverseEmptyError
+
+    row = {"symbol": "KRW-BTC", "instrument_type": "crypto", "quantity": "1.25"}
+    sources.manual.return_value = ([row], [])
+    sources.prices.side_effect = sources.real_prices
+    monkeypatch.setattr(
+        portfolio_holdings,
+        "get_active_upbit_markets",
+        AsyncMock(side_effect=UpbitSymbolUniverseEmptyError("empty universe")),
+    )
+    response = await client.get(PATH, params={"market": "crypto"}, headers=TOKEN)
+    account = _account(response, MANUAL)
+    assert account["error_class"] == "price_unavailable"
+    assert account["positions"][0]["quantity"] == "1.25"
+    with pytest.raises(UpbitSymbolUniverseEmptyError):
+        await sources.real_prices([row])
+
+
 async def test_missing_average_cost_remains_null(client, sources):
     stock = _stock()
     stock.pop("pchs_avg_pric")
@@ -742,6 +850,51 @@ async def test_periodic_coalesced_with_stale_get_compares_inventory(
         release.set()
     assert periodic.result()["status"] == "unchanged"
     assert sources.kis.fetch_my_stocks.await_count == 2
+
+
+@pytest.mark.parametrize("signal", [None, "before", "during"])
+async def test_shared_refresh_logs_only_unsignalled_inventory_change(
+    client, cache, sources, monkeypatch, caplog, signal
+):
+    sources.kis.fetch_my_stocks.return_value = [_stock()]
+    monkeypatch.setattr(trading_holdings_cache, "datetime", OldClock)
+    await client.get(PATH, headers=TOKEN)
+    monkeypatch.setattr(trading_holdings_cache, "datetime", datetime)
+    if signal == "before":
+        await cache.mark_dirty(KIS)
+    entered, joined, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original = cache.refresh
+
+    async def broker():
+        entered.set()
+        await release.wait()
+        return [_stock("2")]
+
+    async def refresh(key, observed, *, periodic=False):
+        if key == KIS and periodic:
+            joined.set()
+        return await original(key, observed, periodic=periodic)
+
+    monkeypatch.setattr(cache, "refresh", refresh)
+    sources.kis.fetch_my_stocks.side_effect = broker
+    caplog.set_level("INFO", logger=trading_holdings_cache.metric_logger.name)
+    try:
+        assert _account(await client.get(PATH, headers=TOKEN))["refreshing"]
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            await entered.wait()
+            periodic = tasks.create_task(_refresh(client, "periodic"))
+            await joined.wait()
+            if signal == "during":
+                await cache.mark_dirty(KIS)
+            release.set()
+    finally:
+        release.set()
+    assert periodic.result()["status"] == (
+        "unchanged" if signal == "during" else "replaced"
+    )
+    assert caplog.messages.count(
+        "holdings_unsignalled_change count=1 account_mode=kis_live market=kr symbols=005930"
+    ) == (1 if signal is None else 0)
 
 
 async def test_disabled_toss_refresh_neither_dirties_nor_publishes(

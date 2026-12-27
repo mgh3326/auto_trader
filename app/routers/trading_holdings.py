@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 from app.core.config import settings
 from app.services.trading_holdings_cache import (
     WAIT_SECONDS,
+    KeyState,
     RefreshReason,
     Snapshot,
     TradingHoldingsCache,
@@ -26,11 +27,21 @@ from app.services.trading_holdings_source import (
 )
 
 router = APIRouter()
+CACHE_READ_SECONDS = 2
+
+
+async def _read_cache_state(cache: TradingHoldingsCache, key: HoldingsKey) -> KeyState:
+    try:
+        async with asyncio.timeout(CACHE_READ_SECONDS):
+            return await cache.get(key)
+    except TimeoutError:
+        raise RedisError("Holdings cache read timed out") from None
 
 
 async def _get_account(
     cache: TradingHoldingsCache | None,
-    key: HoldingsKey,
+    account: AccountMode,
+    market: Market,
     now: datetime,
 ) -> tuple[dict[str, Any], Snapshot | None, Snapshot | None]:
     snapshot = None
@@ -39,14 +50,15 @@ async def _get_account(
     error_class = None
     cached_snapshot = None
     try:
+        key = HoldingsKey(account, market)
         async with asyncio.timeout(WAIT_SECONDS):
             if cache is not None:
                 try:
-                    state = await cache.get(key)
+                    state = await _read_cache_state(cache, key)
                     snapshot = state.snapshot
                     if snapshot is None:
                         _, snapshot = await cache.refresh(key, state)
-                        stale = (await cache.get(key)).signal is not None
+                        stale = (await _read_cache_state(cache, key)).signal is not None
                     else:
                         stale = state.signal is not None or snapshot.stale(now)
                         if stale:
@@ -55,9 +67,8 @@ async def _get_account(
                     cached_snapshot = snapshot
                 except RedisError:
                     cache = None
-            if cache is None:
-                if snapshot is None:
-                    snapshot = await read_uncached_holdings(key)
+            if cache is None and snapshot is None:
+                snapshot = await read_uncached_holdings(key)
                 stale = False
             if snapshot is not None and snapshot.inventory.price_unavailable:
                 error_class = "price_unavailable"
@@ -68,7 +79,7 @@ async def _get_account(
 
     return (
         {
-            "account": key.account_mode,
+            "account": account,
             "status": "error" if error_class else "ok",
             "error_class": error_class,
             "positions": snapshot.inventory.positions if snapshot else [],
@@ -87,18 +98,19 @@ async def get_holdings(response: Response, market: Market = "kr") -> dict[str, A
     response.headers["Cache-Control"] = "no-store"
     now = datetime.now(UTC)
     try:
-        cache = await get_trading_holdings_cache()
-    except (RedisError, ValueError):
+        async with asyncio.timeout(CACHE_READ_SECONDS):
+            cache = await get_trading_holdings_cache()
+    except (RedisError, ValueError, TimeoutError):
         cache = None
     reads = [
-        _get_account(cache, HoldingsKey(account, market), now)
+        _get_account(cache, account, market, now)
         for account in ACCOUNTS_BY_MARKET[market]
         if account != "toss_live" or settings.toss_api_enabled
     ]
     if market == "crypto":
         # Preserve manual crypto visibility without adding a Redis
         # key or accepting it on the machine refresh route.
-        reads.append(_get_account(None, HoldingsKey("manual", market), now))
+        reads.append(_get_account(None, "manual", market, now))
     results = await asyncio.gather(*reads)
     accounts = {account["account"]: account for account, _, _ in results}
     toss = accounts.get("toss_live")
@@ -142,9 +154,9 @@ async def refresh_holdings(
     response.headers["Cache-Control"] = "no-store"
     if request.account_mode == "toss_live" and not settings.toss_api_enabled:
         return {"status": "error", "read_at": None}
-    key = HoldingsKey(request.account_mode, request.market)
     read_at = None
     try:
+        key = HoldingsKey(request.account_mode, request.market)
         async with asyncio.timeout(WAIT_SECONDS):
             cache = await get_trading_holdings_cache()
             if request.reason != "periodic":
