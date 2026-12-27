@@ -10,6 +10,21 @@ pytestmark = pytest.mark.integration
 validate_run_owned_database_url(engine.url)
 
 
+@pytest.fixture
+def proven_upbit_fill(monkeypatch):
+    from datetime import UTC, datetime
+    from decimal import Decimal
+    from unittest.mock import AsyncMock
+
+    from app.mcp_server.tooling import live_order_ledger as ll
+    from app.services.execution_ledger.recorded_fills import OrderFillFacts
+
+    async def load(db, *, broker_quantity, **kwargs):
+        return OrderFillFacts(broker_quantity, datetime.now(UTC), Decimal(0)), None
+
+    monkeypatch.setattr(ll, "load_order_fill_facts", AsyncMock(side_effect=load))
+
+
 @pytest.fixture(autouse=True)
 def _offline_reconcile_spot_fx(monkeypatch):
     """ROB-1296: default the USD/KRW reconcile-spot capture to "unavailable".
@@ -544,7 +559,7 @@ async def test_record_live_order_inline_confirm_books_on_done():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_reconcile_sell_reattaches_defensive_trim_note():
+async def test_reconcile_sell_reattaches_defensive_trim_note(proven_upbit_fill):
     """ROB-164/ROB-407: a defensive-trim sell stores approval audit at send; the
     evidence-gated reconcile close must reconstruct the DefensiveTrimContext from
     the ledger row and pass it to _close_journals_on_sell."""
@@ -632,7 +647,7 @@ async def test_reconcile_sell_reattaches_defensive_trim_note():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_reconcile_filled_sell_surfaces_journal_entry_basis():
+async def test_reconcile_filled_sell_surfaces_journal_entry_basis(proven_upbit_fill):
     """ROB-544: the US/crypto sell reconcile surfaces the journal-entry (FIFO
     lot) close result, NOT an account-average.
 
@@ -1440,7 +1455,9 @@ async def test_reconcile_cancel_converges_proposal_rung(db_session):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_reconcile_fill_converges_proposal_rung_and_is_idempotent(db_session):
+async def test_reconcile_fill_converges_proposal_rung_and_is_idempotent(
+    proven_upbit_fill, db_session
+):
     """Broker fill evidence converges a resting rung to `filled`; a second
     reconcile pass over the already-booked ledger row is a no-op on the (now
     terminal) rung and never raises."""
@@ -1493,7 +1510,9 @@ async def test_reconcile_fill_converges_proposal_rung_and_is_idempotent(db_sessi
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_reconcile_dry_run_does_not_touch_proposal_rung(db_session):
+async def test_reconcile_dry_run_does_not_touch_proposal_rung(
+    proven_upbit_fill, db_session
+):
     """A dry-run reconcile is read-only — it never mutates proposal rung state."""
     import uuid
     from decimal import Decimal

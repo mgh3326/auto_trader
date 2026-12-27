@@ -68,6 +68,7 @@ tests/mcp_server/tooling/test_toss_batch_evidence_source.py
 tests/mcp_server/tooling/test_toss_booking_concurrency_db.py
 tests/mcp_server/tooling/test_toss_live_ledger.py
 tests/mcp_server/tooling/test_toss_reconcile_resilience.py
+tests/mcp_server/tooling/test_upbit_booking_facts.py
 tests/middleware/test_auth_hermes_prefix_retired.py
 tests/middleware/test_auth_telegram_branch.py
 tests/models/test_investment_symbol_intermediate_reports_model.py
@@ -280,6 +281,7 @@ tests/services/execution_ledger/test_cross_source_dedupe_db.py
 tests/services/execution_ledger/test_fill_ingest_downstream.py
 tests/services/execution_ledger/test_kis_lots_us_db.py
 tests/services/execution_ledger/test_no_broker_mutation.py
+tests/services/execution_ledger/test_order_fill_facts.py
 tests/services/execution_ledger/test_quarantine_mutants.py
 tests/services/execution_ledger/test_quarantine_readers_db.py
 tests/services/execution_outcomes/test_mapping_catalog.py

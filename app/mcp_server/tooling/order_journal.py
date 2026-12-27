@@ -134,6 +134,7 @@ async def _save_order_fill(
     account: str,
     order_id: str | None,
     db: AsyncSession | None = None,
+    trade_date: datetime.datetime | None = None,
 ) -> int | None:
     """Save executed order to review.trades for permanent history.
 
@@ -143,12 +144,14 @@ async def _save_order_fill(
     a failed insert raises, so the caller's booking rolls back with it.  Without
     ``db`` a failure is logged and returns None.
     """
+    if trade_date is not None and trade_date.utcoffset() is None:
+        raise ValueError("trade_date must be timezone-aware")
     try:
         async with _own_or_caller_session(db) as session:
             stmt = (
                 pg_insert(Trade)
                 .values(
-                    trade_date=now_kst(),
+                    trade_date=trade_date or now_kst(),
                     symbol=symbol,
                     instrument_type=instrument_type,
                     side=side,
