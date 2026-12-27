@@ -245,6 +245,10 @@ class KISHomeReader:
                     margin = await self._client.account.inquire_integrated_margin()
                     span.set_data("field_count", len(margin))
 
+                # The client normalizes an empty output to a row of zeroes.
+                # A real zero is usable only when a provider row was returned.
+                if not margin.get("raw", margin):
+                    raise ValueError("KIS integrated margin response is empty")
                 domestic_cash = extract_domestic_cash_summary_from_integrated_margin(
                     margin
                 )

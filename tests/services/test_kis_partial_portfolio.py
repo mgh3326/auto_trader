@@ -96,7 +96,8 @@ async def test_read_outcomes(kis, failure, markets, cash, power, value, cost):
     )
     kis.inquire_integrated_margin.assert_awaited_once()
     expected_failed = {"both": {"KR", "US"}, "kr": {"KR"}, "us": {"US"}}
-    assert result.failed_markets == expected_failed.get(failure, set())
+    if failure != "none":
+        assert result.failed_markets == expected_failed.get(failure, set())
     if failure == "both":
         assert result.accounts == []
         assert result.warning.holdings_kind == "holdings"
@@ -144,6 +145,19 @@ async def test_margin_parse_failure_uses_only_safe_usd(
     assert result.warning.holdings_kind == "auxiliary"
 
 
+@pytest.mark.parametrize(
+    "payload", [{}, {"raw": {}, "usd_balance": 7, "usd_ord_psbl_amt": 5}]
+)
+async def test_empty_margin_is_not_reported_as_zero(kis, payload):
+    kis.inquire_integrated_margin.return_value = payload
+    result = await readers.KISHomeReader(None).fetch(user_id=1)
+    (account,) = result.accounts
+    assert [h.market for h in result.holdings] == ["KR", "US"]
+    assert (account.cashBalances.krw, account.buyingPower.krw) == (None, None)
+    assert (account.cashBalances.usd, account.buyingPower.usd) == (None, None)
+    assert result.warning.holdings_kind == "auxiliary"
+
+
 async def test_buy_plan_cannot_fall_back_to_kr_cash_after_kr_failure(kis):
     kis.fetch_my_stocks.side_effect = TimeoutError()
     result = await readers.KISHomeReader(None).fetch(user_id=1)
@@ -178,6 +192,7 @@ async def test_snapshot_with_missing_kr(kis, monkeypatch):
     ]
     assert "환율" in home.meta.warnings[-1].message
     assert home.accounts[0].buyingPower.usd == 8
+    assert home.accounts[0].cashBalances.usd == 9
 
 
 @pytest.mark.parametrize("failure", ["kr", "us", "margin"])

@@ -392,7 +392,8 @@ class PortfolioSnapshotCollector:
             ]
             kis_holdings_dicts = [_reader_holding_to_dict(h) for h in market_holdings]
             fetch_warnings.extend(
-                f"{warning.source}: {warning.message}" for warning in kis_result.all_warnings
+                f"{warning.source}: {warning.message}"
+                for warning in kis_result.all_warnings
             )
             account = next(iter(kis_result.accounts or []), None)
             if account is not None:
