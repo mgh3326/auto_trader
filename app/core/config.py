@@ -1005,6 +1005,9 @@ class Settings(BaseSettings):
     KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED: bool = False
     TOSS_TERMINAL_AUTO_RECONCILE_ENABLED: bool = False
 
+    # hk 11186: Upbit full live fill booking, independently disabled.
+    UPBIT_LIVE_AUTO_RECONCILE_ENABLED: bool = False
+
     # ROB-757 — Toss REST fill poller. Default off; read-only broker scan plus
     # evidence-gated local booking only after operator activation.
     TOSS_FILL_POLL_ENABLED: bool = False
