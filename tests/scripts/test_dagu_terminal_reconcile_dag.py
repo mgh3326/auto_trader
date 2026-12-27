@@ -17,6 +17,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 DAG = ROOT / "deploy/dagu/at-reconcile/at-terminal-reconcile.yaml"
+UPBIT_DAG = ROOT / "deploy/dagu/at-reconcile/at-upbit-live-reconcile.yaml"
 
 STEPS = {
     "kis-kr": ("KIS_LIVE_AUTO_RECONCILE_ENABLED", "scripts.kis_live_auto_reconcile"),
@@ -81,3 +82,41 @@ def test_no_fill_booking_gate_anywhere() -> None:
         assert gate not in text, gate
     # The US fill gate name is a suffix of the KR flag, so match it whole.
     assert re.search(r"(?<![A-Z_])LIVE_AUTO_RECONCILE_ENABLED", text) is None
+
+
+def test_upbit_daily_dag_is_a_single_unregistered_copy() -> None:
+    raw = UPBIT_DAG.read_text()
+    dag = yaml.safe_load(raw)
+    assert "사본" in raw and "등록하지 않는다" in raw
+    assert dag["schedule"] == "CRON_TZ=UTC 10 1 * * *"
+    assert dag["worker_selector"] == {"host": "pi"}
+    assert len(dag["steps"]) == 1
+    step = dag["steps"][0]
+    assert step["name"] == "upbit"
+    assert "command" not in step
+    lines = [line for line in step["script"].splitlines() if line.strip()]
+    assert lines[0] == "rc=0"
+    run = lines[1]
+    assert run.startswith("docker run --rm --init --network host ")
+    assert re.findall(r"-e (\S+)", run) == [
+        "UPBIT_LIVE_AUTO_RECONCILE_ENABLED=true"
+    ]
+    assert run.endswith(
+        "/app/.venv/bin/python -m scripts.upbit_live_auto_reconcile --apply || rc=$?"
+    )
+    assert raw.count("UPBIT_LIVE_AUTO_RECONCILE_ENABLED") == 1
+    assert lines[2] == (
+        'if [ "$rc" -eq 3 ]; then logger -t at-dagu-batch '
+        '"dag=at-upbit-live-reconcile step=upbit status=attention" || true; exit 0; fi'
+    )
+    assert lines[3] == 'exit "$rc"'
+    assert len(lines) == 4
+    for other_gate in (
+        "LIVE_AUTO_RECONCILE_ENABLED",
+        "LIVE_AUTO_RECONCILE_DRY_RUN",
+        "KIS_LIVE_AUTO_RECONCILE_ENABLED",
+        "TOSS_LIVE_AUTO_RECONCILE_ENABLED",
+        "KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED",
+        "TOSS_TERMINAL_AUTO_RECONCILE_ENABLED",
+    ):
+        assert re.search(rf"(?<![A-Z_]){other_gate}(?![A-Z_])", raw) is None

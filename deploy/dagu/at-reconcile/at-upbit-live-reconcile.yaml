@@ -1,0 +1,17 @@
+# 사본 파일이며 Dagu에 잡을 등록하지 않는다.
+# 운영자가 등록할 때의 실행 명세: 매일 10:10 KST, 09:45 KST execution-ledger 대사 뒤.
+# 활성화 스위치는 이 docker run 에서만 설정하며 공유 .env.api 는 바꾸지 않는다.
+description: "Upbit 실계좌 종료 주문 대사와 체결 부기"
+schedule: "CRON_TZ=UTC 10 1 * * *"
+max_active_runs: 1
+hist_retention_days: 14
+worker_selector:
+  host: pi
+steps:
+  - name: upbit
+    script: |
+      rc=0
+      docker run --rm --init --network host --workdir /app --env-file /root/at-secrets/.env.api -e UPBIT_LIVE_AUTO_RECONCILE_ENABLED=true "$(cat /root/at-run/deployed-digest)" /app/.venv/bin/python -m scripts.upbit_live_auto_reconcile --apply || rc=$?
+      if [ "$rc" -eq 3 ]; then logger -t at-dagu-batch "dag=at-upbit-live-reconcile step=upbit status=attention" || true; exit 0; fi
+      exit "$rc"
+    timeout_sec: 1200
