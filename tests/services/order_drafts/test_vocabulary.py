@@ -245,6 +245,7 @@ def test_every_refusal_code_is_reachable() -> None:
         "invalid_actor",
         "draft_not_found",
         "draft_not_open",
+        "operator_owned",
     }
     assert exercised == set(REFUSAL_CODES)
 

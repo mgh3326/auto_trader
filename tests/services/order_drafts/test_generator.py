@@ -1013,6 +1013,25 @@ async def test_an_open_dots_draft_is_never_withdrawn_or_superseded(
         assert result["foreign"] == ["gen:kr:005930:buy:kis_live"]
 
 
+@pytest.mark.asyncio
+async def test_operator_owned_key_is_refused_and_other_saves_continue(
+    fake: FakeStore, batch: dict
+) -> None:
+    key = "gen:kr:005930:buy:kis_live"
+    original = await _stored(fake, _dots(draft_key=key, source="operator"))
+    batch["plans"] = [plan()]
+
+    result = await _run()
+
+    assert result["refused"] == [
+        {"symbol": "005930", "draft_key": key, "error": "operator_owned"}
+    ]
+    assert [line["draft_key"] for line in result["saves"]] == [
+        "gen:kr:005930:buy:toss_live"
+    ]
+    assert await draft_service.get_draft(None, key, now=NOW) == [original]
+
+
 # ---- refusals, dry run, missing batch --------------------------------------
 
 

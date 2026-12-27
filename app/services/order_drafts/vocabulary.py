@@ -106,6 +106,7 @@ REFUSAL_CODES: Final[frozenset[str]] = frozenset(
         "invalid_note",
         "draft_not_found",
         "draft_not_open",
+        "operator_owned",
     }
 )
 
