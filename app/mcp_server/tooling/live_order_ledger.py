@@ -26,6 +26,8 @@ from app.mcp_server.tooling.live_order_evidence import (
     get_evidence_adapter,
 )
 from app.mcp_server.tooling.order_journal import (
+    _add_delta_sell_pnl,
+    _advance_trade_for_later_delta,
     _close_journals_on_sell,
     _create_trade_journal_for_buy,
     _link_journal_to_fill,
@@ -748,31 +750,57 @@ async def _apply_live_fill(
         base["action"] = "would_book"
         return base
 
-    trade_id = await _save_order_fill(
-        db=db,
-        symbol=row.symbol,
-        instrument_type=("equity_us" if row.market == "us" else "crypto"),
-        side=row.side,
-        price=float(avg_price),
-        quantity=float(delta),
-        total_amount=float(avg_price) * float(delta),
-        fee=float(facts.fee or 0) if facts else 0.0,
-        **({"trade_date": facts.filled_at} if facts else {}),
-        currency=(row.currency or ("USD" if row.market == "us" else "KRW")),
-        account=row.broker,
-        order_id=row.order_no,
-    )
+    later_delta = already > 0
+    fill_price = avg_price
+    if later_delta:
+        fill_price, refusal = await _advance_trade_for_later_delta(
+            db,
+            trade_id=row.trade_id,
+            account=row.broker,
+            symbol=row.symbol,
+            side=row.side,
+            booked_qty=already,
+            booked_avg=row.avg_fill_price,
+            cumulative_qty=broker_cum,
+            cumulative_avg=avg_price,
+        )
+        if refusal:
+            base.update(refusal)
+            await _record_live_boundary_block(
+                db=db,
+                ledger_id=row.id,
+                reason_code=refusal["reason_code"],
+                detail=refusal["reason"],
+            )
+            return base
+        trade_id = row.trade_id
+    else:
+        trade_id = await _save_order_fill(
+            db=db,
+            symbol=row.symbol,
+            instrument_type=("equity_us" if row.market == "us" else "crypto"),
+            side=row.side,
+            price=float(avg_price),
+            quantity=float(delta),
+            total_amount=float(avg_price) * float(delta),
+            fee=float(facts.fee or 0) if facts else 0.0,
+            **({"trade_date": facts.filled_at} if facts else {}),
+            currency=(row.currency or ("USD" if row.market == "us" else "KRW")),
+            account=row.broker,
+            order_id=row.order_no,
+        )
     journal_id = row.journal_id
     fx_summary = None
-    if row.side == "buy" and row.journal_id is None:
+    if row.side == "buy" and (later_delta or row.journal_id is None):
+        lot_qty = delta if later_delta else broker_cum
         jr = await _create_trade_journal_for_buy(
             db=db,
             symbol=row.symbol,
             market_type=("equity_us" if row.market == "us" else "crypto"),
             preview={
-                "price": float(avg_price),
-                "quantity": float(broker_cum),
-                "estimated_value": float(avg_price) * float(broker_cum),
+                "price": float(fill_price),
+                "quantity": float(lot_qty),
+                "estimated_value": float(fill_price) * float(lot_qty),
             },
             thesis=(row.thesis or "").strip() or "reconciled fill",
             strategy=(row.strategy or "").strip() or "reconciled fill",
@@ -790,13 +818,15 @@ async def _apply_live_fill(
             fx_rate_source=fx_capture.fx_rate_source if fx_capture else None,
             fx_pnl_accuracy=fx_capture.fx_pnl_accuracy if fx_capture else None,
         )
-        journal_id = jr.get("journal_id")
-        if trade_id and journal_id:
+        lot_id = jr.get("journal_id")
+        # The ledger keeps the order's first lot.
+        journal_id = row.journal_id or lot_id
+        if trade_id and lot_id:
             await _link_journal_to_fill(
                 db=db,
                 symbol=row.symbol,
                 trade_id=trade_id,
-                journal_id=journal_id,
+                journal_id=lot_id,
                 account_type="live",
                 account=row.broker,
             )
@@ -820,7 +850,7 @@ async def _apply_live_fill(
             **({"journal_created_before": facts.filled_at} if facts else {}),
             symbol=row.symbol,
             sell_quantity=float(delta),
-            sell_price=float(avg_price),
+            sell_price=float(fill_price),
             exit_reason=(row.exit_reason or row.reason),
             account_type="live",
             account=row.broker,
@@ -856,8 +886,12 @@ async def _apply_live_fill(
             "realized_pnl_basis", "journal_entry"
         )
         base["journal_pnl_pct"] = pnl_pct
+        if later_delta:
+            _add_delta_sell_pnl(row, fx_summary)
 
     if fx_summary:
+        # A later delta already added its PnL to the locked row above.
+        pnl_columns = {} if later_delta else fx_summary
         await _update_live_ledger_outcome(
             db=db,
             ledger_id=row.id,
@@ -873,17 +907,17 @@ async def _apply_live_fill(
             sell_fx_rate=Decimal(str(fx_summary["sell_fx_rate"]))
             if fx_summary.get("sell_fx_rate") is not None
             else None,
-            fx_pnl_krw=Decimal(str(fx_summary["fx_pnl_krw"]))
-            if fx_summary.get("fx_pnl_krw") is not None
+            fx_pnl_krw=Decimal(str(pnl_columns["fx_pnl_krw"]))
+            if pnl_columns.get("fx_pnl_krw") is not None
             else None,
-            security_pnl_usd=Decimal(str(fx_summary["security_pnl_usd"]))
-            if fx_summary.get("security_pnl_usd") is not None
+            security_pnl_usd=Decimal(str(pnl_columns["security_pnl_usd"]))
+            if pnl_columns.get("security_pnl_usd") is not None
             else None,
-            security_pnl_krw=Decimal(str(fx_summary["security_pnl_krw"]))
-            if fx_summary.get("security_pnl_krw") is not None
+            security_pnl_krw=Decimal(str(pnl_columns["security_pnl_krw"]))
+            if pnl_columns.get("security_pnl_krw") is not None
             else None,
-            total_pnl_krw=Decimal(str(fx_summary["total_pnl_krw"]))
-            if fx_summary.get("total_pnl_krw") is not None
+            total_pnl_krw=Decimal(str(pnl_columns["total_pnl_krw"]))
+            if pnl_columns.get("total_pnl_krw") is not None
             else None,
             fx_rate_source=fx_summary.get("fx_rate_source"),
             fx_pnl_accuracy=fx_summary.get("fx_pnl_accuracy"),

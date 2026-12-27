@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,6 +20,7 @@ from sqlalchemy import delete, select, text
 from app.core.db import AsyncSessionLocal, engine
 from app.mcp_server.tooling import order_journal
 from app.mcp_server.tooling import toss_live_ledger as mod
+from app.mcp_server.tooling.fx_pnl import FxRateCapture
 from app.mcp_server.tooling.toss_live_evidence import TossFillEvidence
 from app.models.execution_ledger import ExecutionLedger
 from app.models.review import TossLiveOrderLedger, Trade
@@ -54,16 +56,21 @@ def _quiet_side_effects():
 
 @pytest_asyncio.fixture
 async def order(toss_ledger_cleanup_lock):
-    """Factory for one accepted KR order; removes everything it booked."""
+    """Factory for one accepted order; removes everything it booked."""
     token = uuid.uuid4().hex[:10]
     symbol = f"H6288-{token}"
     order_id = f"ord-6288-{token}"
 
-    async def _create(side: str) -> SimpleNamespace:
+    async def _create(
+        side: str,
+        market: str = "kr",
+        lots: tuple = ((2, 80000), (2, 80000)),
+        buy_fx: str | None = None,
+    ) -> SimpleNamespace:
         async with AsyncSessionLocal() as db:
             row = await TossLiveOrderLedgerService(db).record_send(
                 operation_kind="place",
-                market="kr",
+                market=market,
                 symbol=symbol,
                 side=side,
                 order_type="limit",
@@ -71,7 +78,7 @@ async def order(toss_ledger_cleanup_lock):
                 quantity=Decimal("3"),
                 price=Decimal("85000"),
                 order_amount=None,
-                currency="KRW",
+                currency="KRW" if market == "kr" else "USD",
                 client_order_id=f"cid-6288-{token}",
                 broker_order_id=order_id,
                 original_order_id=None,
@@ -85,19 +92,22 @@ async def order(toss_ledger_cleanup_lock):
                 exit_reason="trim" if side == "sell" else None,
             )
         if side == "sell":
-            # Two lots of 2: selling 3 closes the first and splits the second.
+            # Default two lots of 2: selling 3 closes one and splits the other.
             async with AsyncSessionLocal() as db:
-                for _ in range(2):
+                for quantity, price in lots:
                     db.add(
                         TradeJournal(
                             symbol=symbol,
-                            instrument_type=InstrumentType.equity_kr,
+                            instrument_type=InstrumentType.equity_kr
+                            if market == "kr"
+                            else InstrumentType.equity_us,
                             side="buy",
                             thesis="hk 6288 lot",
                             status=JournalStatus.active,
-                            entry_price=Decimal("80000"),
-                            quantity=Decimal("2"),
-                            amount=Decimal("160000"),
+                            entry_price=Decimal(price),
+                            quantity=Decimal(quantity),
+                            amount=Decimal(quantity) * Decimal(price),
+                            buy_fx_rate=None if buy_fx is None else Decimal(buy_fx),
                             account_type="live",
                             account="toss",
                         )
@@ -132,7 +142,12 @@ async def _scan(order_id: str) -> TossLiveOrderLedger:
 
 
 async def _pass(
-    row: TossLiveOrderLedger, *, cum: str = "3", local_status: str | None = None
+    row: TossLiveOrderLedger,
+    *,
+    cum: str = "3",
+    local_status: str | None = None,
+    avg: str = "85000",
+    fee: str = "150",
 ) -> dict:
     filled = cum == "3"
     evidence = TossFillEvidence(
@@ -140,10 +155,10 @@ async def _pass(
         local_status=local_status or ("filled" if filled else "partial"),
         broker_status="FILLED" if filled else "PARTIAL_FILLED",
         filled_qty=Decimal(cum),
-        avg_price=Decimal("85000"),
+        avg_price=Decimal(avg),
         commission=Decimal("100"),
         tax=Decimal("50"),
-        fee_total=Decimal("150"),
+        fee_total=Decimal(fee),
         settlement_date=None,
         raw_order={"status": "FILLED", "orderId": row.broker_order_id},
         reason="test",
@@ -282,8 +297,9 @@ async def test_stale_scan_row_books_only_the_unbooked_delta(order, side):
     state = await _booked(target)
     assert state.ledger.filled_qty == Decimal("3")
     assert [fill.filled_qty for fill in state.fills] == [Decimal("1"), Decimal("2")]
+    assert [trade.quantity for trade in state.trades] == [Decimal("3")]
     if side == "buy":
-        assert len(state.journals) == 1
+        assert [journal.quantity for journal in state.journals] == [1, 2]
     else:
         assert state.closed_qty == Decimal("3")
         assert state.active_qty == Decimal("1")
@@ -450,3 +466,198 @@ async def test_row_expired_by_another_pass_is_not_reopened(order):
     assert state.ledger.filled_qty == Decimal("1")
     assert len(state.journals) == 1
     assert len(state.fills) == 1
+
+
+async def _book_first_share(target: SimpleNamespace, avg: str) -> TossLiveOrderLedger:
+    """Book 1 share and return the row a later pass scans."""
+    out = await _pass(await _scan(target.order_id), cum="1", avg=avg)
+    assert out["action"] == "booked"
+    return await _scan(target.order_id)
+
+
+async def _snapshot(target: SimpleNamespace) -> tuple:
+    state = await _booked(target)
+    ledger = state.ledger
+    return (
+        (ledger.status, ledger.filled_qty, ledger.avg_fill_price),
+        (ledger.trade_id, ledger.journal_id, ledger.reconciled_at),
+        [
+            (t.id, t.symbol, t.quantity, t.price, t.total_amount, t.fee)
+            for t in state.trades
+        ],
+        [
+            (j.id, j.status, j.quantity, j.entry_price, j.exit_price)
+            for j in state.journals
+        ],
+        [(f.id, f.filled_qty, f.filled_price) for f in state.fills],
+    )
+
+
+async def test_later_buy_delta_advances_the_trade_and_adds_a_lot(order):
+    target = await order("buy")
+    partial = await _book_first_share(target, "80000")
+    # A newer draft of the same symbol must not be linked to the new lot.
+    async with AsyncSessionLocal() as db:
+        unrelated = TradeJournal(
+            symbol=target.symbol,
+            instrument_type=InstrumentType.equity_kr,
+            side="buy",
+            thesis="unrelated draft",
+            status=JournalStatus.draft,
+            account_type="live",
+            account="toss",
+            created_at=datetime.now(UTC) + timedelta(days=1),
+        )
+        db.add(unrelated)
+        await db.commit()
+
+    out = await _pass(partial, avg="90000", fee="450")
+
+    assert out["action"] == "booked"
+    state = await _booked(target)
+    [trade] = state.trades
+    assert (trade.quantity, trade.price, trade.total_amount, trade.fee) == (
+        3,
+        90000,
+        270000,
+        450,
+    )
+    lots = [j for j in state.journals if j.id != unrelated.id]
+    assert [(j.quantity, j.entry_price, j.status, j.trade_id) for j in lots] == [
+        (1, 80000, JournalStatus.active, trade.id),
+        (2, 95000, JournalStatus.active, trade.id),
+    ]
+    [draft] = [j for j in state.journals if j.id == unrelated.id]
+    assert (draft.status, draft.trade_id) == (JournalStatus.draft, None)
+    assert (state.ledger.trade_id, state.ledger.journal_id) == (trade.id, lots[0].id)
+    assert (state.ledger.filled_qty, state.ledger.avg_fill_price) == (3, 90000)
+
+    # Replaying the same cumulative evidence books nothing.
+    booked = await _snapshot(target)
+    assert (await _pass(partial, avg="90000", fee="450"))["action"] == "noop_terminal"
+    assert (await _snapshot(target))[2:] == booked[2:]
+
+
+async def test_later_sell_delta_closes_its_own_shares_at_its_own_price(order):
+    target = await order("sell", lots=((1, 90000), (5, 80000)))
+    partial = await _book_first_share(target, "100000")
+
+    out = await _pass(partial, avg="110000", fee="450")
+
+    assert out["action"] == "booked"
+    state = await _booked(target)
+    [trade] = state.trades
+    assert (trade.quantity, trade.price, trade.total_amount, trade.fee) == (
+        3,
+        110000,
+        330000,
+        450,
+    )
+    closed = sorted(
+        (j.quantity, j.exit_price)
+        for j in state.journals
+        if j.status == JournalStatus.closed
+    )
+    assert closed == [(1, 100000), (2, 115000)]
+    assert state.active_qty == 3
+
+    booked = await _snapshot(target)
+    again = await _pass(partial, avg="110000", fee="450")
+    assert again["action"] == "noop_terminal"
+    assert (await _snapshot(target))[2:] == booked[2:]
+
+
+_PNL_COLUMNS = ("security_pnl_usd", "security_pnl_krw", "fx_pnl_krw", "total_pnl_krw")
+
+
+@pytest.mark.parametrize(
+    ("rates", "expected"),
+    [
+        # 1 @ 100 of the 90 lot, then 2 @ 115 of the 80 lot, bought at 1000.
+        (("1100", "1200"), (80, 95000, 41000, 136000)),
+        ((None, "1200"), (None, None, None, None)),
+        (("1100", None), (None, None, None, None)),
+    ],
+    ids=["both", "first-without-fx", "second-without-fx"],
+)
+async def test_us_sell_pnl_columns_sum_both_parts(order, rates, expected):
+    captures = [
+        FxRateCapture(None, "unavailable", "unavailable")
+        if rate is None
+        else FxRateCapture(Decimal(rate), "reconcile_spot", "approximate")
+        for rate in rates
+    ]
+    target = await order("sell", market="us", lots=((1, 90), (5, 80)), buy_fx="1000")
+
+    with patch.object(
+        mod, "capture_reconcile_spot_fx", new=AsyncMock(side_effect=captures)
+    ):
+        partial = await _book_first_share(target, "100")
+        out = await _pass(partial, avg="110")
+
+    assert out["action"] == "booked"
+    ledger = (await _booked(target)).ledger
+    assert tuple(getattr(ledger, column) for column in _PNL_COLUMNS) == expected
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize(
+    ("damage", "action", "reason_code"),
+    [
+        ("no_trade_id", "noop_unverified_trade", "trade_booking_conflict"),
+        ("other_symbol", "noop_unverified_trade", "trade_booking_conflict"),
+        (
+            "bad_price",
+            "noop_inconsistent_fill_price",
+            "invalid_incremental_fill_price",
+        ),
+    ],
+)
+async def test_refused_later_delta_changes_only_the_reason(
+    order, side, damage, action, reason_code
+):
+    target = await order(side)
+    partial = await _book_first_share(target, "80000")
+    async with AsyncSessionLocal() as db:
+        ledger = await db.get(TossLiveOrderLedger, target.ledger_id)
+        if damage == "no_trade_id":
+            ledger.trade_id = None
+        elif damage == "other_symbol":
+            trade = await db.get(Trade, ledger.trade_id)
+            trade.symbol = f"{target.symbol}-X"
+        else:
+            # 3 @ 90000 less 1 @ 900000 leaves the new shares a negative price.
+            ledger.avg_fill_price = Decimal("900000")
+        await db.commit()
+    before = await _snapshot(target)
+
+    out = await _pass(partial, avg="90000", fee="450")
+
+    assert out["action"] == action
+    assert out["requires_manual_review"] is True
+    assert await _snapshot(target) == before
+    ledger = (await _booked(target)).ledger
+    assert ledger.last_reconcile_error["reason_code"] == reason_code
+
+
+@pytest.mark.parametrize(
+    "dies_at", ["upsert_toss_execution_fill", "update_reconcile_outcome"]
+)
+@pytest.mark.parametrize("side", ["buy", "sell"])
+async def test_failure_after_the_trade_advanced_rolls_it_back(order, side, dies_at):
+    target = await order(side)
+    partial = await _book_first_share(target, "80000")
+    before = await _snapshot(target)
+    owner = (
+        mod
+        if dies_at == "upsert_toss_execution_fill"
+        else mod.TossLiveOrderLedgerService
+    )
+
+    with patch.object(owner, dies_at, new=AsyncMock(side_effect=_ProcessDied())):
+        with pytest.raises(_ProcessDied):
+            await _pass(partial, avg="90000", fee="450")
+
+    assert await _snapshot(target) == before
+    assert (await _pass(partial, avg="90000", fee="450"))["action"] == "booked"
+    assert [t.quantity for t in (await _booked(target)).trades] == [3]

@@ -191,8 +191,12 @@ async def _advance_order_fill(
     previous_qty: Decimal,
     cumulative_qty: Decimal,
     avg_price: Decimal,
+    fee: Decimal | None = None,
 ) -> int | None:
-    """Advance the ledger-linked trade, including pre-upgrade partials."""
+    """Advance the ledger-linked trade, including pre-upgrade partials.
+
+    ``fee`` replaces the row's fee when the broker reports a cumulative one.
+    """
     trade = await db.get(Trade, trade_id, with_for_update=True)
     if trade is None or (trade.account, trade.symbol, trade.side) != (
         account,
@@ -207,7 +211,117 @@ async def _advance_order_fill(
     trade.quantity = float(cumulative_qty)
     trade.price = float(avg_price)
     trade.total_amount = float(cumulative_qty * avg_price)
+    if fee is not None:
+        trade.fee = float(fee)
     return trade.id
+
+
+def _incremental_fill_price(
+    *,
+    booked_qty: Decimal,
+    booked_avg: Decimal | None,
+    cumulative_qty: Decimal,
+    cumulative_avg: Decimal,
+) -> Decimal | None:
+    """Price of the shares a later delta adds; ``None`` when it is not positive.
+
+    The broker reports a cumulative quantity and average, so the new shares cost
+    the cumulative amount less the booked amount.  Without a booked average the
+    cumulative average stands in, as in KIS KR booking.
+    """
+    price = cumulative_avg
+    if booked_avg:
+        price = (cumulative_qty * cumulative_avg - booked_qty * booked_avg) / (
+            cumulative_qty - booked_qty
+        )
+    return price if price > 0 else None
+
+
+async def _advance_trade_for_later_delta(
+    db: AsyncSession,
+    *,
+    trade_id: int | None,
+    account: str,
+    symbol: str,
+    side: str,
+    booked_qty: Decimal,
+    booked_avg: Decimal | None,
+    cumulative_qty: Decimal,
+    cumulative_avg: Decimal,
+    fee: Decimal | None = None,
+) -> tuple[Decimal | None, dict[str, Any] | None]:
+    """hk 11176 — move the order's trade row on to a later fill delta.
+
+    Returns ``(price of the new shares, None)`` after advancing the row, or
+    ``(None, refusal)`` having written nothing.
+    """
+    price = _incremental_fill_price(
+        booked_qty=booked_qty,
+        booked_avg=booked_avg,
+        cumulative_qty=cumulative_qty,
+        cumulative_avg=cumulative_avg,
+    )
+    if trade_id is not None and price is None:
+        return None, {
+            "action": "noop_inconsistent_fill_price",
+            "requires_manual_review": True,
+            "reason_code": "invalid_incremental_fill_price",
+            "reason": (
+                f"price of the new shares is not positive: {booked_qty} @ "
+                f"{booked_avg} booked, {cumulative_qty} @ {cumulative_avg} reported"
+            ),
+        }
+    if trade_id is not None and (
+        await _advance_order_fill(
+            db,
+            trade_id=trade_id,
+            account=account,
+            symbol=symbol,
+            side=side,
+            previous_qty=booked_qty,
+            cumulative_qty=cumulative_qty,
+            avg_price=cumulative_avg,
+            fee=fee,
+        )
+        is not None
+    ):
+        return price, None
+    return None, {
+        "action": "noop_unverified_trade",
+        "requires_manual_review": True,
+        "reason_code": "trade_booking_conflict",
+        "reason": f"trade row {trade_id} cannot take a later delta of this order",
+    }
+
+
+_SELL_PNL_COLUMNS = (
+    "fx_pnl_krw",
+    "security_pnl_usd",
+    "security_pnl_krw",
+    "total_pnl_krw",
+)
+
+
+def _add_delta_sell_pnl(ledger_row: Any, close_result: dict[str, Any] | None) -> None:
+    """Add a later sell delta's PnL to the ledger row, column by column.
+
+    A column becomes NULL when the stored value or this delta's value is
+    unknown, so a partial sum is never stored as the total.  A close that left
+    shares unmatched, or a lot without FX, has no value for the delta.
+    """
+    result = close_result or {}
+    partial = (
+        bool(result.get("fx_unavailable_journal_ids"))
+        or (result.get("unmatched_quantity") or 0) > 0
+    )
+    for column in _SELL_PNL_COLUMNS:
+        stored = getattr(ledger_row, column)
+        value = None if partial else result.get(column)
+        setattr(
+            ledger_row,
+            column,
+            None if stored is None or value is None else stored + Decimal(str(value)),
+        )
 
 
 async def _link_journal_to_fill(
