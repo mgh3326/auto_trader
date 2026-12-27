@@ -101,9 +101,10 @@ class FillBookingRunner:
             if row is None:
                 if seen is None:
                     continue
-                # A booked partial cancel closes its row and may still need review.
-                if seen.get("action") == "booked" and seen.get(
-                    "requires_manual_review"
+                # A Toss anomaly can leave the open rows before review.
+                action = seen.get("action")
+                if action == "requires_manual_review" or (
+                    action == "booked" and seen.get("requires_manual_review")
                 ):
                     self._warn_unbooked(order_id, seen)
                 else:
