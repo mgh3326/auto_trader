@@ -1718,6 +1718,8 @@ evidence-first / fail-closed.
 
 ### US & Crypto Live Order Fill-Evidence Gate (ROB-407)
 
+**Upbit·KIS US 체결 부기(hk 11167)**: 브로커·환율 조회 후 원장 행을 `FOR UPDATE SKIP LOCKED`로 다시 읽고 잠긴 행은 `skipped_row_locked`로 건너뛴다. 브로커 누계를 소수 8자리로 반올림(ROUND_HALF_UP)해 잠금 시점 부기량보다 작으면 `noop_stale_evidence`로 두며, 스캔 때와 부기량이 같을 때만 `requires_manual_review`를 표시하고 `last_reconcile_detail`에 `evidence_contradiction`을 남긴다. 증분이 없으면 스캔 뒤 닫힌 행은 `noop_terminal`로 유지하고 그 외에는 `noop_already_booked`로 결과만 갱신한다. 증분이 있으면(`booked`) 잠긴 행의 최초 체결 여부와 저널 ID를 기준으로 체결 근거 확인·거래 저장·매수 저널 생성 및 연결 또는 매도 FIFO 청산·원장 갱신을 한 번에 커밋한다. 오류 시 전체 롤백하며 토스와 같은 일시적 DB 오류는 `deferred_transient_retryable`로 두고 다음 패스에서 재시도한다. 제안 단계 반영은 커밋 뒤에 하며 미리보기는 잠금과 쓰기를 생략한다.
+
 **Upbit 최초 체결 부기(hk 11143)**: 유효한 `execution_ledger`에서 대사·수동 가져오기와 중복된 웹소켓 체결을 제외한 수량이 브로커 누계와 소수 8자리까지 같아야 한다. 주문·관측 시각이나 확정 출처의 주문 합계(`fill_seq=0`)가 있으면 거부하고, 구형 NULL 시각 기준은 허용한다. 마지막 체결 시각을 거래일·매도 청산 시각·매칭할 매수 저널의 생성 상한으로 쓴다. 미입증 시 미리보기와 실제 대사 모두 부기를 보류하고 실제 대사만 사유를 남겨 재시도한다. 송신 직후 인라인 확인만 부기 시각을 대신 쓸 수 있다. 주문 통화의 수수료가 모든 체결에 기록된 경우만 합산하며 구형 NULL 기준은 양수만 인정한다. 수수료 미확인(`fee_not_recorded`)과 매도 미매칭은 상태와 함께 기록한다. 미매칭은 부기를 유지하고 `unmatched_sell_quantity`와 미매칭·매도 수량을 남겨 수동 검토하며, 수수료도 없으면 `fee_reason`을 덧붙인다. 닫힌 로트가 없으면 두 손익률은 NULL이다.
 
 **KIS US 종료 상태 전용 (hk 4179)**: `scripts.kis_us_auto_reconcile --apply-terminal-only`는 기본 false인 `KIS_US_TERMINAL_AUTO_RECONCILE_ENABLED` 하나로 KIS US 원장의 증거 기반 만료·취소만 반영하고 체결 부기는 보류한다. 자동 체결·저널·실현손익은 기존 게이트 뒤에 남으며, 브로커 주문·정정·취소 경로는 바뀌지 않는다 (운영자 결정 `decision/2026-11-12/at-b02-reconcile-and-3792` 항목 2). dry-run에서 닫을 행이 있으면 경고와 exit 3이다.

@@ -41,7 +41,7 @@ def booking(monkeypatch):
     adapter = SimpleNamespace(fetch_evidence=AsyncMock(return_value=evidence))
     monkeypatch.setattr(live, "get_evidence_adapter", lambda broker: adapter)
     monkeypatch.setattr(live, "_order_session_factory", MagicMock())
-    db = live._order_session_factory()().__aenter__.return_value
+    db = live._order_session_factory.return_value.return_value.__aenter__.return_value
     db.get = AsyncMock(return_value=row)
     db.commit = AsyncMock()
     fill = ExecutionLedger(
@@ -601,3 +601,44 @@ async def test_fill_facts_and_booking_share_session_then_project(booking):
     for writer in (booking.save, booking.close, booking.update):
         assert writer.await_args.kwargs["db"] is booking.db
     booking.converge.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_preview_keeps_scanned_progress_without_lock_or_fx(booking, monkeypatch):
+    booking.row.market = "us"
+    booking.row.broker = "kis"
+    booking.row.filled_qty = Decimal("2")
+    fx = AsyncMock()
+    monkeypatch.setattr(live, "capture_reconcile_spot_fx", fx)
+    result = await live._reconcile_one_live_row(booking.row, dry_run=True)
+    assert result == {
+        "ledger_id": booking.row.id,
+        "order_id": booking.row.order_no,
+        "broker": "kis",
+        "market": "us",
+        "symbol": booking.row.symbol,
+        "verdict": "filled",
+        "action": "noop_already_booked",
+        "delta_qty": -1.0,
+        "avg_price": 1005.0,
+        "filled_qty": 1.0,
+    }
+    live._order_session_factory.assert_not_called()
+    fx.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_us_fx_precedes_booking_lock(booking, monkeypatch):
+    booking.row.market = "us"
+    booking.row.broker = "kis"
+
+    async def capture():
+        booking.db.get.assert_not_awaited()
+        return None
+
+    fx = AsyncMock(side_effect=capture)
+    monkeypatch.setattr(live, "capture_reconcile_spot_fx", fx)
+    result = await live._reconcile_one_live_row(booking.row, dry_run=False)
+    assert result["action"] == "booked"
+    fx.assert_awaited_once()
+    booking.db.get.assert_awaited_once()
