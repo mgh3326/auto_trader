@@ -16,7 +16,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +41,7 @@ class OperatorTicket(BaseModel):
     limit_price: str
     quantity: int
     valid_until: str
+    expected_version: int = Field(default=0, ge=0)
     target_price: str | None = None
     stop_price: str | None = None
     reduce_basis: str | None = None
@@ -60,6 +61,7 @@ _TICKET_FIELD_ERRORS = {
     "target_price": "invalid_number",
     "stop_price": "invalid_number",
     "valid_until": "invalid_valid_until",
+    "expected_version": "invalid_expected_version",
     "reduce_basis": "reduce_basis_required",
     "note": "invalid_note",
     "group_key": "invalid_group_key",
@@ -124,7 +126,7 @@ async def save_order_draft(
         raise HTTPException(
             status_code=422, detail={"error": "invalid_kind", "field": "kind"}
         )
-    fields = ticket.model_dump()
+    fields = ticket.model_dump(exclude={"expected_version"})
     if side == "buy" and ticket.reduce_basis is not None:
         raise HTTPException(
             status_code=422,
@@ -142,11 +144,15 @@ async def save_order_draft(
     try:
         async with db.begin():
             stored, replayed = await operator_ticket.save_operator_ticket(
-                db, command, now=datetime.now(UTC)
+                db,
+                command,
+                expected_version=ticket.expected_version,
+                clock=lambda: datetime.now(UTC),
             )
     except OrderDraftRefused as exc:
-        status = 409 if exc.code in {"draft_not_open", "draft_not_found"} else 422
-        raise HTTPException(status_code=status, detail=exc.to_detail()) from exc
+        if exc.code in {"draft_not_open", "draft_not_found", "draft_version_changed"}:
+            raise _refused(exc) from exc
+        raise HTTPException(status_code=422, detail=exc.to_detail()) from exc
     return {"success": True, "draft": stored.as_dict(), "replayed": replayed}
 
 

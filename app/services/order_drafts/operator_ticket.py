@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
@@ -68,12 +69,28 @@ def _matches(latest: store.StoredVersion, draft: NormalizedDraft) -> bool:
 
 
 async def save_operator_ticket(
-    db: AsyncSession, command: DraftCommand, *, now: datetime
+    db: AsyncSession,
+    command: DraftCommand,
+    *,
+    clock: Callable[[], datetime],
+    expected_version: int = 0,
 ) -> tuple[store.StoredVersion, bool]:
     """Check for a replay under the same transaction lock used by save_draft."""
-    draft = _validate_ticket(command, now=now)
+    if type(expected_version) is not int or expected_version < 0:
+        raise OrderDraftRefused("invalid_expected_version", field="expected_version")
+    draft = _validate_ticket(command, now=clock())
     await service.lock_draft_key(db, draft.draft_key)
+    now = clock()
+    if draft.valid_until <= now:
+        raise OrderDraftRefused("valid_until_past", field="valid_until")
     latest = await store.read_latest(db, draft.draft_key, now=now)
     if latest is not None and latest.open and _matches(latest, draft):
         return latest, True
+    if latest is None:
+        if expected_version:
+            raise OrderDraftRefused("draft_not_found", field="draft_key")
+    elif latest.version != expected_version:
+        raise OrderDraftRefused("draft_version_changed", field="expected_version")
+    elif not latest.open:
+        raise OrderDraftRefused("draft_not_open", field="draft_key")
     return await service.save_draft(db, command, now=now), False

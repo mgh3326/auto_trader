@@ -440,7 +440,12 @@ def decide(
             )
             existing = latest.get(command.draft_key)
             if existing is not None and existing.source != SOURCE:
-                foreign.append(command.draft_key)
+                if existing.source == "operator":
+                    refused.append(
+                        Refusal(command.draft_key, command.symbol, "operator_owned")
+                    )
+                else:
+                    foreign.append(command.draft_key)
                 continue
             if existing is not None and _withdrawn_by_other(existing):
                 kept_withdrawn.append(command.draft_key)

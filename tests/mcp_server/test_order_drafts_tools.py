@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -14,6 +15,8 @@ from app.services.order_drafts import store
 from app.services.order_drafts.vocabulary import OrderDraftRefused
 from tests._mcp_tooling_support import DummyMCP
 from tests.mcp_server._registration_recorder import RegistrationRecorder
+from tests.routers.test_order_drafts import DraftWriteDb
+from tests.services.order_drafts.test_service import command
 
 pytestmark = pytest.mark.unit
 
@@ -294,3 +297,51 @@ async def test_save_rejects_operator_source_before_db(monkeypatch):
         quantity="10",
     )
     assert result == {"success": False, "error": "invalid_source", "field": "source"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "close"),
+    [
+        ("op:chart-0001", None),
+        ("draft-0001", None),
+        ("draft-0001", "withdraw"),
+        ("draft-0001", "skip"),
+    ],
+)
+async def test_mcp_respects_operator_ownership(fake_session, monkeypatch, key, close):
+    db = DraftWriteDb()
+    monkeypatch.setattr(fake_session, "execute", db.execute)
+    expiry = datetime.now(UTC) + timedelta(days=1)
+    if not key.startswith("op:") or close:
+        await registration.service.save_draft(
+            fake_session, command(draft_key=key, source="operator", valid_until=expiry)
+        )
+    if close:
+        actor = "operator:robin"
+        if close == "withdraw":
+            result = await registration.order_draft_withdraw(key, actor=actor)
+            kind = "withdrawn"
+        else:
+            result = await registration.order_draft_skip(
+                key, version=1, actor=actor, reason="later"
+            )
+            kind = "skipped"
+        assert result["success"] and not result["draft"]["open"]
+        assert [(e["kind"], e["actor"]) for e in db.events] == [(kind, actor)]
+
+    before = (list(db.drafts), list(db.events))
+    result = await registration.order_draft_save(
+        draft_key=key,
+        kind="buy",
+        account_mode="kis_live",
+        market="kr",
+        symbol="005930",
+        session="krx_regular",
+        side="buy",
+        valid_until=expiry.isoformat(),
+        created_by="dots",
+        quantity="10",
+    )
+    assert result == {"success": False, "error": "operator_owned", "field": "draft_key"}
+    assert (db.drafts, db.events) == before

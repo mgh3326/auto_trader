@@ -245,8 +245,18 @@ def test_every_refusal_code_is_reachable() -> None:
         "invalid_actor",
         "draft_not_found",
         "draft_not_open",
+        "operator_owned",
+        "invalid_expected_version",
+        "draft_version_changed",
     }
     assert exercised == set(REFUSAL_CODES)
+
+
+def test_refusals_cannot_raise_an_unregistered_code() -> None:
+    for code in REFUSAL_CODES:
+        assert OrderDraftRefused(code).code == code
+    with pytest.raises(ValueError, match="unknown refusal code"):
+        OrderDraftRefused("unregistered")
 
 
 def test_trigger_and_source_ref_are_stored_as_json_values() -> None:

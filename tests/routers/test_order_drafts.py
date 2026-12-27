@@ -14,7 +14,7 @@ from app.core.config import Settings, settings
 from app.core.db import get_db
 from app.middleware.auth import AuthMiddleware
 from app.routers import order_drafts
-from app.services.order_drafts import store
+from app.services.order_drafts import service, store
 from app.services.order_drafts.vocabulary import OrderDraftRefused
 
 pytestmark = pytest.mark.unit
@@ -722,7 +722,10 @@ async def test_post_saves_replays_and_supersedes_without_order_writes(configured
         assert len(db.drafts) == 1 and db.events == []
 
     changed = await world.call(
-        "POST", "", headers=HEADERS, json={**ticket, "limit_price": "70100"}
+        "POST",
+        "",
+        headers=HEADERS,
+        json={**ticket, "limit_price": "70100", "expected_version": 1},
     )
     assert changed.status_code == 200
     assert changed.json()["replayed"] is False
@@ -741,6 +744,11 @@ async def test_post_saves_replays_and_supersedes_without_order_writes(configured
 @pytest.mark.parametrize(
     ("overrides", "code"),
     [
+        ({"expected_version": -1}, "invalid_expected_version"),
+        ({"expected_version": True}, "invalid_expected_version"),
+        ({"expected_version": 1.0}, "invalid_expected_version"),
+        ({"expected_version": "1"}, "invalid_expected_version"),
+        ({"expected_version": None}, "invalid_expected_version"),
         ({"market": "us"}, "market_not_supported"),
         ({"account_mode": "upbit_live"}, "account_not_supported"),
         ({"limit_price": "70001"}, "invalid_number"),
@@ -768,3 +776,117 @@ async def test_post_invalid_tickets_are_refused_before_any_sql(
     assert response.status_code == 422
     assert response.json()["detail"]["error"] == code
     assert world.db.statements == []
+    if "expected_version" in overrides:
+        assert response.json()["detail"]["field"] == "expected_version"
+
+
+@pytest.mark.asyncio
+async def test_post_checks_versions_after_replay_and_rejects_late_retries(configured):
+    world = _World()
+    world.db = db = DraftWriteDb()
+    ticket = _ticket()
+
+    async def post(**changes):
+        return await world.call("POST", "", headers=HEADERS, json={**ticket, **changes})
+
+    missing = await post(expected_version=1)
+    assert missing.status_code == 409
+    assert missing.json()["detail"]["error"] == "draft_not_found"
+    assert db.drafts == db.events == []
+    first = await post(expected_version=0)
+    assert first.json()["draft"]["version"] == 1
+    assert "expected_version" not in first.json()["draft"]
+    changed = await post(expected_version=1, quantity=3)
+    assert changed.json()["draft"]["version"] == 2
+    for expected in (0, 1, 2, 3):
+        replay = await post(expected_version=expected, quantity=3)
+        assert replay.status_code == 200
+        assert replay.json() == {**changed.json(), "replayed": True}
+    for expected in (0, 1, 3):
+        late = await post(expected_version=expected)
+        assert late.status_code == 409
+        assert late.json()["detail"]["error"] == "draft_version_changed"
+    assert len(db.drafts) == 2
+    assert [(e["version"], e["kind"]) for e in db.events] == [(1, "superseded")]
+
+
+@pytest.mark.asyncio
+async def test_post_can_take_over_a_legacy_operator_key(configured):
+    world = _World()
+    world.db = db = DraftWriteDb()
+    ticket = _ticket()
+    # Model an op: key written by dots before the prefix was reserved.
+    seed = await world.call("POST", "", headers=HEADERS, json=ticket)
+    assert seed.status_code == 200
+    db.drafts[0].update(source="dots", created_by="dots")
+
+    response = await world.call(
+        "POST", "", headers=HEADERS, json={**ticket, "expected_version": 1}
+    )
+    assert response.status_code == 200
+    assert [(row["version"], row["source"]) for row in db.drafts] == [
+        (1, "dots"),
+        (2, "operator"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close", ["withdraw", "skip", "expire"])
+async def test_post_cannot_reopen_a_closed_ticket(configured, close):
+    world = _World()
+    world.db = db = DraftWriteDb()
+    ticket = _ticket()
+    first = await world.call("POST", "", headers=HEADERS, json=ticket)
+    assert first.status_code == 200
+    key = ticket["draft_key"]
+    if close == "withdraw":
+        await service.withdraw_draft(db, key, actor="dots")
+    elif close == "skip":
+        await service.skip_draft(db, key, version=1, actor="dots", reason="later")
+    else:
+        db.drafts[0]["valid_until"] = datetime.now(UTC) - timedelta(seconds=1)
+    before = (list(db.drafts), list(db.events))
+    for expected, error in [(0, "draft_version_changed"), (1, "draft_not_open")]:
+        response = await world.call(
+            "POST", "", headers=HEADERS, json={**ticket, "expected_version": expected}
+        )
+        assert response.status_code == 409
+        assert response.json()["detail"]["error"] == error
+        assert (db.drafts, db.events) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
+async def test_post_expires_while_waiting_for_the_key(
+    configured, monkeypatch, existing
+):
+    world = _World()
+    world.db = db = DraftWriteDb()
+    ticket = _ticket(valid_until=(NOW + timedelta(seconds=1)).isoformat())
+
+    class Clock(datetime):
+        current = NOW
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current
+
+    monkeypatch.setattr(order_drafts, "datetime", Clock)
+    if existing:
+        first = await world.call("POST", "", headers=HEADERS, json=ticket)
+        assert first.status_code == 200
+    before = (list(db.drafts), list(db.events))
+    lock = service.lock_draft_key
+
+    async def wait_for_key(db, key):
+        await lock(db, key)
+        Clock.current += timedelta(seconds=1)
+
+    monkeypatch.setattr(service, "lock_draft_key", wait_for_key)
+    response = await world.call("POST", "", headers=HEADERS, json=ticket)
+    assert response.status_code == 422
+    assert response.json()["detail"] == {
+        "error": "valid_until_past",
+        "field": "valid_until",
+    }
+    assert (db.drafts, db.events) == before

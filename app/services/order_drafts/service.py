@@ -4,6 +4,8 @@
 advisory lock, writes the next version and (when one exists) the ``superseded``
 event for the previous version in the same transaction. ``withdraw_draft``
 writes a ``withdrawn`` event and ``skip_draft`` (hk 8577) a ``skipped`` event.
+MCP callers may still withdraw or skip operator drafts. The board has no
+route for either action. Both only close a draft and record the actor.
 ``list_drafts``/``get_draft`` read.
 
 Saving has no side effect: no order, order proposal, send intent, reservation,
@@ -66,7 +68,12 @@ async def save_draft(
     now = now or datetime.now(UTC)
     draft = normalize(command, now=now)
     await store.lock_key(db, draft.draft_key)
-    previous = await store.latest_version(db, draft.draft_key)
+    latest = await store.read_latest(db, draft.draft_key, now=now)
+    if draft.source != "operator" and (
+        draft.draft_key.startswith("op:") or (latest and latest.source == "operator")
+    ):
+        raise OrderDraftRefused("operator_owned", field="draft_key")
+    previous = latest.version if latest else None
     version = (previous or 0) + 1
     await store.insert_draft(db, draft, version=version)
     if previous is not None:
