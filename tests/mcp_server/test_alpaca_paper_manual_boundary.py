@@ -27,7 +27,7 @@ from app.models.review import AlpacaPaperOrderLedger
 from tests._run_owned_database import validate_run_owned_database_url
 from tests.test_alpaca_paper_orders_tools import FakeOrdersService
 
-pytestmark = [pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 @pytest_asyncio.fixture(autouse=True)

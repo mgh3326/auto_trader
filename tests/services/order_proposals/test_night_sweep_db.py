@@ -39,6 +39,8 @@ from app.services.order_proposals.night_sweep import NIGHT_SWEEP_VOID_REASON
 from app.services.order_proposals.service import RungInput
 from tests._run_owned_database import validate_run_owned_database_url
 
+pytestmark = pytest.mark.integration
+
 validate_run_owned_database_url(engine.url)
 
 KST = datetime.timezone(datetime.timedelta(hours=9))

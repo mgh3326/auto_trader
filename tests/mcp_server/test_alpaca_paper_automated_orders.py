@@ -33,7 +33,7 @@ from app.services.brokers.alpaca.exceptions import AlpacaPaperRequestError
 from app.services.brokers.alpaca.schemas import Order
 from tests._run_owned_database import validate_run_owned_database_url
 
-pytestmark = [pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 _CORR = "rob842dec-"  # server-derived correlation prefix
 

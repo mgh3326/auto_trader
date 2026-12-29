@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -12,6 +13,7 @@ import pytest
 from sqlalchemy.engine import make_url
 
 from tests import _run_owned_database as owned_db
+from tests import conftest as conftest_module
 
 pytestmark = pytest.mark.unit
 
@@ -48,8 +50,10 @@ def _run_probe(
     """Run the probe file as a child pytest process with a chosen environment."""
 
     env = {k: v for k, v in os.environ.items() if k not in _CHILD_STRIPPED_ENV}
-    if variable is not None:
-        env[owned_db.TEST_DATABASE_URL_ENV] = variable
+    # "Unset" is passed as a blank value. The rule treats blank as unset, and
+    # conftest's env-file loader uses setdefault, so a developer's .env.test
+    # cannot switch the child back on.
+    env[owned_db.TEST_DATABASE_URL_ENV] = "" if variable is None else variable
     if ci is not None:
         env["CI"] = ci
     if shared:
@@ -333,3 +337,78 @@ def test_database_url_guard_rejects_production_like_urls(
 
     with pytest.raises(RuntimeError):
         owned_db.validate_run_owned_database_url(database_url)
+
+
+def test_blank_variable_is_not_replaced_by_an_env_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A blank child stays unset when an env file names the variable.
+
+    The file is a temporary one that names the closed default address; no real
+    ``.env.test`` is read. conftest's loader only fills unset keys, so the blank
+    value a child passes for "unset" wins over any file.
+    """
+
+    _clear_database_env(monkeypatch)
+    monkeypatch.setenv(owned_db.TEST_DATABASE_URL_ENV, "")
+    env_file = tmp_path / "env.test"
+    env_file.write_text(
+        f"{owned_db.TEST_DATABASE_URL_ENV}={_CLOSED_PORT_URL}\n", encoding="utf-8"
+    )
+
+    conftest_module._load_env_file(env_file)
+
+    assert owned_db.os.environ[owned_db.TEST_DATABASE_URL_ENV] == ""
+    assert owned_db.is_test_database_url_named() is False
+
+
+def test_absent_variable_is_named_by_an_env_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Control for the test above: with no value set, the same file names it."""
+
+    _clear_database_env(monkeypatch)
+    # The loader writes os.environ directly, which monkeypatch does not undo
+    # for a name it never recorded. Recording the name first makes the teardown
+    # remove the value the loader sets, so later tests see it unset again.
+    monkeypatch.setenv(owned_db.TEST_DATABASE_URL_ENV, "")
+    monkeypatch.delenv(owned_db.TEST_DATABASE_URL_ENV)
+    env_file = tmp_path / "env.test"
+    env_file.write_text(
+        f"{owned_db.TEST_DATABASE_URL_ENV}={_CLOSED_PORT_URL}\n", encoding="utf-8"
+    )
+
+    conftest_module._load_env_file(env_file)
+
+    assert owned_db.is_test_database_url_named() is True
+
+
+def test_every_bootstrap_dependent_conftest_fixture_is_a_database_fixture() -> None:
+    """A conftest fixture that needs the schema barrier must be a DB fixture.
+
+    Such a fixture pulls ``_bootstrap_test_schema`` in. If its name is missing
+    from ``_DATABASE_FIXTURE_NAMES``, collection does not mark the tests that
+    use it as DB items, so with the variable unset they connect to the refusing
+    default address and error instead of skipping with a reason.
+    """
+
+    tree = ast.parse(Path(conftest_module.__file__).read_text(encoding="utf-8"))
+    dependent: set[str] = set()
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        decorators = [ast.unparse(decorator) for decorator in node.decorator_list]
+        if not any("fixture" in decorator for decorator in decorators):
+            continue
+        arguments = {arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)}
+        if "_bootstrap_test_schema" in arguments and node.name != (
+            "_bootstrap_test_schema"
+        ):
+            dependent.add(node.name)
+
+    assert dependent, "the scan found no bootstrap-dependent fixtures"
+    missing = sorted(dependent - conftest_module._DATABASE_FIXTURE_NAMES)
+    assert not missing, (
+        "fixtures that depend on _bootstrap_test_schema must be listed in "
+        f"tests/conftest.py _DATABASE_FIXTURE_NAMES: {missing}"
+    )

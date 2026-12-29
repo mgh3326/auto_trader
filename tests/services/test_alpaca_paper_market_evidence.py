@@ -18,7 +18,7 @@ from app.services.alpaca_paper_market_evidence import (
 )
 from tests._run_owned_database import validate_run_owned_database_url
 
-pytestmark = [pytest.mark.asyncio]
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 @pytest_asyncio.fixture(autouse=True)

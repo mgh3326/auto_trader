@@ -150,6 +150,7 @@ async def test_independent_boundaries_reject_invalid_product_before_db_work(
         )
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_independent_factory_uses_engine_for_connection_bound_session() -> None:
     from app.core.db import engine

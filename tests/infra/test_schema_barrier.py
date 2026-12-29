@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -45,14 +46,22 @@ def _require_named_test_database() -> None:
 
     These tests are not DB items by marker or fixture name, so collection does
     not skip them. Without this check they would connect to the refusing
-    default address and fail instead of skipping with a reason.
+    default address and fail instead of skipping with a reason. Under CI
+    (``CI=true``) the same selection fails and names the variable, as the
+    database bootstrap does, so CI never reports a silent skip.
     """
 
-    if not is_test_database_url_named():
-        pytest.skip(
-            f"{TEST_DATABASE_URL_ENV} is unset: this direct-DB test needs a "
-            "named test server (see tests/TEST_DATABASES.md)"
+    if is_test_database_url_named():
+        return
+    if os.environ.get("CI") == "true":
+        raise RuntimeError(
+            f"{TEST_DATABASE_URL_ENV} is unset or blank, so this direct-DB test "
+            "has no named test server; CI must set it (see tests/TEST_DATABASES.md)"
         )
+    pytest.skip(
+        f"{TEST_DATABASE_URL_ENV} is unset: this direct-DB test needs a "
+        "named test server (see tests/TEST_DATABASES.md)"
+    )
 
 
 @asynccontextmanager

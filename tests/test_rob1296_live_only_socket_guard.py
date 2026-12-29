@@ -26,6 +26,7 @@ import pytest
 
 from tests import _socket_guard as socket_guard
 from tests import _socket_guard_plugin as socket_guard_plugin
+from tests._run_owned_database import DEFAULT_TEST_DATABASE_URL, TEST_DATABASE_URL_ENV
 
 PROBE_PATH = Path(__file__).parent / "_socket_guard_probes" / "marker_matrix_probe.py"
 CHILD_POLICY_PROBE = (
@@ -147,6 +148,10 @@ def _nested_pytest_environment(**overrides: str) -> dict[str, str]:
         for key, value in os.environ.items()
         if key not in _RUN_OWNED_DATABASE_ENV_KEYS
     }
+    # The nested session must name a server to keep its integration-marked
+    # probe items collected and run. The closed default address refuses at
+    # once, and the probes open no database, so this selects nothing real.
+    environment[TEST_DATABASE_URL_ENV] = DEFAULT_TEST_DATABASE_URL
     environment.update(overrides)
     return environment
 
