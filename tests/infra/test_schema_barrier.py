@@ -33,7 +33,26 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config import settings
 from tests._db_retry import run_with_deadlock_retry
-from tests._run_owned_database import validate_run_owned_database_url
+from tests._run_owned_database import (
+    TEST_DATABASE_URL_ENV,
+    is_test_database_url_named,
+    validate_run_owned_database_url,
+)
+
+
+def _require_named_test_database() -> None:
+    """Skip a direct-DB test while no PostgreSQL server was named.
+
+    These tests are not DB items by marker or fixture name, so collection does
+    not skip them. Without this check they would connect to the refusing
+    default address and fail instead of skipping with a reason.
+    """
+
+    if not is_test_database_url_named():
+        pytest.skip(
+            f"{TEST_DATABASE_URL_ENV} is unset: this direct-DB test needs a "
+            "named test server (see tests/TEST_DATABASES.md)"
+        )
 
 
 @asynccontextmanager
@@ -49,6 +68,7 @@ async def _throwaway_schema_db() -> AsyncIterator[AsyncEngine]:
     preserves exactly what these tests assert while making the module inert
     for every other worker. Pattern from paper_cohort/test_migration.py.
     """
+    _require_named_test_database()
     base_url = validate_run_owned_database_url(settings.DATABASE_URL)
     if base_url.get_backend_name() != "postgresql":
         pytest.skip("schema-barrier DDL tests require PostgreSQL")
@@ -209,6 +229,8 @@ async def test_bootstrap_sentinel_present_after_session(_bootstrap_test_schema):
     from sqlalchemy import text
 
     from app.core.db import engine
+
+    _require_named_test_database()
 
     async with engine.connect() as conn:
         rows = (

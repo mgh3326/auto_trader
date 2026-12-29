@@ -25,9 +25,13 @@ from tests._run_owned_database import (
     DEFAULT_TEST_DATABASE_URL as _DEFAULT_TEST_DATABASE_URL,
 )
 from tests._run_owned_database import (
+    TEST_DATABASE_URL_ENV as _TEST_DATABASE_URL_ENV,
+)
+from tests._run_owned_database import (
     configure_test_database_environment,
     drop_run_owned_database,
     ensure_run_owned_database,
+    is_test_database_url_named,
     uses_run_owned_database,
     uses_shared_test_database,
 )
@@ -832,20 +836,57 @@ def pytest_addoption(parser):
     )
 
 
+def _is_database_item(item: pytest.Item) -> bool:
+    """A DB test: integration-marked, or requesting a DB fixture by name."""
+    return bool(
+        item.get_closest_marker("integration")
+        or _DATABASE_FIXTURE_NAMES.intersection(item.fixturenames)
+    )
+
+
+def _ci_requires_named_database() -> bool:
+    # Exact match on purpose: only the CI job that sets the variable
+    # (scripts/setup-test-env.sh) is the one that must fail closed.
+    return os.environ.get("CI") == "true"
+
+
+def _missing_test_database_message() -> str:
+    return (
+        f"{_TEST_DATABASE_URL_ENV} is unset or blank, so the PostgreSQL test "
+        "server was never named and no DB test may connect. CI must set it; "
+        "locally, set it to a dedicated test_db URL (see tests/TEST_DATABASES.md)."
+    )
+
+
 def pytest_collection_modifyitems(config, items):
     """Skip live tests unless --run-live is explicitly passed.
 
     This keeps collection-oriented acceptance checks meaningful:
     - `pytest --collect-only -m "not live"` shows what fast gate will run
     - `pytest --collect-only -m "live" --run-live` shows live test set
+
+    Database tests are skipped here, at collection, when no test server was
+    named and CI is not in charge. In CI the bootstrap fixture fails instead.
     """
     skip_live = pytest.mark.skip(reason="Live test: use --run-live to execute")
+    skip_unnamed_db = pytest.mark.skip(
+        reason=(
+            f"{_TEST_DATABASE_URL_ENV} is unset: this DB test needs a named "
+            "test server (see tests/TEST_DATABASES.md)"
+        )
+    )
+    unnamed_database = (
+        not is_test_database_url_named() and not _ci_requires_named_database()
+    )
     for item in items:
         # A test requesting a real database fixture is integration by
         # construction. Keep that invariant centralized so legacy file-level
         # ``unit`` marks cannot accidentally put DB tests in the fast loop.
         if _DATABASE_FIXTURE_NAMES.intersection(item.fixturenames):
             item.add_marker(pytest.mark.integration)
+
+        if unnamed_database and _is_database_item(item):
+            item.add_marker(skip_unnamed_db)
 
         if not config.getoption("--run-live") and item.get_closest_marker("live"):
             item.add_marker(skip_live)
@@ -880,17 +921,20 @@ async def _bootstrap_test_schema(request: pytest.FixtureRequest):
     tests do not connect to PostgreSQL. Under xdist each worker first creates
     its own run-owned database, which also isolates test rows and broad cleanup.
     """
-    selected_items = request.session.items
-    requires_database = any(
-        item.get_closest_marker("integration")
-        or _DATABASE_FIXTURE_NAMES.intersection(item.fixturenames)
-        for item in selected_items
-    )
-    if not requires_database:
+    database_items = [item for item in request.session.items if _is_database_item(item)]
+    if not database_items:
         # Pure unit/static selections are a DB-free contract. Legacy direct-DB
         # files remain covered by their integration marker, while explicit DB
         # fixtures also force this barrier even if a marker is accidentally
         # omitted.
+        yield
+        return
+    if not is_test_database_url_named():
+        if _ci_requires_named_database():
+            # Fail at setup, never skip: CI must name its test server.
+            raise RuntimeError(_missing_test_database_message())
+        # Locally, pytest_collection_modifyitems skipped every DB item because
+        # no server was named, so nothing reaches here that needs a connection.
         yield
         return
 

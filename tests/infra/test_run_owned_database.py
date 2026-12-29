@@ -2,13 +2,188 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+from sqlalchemy.engine import make_url
 
 from tests import _run_owned_database as owned_db
 
 pytestmark = pytest.mark.unit
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_PROBE = _REPO_ROOT / "tests" / "infra" / "db_skip_probe.py"
+_CLOSED_PORT_URL = "postgresql+asyncpg://postgres:postgres@127.0.0.1:1/test_db"
+# Variables a child probe must never inherit from this process: the test
+# server selection, the CI switch, and any run-owned database state.
+_CHILD_STRIPPED_ENV = frozenset(
+    {
+        owned_db.TEST_DATABASE_URL_ENV,
+        "CI",
+        "PYTEST_XDIST_WORKER",
+        "PYTEST_ADDOPTS",
+        "DATABASE_URL",
+        owned_db.DATABASE_NAME_ENV,
+        owned_db.BASE_DATABASE_URL_ENV,
+        owned_db.RUN_UID_ENV,
+        owned_db.OWNER_TOKEN_ENV,
+        owned_db.SHARED_DATABASE_ENV,
+        "AUTO_TRADER_DB_PROBE_FORBID_CONNECT",
+    }
+)
+
+
+def _run_probe(
+    *,
+    variable: str | None = None,
+    ci: str | None = None,
+    shared: bool = False,
+    forbid_connect: bool = False,
+    extra_args: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
+    """Run the probe file as a child pytest process with a chosen environment."""
+
+    env = {k: v for k, v in os.environ.items() if k not in _CHILD_STRIPPED_ENV}
+    if variable is not None:
+        env[owned_db.TEST_DATABASE_URL_ENV] = variable
+    if ci is not None:
+        env["CI"] = ci
+    if shared:
+        env[owned_db.SHARED_DATABASE_ENV] = "1"
+    if forbid_connect:
+        env["AUTO_TRADER_DB_PROBE_FORBID_CONNECT"] = "1"
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        str(_PROBE),
+        "-q",
+        "-rs",
+        "-p",
+        "no:cacheprovider",
+        *extra_args,
+    ]
+    return subprocess.run(
+        command,
+        cwd=_REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+
+
+_SUMMARY_PATTERN = re.compile(r"\d+ (passed|failed|error|skipped)")
+
+
+def _summary_line(output: str) -> str:
+    lines = [line for line in output.splitlines() if _SUMMARY_PATTERN.search(line)]
+    return lines[-1] if lines else ""
+
+
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [(None, False), ("", False), ("   ", False), (_CLOSED_PORT_URL, True)],
+)
+def test_test_database_url_is_named_only_when_set_and_not_blank(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str | None,
+    named: bool,
+) -> None:
+    _clear_database_env(monkeypatch)
+    if value is not None:
+        monkeypatch.setenv(owned_db.TEST_DATABASE_URL_ENV, value)
+
+    assert owned_db.is_test_database_url_named() is named
+
+
+def test_default_address_refuses_instead_of_naming_a_host() -> None:
+    url = make_url(owned_db.DEFAULT_TEST_DATABASE_URL)
+
+    assert url.host == "127.0.0.1"
+    assert url.port == 1
+    assert url.database == "test_db"
+
+
+def test_blank_variable_configures_the_refusing_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_database_env(monkeypatch)
+    monkeypatch.setenv(owned_db.TEST_DATABASE_URL_ENV, "  ")
+
+    owned_db.configure_test_database_environment()
+
+    assert owned_db.os.environ[owned_db.DATABASE_NAME_ENV].startswith("test_db_pytest_")
+    assert "127.0.0.1:1/" in owned_db.os.environ["DATABASE_URL"]
+
+
+def test_unset_variable_skips_db_test_and_never_connects() -> None:
+    """Row 1: unset, CI not 'true' -> DB test skipped, unit test runs, no connect."""
+
+    result = _run_probe(variable=None, ci=None, forbid_connect=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed, 1 skipped" in result.stdout
+    skipped = [
+        line for line in result.stdout.splitlines() if line.startswith("SKIPPED")
+    ]
+    assert skipped and "AUTO_TRADER_TEST_DATABASE_URL" in skipped[0]
+    assert "asyncpg.connect was attempted" not in result.stdout
+
+
+def test_unset_variable_under_ci_fails_with_the_variable_name_not_a_skip() -> None:
+    """Row 2: unset, CI='true' -> error naming the variable, no DB test skipped."""
+
+    result = _run_probe(variable=None, ci="true")
+
+    assert result.returncode != 0
+    assert "AUTO_TRADER_TEST_DATABASE_URL is unset or blank" in result.stdout
+    assert "SKIPPED" not in result.stdout
+    assert "error" in _summary_line(result.stdout)
+
+
+def test_unset_variable_under_ci_without_db_tests_still_runs_the_unit_test() -> None:
+    """A CI selection with no DB test does not touch the server at all."""
+
+    result = _run_probe(
+        variable=None, ci="true", extra_args=("-k", "test_unit_probe_runs")
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout
+    assert "AUTO_TRADER_TEST_DATABASE_URL" not in result.stdout
+
+
+@pytest.mark.parametrize("ci", [None, "true"])
+def test_named_closed_port_keeps_db_test_erroring_not_skipped(ci: str | None) -> None:
+    """Row 3: set, not blank -> the DB test errors as today, whatever CI says."""
+
+    result = _run_probe(variable=_CLOSED_PORT_URL, ci=ci)
+
+    assert result.returncode != 0
+    assert "Connect call failed" in result.stdout
+    assert "SKIPPED" not in result.stdout
+    # The session-scoped bootstrap error is shared, so every test in the
+    # selection reports it: the DB test is not the only error.
+    assert "2 errors" in result.stdout
+
+
+def test_collect_only_never_connects_or_errors_under_ci_unset_variable() -> None:
+    result = _run_probe(variable=None, ci="true", extra_args=("--collect-only",))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_shared_mode_follows_the_same_table() -> None:
+    result = _run_probe(variable=None, ci=None, shared=True, forbid_connect=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed, 1 skipped" in result.stdout
 
 
 def _clear_database_env(monkeypatch: pytest.MonkeyPatch) -> None:
