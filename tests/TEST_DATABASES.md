@@ -1,5 +1,31 @@
 # Pytest PostgreSQL ownership
 
+## The test server must be named
+
+DB tests run only against a PostgreSQL server that the operator or CI names
+with `AUTO_TRADER_TEST_DATABASE_URL`. Without it, pytest never connects to a
+default address:
+
+| `AUTO_TRADER_TEST_DATABASE_URL` | `CI` | Behaviour |
+|---|---|---|
+| set, not blank | any | DB tests run against the named server, as before |
+| unset or blank | not `true` | DB tests are skipped, and the skip reason names the variable. Other tests run and open no connection. |
+| unset or blank | `true` | Selections that hold a DB test error at setup, and the error names the variable. Nothing is skipped. |
+
+The built-in default address refuses connections at once (`127.0.0.1:1`); it
+exists only so settings load.
+
+To run DB tests locally against the compose test database, start the `db`
+service in `docker-compose.full.yml`, then set the variable for that shell:
+
+```bash
+export AUTO_TRADER_TEST_DATABASE_URL='postgresql+asyncpg://postgres:postgres@localhost:5432/test_db'
+```
+
+Use a dedicated server for this. The variable must target a database named
+exactly `test_db`, and the run creates and drops its own databases on that
+server.
+
 Database-backed pytest selections create one database per serial run or xdist
 worker. Names have the exact shape
 `test_db_pytest_<12 lowercase hex>_<main|gwN>`. The database also contains

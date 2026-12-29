@@ -9,9 +9,10 @@ from typing import Any
 
 from sqlalchemy.engine import URL, make_url
 
-DEFAULT_TEST_DATABASE_URL = (
-    "postgresql+asyncpg://postgres:postgres@localhost:5432/test_db"
-)
+# Settings must load without a named server, but a connection attempt through
+# this address refuses at once (port 1 is never a PostgreSQL listener). Nothing
+# here names a host that might hold data.
+DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://postgres:postgres@127.0.0.1:1/test_db"
 DATABASE_NAME_ENV = "AUTO_TRADER_XDIST_DATABASE_NAME"
 BASE_DATABASE_URL_ENV = "AUTO_TRADER_XDIST_BASE_DATABASE_URL"
 RUN_UID_ENV = "AUTO_TRADER_PYTEST_RUN_UID"
@@ -37,9 +38,19 @@ def _shared_database_requested() -> bool:
     raise RuntimeError(f"{SHARED_DATABASE_ENV} must be exactly 0 or 1")
 
 
+def is_test_database_url_named() -> bool:
+    """Return True only when the operator or CI named a test server.
+
+    An unset or blank ``AUTO_TRADER_TEST_DATABASE_URL`` means no server was
+    chosen, so DB tests must not connect to whatever PostgreSQL is listening.
+    """
+
+    return bool(os.environ.get(TEST_DATABASE_URL_ENV, "").strip())
+
+
 def _validated_base_url() -> URL:
-    raw = os.environ.get(TEST_DATABASE_URL_ENV, DEFAULT_TEST_DATABASE_URL)
-    url = make_url(raw)
+    raw = os.environ.get(TEST_DATABASE_URL_ENV, "").strip()
+    url = make_url(raw or DEFAULT_TEST_DATABASE_URL)
     if url.get_backend_name() != "postgresql":
         raise RuntimeError(f"{TEST_DATABASE_URL_ENV} must use PostgreSQL")
     if url.database != "test_db":
