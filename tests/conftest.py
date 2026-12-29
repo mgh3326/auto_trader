@@ -47,6 +47,7 @@ _ALPACA_PAPER_DB_LOCK_PATH = (
 _DATABASE_FIXTURE_NAMES = frozenset(
     {
         "db_session",
+        "snapshot_partition_session",
         "session",
         "committed_investment_reports_session",
         "investment_reports_cleanup_lock",

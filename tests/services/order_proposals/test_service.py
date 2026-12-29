@@ -139,6 +139,7 @@ def _target_action_create_kwargs(action: str, **overrides):
     return kwargs
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_target_mutation_lock_serializes_same_broker_order():
     target = SimpleNamespace(

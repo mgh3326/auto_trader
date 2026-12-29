@@ -47,6 +47,7 @@ async def _cleanup_ledger_residue():
     await _purge_residue()
 
 
+@pytest.mark.integration
 def test_evaluate_kill_switch_allows_clean_snapshot() -> None:
     decision = evaluate_kill_switch(
         snapshot=KillSwitchSnapshot(
@@ -58,6 +59,7 @@ def test_evaluate_kill_switch_allows_clean_snapshot() -> None:
     assert decision.reason_codes == ()
 
 
+@pytest.mark.integration
 def test_evaluate_kill_switch_trips_on_open_position_cap() -> None:
     decision = evaluate_kill_switch(
         snapshot=KillSwitchSnapshot(
@@ -71,6 +73,7 @@ def test_evaluate_kill_switch_trips_on_open_position_cap() -> None:
     )
 
 
+@pytest.mark.integration
 def test_evaluate_kill_switch_trips_on_consecutive_stop_losses() -> None:
     decision = evaluate_kill_switch(
         snapshot=KillSwitchSnapshot(
@@ -84,6 +87,7 @@ def test_evaluate_kill_switch_trips_on_consecutive_stop_losses() -> None:
     )
 
 
+@pytest.mark.integration
 def test_evaluate_kill_switch_accumulates_all_reasons() -> None:
     decision = evaluate_kill_switch(
         snapshot=KillSwitchSnapshot(

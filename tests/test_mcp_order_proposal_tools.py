@@ -162,6 +162,7 @@ def _target_create_kwargs(**overrides):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_surfaces_typed_approval_dispatch_block(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", True)
@@ -214,6 +215,7 @@ async def test_create_surfaces_typed_approval_dispatch_block(monkeypatch):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_preflights_manual_target_and_returns_action_evidence(monkeypatch):
     calls = []
@@ -278,6 +280,7 @@ def _toss_target_create_kwargs(action: str, *, market="equity_kr", **overrides):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["replace", "cancel"])
 @pytest.mark.parametrize("market", ["equity_kr", "equity_us"])
@@ -319,6 +322,7 @@ async def test_create_toss_live_target_action_preflights_and_creates_proposal(
     assert calls[0]["account_mode"] == "toss_live"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["replace", "cancel"])
 async def test_create_toss_live_cancel_replace_auto_dispatch_never_mutates_before_gate(
@@ -453,6 +457,7 @@ async def test_create_rejects_toss_live_crypto_target_action_with_supported_matr
     )
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_place_create_never_fetches_a_target(monkeypatch):
     async def fetch_must_not_run(**kwargs):
@@ -659,6 +664,7 @@ async def test_create_advisory_covers_kis_live_buys_without_a_broker_read(monkey
     assert reads[0]["currency"] == "KRW"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("market_alias", "canonical_market"),
@@ -716,6 +722,7 @@ def test_create_docstring_documents_markets_aliases_and_account_modes():
         assert value in doc
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_dispatches_telegram_when_enabled_and_allowlisted(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", True)
@@ -738,6 +745,7 @@ async def test_create_dispatches_telegram_when_enabled_and_allowlisted(monkeypat
     assert chat_id == chat
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_4444_thesis_returns_compact_dispatch_result(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", True)
@@ -761,6 +769,7 @@ async def test_create_4444_thesis_returns_compact_dispatch_result(monkeypatch):
     assert fake_notifier.calls[0][1]["inline_keyboard"]
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_supersede_edits_old_approval_message_and_removes_buttons(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", True)
@@ -800,6 +809,7 @@ async def test_supersede_edits_old_approval_message_and_removes_buttons(monkeypa
     ]
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_supersede_message_edit_setup_failure_is_best_effort(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", True)
@@ -825,6 +835,7 @@ async def test_supersede_message_edit_setup_failure_is_best_effort(monkeypatch):
     assert got["proposal"]["lifecycle_state"] == "superseded"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_does_not_dispatch_when_telegram_disabled(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", False)
@@ -848,6 +859,7 @@ async def test_create_does_not_dispatch_when_telegram_disabled(monkeypatch):
     assert got["proposal"]["approval_dispatch_failure_code"] == "telegram_disabled"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_does_not_dispatch_when_allowlist_empty(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", True)
@@ -867,6 +879,7 @@ async def test_create_does_not_dispatch_when_allowlist_empty(monkeypatch):
     assert created["approval_dispatch"]["failure_code"] == "telegram_allowlist_empty"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_succeeds_even_when_notifier_raises(monkeypatch):
     monkeypatch.setattr(settings, "ORDER_PROPOSALS_TELEGRAM_ENABLED", True)
@@ -887,6 +900,7 @@ async def test_create_succeeds_even_when_notifier_raises(monkeypatch):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_create_then_get_then_list():
     created = await opt.order_proposal_create(
@@ -921,6 +935,7 @@ async def test_create_then_get_then_list():
     assert any(p["proposal_id"] == pid for p in listed["proposals"])
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_get_and_list_project_safe_auto_approve_rejection_evidence():
     created = await opt.order_proposal_create(
@@ -1091,6 +1106,7 @@ async def test_get_and_list_project_auto_approved_cap_observations():
     assert raw_input not in json.dumps(listed)
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_loss_cut_binding_round_trips_through_create_get_list(monkeypatch):
     async def fake_lookup(session, retrospective_id):
@@ -1134,6 +1150,7 @@ async def test_loss_cut_binding_round_trips_through_create_get_list(monkeypatch)
     assert {key: row[key] for key in expected} == expected
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_void_requires_reason_and_terminalizes_proposal():
     created = await opt.order_proposal_create(**_create_kwargs())
@@ -1145,6 +1162,7 @@ async def test_void_requires_reason_and_terminalizes_proposal():
     assert result["void_reason"] == "superseded thesis [authority=self_created]"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_void_refusal_surfaces_structured_authorization_detail():
     """ROB-1245: a stranger's void refusal must not be a bare error string.
@@ -1210,6 +1228,7 @@ async def test_fetch_void_evidence_forwards_group_valid_until(monkeypatch):
     assert captured["valid_until"] == valid_until
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_void_unverified_uses_broker_evidence_and_disables_telegram_buttons(
     monkeypatch,
@@ -1469,6 +1488,7 @@ async def test_redispatch_uncertain_send_failure_alerts_without_replacing_attemp
 # -- ROB-897 cause (1): order_proposal_expire_sweep MCP tool ----------------
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_expire_sweep_dry_run_lists_candidates_without_mutating(monkeypatch):
     created = await opt.order_proposal_create(**_create_kwargs(symbol="EXPSWEEP1"))
@@ -1496,6 +1516,7 @@ async def test_expire_sweep_dry_run_lists_candidates_without_mutating(monkeypatc
     assert got["rungs"][0]["state"] == "pending_approval"
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_expire_sweep_confirm_expires_and_edits_telegram_message(monkeypatch):
     created = await opt.order_proposal_create(**_create_kwargs(symbol="EXPSWEEP2"))
@@ -1538,6 +1559,7 @@ async def test_expire_sweep_confirm_expires_and_edits_telegram_message(monkeypat
     ) in notifier.edited
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_expire_sweep_confirm_skips_non_voidable_and_does_not_edit_telegram(
     monkeypatch,
@@ -1595,6 +1617,7 @@ def test_list_expired_defensive_registered_in_tool_names():
     assert "order_proposal_list_expired_defensive" in opt.ORDER_PROPOSAL_TOOL_NAMES
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_list_expired_defensive_returns_expired_loss_cut_proposal(
     monkeypatch,
@@ -1657,6 +1680,7 @@ async def test_list_expired_defensive_returns_expired_loss_cut_proposal(
     assert Decimal(matching[0]["limit_price"]) == Decimal("150")
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_list_expired_defensive_excludes_non_defensive_proposal():
     recent = _handoff_recent()
@@ -1677,6 +1701,7 @@ async def test_list_expired_defensive_excludes_non_defensive_proposal():
     assert str(proposal_id) not in {p["proposal_id"] for p in result["proposals"]}
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_list_expired_defensive_filters_by_market(monkeypatch):
     recent = _handoff_recent()
