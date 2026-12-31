@@ -60,7 +60,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 작업을 시작하기 전에 이 파일 전체를 읽고, 작업이 닿는 분야의 계약 절을 읽어라. 계약 파일은 자동으로 로드되지 않는다
 (합계 90만 자가 넘는다). 분야별 파일은 아래 「계약 찾아보기」 표에 있다.
 
-1. 분야 파일의 절 목록을 본다: `grep -nE '^#{2,3} ' docs/agent-contracts/<파일>.md`
+1. 분야 파일의 절 목록을 본다: `grep -nE '^#{2,6} ' docs/agent-contracts/<파일>.md`
 2. 바꾸거나 호출할 모듈·테이블·도구·env 이름으로 전체를 찾는다: `grep -rn '<이름>' docs/agent-contracts/`
 3. 1·2에서 걸린 절은 처음부터 끝까지 읽는다. 검색에 걸린 줄만 읽고 판단하지 마라. 그 절이 가리키는 다른 절도 읽는다.
 
