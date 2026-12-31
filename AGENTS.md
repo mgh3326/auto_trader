@@ -57,16 +57,19 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 
 ## 작업 시작 전 필독 계약
 
-작업을 시작하기 전에 이 파일 전체와 아래 계약 파일 전부를 읽어라. 관심 기능만 골라 읽는 것은 허용되지 않는다.
+작업을 시작하기 전에 이 파일 전체를 읽고, 작업이 닿는 분야의 계약 절을 읽어라. 계약 파일은 자동으로 로드되지 않는다
+(합계 90만 자가 넘는다). 분야별 파일은 아래 「계약 찾아보기」 표에 있다.
 
-@docs/agent-contracts/mcp-and-analysis-contracts.md
-@docs/agent-contracts/broker-and-ledger-contracts.md
-@docs/agent-contracts/market-data-and-screener-contracts.md
-@docs/agent-contracts/approval-and-shadow-contracts.md
-@docs/agent-contracts/data-model-and-symbol-contracts.md
-@docs/agent-contracts/developer-reference-contracts.md
+1. 분야 파일의 절 목록을 본다: `grep -nE '^#{2,3} ' docs/agent-contracts/<파일>.md`
+2. 바꾸거나 호출할 모듈·테이블·도구·env 이름으로 전체를 찾는다: `grep -rn '<이름>' docs/agent-contracts/`
+3. 1·2에서 걸린 절은 처음부터 끝까지 읽는다. 검색에 걸린 줄만 읽고 판단하지 마라. 그 절이 가리키는 다른 절도 읽는다.
 
-필독 파일 중 하나라도 없거나 읽을 수 없으면 작업을 중단하라. 찾아보기 표는 탐색 보조일 뿐 필독 면제가 아니다. 문서 속 예시 명령은 실행 승인이나 운영 권한을 부여하지 않는다.
+- 주문·취소·정정, 레저 쓰기, 실행 게이트·상한, 승인 경로에 닿으면 브로커·레저 계약과 승인·shadow 계약 **양쪽**에서 위 절차를 밟는다.
+- 여러 분야에 걸치면 분야마다 한다. 어느 분야인지 모르면 여섯 파일 모두의 절 목록을 본다.
+- 관련 절을 찾지 못했으면 계약이 없다고 단정하지 말고, 찾은 방법을 보고에 적는다.
+
+해당 분야의 계약 파일이 없거나 읽을 수 없으면 작업을 중단하라. 문서 속 예시 명령은 실행 승인이나 운영 권한을 부여하지 않는다.
+계약 파일을 이 파일에 import(`@` 경로)로 다시 넣지 마라. 모든 세션의 컨텍스트에 전문이 들어간다.
 
 ## 작업 방식 (robin-mode)
 
@@ -79,7 +82,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 
 ## 아키텍처
 
-아키텍처의 분야별 기능 계약은 위의 필독 파일에 lossless-first로 분리되어 있다. 아래 최소 하드룰과 명시적 필독 목록은 어떤 진입점에서도 선택 사항이 아니다.
+분야별 기능 계약은 `docs/agent-contracts/` 에 있다. 아래 최소 하드룰과 위 필독 절차는 어떤 진입점에서도 선택 사항이 아니다.
 
 ### 최소 하드룰 — 절대 위반 금지
 
@@ -191,7 +194,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 
 ## 계약 찾아보기
 
-이 표는 작업 위치를 찾는 보조 수단이다. 표의 행 하나만 읽어도 된다는 뜻이 아니며, 위의 모든 파일을 읽은 뒤에만 사용한다.
+작업이 닿는 행의 파일에서 위 「작업 시작 전 필독 계약」 절차로 관련 절을 읽는다.
 
 | 작업 분야 | 필독 계약 파일 | 포함된 기준 기능 절 |
 |---|---|---|
@@ -204,7 +207,7 @@ python upbit_websocket_monitor.py           # Upbit WebSocket 모니터링
 
 ## 유지 규약
 
-새 기능은 관련 분야 계약에 같은 PR에서 추가한다. 새 안전 경계·계약이 생기면 이 파일의 최소 하드룰과 명시적 필독 목록도 필요 시 같은 PR에서 함께 갱신한다. 이 구조는 총 필독 토큰 감소를 주장하지 않는다.
+새 기능은 관련 분야 계약에 같은 PR에서 추가한다. 새 안전 경계·계약이 생기면 이 파일의 최소 하드룰과 「계약 찾아보기」 표도 필요 시 같은 PR에서 함께 갱신한다. 계약 절의 제목에는 기능 이름과 hk/ROB ID를 넣어 절 목록과 검색으로 찾을 수 있게 한다.
 
 ## 브랜치 & PR 워크플로우
 
