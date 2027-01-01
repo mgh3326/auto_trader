@@ -15,7 +15,6 @@ on:
   push:
     branches:
       - main
-      - wk/schema-doc-6105  # TEMP hk-6105 proof; removed before READY
     paths:
       - "alembic/**"
       - ".tbls/**"
