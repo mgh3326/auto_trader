@@ -237,8 +237,10 @@ async def test_batch_insert_matches_a_per_bar_insert_one_loop(
                         for bar in mixed
                     ]
                     result = (sum(flags), len(flags) - sum(flags))
-                await session.close()
+                    # insert() commits too, so the snapshot sees the same state.
+                    await session.commit()
                 captured.append((result, await _snapshot(conn, table, symbol)))
+                await session.close()
                 raise _Rollback
         return captured[0]
 
