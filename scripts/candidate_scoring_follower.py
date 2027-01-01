@@ -289,6 +289,9 @@ async def follow(
             logger.warning("candidate scoring follower lock already held")
             return 75
         await connection.commit()
+        # SQLAlchemy reconnects an invalidated connection by itself, on a backend
+        # without the lock, so keep hold of the backend that took it.
+        backend = (await connection.get_raw_connection()).driver_connection
         on_locked()
         heartbeat = asyncio.create_task(_health(markets))
         try:
@@ -296,9 +299,20 @@ async def follow(
                 for market in markets:
                     if stop.is_set():
                         break
-                    async with AsyncSession(bind=connection) as db:
-                        await _tick(db, redis, market, policy, clock(), stop)
-                    if connection.invalidated:
+                    try:
+                        async with AsyncSession(bind=connection) as db:
+                            await _tick(db, redis, market, policy, clock(), stop)
+                    except Exception as exc:
+                        # A build that swallows the disconnect fails later with
+                        # an error that no longer names it (PendingRollbackError).
+                        if backend.is_closed() and not is_connection_lost(
+                            exc, connecting=False
+                        ):
+                            raise LockConnectionLost(
+                                "candidate scoring follower lost its lock connection"
+                            ) from exc
+                        raise
+                    if connection.invalidated or backend.is_closed():
                         raise LockConnectionLost(
                             "candidate scoring follower lost its lock connection"
                         )

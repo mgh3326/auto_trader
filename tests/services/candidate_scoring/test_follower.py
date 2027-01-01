@@ -650,6 +650,7 @@ class _Connection:
     def __init__(self, outcome):
         self.outcome = outcome  # lock result, or the exception connect raises
         self.invalidated = False
+        self.backend_closed = False
         self.lock_requests = 0
 
     async def __aenter__(self):
@@ -666,6 +667,10 @@ class _Connection:
 
     async def commit(self):
         pass
+
+    async def get_raw_connection(self):
+        backend = SimpleNamespace(is_closed=lambda: self.backend_closed)
+        return SimpleNamespace(driver_connection=backend)
 
 
 class _Engine:
@@ -773,6 +778,16 @@ def _invalidate(db):
     db.bind.invalidated = True
 
 
+def _swallow_and_reconnect(db):
+    # The tick returns, and `invalidated` is false again on a new backend.
+    db.bind.backend_closed = True
+
+
+def _fail_after_a_swallowed_loss(db):
+    db.bind.backend_closed = True
+    raise sa_errors.PendingRollbackError("fixture")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "loss",
@@ -807,6 +822,8 @@ def _invalidate(db):
         pytest.param(asyncpg_errors.CrashShutdownError("fixture"), id="57P02"),
         pytest.param(asyncpg_errors.CannotConnectNowError("fixture"), id="57P03"),
         pytest.param(_invalidate, id="lost-lock-connection"),
+        pytest.param(_swallow_and_reconnect, id="lock-backend-closed"),
+        pytest.param(_fail_after_a_swallowed_loss, id="error-after-swallowed-loss"),
     ],
 )
 async def test_each_kind_of_loss_is_retried(monkeypatch, loss):
