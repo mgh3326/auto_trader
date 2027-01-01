@@ -2694,6 +2694,17 @@ Binance 실보유를 제공하지 않으며 해당 범위는 `snapshot_unavailab
 확인한다. 해시가 없는 이전 회차에는 기존 컷오프 경계를 적용한다. 이전 컷오프보다
 30분 넘게 앞선 수신 시각은 이 재확인 범위 밖이다.
 
+**팔로워 연결 복구 (hk 12513)**: `follow()`는 전용 연결 하나와 advisory 잠금 하나로 모든
+읽기·쓰기를 하고, 그 연결을 잃으면 끝난다. 바깥 루프 `follow_reconnecting`이 새 연결로 다시
+부르며, 같은 잠금을 얻기 전에는 tick을 돌리지 않는다. 다시 시도할 손실은 `is_connection_lost`
+한 곳에서 판정한다: `connection_invalidated`, asyncpg `ConnectionDoesNotExistError`와 닫힌 연결
+`InterfaceError`, SQLSTATE 08 계열과 57P01–57P03, 연결 중의 `OSError`·`TimeoutError`, 잠금 연결
+상실(`LockConnectionLost`). 그 밖의 오류(57014 포함)는 프로세스를 끝낸다. 대기는
+30·60·120·300초(이후 300초)이고 전 시장 한 바퀴를 마치면 처음으로 돌아간다. 대기 중 정지
+신호는 0으로 끝낸다. 첫 시도의 잠금 실패는 75, 손실 뒤의 잠금 실패는 다시 시도한다. 마지막 한
+바퀴(없으면 시작) 뒤 60분 동안 새 바퀴 없이 실패하면 SQL 없는 `FollowerGaveUp`으로 끝나
+Dagu 실행이 실패로 보인다.
+
 **보드 분리 (hk 7551, 정책 v4)**: 한 회차는 다섯 보드를 저장한다.
 - `buy`: 진입 후보. 주차 종목(`is_parking_instrument`, 459580·357870·SGOV·BIL)은
   워치리스트·모멘텀에 있어도 이 보드에 오르지 않는다.

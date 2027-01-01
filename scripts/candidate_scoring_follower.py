@@ -5,14 +5,17 @@ import asyncio
 import logging
 import signal
 import socket
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from asyncpg import exceptions as asyncpg_errors
 from redis.asyncio import Redis
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -46,6 +49,46 @@ logger = logging.getLogger(__name__)
 _POLL_SECONDS = 30
 _KST = ZoneInfo("Asia/Seoul")
 _LOCK = text("SELECT pg_try_advisory_lock(hashtextextended(:key, 0))")
+_BACKOFF_SECONDS = (30, 60, 120, 300)
+_GIVE_UP_SECONDS = 60 * 60
+# SQLSTATE class 08 (connection exception) and the three server shutdown codes.
+_LOST_SQLSTATES = ("08", "57P01", "57P02", "57P03")
+
+
+class LockConnectionLost(RuntimeError):
+    """The connection that holds the follower lock is gone."""
+
+
+class FollowerGaveUp(RuntimeError):
+    """No whole pass for too long after a loss, so the run must fail."""
+
+
+def is_connection_lost(exc: BaseException, *, connecting: bool) -> bool:
+    """The one rule for which failures get a new connection (hk 12513)."""
+    if connecting and isinstance(exc, OSError):  # TimeoutError is an OSError
+        return True
+    pending: list[BaseException | None] = [exc]
+    seen: set[int] = set()
+    while pending:
+        error = pending.pop()
+        if error is None or id(error) in seen:
+            continue
+        seen.add(id(error))
+        if isinstance(
+            error, LockConnectionLost | asyncpg_errors.ConnectionDoesNotExistError
+        ):
+            return True
+        if isinstance(error, DBAPIError) and error.connection_invalidated:
+            return True
+        if isinstance(
+            error, asyncpg_errors.InterfaceError
+        ) and "connection is closed" in str(error):
+            return True
+        if str(getattr(error, "sqlstate", None)).startswith(_LOST_SQLSTATES):
+            return True
+        # Causes only: an error raised while handling a loss is its own error.
+        pending += [error.__cause__, getattr(error, "orig", None)]
+    return False
 
 
 def _in_session(market: Market, cutoff: datetime) -> bool:
@@ -103,7 +146,9 @@ async def _build_plans(
     def session_factory() -> AsyncSession:
         connection = db.bind
         if not isinstance(connection, AsyncConnection) or connection.invalidated:
-            raise RuntimeError("candidate scoring follower lock connection unavailable")
+            raise LockConnectionLost(
+                "candidate scoring follower lock connection unavailable"
+            )
         return AsyncSession(bind=connection)
 
     try:
@@ -216,6 +261,13 @@ async def _health(markets: Sequence[Market]) -> None:
         await asyncio.sleep(60)
 
 
+async def _wait_for_stop(stop: asyncio.Event, seconds: float) -> None:
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass
+
+
 async def follow(
     engine: AsyncEngine,
     redis: Redis,
@@ -225,6 +277,8 @@ async def follow(
     host_id: str,
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    on_locked: Callable[[], None] = lambda: None,
+    on_pass: Callable[[], None] = lambda: None,
 ) -> int:
     # Use the lock's backend for every read and write. If it disconnects,
     # exit rather than allowing an unlocked connection to continue.
@@ -235,6 +289,7 @@ async def follow(
             logger.warning("candidate scoring follower lock already held")
             return 75
         await connection.commit()
+        on_locked()
         heartbeat = asyncio.create_task(_health(markets))
         try:
             while not stop.is_set():
@@ -244,18 +299,99 @@ async def follow(
                     async with AsyncSession(bind=connection) as db:
                         await _tick(db, redis, market, policy, clock(), stop)
                     if connection.invalidated:
-                        raise RuntimeError(
+                        raise LockConnectionLost(
                             "candidate scoring follower lost its lock connection"
                         )
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=_POLL_SECONDS)
-                except TimeoutError:
-                    pass
+                else:
+                    on_pass()
+                await _wait_for_stop(stop, _POLL_SECONDS)
         finally:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
         # The dedicated NullPool connection closes and releases the session lock.
     return 0
+
+
+async def follow_reconnecting(
+    engine: AsyncEngine,
+    redis: Redis,
+    markets: Sequence[Market],
+    policy: Policy,
+    stop: asyncio.Event,
+    host_id: str,
+    *,
+    monotonic: Callable[[], float] = time.monotonic,
+    wait: Callable[[asyncio.Event, float], Awaitable[None]] = _wait_for_stop,
+) -> int:
+    """Call follow() again, on a newly locked connection, after a lost one."""
+    passed_at = monotonic()  # the last whole pass, or the start of the process
+    lost_at: float | None = None  # set from a loss until the lock is held again
+    attempt = 0
+    locked = False
+
+    def on_locked() -> None:
+        nonlocal locked, lost_at
+        locked = True
+        if lost_at is not None:
+            logger.info(
+                "candidate scoring follower reconnected away_seconds=%.0f",
+                monotonic() - lost_at,
+            )
+            lost_at = None
+
+    def on_pass() -> None:
+        nonlocal passed_at, attempt
+        passed_at = monotonic()
+        attempt = 0
+
+    # A loss during build_and_commit needs no step of its own: ticks carry no
+    # state, and the next one reads the newest stored run as its base.
+    while True:
+        locked = False
+        try:
+            code = await follow(
+                engine,
+                redis,
+                markets,
+                policy,
+                stop,
+                host_id,
+                on_locked=on_locked,
+                on_pass=on_pass,
+            )
+        except Exception as exc:
+            if not is_connection_lost(exc, connecting=not locked):
+                raise
+            reason = type(exc).__name__
+        else:
+            # 75 at the first attempt is another follower. After a loss it can
+            # be the server still holding our old backend.
+            if code != 75 or lost_at is None:
+                return code
+            reason = "LockNotWon"
+        if lost_at is None:
+            lost_at = monotonic()
+        stalled = monotonic() - passed_at
+        if stalled >= _GIVE_UP_SECONDS:
+            logger.error(
+                "candidate scoring follower gave up no_pass_seconds=%.0f error=%s",
+                stalled,
+                reason,
+            )
+            # Raised outside the handler: the traceback carries no SQL.
+            raise FollowerGaveUp(f"no whole pass after a lost connection: {reason}")
+        attempt += 1
+        seconds = _BACKOFF_SECONDS[min(attempt, len(_BACKOFF_SECONDS)) - 1]
+        logger.warning(
+            "candidate scoring follower disconnected error=%s attempt=%d "
+            "wait_seconds=%d",
+            reason,
+            attempt,
+            seconds,
+        )
+        await wait(stop, seconds)
+        if stop.is_set():
+            return 0
 
 
 async def _run(markets: Sequence[Market], config: Path) -> int:
@@ -269,7 +405,9 @@ async def _run(markets: Sequence[Market], config: Path) -> int:
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
     try:
         async with run_stream(settings.get_redis_url()) as redis:
-            return await follow(engine, redis, markets, policy, stop, _host_id())
+            return await follow_reconnecting(
+                engine, redis, markets, policy, stop, _host_id()
+            )
     finally:
         await engine.dispose()
 
