@@ -92,7 +92,7 @@ jobs:
           tar -xzf "$work/tbls.tar.gz" -C "$work" tbls
           chmod +x "$work/tbls"
           echo "$work" >> "$GITHUB_PATH"
-          "$work/tbls" --version
+          "$work/tbls" version
 
       - name: Wait for PostgreSQL
         run: |

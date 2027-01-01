@@ -544,3 +544,17 @@ change that one default, then check that `tests/ci/test_toolchain_cache_contract
 matrix minor must match the pin). Pin every external `uses:` to a full commit SHA with the tag as a comment,
 and keep one SHA per action across the repo. The cache-hit proof is the `Cache restored from key:` line plus
 the setup action finding the version in the tool cache, read from a `lint` job log. Docker image builds cache to the GHCR `:buildcache` tag (`type=registry`), never to the Actions cache (`type=gha`), because image layers there filled the 10GB cache and evicted these toolchain entries (hk 3578).
+
+## 7. schema-doc: tbls 스키마 문서 (hk 6105, operator decisions 478, 480, 484)
+
+`.github/workflows/schema-doc.yml` 은 운영 DB 스키마 문서를 tbls 로 만든다. 이 워크플로는 **아무것도 게이트하지 않는다.** 필수 체크 목록에 없고, PR 경로도 없다 (`pull_request` 트리거 없음).
+
+- **언제 도는가**: `main` 에 push 되어 `alembic/**`, `.tbls/**`, `scripts/ci/timescaledb_policies.py`, 워크플로 파일이 바뀔 때와 `workflow_dispatch`. 러너는 `ubuntu-latest` 만 쓴다. tbls 바이너리는 fleet 과 self-hosted 호스트에 두지 않는다 (operator decisions 478, 480, 484), 그래서 `vars.AUTO_TRADER_POST_LINUX_RUNNER` 를 읽지 않는다.
+- **무엇을 하는가**: 빈 `timescale/timescaledb:2.26.3-pg17` (운영과 같은 버전) 에 `alembic upgrade head` 를 적용한다. head 가 하나인지 먼저 확인하고, 서버 버전과 TimescaleDB 버전을 읽어 각 문서의 `desc` 에 넣는다. tbls `v1.97.0` 은 tarball 을 풀기 전에 SHA-256 을 확인한다.
+- **스키마별 문서**: `.tbls/<schema>.yml` (public, review, research, paper) 마다 `tbls doc --er-format mermaid` 와 `tbls out -t json` 을 만든다. 각 설정은 자기 스키마 하나만 문서화하며 (`TBLS_DSN` 에 `search_path` 를 둔다), `_timescaledb_*` 스키마와 chunk 는 어디에도 나오지 않는다.
+- **검사**: 테이블 수가 CI DB 의 같은 스키마 테이블·뷰 수와 같아야 하고, 이름 집합도 같아야 한다. 0 개 스키마는 실패한다. `README.md` 와 표 파일을 이어 붙인 크기가 950,000 바이트를 넘으면 실패한다 (넘으면 먼저 `er.skip: true`, 그래도 넘으면 `<schema>_a` / `<schema>_b` 로 나눈다).
+- **TimescaleDB 정책 표**: `scripts/ci/timescaledb_policies.py` 가 하이퍼테이블, 연속 집계, 하이퍼테이블에 붙은 모든 job (보관·압축·연속 집계 갱신 정책) 을 읽기 전용 카탈로그 질의로 뽑는다. 정렬되어 있고 내부 id 는 뺐으며, 같은 DB 에 두 번 돌리면 같은 바이트가 나온다 (job 이 비교한다).
+- **산출물 다섯 개**: `at-schema-doc-public`, `at-schema-doc-review`, `at-schema-doc-research`, `at-schema-doc-paper`, `at-schema-doc-timescaledb`. 각각 `README.md` 와 `schema.json` 을 담는다. 이름을 `schema-doc` 이나 `auto_trader-schema-doc` 으로 짓지 않는다. 그 이름은 다른 DB 의 리더가 읽는다.
+- **읽는 쪽**: 리더가 `README.md` 와 표 파일을 이어 붙여 hk 문서 하나로 만든다. 이 저장소에는 발행 작업이 없다.
+- **범위 밖**: 테이블·컬럼 설명, `tbls lint`, 설정 파일의 관계 선언, 마이그레이션, 모델, 운영 DB 접속.
+- **계약 테스트**: `tests/ci/test_schema_doc_workflow_contract.py` 가 트리거, 권한, 러너, `secrets.` 미사용, tbls 해시 줄, 산출물 이름, 모든 `tbls doc` / `tbls out` 호출의 `--config` 를 고정한다. `tests/ci/test_timescaledb_policies.py` 는 정책 표의 정렬·안정성·내부 id 제거를 고정한다.
