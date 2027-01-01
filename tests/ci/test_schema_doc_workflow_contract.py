@@ -127,7 +127,9 @@ def test_every_tbls_doc_and_out_call_passes_config() -> None:
         line.strip()
         for block in _run_blocks(_doc())
         for line in block.splitlines()
-        if re.search(r"\btbls\s+(doc|out)\b", line)
+        # A message that names a command (echo "... tbls doc failed") is not a call.
+        if not line.lstrip().startswith("echo ")
+        and re.search(r"(?:^|[\s!;&|(])tbls\s+(?:doc|out)\b", line)
     ]
 
     assert calls, "the workflow should call tbls doc and tbls out"
