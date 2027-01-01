@@ -52,6 +52,27 @@ class MemorySession:
             self.rows[key] = params
             return SimpleNamespace(rowcount=1)
 
+        if sql.startswith("SELECT time, symbol"):
+            # The writer's skip read: stored rows whose upsert with this batch
+            # would leave them unchanged (mirrors _receipt_rewrites in SQL).
+            incoming = params["batch_id"].lower()
+            weak_incoming = "backfill" in incoming or incoming.startswith("promote-")
+            skipped = [
+                (row["time_utc"], row["symbol"], row["venue"])
+                for row in self.rows.values()
+                if row["batch_id"] is not None
+                and row["symbol"] in params["symbols"]
+                and params["time_from"] <= row["time_utc"] <= params["time_to"]
+                and not (
+                    (
+                        "backfill" in row["batch_id"].lower()
+                        or row["batch_id"].lower().startswith("promote-")
+                    )
+                    and not weak_incoming
+                )
+            ]
+            return SimpleNamespace(all=lambda: skipped)
+
         assert f"{partition} = :venue" in sql and "session_segment = :segment" in sql
         selected = [
             row

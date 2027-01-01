@@ -466,6 +466,19 @@ class MinuteWriter(Protocol):
         ...
 
 
+def _receipt_rewrites(table: str, incoming: str) -> str:
+    """SQL condition under which an upsert rewrites a stored row.
+
+    ``incoming`` is the SQL for the new bar's ``batch_id``. One predicate feeds
+    both the ON CONFLICT WHERE clause and the skip read in ``insert()``, so the
+    two cannot drift apart.
+    """
+    return f"""{table}.batch_id IS NULL
+       OR (({table}.batch_id ILIKE '%backfill%' OR {table}.batch_id ILIKE 'promote-%')
+           AND {incoming} NOT ILIKE '%backfill%'
+           AND {incoming} NOT ILIKE 'promote-%')"""
+
+
 def _receipt_conflict(table: str, venue: str, day: str) -> str:
     return f"""
     ON CONFLICT (time, symbol, {venue}) DO UPDATE SET
@@ -476,10 +489,19 @@ def _receipt_conflict(table: str, venue: str, day: str) -> str:
             EXCLUDED.open, EXCLUDED.high, EXCLUDED.low,
             EXCLUDED.close, EXCLUDED.volume, EXCLUDED.value
         )
-    WHERE {table}.batch_id IS NULL
-       OR (({table}.batch_id ILIKE '%backfill%' OR {table}.batch_id ILIKE 'promote-%')
-           AND EXCLUDED.batch_id NOT ILIKE '%backfill%'
-           AND EXCLUDED.batch_id NOT ILIKE 'promote-%')
+    WHERE {_receipt_rewrites(table, "EXCLUDED.batch_id")}
+    """
+
+
+def _stored_select(table: str, venue: str) -> str:
+    """Keys of the stored rows that ``insert()`` may skip (a no-op upsert)."""
+    return f"""
+    SELECT time, symbol, {venue} AS venue
+    FROM {table}
+    WHERE time BETWEEN :time_from AND :time_to
+      AND symbol = ANY(:symbols)
+      AND {table}.batch_id IS NOT NULL
+      AND NOT ({_receipt_rewrites(table, ":batch_id")})
     """
 
 
@@ -505,6 +527,8 @@ _US_INSERT = text(
      {_receipt_conflict(US_TABLE, "exchange", "session_date")}
     """
 )
+_KR_STORED = text(_stored_select(KR_TABLE, "venue"))
+_US_STORED = text(_stored_select(US_TABLE, "exchange"))
 
 
 _KR_AUCTION_REVISION = text("""
@@ -526,6 +550,24 @@ class SqlMinuteWriter:
         self._session = session
         self._market = market
         self._statement = _KR_INSERT if market == "kr" else _US_INSERT
+        self._stored = _KR_STORED if market == "kr" else _US_STORED
+
+    async def _stored_keys(
+        self, bars: Sequence[MinuteBar], *, batch_id: str
+    ) -> set[tuple[datetime, str, str]]:
+        """Keys of bars whose stored row an upsert with ``batch_id`` would leave alone."""
+        if not bars:
+            return set()
+        result = await self._session.execute(
+            self._stored,
+            {
+                "time_from": min(bar.time_utc for bar in bars),
+                "time_to": max(bar.time_utc for bar in bars),
+                "symbols": sorted({bar.symbol for bar in bars}),
+                "batch_id": batch_id,
+            },
+        )
+        return {(time_utc, symbol, venue) for time_utc, symbol, venue in result.all()}
 
     async def insert_one(
         self,
@@ -576,10 +618,14 @@ class SqlMinuteWriter:
         )
         inserted = 0
         try:
+            stored = await self._stored_keys(bars, batch_id=batch_id)
             for bar in bars:
-                created = await self.insert_one(
-                    bar, batch_id=batch_id, retrieved_at=retrieved_at
-                )
+                if (bar.time_utc, bar.symbol, bar.venue) in stored:
+                    created = False  # already stored; the upsert would be a no-op
+                else:
+                    created = await self.insert_one(
+                        bar, batch_id=batch_id, retrieved_at=retrieved_at
+                    )
                 inserted += 1 if created else 0
                 if (
                     not created
