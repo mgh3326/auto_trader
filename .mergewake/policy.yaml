@@ -52,6 +52,15 @@ defer_notice:
     - 'app/mcp_server/tooling/toss_live_ledger.py'
     - 'app/services/protected_quantity_service.py'
     - 'app/services/protected_position*.py'
+    - 'app/routers/order_approvals_board.py'
+    - 'app/routers/invest_loss_cut_approvals.py'
+    - 'app/routers/telegram_callback.py'
+    - 'app/routers/execution_ledger_ingest.py'
+    - 'scripts/binance_usdm_live_pilot.py'
+    - 'scripts/bithumb_live_pilot.py'
+    - 'scripts/kis_us_daymarket_pilot.py'
+    - 'scripts/upbit_execution_pilot.py'
+    - 'scripts/quarantine_execution_ledger_rows.py'
 blocking:
   - paths: ['contracts/retro/**']
     reason: The public retrospective contract controls data leaving the system.
