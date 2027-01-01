@@ -1,0 +1,3 @@
+# tbls config for the review schema (hk 6105). The workflow sets TBLS_DSN with search_path=review,
+# adds desc and docPath, and passes this file with --config. It documents only its own schema.
+name: auto_trader review

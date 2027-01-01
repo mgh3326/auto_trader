@@ -1,0 +1,3 @@
+# tbls config for the research schema (hk 6105). The workflow sets TBLS_DSN with search_path=research,
+# adds desc and docPath, and passes this file with --config. It documents only its own schema.
+name: auto_trader research
