@@ -1,0 +1,262 @@
+name: schema-doc
+
+# hk 6105: schema documents of the auto_trader database, built by tbls from the migrations.
+#
+# Runs on a push to main that touches the schema inputs, and on workflow_dispatch. Never on
+# pull_request. It gates nothing: it only publishes five artifacts (at-schema-doc-<schema>
+# for public, review, research, paper, and at-schema-doc-timescaledb). See
+# docs/runbooks/ci-required-aggregator.md §7.
+#
+# Hosted runners only: the tbls binary stays off the fleet and the self-hosted hosts (operator
+# decisions 478, 480, 484), so this job is pinned to ubuntu-latest and never reads
+# vars.AUTO_TRADER_POST_LINUX_RUNNER.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "alembic/**"
+      - ".tbls/**"
+      - "scripts/ci/timescaledb_policies.py"
+      - ".github/workflows/schema-doc.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: schema-doc-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Placeholder settings so the app settings load for alembic; none of these is a credential.
+  SECRET_KEY: CiTest_StrongKey_20260216_Aa1Bb2Cc3Dd4Ee5Ff6Gg7Hh8Ii9
+  KIS_APP_KEY: DUMMY_KIS_APP_KEY
+  KIS_APP_SECRET: DUMMY_KIS_APP_SECRET
+  OPENDART_API_KEY: DUMMY_OPENDART_API_KEY
+  UPBIT_ACCESS_KEY: DUMMY_UPBIT_ACCESS_KEY
+  UPBIT_SECRET_KEY: DUMMY_UPBIT_SECRET_KEY
+  DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/schema_doc
+  REDIS_URL: redis://127.0.0.1:6379/0
+  # Read by scripts/ci/timescaledb_policies.py (asyncpg DSN, read-only use).
+  SCHEMA_DOC_DSN: postgresql://postgres:postgres@127.0.0.1:5432/schema_doc
+  # The same database for tbls, in the postgres:// form it takes.
+  TBLS_BASE_DSN: postgres://postgres:postgres@127.0.0.1:5432/schema_doc?sslmode=disable
+  # tbls release, checked against this SHA-256 before the tarball is unpacked (same pin as panewire).
+  TBLS_VERSION: v1.97.0
+  TBLS_SHA256: 43c81f408495d9b626d0265a6ebb57c6d1c4a5e072d3eecc3e88825cc6c64e9a
+
+jobs:
+  schema-doc:
+    # Hosted runner only. Never AUTO_TRADER_POST_LINUX_RUNNER: the tbls binary stays off
+    # fleet and self-hosted hosts (operator decisions 478, 480, 484).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # The production version (PostgreSQL 17, TimescaleDB 2.26.3).
+        image: timescale/timescaledb:2.26.3-pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: schema_doc
+        options: >-
+          --health-cmd "pg_isready -U postgres -d schema_doc"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned Python and uv
+        uses: ./.github/actions/setup-python-uv
+
+      - name: Install the locked environment
+        run: uv sync --frozen --no-dev
+
+      - name: Install tbls (checksum checked before unpacking)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/tbls"
+          mkdir -p "$work"
+          curl -fsSL --retry 3 -o "$work/tbls.tar.gz" \
+            "https://github.com/k1LoW/tbls/releases/download/${TBLS_VERSION}/tbls_${TBLS_VERSION}_linux_amd64.tar.gz"
+          echo "${TBLS_SHA256}  $work/tbls.tar.gz" | sha256sum -c -
+          tar -xzf "$work/tbls.tar.gz" -C "$work" tbls
+          chmod +x "$work/tbls"
+          echo "$work" >> "$GITHUB_PATH"
+          "$work/tbls" version
+
+      - name: Wait for PostgreSQL
+        run: |
+          for i in {1..30}; do
+            if (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null; then
+              echo "PostgreSQL is ready"
+              exit 0
+            fi
+            echo "Waiting for PostgreSQL... ($i/30)"
+            sleep 1
+          done
+          echo "PostgreSQL failed to start"
+          exit 1
+
+      - name: "alembic: one head, then upgrade the empty database to head"
+        run: |
+          set -euo pipefail
+          heads=$(uv run --frozen --no-dev alembic heads | grep -c '(head)' || true)
+          if [ "$heads" != "1" ]; then
+            echo "::error::expected exactly one alembic head, found $heads"
+            exit 1
+          fi
+          uv run --frozen --no-dev alembic upgrade head
+          current=$(uv run --frozen --no-dev alembic current)
+          echo "$current"
+          if ! printf '%s\n' "$current" | grep -q '(head)'; then
+            echo "::error::alembic current is not at head"
+            exit 1
+          fi
+
+      - name: Read the PostgreSQL and TimescaleDB versions
+        run: |
+          set -euo pipefail
+          pg_version=$(psql "$SCHEMA_DOC_DSN" -Atc "select current_setting('server_version')")
+          ts_version=$(psql "$SCHEMA_DOC_DSN" -Atc "select extversion from pg_extension where extname = 'timescaledb'")
+          if [ -z "$pg_version" ] || [ -z "$ts_version" ]; then
+            echo "::error::could not read the PostgreSQL or TimescaleDB version"
+            exit 1
+          fi
+          echo "PostgreSQL server_version: $pg_version"
+          echo "TimescaleDB extversion: $ts_version"
+          echo "PG_VERSION=$pg_version" >> "$GITHUB_ENV"
+          echo "TS_VERSION=$ts_version" >> "$GITHUB_ENV"
+
+      - name: "tbls: one document per schema, with row-count and size checks"
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          out="schema-doc-out"
+          cfg_dir="$RUNNER_TEMP/tbls-config"
+          mkdir -p "$cfg_dir" "$out"
+          desc="schema-doc (hk 6105): alembic upgrade head on an empty database; PostgreSQL ${PG_VERSION}; TimescaleDB ${TS_VERSION}"
+          for schema in public review research paper; do
+            cfg="$cfg_dir/$schema.yml"
+            doc_dir="$out/$schema"
+            # The repo config names the schema; the job adds the description and the output folder.
+            {
+              cat ".tbls/$schema.yml"
+              printf 'desc: "%s"\n' "$desc"
+              printf 'docPath: "%s"\n' "$doc_dir"
+            } > "$cfg"
+            # The DSN comes from TBLS_DSN, so tbls ignores any dsn in the config file. The include
+            # list in .tbls/<schema>.yml is what limits each run to its own schema. Each call is
+            # checked on its own so a failure names the command.
+            export TBLS_DSN="$TBLS_BASE_DSN"
+            if ! tbls doc --config "$cfg" --er-format mermaid; then
+              echo "::error::tbls doc failed for $schema"
+              exit 1
+            fi
+            if ! tbls out --config "$cfg" -t json > "$doc_dir/schema.json.tmp"; then
+              echo "::error::tbls out failed for $schema"
+              exit 1
+            fi
+            mv "$doc_dir/schema.json.tmp" "$doc_dir/schema.json"
+            unset TBLS_DSN
+
+            tbls_tables=$(jq '.tables | length' "$doc_dir/schema.json")
+            catalog_tables=$(psql "$SCHEMA_DOC_DSN" -Atc "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = '$schema' and c.relkind in ('r','p','v','m','f')")
+            echo "$schema: tbls tables=$tbls_tables catalog relations=$catalog_tables"
+            if [ "$tbls_tables" = "0" ]; then
+              echo "::error::$schema documents zero tables"
+              exit 1
+            fi
+            if [ "$tbls_tables" != "$catalog_tables" ]; then
+              echo "::error::$schema: tbls documents $tbls_tables tables, the database has $catalog_tables"
+              exit 1
+            fi
+            # Same schema-qualified names on both sides (tbls writes schema.table): every documented
+            # table belongs to this schema, and none is missing.
+            if ! diff \
+              <(jq -r '.tables[].name' "$doc_dir/schema.json" | LC_ALL=C sort) \
+              <(psql "$SCHEMA_DOC_DSN" -Atc "select n.nspname || '.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = '$schema' and c.relkind in ('r','p','v','m','f')" | LC_ALL=C sort); then
+              echo "::error::$schema: table names differ from the database catalog"
+              exit 1
+            fi
+            # No -q here: grep reads to the end, so pipefail never sees a SIGPIPE from the writer.
+            if jq -r '.tables[].name' "$doc_dir/schema.json" | grep -E '_timescaledb|_hyper_' > /dev/null; then
+              echo "::error::$schema documents a _timescaledb or _hyper_ table"
+              exit 1
+            fi
+            if find "$doc_dir" | grep -E '_timescaledb|_hyper_' > /dev/null; then
+              echo "::error::$schema has a _timescaledb or _hyper_ file name"
+              exit 1
+            fi
+            # The reader joins README.md and the table files: that is the size that must stay small.
+            joined=$( (cat "$doc_dir/README.md"; find "$doc_dir" -maxdepth 1 -name '*.md' ! -name README.md -print | LC_ALL=C sort | xargs -r cat) | wc -c | tr -d ' ')
+            echo "$schema: joined_bytes=$joined"
+            if [ "$joined" -gt 950000 ]; then
+              echo "::error::$schema joined size $joined is above 950000 bytes"
+              exit 1
+            fi
+          done
+          end=$(date +%s)
+          echo "tbls step seconds: $((end - start))"
+
+      - name: "timescaledb: policies and hypertables, read-only, written twice and compared"
+        run: |
+          set -euo pipefail
+          uv run --frozen --no-dev python scripts/ci/timescaledb_policies.py --out schema-doc-out/timescaledb
+          uv run --frozen --no-dev python scripts/ci/timescaledb_policies.py --out "$RUNNER_TEMP/timescaledb-second"
+          cmp schema-doc-out/timescaledb/README.md "$RUNNER_TEMP/timescaledb-second/README.md"
+          cmp schema-doc-out/timescaledb/schema.json "$RUNNER_TEMP/timescaledb-second/schema.json"
+          echo "timescaledb: two runs are byte-identical"
+
+      - name: Check the artifact layout
+        run: |
+          set -euo pipefail
+          for d in public review research paper timescaledb; do
+            for f in README.md schema.json; do
+              test -s "schema-doc-out/$d/$f"
+            done
+          done
+          find schema-doc-out -type f | LC_ALL=C sort
+
+      - name: "Upload at-schema-doc-public"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: at-schema-doc-public
+          path: schema-doc-out/public
+          if-no-files-found: error
+
+      - name: "Upload at-schema-doc-review"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: at-schema-doc-review
+          path: schema-doc-out/review
+          if-no-files-found: error
+
+      - name: "Upload at-schema-doc-research"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: at-schema-doc-research
+          path: schema-doc-out/research
+          if-no-files-found: error
+
+      - name: "Upload at-schema-doc-paper"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: at-schema-doc-paper
+          path: schema-doc-out/paper
+          if-no-files-found: error
+
+      - name: "Upload at-schema-doc-timescaledb"
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: at-schema-doc-timescaledb
+          path: schema-doc-out/timescaledb
+          if-no-files-found: error
