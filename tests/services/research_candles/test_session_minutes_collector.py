@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -361,8 +361,9 @@ def test_kr_null_value_is_written_as_sql_null() -> None:
 
     class _Session:
         async def execute(self, statement, params=None):
-            captured.append(params)
-            return SimpleNamespace(rowcount=1)
+            if "INSERT" in str(statement):
+                captured.append(params)
+            return SimpleNamespace(rowcount=1, all=lambda: [])
 
         async def commit(self):
             pass
@@ -644,7 +645,7 @@ class _RecordingSession:
 
     async def execute(self, statement, params=None):
         self.statements.append(str(statement))
-        return SimpleNamespace(rowcount=1)
+        return SimpleNamespace(rowcount=1, all=lambda: [])
 
     async def commit(self):
         self.commits += 1
@@ -674,7 +675,8 @@ async def test_sql_writer_targets_only_the_public_table(
         bar, batch_id="b", retrieved_at=NOW
     )
     assert (inserted, present) == (1, 0)
-    (statement,) = session.statements
+    select, statement = session.statements
+    assert f"FROM {table}" in select
     assert f"INSERT INTO {table}" in statement
     partition = "venue" if market == "kr" else "exchange"
     assert f"ON CONFLICT (time, symbol, {partition}) DO UPDATE SET" in statement
@@ -682,6 +684,142 @@ async def test_sql_writer_targets_only_the_public_table(
     assert "batch_id IS NULL" in statement
     assert "EXCLUDED.batch_id NOT ILIKE" in statement
     assert session.commits == 1
+
+
+class _StoredRowsSession:
+    """Records statements. The skip read answers from ``stored`` (time, symbol, venue)."""
+
+    def __init__(self, stored=(), *, fail_select: bool = False) -> None:
+        self.stored = set(stored)
+        self.fail_select = fail_select
+        self.statements: list[tuple[str, object]] = []
+        self.commits = 0
+        self.rollbacks = 0
+
+    async def execute(self, statement, params=None):
+        sql = str(statement)
+        self.statements.append((sql, params))
+        if sql.lstrip().startswith("SELECT"):
+            if self.fail_select:
+                raise RuntimeError("read failed")
+            keys = [
+                key
+                for key in self.stored
+                if params["time_from"] <= key[0] <= params["time_to"]
+                and key[1] in params["symbols"]
+            ]
+            return SimpleNamespace(all=lambda: keys, rowcount=len(keys))
+        return SimpleNamespace(rowcount=1, all=lambda: [])
+
+    async def commit(self):
+        self.commits += 1
+
+    async def rollback(self):
+        self.rollbacks += 1
+
+    def sql(self) -> list[str]:
+        return [sql for sql, _ in self.statements]
+
+
+def _kr_minutes(labels: list[str]) -> list[sc.MinuteBar]:
+    return sc.bars_from_frame(
+        _frame(labels),
+        market="kr",
+        symbol="005930",
+        venue="KRX",
+        observed_before=datetime(2027, 1, 1, tzinfo=UTC),
+    ).bars
+
+
+@pytest.mark.asyncio
+async def test_stored_bars_are_read_once_and_only_the_missing_one_is_inserted() -> None:
+    bars = _kr_minutes([f"2026-11-24 09:0{m}" for m in range(5)])
+    assert len(bars) == 5
+    stored = [(bar.time_utc, bar.symbol, bar.venue) for bar in bars[:4]]
+    session = _StoredRowsSession(stored)
+
+    result = await sc.SqlMinuteWriter(session, "kr").insert(
+        bars, batch_id="genuine", retrieved_at=NOW
+    )
+
+    assert result == (1, 4)
+    select, insert = session.statements
+    assert "SELECT time, symbol, venue AS venue" in select[0]
+    assert "FROM public.kr_candles_1m" in select[0]
+    assert "INSERT INTO public.kr_candles_1m" in insert[0]
+    assert select[1] == {
+        "time_from": min(bar.time_utc for bar in bars),
+        "time_to": max(bar.time_utc for bar in bars),
+        "symbols": ["005930"],
+        "batch_id": "genuine",
+    }
+    assert insert[1]["time_utc"] == bars[4].time_utc
+    assert session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_batch_sends_no_read_and_only_commits() -> None:
+    session = _StoredRowsSession()
+
+    result = await sc.SqlMinuteWriter(session, "us").insert(
+        [], batch_id="b", retrieved_at=NOW
+    )
+
+    assert result == (0, 0)
+    assert session.statements == []
+    assert session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_skipped_krx_auction_bar_still_gets_the_revision_once() -> None:
+    def krx_bar(kst_hhmm: str) -> sc.MinuteBar:
+        start = datetime.fromisoformat(f"2026-11-26T{kst_hhmm}:00").replace(tzinfo=KST)
+        return sc.MinuteBar(
+            time_utc=start.astimezone(UTC),
+            session_date=date(2026, 11, 26),
+            symbol="005930",
+            venue="KRX",
+            session_segment="KRX_REGULAR",
+            source=sc.SOURCE,
+            open=Decimal(100),
+            high=Decimal(101),
+            low=Decimal(99),
+            close=Decimal(100),
+            volume=Decimal(10),
+            value=None,
+        )
+
+    inside = krx_bar("08:59")  # inside the 09:05-09:30 auction window
+    outside = krx_bar("08:50")
+    session = _StoredRowsSession(
+        {(bar.time_utc, bar.symbol, bar.venue) for bar in (inside, outside)}
+    )
+
+    result = await sc.SqlMinuteWriter(session, "kr").insert(
+        [inside, outside],
+        batch_id="genuine",
+        retrieved_at=NOW,
+        auction_observed_before=datetime(2026, 11, 26, 9, 10, tzinfo=KST),
+    )
+
+    assert result == (0, 2)
+    assert not any("INSERT INTO public.kr_candles_1m" in s for s in session.sql())
+    revisions = [p for s, p in session.statements if "kr_auction_minute_revisions" in s]
+    assert [p["time_utc"] for p in revisions] == [inside.time_utc]
+
+
+@pytest.mark.asyncio
+async def test_failed_skip_read_rolls_back_once_and_raises() -> None:
+    session = _StoredRowsSession(fail_select=True)
+
+    with pytest.raises(RuntimeError, match="read failed"):
+        await sc.SqlMinuteWriter(session, "kr").insert(
+            _kr_minutes(["2026-11-24 09:00"]), batch_id="b", retrieved_at=NOW
+        )
+
+    assert session.rollbacks == 1
+    assert session.commits == 0
+    assert not any("INSERT" in s for s in session.sql())
 
 
 def test_collector_sources_never_mutate_public_candle_tables() -> None:
@@ -861,6 +999,8 @@ async def test_auction_replay_preserves_first_receipt_and_revision() -> None:
 
         async def execute(self, statement, params):
             sql = str(statement)
+            if sql.lstrip().startswith("SELECT"):  # skip read: nothing stored yet
+                return SimpleNamespace(all=lambda: [])
             key = (params["time_utc"], params["symbol"], params["venue"])
             if "INSERT INTO public.kr_candles_1m" in sql:
                 assert "ON CONFLICT (time, symbol, venue) DO UPDATE SET" in sql
