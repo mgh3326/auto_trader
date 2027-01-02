@@ -13,6 +13,7 @@ from sqlalchemy.pool import NullPool
 from app.services.candidate_scoring.changes import detect_changes
 from scripts import candidate_scoring_follower as follower
 from tests._research_public import adrop_relation, amove_to_public
+from tests._run_owned_database import validate_run_owned_database_url
 from tests.services.candidate_scoring.test_runs_db import _migrate
 from tests.test_hk6145_session_minutes_migration_db import _run_step, conn  # noqa: F401
 
@@ -263,7 +264,8 @@ async def test_follower_takes_the_lock_again_after_its_backend_is_ended(monkeypa
     """hk 12513: pg_terminate_backend during a run, then one more whole pass."""
     from app.core.config import settings
 
-    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    database_url = validate_run_owned_database_url(settings.DATABASE_URL)
+    engine = create_async_engine(database_url, poolclass=NullPool)
     ticks: list[tuple[str, int]] = []
     waits: list[float] = []
 
