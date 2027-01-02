@@ -229,26 +229,42 @@ async def _index_current_from_history(yf_ticker: str) -> dict[str, Any] | None:
     }
 
 
+_FAST_INFO_FIELDS = (
+    "last_price",
+    "regular_market_previous_close",
+    "open",
+    "day_high",
+    "day_low",
+    "last_volume",
+)
+
+
 async def _fetch_index_us_current(
     yf_ticker: str, name: str, symbol: str
 ) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
+
+    def read_fast_info() -> dict[str, Any]:
+        # FastInfo is lazy: each attribute read can make an HTTP request, so
+        # every field is read here, off the event loop thread.
+        info = yf.Ticker(yf_ticker, session=session).fast_info
+        return {name: _safe_fast_info_attr(info, name) for name in _FAST_INFO_FIELDS}
+
     # fast_info acquisition itself can fail (network / yfinance internals); never
     # let it crash the current-quote path.
-    info: Any = None
+    values: dict[str, Any] = {}
     try:
         with yfinance_tracing_session() as session:
-            ticker_obj = yf.Ticker(yf_ticker, session=session)
-            info = await loop.run_in_executor(None, lambda: ticker_obj.fast_info)
+            values = await loop.run_in_executor(None, read_fast_info)
     except Exception:  # noqa: BLE001 — degrade to history fallback below
-        info = None
+        values = {}
 
-    current = _safe_fast_info_attr(info, "last_price")
-    previous_close = _safe_fast_info_attr(info, "regular_market_previous_close")
-    open_ = _safe_fast_info_attr(info, "open")
-    high = _safe_fast_info_attr(info, "day_high")
-    low = _safe_fast_info_attr(info, "day_low")
-    volume = _safe_fast_info_attr(info, "last_volume")
+    current = values.get("last_price")
+    previous_close = values.get("regular_market_previous_close")
+    open_ = values.get("open")
+    high = values.get("day_high")
+    low = values.get("day_low")
+    volume = values.get("last_volume")
     source = "yfinance"
 
     # ROB-365 hotfix: when fast_info yields no current price (failed internally or

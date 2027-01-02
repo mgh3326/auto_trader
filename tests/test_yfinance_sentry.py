@@ -1,18 +1,56 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
 import urllib.error
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
 import sentry_sdk
+import yfinance as yf
 from curl_cffi.requests import Session
+from curl_cffi.requests.exceptions import SessionClosed
+from yfinance.data import SingletonMeta, YfData
 
 import app.monitoring.yfinance_sentry as yfinance_sentry_module
+from app.monitoring import yfinance_tracing_session
 from app.monitoring.yfinance_sentry import SentryTracingCurlSession
 from app.services.brokers.yahoo.client import (
     _fetch_fast_info_sync,
+    _fetch_prepost_quote_sync,
     fetch_fundamental_info,
+    fetch_ohlcv,
 )
+
+_URL = "https://query1.finance.yahoo.com/v8/finance/chart/AAPL"
+
+
+class _UrlResponse:
+    status_code = 200
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+
+@pytest.fixture
+def fresh_yfinance(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Empty YfData singleton and shared session; request makes no network call."""
+
+    def fake_request(self, method, url, **kwargs):
+        del method, kwargs
+        self._check_session_closed()
+        return _UrlResponse(url)
+
+    monkeypatch.setattr(Session, "request", fake_request)
+    monkeypatch.setattr(yfinance_sentry_module, "_shared_session", None, raising=False)
+    previous = SingletonMeta._instances.pop(YfData, None)
+    yield
+    SingletonMeta._instances.pop(YfData, None)
+    if previous is not None:
+        SingletonMeta._instances[YfData] = previous
 
 
 class _DummyResponse:
@@ -191,6 +229,7 @@ def test_build_tracing_session_uses_chrome_impersonation(
     monkeypatch.setattr(
         yfinance_sentry_module, "SentryTracingCurlSession", _FakeSession
     )
+    monkeypatch.setattr(yfinance_sentry_module, "_shared_session", None)
 
     session = yfinance_sentry_module.build_yfinance_tracing_session()
 
@@ -342,3 +381,132 @@ class TestFetchFundamentalInfoRetry:
         result = await fetch_fundamental_info("AAPL")
         assert result["PER"] == pytest.approx(25.0)
         assert call_count == 2
+
+
+class TestSharedSession:
+    def test_overlapping_calls_do_not_close_each_others_session(
+        self, fresh_yfinance, monkeypatch
+    ):
+        monkeypatch.setattr(
+            YfData,
+            "_get_cookie_and_crumb",
+            lambda self, timeout=30: (None, "basic"),
+        )
+        long_ticker_made = threading.Event()
+        short_call_left = threading.Event()
+
+        def long_call() -> int:
+            with yfinance_tracing_session() as session:
+                ticker = yf.Ticker("AAPL", session=session)
+                long_ticker_made.set()
+                assert short_call_left.wait(5)
+                # yfinance sends this on the singleton's session, which is the
+                # one the short call set last.
+                return ticker._data.get(_URL).status_code
+
+        def short_call() -> int:
+            assert long_ticker_made.wait(5)
+            try:
+                with yfinance_tracing_session() as session:
+                    ticker = yf.Ticker("MSFT", session=session)
+                    return ticker._data.get(_URL).status_code
+            finally:
+                short_call_left.set()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            long_future = pool.submit(long_call)
+            short_future = pool.submit(short_call)
+
+            assert short_future.result(timeout=10) == 200
+            assert long_future.result(timeout=10) == 200
+
+    def test_build_returns_one_session_that_close_leaves_usable(self, fresh_yfinance):
+        first = yfinance_sentry_module.build_yfinance_tracing_session()
+        second = yfinance_sentry_module.build_yfinance_tracing_session()
+
+        assert first is second
+        yfinance_sentry_module.close_yfinance_session(first)
+        assert first.get(_URL).status_code == 200
+
+    def test_close_still_closes_any_other_session(self, fresh_yfinance):
+        yfinance_sentry_module.build_yfinance_tracing_session()
+        other = SentryTracingCurlSession()
+
+        yfinance_sentry_module.close_yfinance_session(other)
+
+        with pytest.raises(SessionClosed):
+            other.get(_URL)
+
+    def test_closed_shared_session_is_replaced(self, fresh_yfinance):
+        first = yfinance_sentry_module.build_yfinance_tracing_session()
+        first.close()
+
+        second = yfinance_sentry_module.build_yfinance_tracing_session()
+
+        assert second is not first
+        assert second.get(_URL).status_code == 200
+
+    def test_dropped_session_stays_open_for_its_users(self, fresh_yfinance):
+        first = yfinance_sentry_module.build_yfinance_tracing_session()
+
+        yfinance_sentry_module.drop_shared_yfinance_session()
+        second = yfinance_sentry_module.build_yfinance_tracing_session()
+        # A caller that built the dropped session still hands it back.
+        yfinance_sentry_module.close_yfinance_session(first)
+
+        assert second is not first
+        assert first.get(_URL).status_code == 200
+
+    def test_concurrent_first_use_makes_one_session(self, fresh_yfinance, monkeypatch):
+        made: list[Session] = []
+
+        class _SlowSession(SentryTracingCurlSession):
+            def __init__(self, **kwargs: Any) -> None:
+                time.sleep(0.05)
+                super().__init__(**kwargs)
+                made.append(self)
+
+        monkeypatch.setattr(
+            yfinance_sentry_module, "SentryTracingCurlSession", _SlowSession
+        )
+        start = threading.Barrier(8)
+
+        def build() -> Session:
+            start.wait(timeout=5)
+            return yfinance_sentry_module.build_yfinance_tracing_session()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: build(), range(8)))
+
+        assert len(made) == 1
+        assert all(session is made[0] for session in results)
+
+
+@pytest.mark.parametrize(
+    ("yf_name", "call"),
+    [
+        ("Ticker", lambda: _fetch_fast_info_sync("AAPL")),
+        ("Ticker", lambda: _fetch_prepost_quote_sync("AAPL")),
+        ("Ticker", lambda: asyncio.run(fetch_fundamental_info("AAPL"))),
+        ("download", lambda: asyncio.run(fetch_ohlcv("AAPL", prepost=True))),
+    ],
+    ids=["fast_info", "prepost_quote", "fundamentals", "ohlcv"],
+)
+def test_crumb_retry_uses_a_new_session_and_leaves_the_old_one_open(
+    fresh_yfinance, monkeypatch, yf_name, call
+):
+    used: list[Session] = []
+
+    def crumb_error(*args, session=None, **kwargs):
+        del args, kwargs
+        used.append(session)
+        raise RuntimeError("Invalid Crumb")
+
+    monkeypatch.setattr(f"app.services.brokers.yahoo.client.yf.{yf_name}", crumb_error)
+
+    with pytest.raises(RuntimeError, match="Invalid Crumb"):
+        call()
+
+    first, second = used
+    assert first is not second
+    assert first.get(_URL).status_code == 200

@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from app.monitoring import build_yfinance_tracing_session
 from app.schemas.invest_fx_dashboard import (
     FxDashboardAfterVerification,
     FxDashboardCollectionItem,
@@ -192,7 +193,7 @@ def _fetch_yahoo_fast_info_raw_sync(ticker: str) -> dict[str, Any]:
     """
     import yfinance as yf
 
-    info = yf.Ticker(ticker).fast_info
+    info = yf.Ticker(ticker, session=build_yfinance_tracing_session()).fast_info
     return {
         "symbol": ticker,
         "previous_close": _parse_float(

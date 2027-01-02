@@ -16,6 +16,7 @@ degraded result when even history is unavailable.
 from __future__ import annotations
 
 import dataclasses
+import threading
 
 import pandas as pd
 import pytest
@@ -153,3 +154,36 @@ async def test_single_missing_attr_does_not_block_other_fields(monkeypatch):
     assert res["current"] == pytest.approx(18.5)
     assert res["source"] == "yfinance"
     assert res["open"] is None  # missing attr -> None, not a crash
+
+
+async def test_fast_info_is_read_off_the_event_loop_thread(monkeypatch):
+    values = {
+        "last_price": 5500.0,
+        "regular_market_previous_close": 5450.0,
+        "open": 5460.0,
+        "day_high": 5510.0,
+        "day_low": 5430.0,
+        "last_volume": 3_000_000,
+    }
+    read_threads: dict[str, int] = {}
+
+    class _LazyFastInfo:
+        # Like yfinance: a read of an attribute is where the request happens.
+        def __getattr__(self, name: str):
+            read_threads[name] = threading.get_ident()
+            return values[name]
+
+    _patch_ticker(monkeypatch, _LazyFastInfo())
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("history fallback must not run when fast_info works")
+
+    monkeypatch.setattr("yfinance.download", _boom)
+
+    res = await idx._fetch_index_us_current("^IXIC", "NASDAQ Composite", "NASDAQ")
+
+    assert set(read_threads) == set(values)
+    assert threading.get_ident() not in read_threads.values()
+    assert res["current"] == pytest.approx(5500.0)
+    assert res["volume"] == 3_000_000
+    assert res["source"] == "yfinance"
