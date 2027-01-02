@@ -147,22 +147,22 @@ class TestYahooService:
     ):
         """yfinance FastInfo is lazy: network IO happens at attribute access, not at
         `.fast_info` binding. The payload must therefore be materialized while the
-        tracing session is still open — reading it after yfinance_tracing_session
-        closes the session degrades every field to None via _fast_info_get, which is
-        the ROB-416 "all US quotes report no price" root cause.
+        tracing session is open — reading it after the session was closed degraded
+        every field to None via _fast_info_get, which was the ROB-416 "all US
+        quotes report no price" root cause. The session is shared and the call
+        does not close it.
         """
 
         class _FakeSession:
             closed = False
 
+            def close(self):
+                self.closed = True
+
         session = _FakeSession()
         monkeypatch.setattr(
             "app.services.brokers.yahoo.client.build_yfinance_tracing_session",
             lambda: session,
-        )
-        monkeypatch.setattr(
-            "app.services.brokers.yahoo.client.close_yfinance_session",
-            lambda s: setattr(s, "closed", True),
         )
 
         data = {
@@ -201,7 +201,7 @@ class TestYahooService:
         assert result["high"] == 291.0
         assert result["low"] == 287.5
         assert result["volume"] == 1_000_000
-        assert session.closed is True  # session must still be released afterwards
+        assert session.closed is False  # no close per call
 
     @pytest.mark.asyncio
     @patch("app.services.brokers.yahoo.client.yf.Ticker")

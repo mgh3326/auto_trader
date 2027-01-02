@@ -16,7 +16,10 @@ import yfinance as yf
 from app.core.config import settings
 from app.core.log_sanitize import safe_log_value
 from app.core.symbol import to_yahoo_symbol
-from app.monitoring import build_yfinance_tracing_session, close_yfinance_session
+from app.monitoring import (
+    build_yfinance_tracing_session,
+    drop_shared_yfinance_session,
+)
 
 logger = logging.getLogger(__name__)
 _YFINANCE_LOCK = threading.Lock()
@@ -89,17 +92,14 @@ _CRUMB_RETRY_MAX = 1
 
 @contextmanager
 def yfinance_tracing_session() -> Iterator[Any]:
-    """Create a Yahoo/yfinance session and close it after each attempt.
+    """Yield the shared yfinance session while holding ``_YFINANCE_LOCK``.
 
-    Keep this wrapper local so tests and retry paths that monkeypatch
-    build_yfinance_tracing_session still exercise fresh-session behavior.
+    The session is not closed here; a crumb retry drops it instead. Keep this
+    wrapper local so that tests which monkeypatch
+    build_yfinance_tracing_session in this module still take effect.
     """
     with _YFINANCE_LOCK:
-        session = build_yfinance_tracing_session()
-        try:
-            yield session
-        finally:
-            close_yfinance_session(session)
+        yield build_yfinance_tracing_session()
 
 
 def _is_crumb_auth_error(exc: BaseException) -> bool:
@@ -245,6 +245,7 @@ async def _fetch_ohlcv_raw(
                     _CRUMB_RETRY_MAX + 1,
                     exc,
                 )
+                drop_shared_yfinance_session()
                 continue
             raise
 
@@ -289,10 +290,10 @@ def _fetch_fast_info_sync(ticker: str) -> dict[str, Any]:
             with yfinance_tracing_session() as session:
                 info = yf.Ticker(yahoo_ticker, session=session).fast_info
                 # FastInfo is lazy — each attribute access performs the HTTP
-                # request, so the payload must be materialized while the
-                # session is still open. Building it after the with-block
-                # closed the session degraded every field to None (ROB-416
-                # "all US quotes report no price" root cause).
+                # request, so the payload is materialized inside the
+                # with-block, where the request runs under _YFINANCE_LOCK.
+                # (ROB-416: reading it after a session had been closed degraded
+                # every field to None.)
                 return {
                     "symbol": ticker,
                     "previous_close": _to_float_or_none(
@@ -332,6 +333,7 @@ def _fetch_fast_info_sync(ticker: str) -> dict[str, Any]:
                     _CRUMB_RETRY_MAX + 1,
                     exc,
                 )
+                drop_shared_yfinance_session()
                 continue
             raise
 
@@ -407,6 +409,7 @@ def _fetch_prepost_quote_sync(ticker: str) -> dict[str, Any] | None:
                     _CRUMB_RETRY_MAX + 1,
                     exc,
                 )
+                drop_shared_yfinance_session()
                 continue
             raise
 
@@ -473,6 +476,7 @@ async def fetch_fundamental_info(ticker: str) -> dict:
                         _CRUMB_RETRY_MAX + 1,
                         exc,
                     )
+                    drop_shared_yfinance_session()
                     continue
                 raise
         raise last_exc  # type: ignore[misc]

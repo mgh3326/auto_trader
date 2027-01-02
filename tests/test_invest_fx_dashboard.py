@@ -8,10 +8,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app.monitoring import build_yfinance_tracing_session
 from app.routers import invest_api
 from app.routers.dependencies import get_authenticated_user
 from app.routers.invest_api import router as invest_api_router
 from app.schemas.invest_fx_dashboard import FxDashboardEvidenceItem, FxDashboardResponse
+from app.services.invest_view_model import fx_dashboard_service
 from app.services.invest_view_model.fx_dashboard_service import (
     DefaultFxDashboardProvider,
     FxProviderQuote,
@@ -585,3 +587,19 @@ def test_get_fx_dashboard_returns_read_only_payload(client: TestClient) -> None:
     )
     assert "dry_run=false" not in _safe_text(body)
     _assert_no_confirmed_intervention_claim(body)
+
+
+def test_yahoo_fx_reader_passes_the_shared_session(monkeypatch) -> None:
+    sessions: list[object] = []
+
+    class _Ticker:
+        fast_info: dict[str, Any] = {}
+
+        def __init__(self, symbol: str, session: object = None) -> None:
+            sessions.append(session)
+
+    monkeypatch.setattr("yfinance.Ticker", _Ticker)
+
+    fx_dashboard_service._fetch_yahoo_fast_info_raw_sync("JPY=X")
+
+    assert sessions == [build_yfinance_tracing_session()]
