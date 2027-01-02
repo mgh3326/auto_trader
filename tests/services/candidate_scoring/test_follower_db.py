@@ -1,13 +1,17 @@
 """CI PostgreSQL check of receipt cutoffs and the tracked-symbol boundary."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from app.services.candidate_scoring.changes import detect_changes
+from scripts import candidate_scoring_follower as follower
 from tests._research_public import adrop_relation, amove_to_public
 from tests.services.candidate_scoring.test_runs_db import _migrate
 from tests.test_hk6145_session_minutes_migration_db import _run_step, conn  # noqa: F401
@@ -253,3 +257,60 @@ async def test_postgres_receipt_committed_after_run_baseline_is_detected(
             await writer.commit()
             await run_store.execute(text("DROP TABLE follower_baseline"))
             await run_store.commit()
+
+
+async def test_follower_takes_the_lock_again_after_its_backend_is_ended(monkeypatch):
+    """hk 12513: pg_terminate_backend during a run, then one more whole pass."""
+    from app.core.config import settings
+
+    engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    ticks: list[tuple[str, int]] = []
+    waits: list[float] = []
+
+    async def advisory_locks(pid: int) -> int:
+        async with engine.connect() as other:
+            return await other.scalar(
+                text(
+                    "SELECT count(*) FROM pg_locks "
+                    "WHERE pid = :pid AND locktype = 'advisory' AND granted"
+                ),
+                {"pid": pid},
+            )
+
+    async def tick(db, _redis, market, _policy, _cutoff, stop):
+        pid = await db.scalar(text("SELECT pg_backend_pid()"))
+        ticks.append((market, pid))
+        assert await advisory_locks(pid) == 1
+        if len(ticks) == 1:
+            async with engine.connect() as other:
+                # The timeout makes the call wait until the backend has gone.
+                assert await other.scalar(
+                    text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid}
+                )
+            await db.execute(text("SELECT 1"))  # raises on the ended backend
+        if len(ticks) == 3:
+            stop.set()
+
+    async def wait(_stop, seconds):
+        waits.append(seconds)
+        assert len(waits) < 5, "the follower did not reconnect"
+
+    monkeypatch.setattr(follower, "_tick", tick)
+    try:
+        code = await follower.follow_reconnecting(
+            engine,
+            None,
+            ["upbit", "binance"],
+            None,
+            asyncio.Event(),
+            f"hk12513-{uuid4()}",
+            wait=wait,
+        )
+    finally:
+        await engine.dispose()
+
+    assert code == 0
+    assert waits == [30]
+    (_, ended), (first, new), (second, same) = ticks
+    assert (first, second) == ("upbit", "binance")
+    assert new == same != ended

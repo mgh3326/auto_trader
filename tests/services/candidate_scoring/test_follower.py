@@ -1,6 +1,7 @@
 """Database-free acceptance checks for the long-running scoring follower."""
 
 import asyncio
+import traceback
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -9,6 +10,9 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import pytest
+from asyncpg import exceptions as asyncpg_errors
+from sqlalchemy import exc as sa_errors
+from sqlalchemy.dialects.postgresql.asyncpg import PGDialect_asyncpg
 
 from app.services.candidate_scoring import attempts
 from app.services.candidate_scoring.changes import detect_changes
@@ -617,3 +621,430 @@ async def test_no_stored_batch_means_no_drafts(monkeypatch):
     await tick()
 
     assert calls == ["plans"]
+
+
+def _db_error(cause, *, kind=sa_errors.DBAPIError, invalidated=False):
+    """The shape SQLAlchemy raises: wrapper -> dialect error -> asyncpg error."""
+    orig = PGDialect_asyncpg.import_dbapi().Error(f"{type(cause)}: {cause}")
+    orig.pgcode = orig.sqlstate = getattr(cause, "sqlstate", None)
+    orig.__cause__ = cause
+    error = kind(
+        "SELECT secret_sql",
+        {"token": "secret_parameter"},
+        orig,
+        connection_invalidated=invalidated,
+    )
+    error.__cause__ = orig
+    return error
+
+
+def _production_error():
+    return _db_error(
+        asyncpg_errors.ConnectionDoesNotExistError(
+            "connection was closed in the middle of operation"
+        )
+    )
+
+
+class _Connection:
+    def __init__(self, outcome):
+        self.outcome = outcome  # lock result, or the exception connect raises
+        self.invalidated = False
+        self.backend_closed = False
+        self.lock_requests = 0
+
+    async def __aenter__(self):
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+    async def scalar(self, _query, _params):
+        self.lock_requests += 1
+        return self.outcome
+
+    async def commit(self):
+        pass
+
+    async def get_raw_connection(self):
+        backend = SimpleNamespace(is_closed=lambda: self.backend_closed)
+        return SimpleNamespace(driver_connection=backend)
+
+
+class _Engine:
+    """One outcome per connect(); later connections win the lock."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.connections = []
+
+    def connect(self):
+        outcome = self.outcomes.pop(0) if self.outcomes else True
+        self.connections.append(_Connection(outcome))
+        return self.connections[-1]
+
+    async def dispose(self):
+        pass
+
+
+class _Session:
+    def __init__(self, bind):
+        self.bind = bind
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+
+class _Time:
+    """A monotonic clock that only the fake wait (or a test) advances."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.waits = []
+
+    def __call__(self):
+        return self.now
+
+    async def wait(self, _stop, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+def _fake_ticks(monkeypatch, *steps):
+    """Each step is one tick: raise it, call it, or pass. Then stop."""
+    remaining = list(steps)
+    ticked = []
+
+    async def tick(db, _redis, _market, _policy, _cutoff, stop):
+        ticked.append(db.bind)
+        if not remaining:
+            stop.set()
+            return
+        step = remaining.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        if step is not None:
+            step(db)
+
+    monkeypatch.setattr(follower, "_tick", tick)
+    monkeypatch.setattr(follower, "AsyncSession", _Session)
+    monkeypatch.setattr(follower, "_POLL_SECONDS", 0)
+    return ticked
+
+
+async def _reconnecting(engine, clock, stop=None, **overrides):
+    return await follower.follow_reconnecting(
+        engine,
+        None,
+        ["upbit"],
+        None,
+        stop or asyncio.Event(),
+        "host",
+        **{"monotonic": clock, "wait": clock.wait} | overrides,
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_reconnects_after_the_production_disconnect(monkeypatch):
+    engine = _Engine()
+    ticked = _fake_ticks(monkeypatch, _production_error())
+
+    @asynccontextmanager
+    async def stream(_url):
+        yield None
+
+    monkeypatch.setattr(
+        asyncio.get_running_loop(), "add_signal_handler", lambda *_: None
+    )
+    monkeypatch.setattr(follower, "create_async_engine", lambda *_, **__: engine)
+    monkeypatch.setattr(follower, "run_stream", stream)
+    monkeypatch.setattr(follower, "_host_id", lambda: "host")
+    monkeypatch.setattr(follower, "_BACKOFF_SECONDS", (0,), raising=False)
+
+    assert await follower._run(("upbit",), follower.DEFAULT_CONFIG) == 0
+
+    first, second = engine.connections
+    assert (first.lock_requests, second.lock_requests) == (1, 1)
+    # One failed tick, then a finished pass on the second connection.
+    assert ticked == [first, second]
+
+
+def _invalidate(db):
+    db.bind.invalidated = True
+
+
+def _swallow_and_reconnect(db):
+    # The tick returns, and `invalidated` is false again on a new backend.
+    db.bind.backend_closed = True
+
+
+def _fail_after_a_swallowed_loss(db):
+    db.bind.backend_closed = True
+    raise sa_errors.PendingRollbackError("fixture")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "loss",
+    [
+        pytest.param(_production_error(), id="wrapped-does-not-exist"),
+        pytest.param(
+            _db_error(RuntimeError("fixture"), invalidated=True), id="invalidated"
+        ),
+        pytest.param(
+            asyncpg_errors.ConnectionDoesNotExistError("fixture"), id="bare-gone"
+        ),
+        pytest.param(
+            _db_error(
+                asyncpg_errors.InterfaceError("connection is closed"),
+                kind=sa_errors.InterfaceError,
+            ),
+            id="wrapped-closed",
+        ),
+        pytest.param(
+            asyncpg_errors.InterfaceError(
+                "cannot perform operation: connection is closed"
+            ),
+            id="bare-closed",
+        ),
+        pytest.param(
+            _db_error(asyncpg_errors.ConnectionFailureError("fixture")), id="08006"
+        ),
+        pytest.param(asyncpg_errors.PostgresConnectionError("fixture"), id="08000"),
+        pytest.param(
+            _db_error(asyncpg_errors.AdminShutdownError("fixture")), id="57P01"
+        ),
+        pytest.param(asyncpg_errors.CrashShutdownError("fixture"), id="57P02"),
+        pytest.param(asyncpg_errors.CannotConnectNowError("fixture"), id="57P03"),
+        pytest.param(_invalidate, id="lost-lock-connection"),
+        pytest.param(_swallow_and_reconnect, id="lock-backend-closed"),
+        pytest.param(_fail_after_a_swallowed_loss, id="error-after-swallowed-loss"),
+    ],
+)
+async def test_each_kind_of_loss_is_retried(monkeypatch, loss):
+    engine, clock = _Engine(), _Time()
+    ticked = _fake_ticks(monkeypatch, loss)
+
+    assert await _reconnecting(engine, clock) == 0
+
+    assert clock.waits == [30]
+    assert ticked == engine.connections
+    assert len(engine.connections) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionRefusedError("fixture"),
+        TimeoutError(),
+        OSError("fixture"),
+        asyncpg_errors.CannotConnectNowError("fixture"),
+    ],
+)
+async def test_a_failed_connect_is_retried(monkeypatch, error):
+    engine, clock = _Engine(error), _Time()
+    ticked = _fake_ticks(monkeypatch)
+
+    assert await _reconnecting(engine, clock) == 0
+
+    assert clock.waits == [30]
+    assert ticked == engine.connections[1:]
+
+
+def _programming_error_while_handling_a_loss():
+    error = ValueError("fixture")
+    error.__context__ = _production_error()
+    return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(
+            _db_error(
+                asyncpg_errors.UndefinedColumnError("fixture"),
+                kind=sa_errors.ProgrammingError,
+            ),
+            id="programming",
+        ),
+        pytest.param(
+            _db_error(asyncpg_errors.QueryCanceledError("fixture")), id="57014"
+        ),
+        pytest.param(
+            _db_error(
+                asyncpg_errors.NumericValueOutOfRangeError("fixture"),
+                kind=sa_errors.DataError,
+            ),
+            id="data",
+        ),
+        pytest.param(
+            asyncpg_errors.InterfaceError("another operation is in progress"),
+            id="other-interface",
+        ),
+        pytest.param(OSError("fixture"), id="oserror-after-connect"),
+        pytest.param(TimeoutError(), id="timeout-after-connect"),
+        pytest.param(sa_errors.PendingRollbackError("fixture"), id="pending-rollback"),
+        pytest.param(
+            _programming_error_while_handling_a_loss(), id="context-is-not-cause"
+        ),
+    ],
+)
+async def test_other_errors_end_the_process(monkeypatch, error):
+    engine, clock = _Engine(), _Time()
+    _fake_ticks(monkeypatch, error)
+
+    with pytest.raises(type(error)) as raised:
+        await _reconnecting(engine, clock)
+
+    assert raised.value is error
+    assert clock.waits == []
+    assert len(engine.connections) == 1
+
+
+@pytest.mark.asyncio
+async def test_waits_grow_to_five_minutes(monkeypatch):
+    engine, clock = _Engine(), _Time()
+    _fake_ticks(monkeypatch, *[_production_error() for _ in range(5)])
+
+    assert await _reconnecting(engine, clock) == 0
+
+    assert clock.waits == [30, 60, 120, 300, 300]
+
+
+@pytest.mark.asyncio
+async def test_a_whole_pass_resets_the_waits(monkeypatch):
+    engine, clock = _Engine(), _Time()
+    loss = _production_error()
+    ticked = _fake_ticks(monkeypatch, loss, loss, None, loss)
+
+    assert await _reconnecting(engine, clock) == 0
+
+    assert clock.waits == [30, 60, 30]
+    # The passing tick and the next loss share one connection.
+    assert ticked[2] is ticked[3]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_pass_does_not_reset_the_waits(monkeypatch):
+    engine, clock = _Engine(), _Time()
+    loss = _production_error()
+    _fake_ticks(monkeypatch, loss, None, loss)
+
+    assert (
+        await follower.follow_reconnecting(
+            engine,
+            None,
+            ["upbit", "binance"],
+            None,
+            asyncio.Event(),
+            "host",
+            monotonic=clock,
+            wait=clock.wait,
+        )
+        == 0
+    )
+
+    assert clock.waits == [30, 60]
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_real_wait_without_a_new_connection(monkeypatch):
+    engine, clock, stop = _Engine(), _Time(), asyncio.Event()
+
+    def lose(_db):
+        # Runs after the loop has started to wait.
+        asyncio.get_running_loop().call_soon(stop.set)
+        raise _production_error()
+
+    _fake_ticks(monkeypatch, lose)
+
+    async with asyncio.timeout(5):  # the real wait is 30 s
+        assert (
+            await _reconnecting(engine, clock, stop, wait=follower._wait_for_stop) == 0
+        )
+
+    assert len(engine.connections) == 1
+
+
+@pytest.mark.asyncio
+async def test_lock_held_at_the_first_attempt_is_not_retried(monkeypatch):
+    engine, clock = _Engine(False), _Time()
+    ticked = _fake_ticks(monkeypatch)
+
+    assert await _reconnecting(engine, clock) == 75
+
+    assert clock.waits == []
+    assert len(engine.connections) == 1
+    assert ticked == []
+
+
+@pytest.mark.asyncio
+async def test_lock_held_after_a_loss_is_retried_and_never_ticks(monkeypatch, caplog):
+    engine, clock = _Engine(True, False, True), _Time()
+    ticked = _fake_ticks(monkeypatch, _production_error())
+    caplog.set_level("INFO", logger=follower.__name__)
+
+    assert await _reconnecting(engine, clock) == 0
+
+    first, refused, third = engine.connections
+    assert clock.waits == [30, 60]
+    assert refused.lock_requests == 1
+    assert ticked == [first, third]
+    losses = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "disconnected" in r.getMessage()
+    ]
+    assert losses == [
+        "candidate scoring follower disconnected error=DBAPIError attempt=1 "
+        "wait_seconds=30",
+        "candidate scoring follower disconnected error=LockNotWon attempt=2 "
+        "wait_seconds=60",
+    ]
+    assert caplog.text.count("reconnected away_seconds=90") == 1
+    assert "secret_" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lock_stays_held", [False, True])
+async def test_an_hour_without_a_whole_pass_fails_without_sql(
+    monkeypatch, caplog, lock_stays_held
+):
+    clock = _Time()
+    engine = _Engine(True, *[False] * 20) if lock_stays_held else _Engine()
+    _fake_ticks(monkeypatch, *[_production_error() for _ in range(20)])
+    started = clock.now
+
+    with pytest.raises(follower.FollowerGaveUp) as raised:
+        await _reconnecting(engine, clock)
+
+    # The first failure past the hour gives up; the one before it still waits.
+    assert clock.now - started >= 3600 > clock.now - started - clock.waits[-1]
+    assert "gave up" in caplog.text
+    assert caplog.records[-1].levelname == "ERROR"
+    assert "secret_" not in caplog.text
+    assert "secret_" not in "".join(traceback.format_exception(raised.value))
+
+
+@pytest.mark.asyncio
+async def test_the_hour_restarts_at_each_whole_pass(monkeypatch):
+    engine, clock = _Engine(), _Time()
+    loss = _production_error()
+
+    def much_later(_db):
+        clock.now += 3000
+
+    _fake_ticks(monkeypatch, much_later, *[loss for _ in range(20)])
+    passed = clock.now + 3000
+
+    with pytest.raises(follower.FollowerGaveUp):
+        await _reconnecting(engine, clock)
+
+    assert clock.now - passed >= 3600
